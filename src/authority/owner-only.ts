@@ -35,6 +35,8 @@ export const OWNER_ONLY = {
   sandbox: "Choosing a sandbox is for the owner. If your work needs it, ask with `orchid question ask`.",
   /** "Spend freely until the reset" and back to paced (#232): `orchid usage`, /orchid usage. */
   "usage.free": "Only the owner turns spending freely on or off. If your work needs it, ask with `orchid question ask`.",
+  /** `orchid network allow|remove`: the hosts agents' commands may reach (#596). */
+  network: "Only the owner lets agents reach another site. Ask with `orchid question ask \"May agents reach <host>? <what needs it>\" --type action --run \"network allow <host>\" --recommend run --why \"<one line>\"`.",
   "skills.toggle": "Turning skills on or off is for the owner. If your work needs it, ask with `orchid question ask`.",
   /** Restoring files or refs from an undo point or a snapshot (src/authority/backup.ts). */
   undo: "Only the owner restores from an undo point or a snapshot. If your work needs it, ask with `orchid question ask`.",

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { forgetSession, recordSession, sessionCacheDir, type SandboxPlan } from "../authority/index.js";
+import { networkRule } from "../authority/network.js";
 import { samePlace } from "../authority/real-path.js";
 import type { OrchidConfig } from "../config.js";
 import { isClosedDbError } from "../db/ticks.js";
@@ -17,8 +18,8 @@ import { IMPLEMENTER_TYPE } from "./spawn.js";
 import { claimProbe, envHolds, envStartProblem, openEnvHold, probeFailed, probeUnresolved } from "../streams/env-hold.js";
 import { AGENT_TAG_PATTERN } from "../orchestrator/prompt.js";
 import { removeWorkerTmp, workerTmpDir } from "../authority/worker-tmp.js";
-import { sandboxStartFailure, workerSandbox } from "./sandboxing.js";
-import { sessionStartOptions, type SessionHooks } from "./session-start.js";
+import { sandboxStartFailure, workerPlan, workerSandbox } from "./sandboxing.js";
+import { SessionLife, sessionStartOptions, type SessionHooks } from "./session-start.js";
 import { sessionModel } from "../models/session.js";
 import type { OrchestratorSession, SessionEvent, SessionRunner, UsageLimitInfo } from "./session.js";
 
@@ -169,7 +170,11 @@ export interface WorkerPoolOptions {
    * How the worker session is answered and watched (the supervisor's sessionHooks): its permission
    * requests, its skills and its Bash output, judged against its own sandbox plan.
    */
-  hooks: (identity: WorkerIdentity, plan: SandboxPlan) => SessionHooks;
+  hooks: (life: SessionLife) => SessionHooks;
+  /** The session is up (the supervisor's sessionUp, as for its own). */
+  up?: (life: SessionLife, event: Extract<SessionEvent, { type: "init" }>) => void;
+  /** Why no session may start now (the Claude Code version rules), checked as for the orchestrator's. */
+  startProblem?: () => string | undefined;
   /** Each turn's end, for spend (the supervisor records it as it does its own). */
   turnEnded?: (session: string, event: Extract<SessionEvent, { type: "turn_end" }>) => void;
   /** A usage reading from a worker's session. */
@@ -182,6 +187,7 @@ export interface WorkerPoolOptions {
 
 interface Running {
   info: WorkerSessionInfo;
+  life: SessionLife;
   session?: OrchestratorSession;
   server?: AgentServer;
   lastText: string;
@@ -259,6 +265,8 @@ export class WorkerPool {
     // no start path (the CLI, the supervisor, a test, a future caller) gets round it.
     const held = envStartProblem(ledger, agent.id, config.hookCommand);
     if (held) throw refuse(held);
+    const problem = this.o.startProblem?.();
+    if (problem) throw refuse(`Not starting ${agent.id}: ${problem}`);
     const pluginDir = this.o.pluginDir();
     const type = workerType(pluginDir, req.type);
     if (!type) throw refuse(`No worker type ${req.type}. Types: ${this.types().join(", ") || "none (Orchid's plugin is missing)"}.`);
@@ -283,9 +291,11 @@ export class WorkerPool {
     const cache = sessionCacheDir(root, agent.id);
     // A temp folder Claude Code's sandbox can make its bridge sockets in, however deep the project is (#498).
     const tmp = workerTmpDir(root, agent.id);
+    const support = runner.sandboxSupport?.() ?? { supported: true, missing: [] };
+    const own = { place, socket, cache, tmp };
     let plan: SandboxPlan;
     try {
-      plan = workerSandbox(root, config, runner.sandboxSupport?.() ?? { supported: true, missing: [] }, { place, socket, cache, tmp }, ledger, this.o.ownEnv);
+      plan = workerSandbox(root, config, support, own, ledger, this.o.ownEnv);
     } catch (err) {
       throw refuse((err as Error).message, place);
     }
@@ -302,7 +312,9 @@ export class WorkerPool {
     const claimed = kind === "bound-reviewer";
     if (claimed && !claimReviewerSession(ledger, agent.id, session)) throw discard(refuse(`${agent.id} has run as a blind reviewer before. Register a fresh one with --review.`, place));
     let started!: () => void;
+    const life = new SessionLife({ role: "worker", agent: agent.id, session }, plan, (plugins) => workerPlan(root, config, support, own, ledger, this.o.ownEnv, plugins));
     const r: Running = {
+      life,
       info: { agent: agent.id, type: type.type, session, place, sandbox: plan.mode === "sandboxed" ? "sandboxed" : "restricted", startedAt: new Date().toISOString() },
       lastText: "",
       closing: false,
@@ -341,19 +353,19 @@ export class WorkerPool {
         r.info.socket = r.server.path;
       }
       stillOurs();
-      r.session = runner.start(
+      r.session = life.session = runner.start(
         sessionStartOptions({
           config,
           cwd: place,
           sessionId: session,
-          systemPromptAppend: workerPrompt(type, ledger.getAgent(agent.id)!, config.hookCommand),
+          systemPromptAppend: workerPrompt(type, ledger.getAgent(agent.id)!, config.hookCommand, plan.mode === "sandboxed" ? networkRule(config.agentSandbox.allowedDomains, ledger, config.hookCommand) : undefined),
           firstMessage: req.prompt,
-          plan,
+          life,
           env: { root, orchidDir: project.paths.dir, extra: this.o.env, identity: { role: "worker", session, agent: agent.id, task: agent.task_id ?? undefined, socket: r.server?.path, key } },
           pluginDir,
           claudeExecutable: this.o.claudeExecutable,
           tools: type.tools,
-          hooks: this.o.hooks({ role: "worker", agent: agent.id, session }, plan),
+          hooks: this.o.hooks(life),
           // The worker's model for its role and work, raised to the floor for critical work and recorded with why (#256).
           model: sessionModel(project, config, { session, agent: agent.id, workerType: type.type }),
         }),
@@ -470,6 +482,9 @@ export class WorkerPool {
 
   private handle(r: Running, event: SessionEvent): void {
     switch (event.type) {
+      case "init":
+        this.o.up?.(r.life, event);
+        break;
       case "text":
         r.lastText = event.text;
         break;
@@ -553,7 +568,7 @@ function isWorkerPlace(root: string, place: string): boolean {
 }
 
 /** What a worker session is told about itself, after its type's brief. */
-export function workerPrompt(type: WorkerType, agent: Agent, cmd: string): string {
+export function workerPrompt(type: WorkerType, agent: Agent, cmd: string, network?: string): string {
   const what = [agent.task_id ? `task ${agent.task_id}` : undefined, agent.stream_id ? `stream ${agent.stream_id}` : undefined].filter(Boolean).join(", ");
   return [
     type.brief,
@@ -562,6 +577,7 @@ export function workerPrompt(type: WorkerType, agent: Agent, cmd: string): strin
     "",
     `Orchid started this Claude Code session for you alone${what ? ` (${what})` : ""}, in ${agent.worktree_path}.`,
     "Your sandbox writes only this folder, your own cache and your temp folder. Every `" + cmd + "` command you run acts as you.",
+    ...(network ? [network] : []),
     "Write file globs as `./*`, not `*`, and put `--` before file names (`grep -n foo -- ./*.ts`): bash puts each file a glob",
     "matches in its place, so a file named -R or a jq program becomes an option or a script, and Orchid refuses it.",
     "Your final message ends your session and goes to the orchestrator as your result. If you started a command in the",

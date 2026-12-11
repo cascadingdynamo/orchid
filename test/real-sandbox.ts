@@ -65,7 +65,7 @@ export const CLAUDE_CODE_ONLY: Record<string, string> = {
  * starts is passed on as it is, exactly as the SDK passes it to Claude Code (#394: dropping it
  * would test a different sandbox from the one agents get).
  */
-export function runtimeConfig(s: SandboxSettings) {
+export function runtimeConfig(s: SandboxSettings, upstream?: string) {
   const lit = (ps: string[]) => ps.map((p) => ({ path: p, literal: true as const }));
   return {
     network: {
@@ -75,16 +75,18 @@ export function runtimeConfig(s: SandboxSettings) {
       allowLocalBinding: s.network.allowLocalBinding,
       allowUnixSockets: [...s.network.allowUnixSockets],
       allowAllUnixSockets: s.network.allowAllUnixSockets,
+      // A test's stub standing in for the internet: where the sandbox's proxy passes what it allows.
+      ...(upstream ? { parentProxy: { http: upstream, https: upstream, noProxy: "" } } : {}),
     },
     filesystem: { denyRead: lit(s.filesystem.denyRead), allowRead: lit(s.filesystem.allowRead), allowWrite: lit(s.filesystem.allowWrite), denyWrite: lit(s.filesystem.denyWrite) },
   };
 }
 
 /** Start sandbox-runtime with a session's settings; the error's text when it cannot start here. */
-export async function startRuntime(settings: SandboxSettings): Promise<{ runtime: Runtime } | { error: string }> {
+export async function startRuntime(settings: SandboxSettings, upstream?: string): Promise<{ runtime: Runtime } | { error: string }> {
   const runtime = await import("@anthropic-ai/sandbox-runtime");
   try {
-    await runtime.SandboxManager.initialize(runtimeConfig(settings));
+    await runtime.SandboxManager.initialize(runtimeConfig(settings, upstream));
     return { runtime };
   } catch (err) {
     await runtime.SandboxManager.reset().catch(() => {});
@@ -99,10 +101,14 @@ const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
  * (and a test's own stubs) run in this process and must answer meanwhile.
  */
 export async function runSandboxed(runtime: Runtime, script: string, args: unknown, timeout = 60_000): Promise<{ code: number; stdout: string; stderr: string }> {
-  const command = [process.execPath, "-e", script, JSON.stringify(args)].map(quote).join(" ");
+  return runLine(runtime, [process.execPath, "-e", script, JSON.stringify(args)].map(quote).join(" "), { timeout });
+}
+
+/** Run one shell line inside the sandbox, as a session's Bash tool does. */
+export async function runLine(runtime: Runtime, command: string, o: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number } = {}): Promise<{ code: number; stdout: string; stderr: string }> {
   const wrapped = await runtime.SandboxManager.wrapWithSandbox(command);
   return new Promise((resolve) =>
-    execFile("bash", ["-c", wrapped], { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout, stderr })),
+    execFile("bash", ["-c", wrapped], { timeout: o.timeout ?? 60_000, cwd: o.cwd, env: o.env, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout, stderr })),
   );
 }
 

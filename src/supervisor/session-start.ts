@@ -2,7 +2,12 @@ import type { SandboxPlan } from "../authority/index.js";
 import type { OrchidConfig } from "../config.js";
 import type { SessionModel } from "../models/session.js";
 import { sessionEnv, type SessionEnvInput } from "./session-env.js";
-import type { StartOptions } from "./session.js";
+import type { OrchestratorSession, StartOptions } from "./session.js";
+import type { SessionLoaded } from "../skills/skills.js";
+import type { WorkerIdentity } from "./workers.js";
+
+/** Who a session is, for its permissions: the orchestrator, or a worker in a session of its own (#106). */
+export type SessionIdentity = { role: "orchestrator" } | WorkerIdentity;
 
 /**
  * The options every Claude session Orchid starts is given, the orchestrator's and each worker's
@@ -21,14 +26,40 @@ export interface SessionHooks {
   afterBash: NonNullable<StartOptions["afterBash"]>;
 }
 
+/**
+ * What lasts as long as one session, the orchestrator's and each worker's alike (#331): its sandbox
+ * plan, made again before each command, what it loaded, and the skills it runs. sessionStartOptions
+ * takes one, so no session starts without it; it ends with the session, so nothing in it outlives it.
+ */
+export class SessionLife {
+  /** The running session, once it has started. */
+  session?: OrchestratorSession;
+  /** What the session's own init said it loaded. */
+  loaded?: SessionLoaded;
+  /** The skill each of its agents started last (agentOf). */
+  readonly skills = new Map<string, { name: string; at: number; code: boolean }>();
+
+  /** `remake`: the plan as it would be now, with the plugin folders the session loaded once it has said. */
+  constructor(readonly identity: SessionIdentity, public plan: SandboxPlan, private readonly remake: (plugins?: string[]) => SandboxPlan) {}
+
+  /** The plan again (it reads the disk and the ledger), pushed to the running session when it changed. Throws when it can't. */
+  async refresh(): Promise<void> {
+    if (this.plan.mode !== "sandboxed" || !this.session?.updateSandbox) return;
+    const next = this.remake(this.loaded?.plugins.map((p) => p.path));
+    if (!next.settings || JSON.stringify(next.settings) === JSON.stringify(this.plan.settings)) return;
+    await this.session.updateSandbox(next.settings);
+    this.plan = next;
+  }
+}
+
 export interface SessionStartInput {
   config: OrchidConfig;
   cwd: string;
   sessionId: string;
   systemPromptAppend: string;
   firstMessage: string;
-  /** The session's sandbox plan (planSandbox in sandboxing.ts): its settings and its caches' environment. */
-  plan: SandboxPlan;
+  /** Its sandbox plan (planSandbox in sandboxing.ts: its settings and its caches' environment) and all else that lasts with it. */
+  life: SessionLife;
   /** Who the session is and where Orchid's files are; the rest of its environment comes from the config and the plan. */
   env: Omit<SessionEnvInput, "config" | "planEnv" | "pluginDir">;
   /** Orchid's plugin, loaded into the session and named in its environment. */
@@ -46,7 +77,8 @@ export interface SessionStartInput {
 }
 
 export function sessionStartOptions(input: SessionStartInput): StartOptions {
-  const { config, plan, pluginDir } = input;
+  const { config, pluginDir } = input;
+  const { plan } = input.life;
   return {
     cwd: input.cwd,
     sessionId: input.sessionId,

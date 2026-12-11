@@ -149,10 +149,18 @@ The settings are built in `src/authority/sandbox.ts`:
   command tried to read or to write there (a redirect or `tee` target is a write). Other hidden
   paths are only recorded.
 - **Network:**
-  - Only the project's package registry is reachable. It is found from the lockfile, for example
-    `registry.npmjs.org` for package-lock.json. A package.json with no lockfile gets npm's; a
-    project with neither gets no host at all, and `orchid doctor` says so where the sandbox runs.
-  - Set allowedDomains under `agentSandbox` to change the list.
+  - Only the project's package registry is reachable. Orchid picks it from a fixed list by the
+    lockfiles and manifests at the top of the main checkout and of the worker's own worktree:
+    npm's for package.json or a JavaScript lockfile, PyPI for pyproject.toml or requirements.txt,
+    crates.io for Cargo.toml, Go's for go.mod. Only the file's name counts, so nothing written in
+    it names another host. A worker in a new, empty project writes the file, then installs.
+  - Anything else is refused, and the agent is told to ask you. The question's button says
+    "Let agents reach <host>". Press it and that one host opens for this project's agents, the
+    running ones too, with no restart. A plain yes/no question about the network is refused when
+    it is asked, since your yes would change nothing. `orchid network` lists the hosts you allowed;
+    `orchid network remove <host>` takes one back.
+  - Set `allowedDomains` under `agentSandbox` to choose the registries yourself (an empty list:
+    none). Hosts you allow one by one are added to it.
   - Forge hosts (GitHub, GitLab) are never on it by default. Pushes and PRs go through the daemon,
     which holds your login ([Agents act through the daemon](authority.md#agents-act-through-the-daemon)).
 - **The daemon socket** (`.orchid/run/agent.sock`) is reachable, so `orchid` commands work.

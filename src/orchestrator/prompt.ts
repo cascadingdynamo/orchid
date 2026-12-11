@@ -1,3 +1,4 @@
+import { networkRule } from "../authority/network.js";
 import { worktreesRoot } from "../authority/sandbox.js";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -182,8 +183,8 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
     `  such as usage.mode "pace" and the usage reading, or a problem on this machine such as the worker sandbox not starting, with`,
     "  Orchid's own question about it) and what would change it. Don't ask about a held problem again. Don't promise to start a worker then (#241).",
     `- Let Orchid make each stream's worktree: \`${cmd} stream open <name> --branch <b> --worktree <name>\` (Orchid makes ${worktreesRoot(root)}/<name>).`,
-    "  Agents' commands run in an OS sandbox that cannot add git worktrees,",
-    "  write the main checkout or reach other sites than the package registry; see docs/guide/sandbox.md.",
+    "  Agents' commands run in an OS sandbox that cannot add git worktrees",
+    `  or write the main checkout; see docs/guide/sandbox.md. ${networkRule(config.agentSandbox.allowedDomains, project.ledger, cmd)}`,
     `- Before starting a worker, register it: \`${cmd} agent register --role worker --task <id> [--worktree <path> --branch <b>]\`.`,
     ...startWorker(cmd, options.workers ?? "subagents"),
     "  Its type is a role from Orchid's plugin: `orchid:implementer` for a task, `orchid:reviewer` at verifying (depth by",

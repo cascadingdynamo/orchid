@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { OWNER } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
 import { asksToRunCommand, planAskInput, referencedQuestions, reminderPings } from "../../src/ledger/questions.js";
-import { ownerAction } from "../../src/ledger/owner-actions.js";
+import { actionLabel, ownerAction } from "../../src/ledger/owner-actions.js";
 import { tempRepo, testProject, testEnv } from "../helpers.js";
 
 function setup() {
@@ -74,6 +74,15 @@ describe("one question per decision", () => {
     const bad = await t.run(["question", "ask", "Delete it?", "--type", "action", "--run", "agent update w1 --status done", "--recommend", "run", "--why", "Test reason."]);
     expect(bad.err).toMatch(/is not an owner action/);
     expect(() => ownerAction("stream open web --force; rm -rf /")).toThrow(/one plain orchid command/);
+    // One exact public host, shown whole on the button (#596).
+    expect(actionLabel(ownerAction("network allow api.example.com").argv)).toBe("Let agents reach api.example.com");
+    const longest = `${"a".repeat(48)}.example.com`;
+    expect(actionLabel(ownerAction(`network allow ${longest}`).argv)).toContain(longest);
+    for (const host of ["*.example.com", "https://example.com", "example.com:443", "localhost", "x.localhost", "127.0.0.1", "example", "EXAMPLE.com", "ex\u0430mple.com", `${"a".repeat(60)}.example.com`]) expect(() => ownerAction(`network allow ${host}`), host).toThrow(/is not an owner action/);
+    // A yes/no question about the agents' network would change nothing; one about the project's own is fine.
+    const ask = (text: string) => t.run(["question", "ask", text, "--recommend", "approve", "--why", "Test reason."]);
+    for (const text of ["Should this worker's sandbox be allowed to reach registry.npmjs.org?", "Add registry.npmjs.org to the allow list?", "May the worker access the network?"]) expect((await ask(text)).err, text).toMatch(/--type action --run "network allow/);
+    for (const text of ["Should the checker reach api.example.com by default?", "Should workers in the pool restart on a crash?", "Use the sandbox environment of Stripe?"]) expect((await ask(text)).code, text).toBe(0);
     expect(referencedQuestions("Fixes #14 in the parser")).toEqual([]);
     expect(referencedQuestions("#14: how?")).toEqual([14]);
   });

@@ -1,6 +1,7 @@
 import { ownerAction } from "./owner-actions.js";
 import { LINE_BREAK } from "../text/lines.js";
 import { isReservedTag } from "../authority/actor.js";
+import { asksForNetwork, askForHost } from "../authority/network.js";
 /**
  * Question types (Marc: "clearly defined so agents aren't using different ways for me to
  * respond to every question"). The asker says only what kind of answer it needs. Orchid alone
@@ -107,6 +108,12 @@ export function normalizeQuestion(raw, now) {
     if (kind !== "action" && input.run)
         throw new Error("--run is for action questions.");
     const action = input.terminal ? [...input.terminal] : input.run ? ownerAction(input.run).argv : null;
+    // Orchid's own questions (a reserved tag, a terminal confirm) only quote; an agent's yes/no would change nothing (#596).
+    if (["confirm", "choose", "poll"].includes(kind) && !(input.agent_id !== undefined && isReservedTag(input.agent_id))) {
+        const network = asksForNetwork([input.text, ...options].join("\n"));
+        if (network)
+            throw new Error(`A ${kind} question can't open the network: the owner's yes would change nothing. Ask with a button that does: ${askForHost("orchid", network.host)}. If this is not about what agents may reach, reword it without the sandbox or its allow list.`);
+    }
     let expires = null;
     if (kind === "poll") {
         const hours = input.expires_hours ?? 24;

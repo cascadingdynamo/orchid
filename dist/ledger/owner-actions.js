@@ -1,12 +1,4 @@
-/**
- * Owner actions: the owner-only `orchid` commands an agent may ask the owner to run. The owner
- * is remote and avoids the terminal (first real run: two questions asked them to type a
- * `--force` command), so a question never names a command. An agent asks for one of these
- * instead; #inbox shows it as a button, and pressing it runs the command as the owner.
- *
- * To add one: append an entry. `match` gets the command's words without the leading `orchid`;
- * keep it narrow, since the button runs it with the owner's rights.
- */
+import { hostProblem } from "../authority/network.js";
 const has = (argv, flag) => argv.includes(flag);
 /** `rest` is only these flags, each once, each with a value. */
 const onlyFlags = (rest, allowed) => rest.length % 2 === 0 && rest.every((w, i) => i % 2 === 1 || (allowed.includes(w) && rest.indexOf(w) === i));
@@ -48,6 +40,11 @@ export const OWNER_ACTIONS = [
         label: () => "Set the purpose",
     },
     {
+        id: "network-allow",
+        match: (a) => a[0] === "network" && a[1] === "allow" && a.length === 3 && hostProblem(a[2]) === undefined,
+        label: (a) => `Let agents reach ${a[2]}`,
+    },
+    {
         id: "release",
         match: (a) => a[0] === "release" && (a[1] === undefined || a[1] === "cut" || a[1].startsWith("--")) && !has(a, "--dry-run"),
         label: () => "Cut the release",
@@ -70,7 +67,7 @@ export function ownerAction(line) {
     const argv = splitCommand(line);
     const action = OWNER_ACTIONS.find((a) => a.match(argv));
     if (!action) {
-        throw new Error(`"orchid ${argv.join(" ")}" is not an owner action. Owner actions: stream open <name> ... --force, stream update <name> --status merged --force, stream merge <name>, task ready|done|update <id> ... --force, task promote <id>, goal set <name> [--text ...] [--serves-purpose ...], purpose set <sentence> [--test ...], release [cut]. Anything else you can run yourself.`);
+        throw new Error(`"orchid ${argv.join(" ")}" is not an owner action. Owner actions: stream open <name> ... --force, stream update <name> --status merged --force, stream merge <name>, task ready|done|update <id> ... --force, task promote <id>, goal set <name> [--text ...] [--serves-purpose ...], purpose set <sentence> [--test ...], network allow <host> (one exact host name), release [cut]. Anything else you can run yourself.`);
     }
     return { action, argv };
 }

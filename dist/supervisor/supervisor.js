@@ -19,7 +19,7 @@ import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt, draftCommands, firstPlanWaiting } from "../orchestrator/prompt.js";
 import { listGoals } from "../direction/goals.js";
 import { listPieces } from "../direction/plan-pieces.js";
-import { sessionStartOptions } from "./session-start.js";
+import { SessionLife, sessionStartOptions } from "./session-start.js";
 import { refuseWorker, supervisedSpawnProblem, WorkerPool } from "./workers.js";
 import { SOCKET_VAR } from "../daemon/rpc.js";
 import { healAfterFailure, noteStream } from "../streams/heal.js";
@@ -33,6 +33,7 @@ import { actorRuns, HOURS, idleState, idleStatus, isPaused, ROADMAP_DONE, roadma
 import { loadProblems, readLoaded, saveLoaded, skillNameOf, skillRunsCode } from "../skills/skills.js";
 import { CHECK_AGAIN, clearEnvHold, ENV_CAUSES, envCauseText, envResolvedText, envHolds, envFixParts, envTag, isCheckAgain, probePassed, probeUnresolved, setHoldQuestion, deferHeal, takeDeferredHeal, sinceText, startEnvCheck } from "../streams/env-hold.js";
 import { approve, backupTick, before, isSandboxFailure, planSandbox, prepareSandbox, sandboxStartFailure, WRITING_TOOLS } from "./sandboxing.js";
+import { askForHost, refusedHosts } from "../authority/network.js";
 import { MODE_SETTING } from "../authority/sandbox.js";
 import { oneLine } from "../ledger/answer-how.js";
 /** When the supervisor told the orchestrator to draft the first plan (#495): set once, so the notice goes once. */
@@ -169,14 +170,13 @@ export class Supervisor {
     pluginPrint;
     pluginHeldNoted = false;
     reloadingPlugin = false;
-    activeSkills = new Map();
     /** Idle as the orchestrator last heard it, so a change is told once. */
     /** The Idle variant the orchestrator was last told of (null: not idle); undefined before the start. */
     idleTold;
     /** The ledger's pause as last followed; undefined until start. */
     pauseSeen;
-    /** How the current session's agents run: sandboxed, restricted (no OS sandbox) or refused. */
-    sandboxPlan;
+    /** The orchestrator's current session, as it lasts: its sandbox plan, what it loaded, its skills. */
+    life;
     backupTimer;
     alerted = new Set();
     /** The halt already told in this run (a fresh start prints it again, #111). */
@@ -228,9 +228,9 @@ export class Supervisor {
             this.answering = false;
         }
     }
-    orchestratorCwd() {
+    orchestratorCwd(plan = this.life?.plan) {
         const root = this.options.project.paths.root;
-        return this.sandboxPlan?.mode === "sandboxed" && existsSync(orchestratorPlace(root)) ? orchestratorPlace(root) : root;
+        return plan?.mode === "sandboxed" && existsSync(orchestratorPlace(root)) ? orchestratorPlace(root) : root;
     }
     /** The one way an alert leaves the supervisor: its kind decides whether the owner is marked as needed (ALERT_KINDS). */
     alert(kind, text, o = {}) {
@@ -245,13 +245,11 @@ export class Supervisor {
     /** The main checkout's top-level entries when the session started (the backstop below). */
     rootEntries;
     /**
-     * Before each command: the plan again (it reads the disk), pushed to the running session when it
-     * changed; and a backstop alert for anything new at the top of the main checkout, which the
-     * sandbox keeps read-only for agents.
+     * Before each command of any session: its plan again (SessionLife.refresh); and a backstop alert for
+     * anything new at the top of the main checkout, which the sandbox keeps read-only for agents.
      */
-    async refreshSandbox() {
-        const session = this.session;
-        if (this.sandboxPlan?.mode !== "sandboxed")
+    async refreshSandbox(life) {
+        if (life.plan.mode !== "sandboxed")
             return;
         const root = this.options.project.paths.root;
         const now = new Set(readdirSync(root));
@@ -261,20 +259,8 @@ export class Supervisor {
             this.ledger.logEvent("sandbox.new_top_level", { paths: added }, "supervisor");
             this.alert("mainCheckoutChanged", `Something made ${added.join(", ")} at the top of the main checkout while agents ran. Agents cannot write there; check it with git status in ${root}.`);
         }
-        let next;
         try {
-            next = planSandbox(root, this.options.config, { supported: true, missing: [] }, this.ledger, this.ownEnv());
-        }
-        catch (err) {
-            this.alertOnce("sandbox-update", "sandboxUpdateFailed", `Orchid could not update the running session's sandbox: ${err.message}`);
-            return;
-        }
-        if (!session?.updateSandbox || JSON.stringify(next.settings) === JSON.stringify(this.sandboxPlan.settings))
-            return;
-        this.sandboxPlan = next;
-        try {
-            if (next.settings)
-                await session.updateSandbox(next.settings);
+            await life.refresh();
         }
         catch (err) {
             this.alertOnce("sandbox-update", "sandboxUpdateFailed", `Orchid could not update the running session's sandbox: ${err.message}`);
@@ -306,7 +292,9 @@ export class Supervisor {
             env,
             ownEnv: this.ownEnv(),
             serve: options.serveWorker,
-            hooks: (identity, plan) => this.sessionHooks(identity, () => plan),
+            hooks: (life) => this.sessionHooks(life),
+            up: (life, event) => this.sessionUp(life, event),
+            startProblem: () => this.claudeProblem(),
             turnEnded: (session, event) => this.workerTurnEnded(session, event),
             rateLimit: (limit) => {
                 this.noteUsage(limit);
@@ -624,19 +612,15 @@ export class Supervisor {
             }
         }
         // Claude Code CLI rules: a running session keeps its CLI, so check before each new one.
-        if (config.claudeCode?.minVersion || config.claudeCode?.pinVersion) {
-            const version = (this.options.claudeVersion ?? (() => readClaudeVersion(this.options.claudeExecutable)))();
-            const problem = claudeVersionProblem(version, config.claudeCode);
-            if (problem) {
-                this.halt(`Not starting the orchestrator: ${problem} Then ${this.resumeHow}.`);
-                return;
-            }
+        const problem = this.claudeProblem();
+        if (problem) {
+            this.halt(`Not starting the orchestrator: ${problem} Then ${this.resumeHow}.`);
+            return;
         }
         // The OS sandbox (#80): set up for it, or refuse to start agents without it (fail closed).
         // It makes the secrets file first (planSandbox); a failure there stops the start, as any other here does.
         const plan = prepareSandbox(project.paths.root, config, runner.sandboxSupport?.() ?? { supported: true, missing: [] }, this.ledger, this.ownEnv());
         this.ledger.setSetting(MODE_SETTING, plan.mode);
-        this.sandboxPlan = plan;
         this.rootEntries = new Set(readdirSync(project.paths.root));
         if (plan.mode === "refused") {
             this.halt(`Not starting agents: ${plan.reason}\n${plan.fix.join("\n")}\nThen ${this.resumeHow}.`);
@@ -652,30 +636,29 @@ export class Supervisor {
         // Who this session is, as the supervisor records it: what its own processes (hooks) are named from.
         const key = recordSession(this.ledger, { session: id, role: "orchestrator" });
         const prompt = buildOrchestratorPrompt(project, config, { workers: "sessions", discord: !this.options.terminal });
-        const session = runner.start(sessionStartOptions({
+        const life = new SessionLife({ role: "orchestrator" }, plan, (plugins) => planSandbox(project.paths.root, config, { supported: true, missing: [] }, this.ledger, this.ownEnv(), undefined, plugins));
+        const session = (life.session = runner.start(sessionStartOptions({
             config,
             // Sandboxed, the orchestrator works from its own place, so the main checkout is not the
             // session's (always writable) cwd (src/git/admin.ts).
-            cwd: this.orchestratorCwd(),
+            cwd: this.orchestratorCwd(plan),
             sessionId: id,
             systemPromptAppend: prompt,
             firstMessage: firstMessage ??
                 (source === "startup"
                     ? "Orchid started you. Your current state is in the system prompt. Continue from the last checkpoint's next steps, or from the roadmap if there is none."
                     : `Orchid reloaded you after a ${source}. Your state is in the system prompt; continue from the last checkpoint's next steps.`),
-            plan,
+            life,
             env: { root: project.paths.root, orchidDir: project.paths.dir, extra: this.options.env, identity: { role: "orchestrator", session: id, socket: this.options.env?.[SOCKET_VAR], key } },
             pluginDir,
             claudeExecutable: this.options.claudeExecutable,
-            // The orchestrator's plan is refreshed before its commands (refreshSandbox): judged against the current one.
-            hooks: this.sessionHooks({ role: "orchestrator" }, () => this.sandboxPlan),
+            hooks: this.sessionHooks(life),
             // The model for the orchestrator's role, recorded with why (src/models/, #256); unset, config.model as before.
             model: sessionModel(project, config, { session: id, role: "orchestrator" }),
-        }));
+        })));
         this.session = session;
+        this.life = life;
         this.sessionId = id;
-        // Skills belong to the session that started them.
-        this.activeSkills.clear();
         // The fresh prompt already says whether Orchid is idle.
         this.idleTold = idleState(this.ledger)?.by ?? null;
         this.compactions = 0;
@@ -691,21 +674,48 @@ export class Supervisor {
         this.setState("running");
         void this.consume(session);
     }
+    /** Why no session may start now: the Claude Code version this machine has (config `claudeCode`). */
+    claudeProblem() {
+        const c = this.options.config.claudeCode;
+        if (!c?.minVersion && !c?.pinVersion)
+            return undefined;
+        return claudeVersionProblem((this.options.claudeVersion ?? (() => readClaudeVersion(this.options.claudeExecutable)))(), c);
+    }
+    /** A session is up, the orchestrator's or a worker's: its Claude Code version, and what it loaded (its own sandbox shows those plugins' folders). */
+    sessionUp(life, event) {
+        if (event.claudeVersion)
+            this.noteClaudeVersion(event.claudeVersion);
+        const session = life.identity.role === "worker" ? life.identity.session : this.sessionId;
+        if (!event.loaded || !session)
+            return;
+        life.loaded = { session, at: new Date(this.now()).toISOString(), ...event.loaded };
+        // `orchid skills` and doctor show the orchestrator's: workers load the same settings.
+        if (life.identity.role === "orchestrator")
+            this.noteLoaded(life.loaded);
+    }
+    /** The sandbox refused a command a host: tell its agent the one way to ask for it (#596). */
+    hostRefused(plan, output) {
+        const host = plan.mode === "sandboxed" ? refusedHosts(output)[0] : undefined;
+        if (!host)
+            return undefined;
+        return `Orchid: the sandbox refused ${host}. If it is your package registry, put the manifest (package.json, pyproject.toml, Cargo.toml, go.mod) at the top of your worktree and run the command again. Otherwise, if the work needs it, ask the owner with a button that opens it: ${askForHost(this.options.config.hookCommand, host)}. Once they press it, run the command again: no restart is needed. Any other kind of question changes nothing.`;
+    }
     /**
      * How a session is answered and watched, the orchestrator's and each worker's alike (#317): its
      * permission requests, the skills it starts and its Bash output, all keyed on the same agent
      * (agentOf) and judged against that session's own sandbox plan.
      */
-    sessionHooks(identity, plan) {
+    sessionHooks(life) {
+        const { identity } = life;
         return {
-            canUseTool: this.sessionPermissions(identity, plan),
-            onSkill: (name, ctx) => this.skillStarted(agentOf(identity, ctx), name),
+            canUseTool: this.sessionPermissions(life),
+            onSkill: (name, ctx) => this.skillStarted(life, agentOf(identity, ctx), name),
             afterBash: (command, output, ctx) => {
                 // A worker's command ran in its sandbox: a re-check it was the probe for has passed (#500).
                 // A command that ran: it succeeded, or it failed with its own exit code. A refusal or any other tool error is no verdict.
                 if (identity.role === "worker" && (!ctx.failed || /^\s*Exit code \d+/.test(output)) && !isSandboxFailure(output))
                     this.envProbeRan(identity.agent);
-                return this.sandboxHid(plan(), command, output, { agent: agentOf(identity, ctx), failed: ctx.failed });
+                return this.sandboxHid(life.plan, command, output, { agent: agentOf(identity, ctx), failed: ctx.failed }) ?? this.hostRefused(life.plan, output);
             },
         };
     }
@@ -715,8 +725,9 @@ export class Supervisor {
      * session's own: the orchestrator, or a worker in a session of its own (#106). The orchestrator's
      * subagents (Explore, Plan, or a worker without a supervisor) are told apart by the SDK's agentId.
      */
-    sessionPermissions(identity, plan) {
+    sessionPermissions(life) {
         const { project, config } = this.options;
+        const { identity } = life;
         const worker = identity.role === "worker" ? identity : undefined;
         return async (tool, input, ctx) => {
             const who = agentOf(identity, ctx);
@@ -733,8 +744,8 @@ export class Supervisor {
             // Which skill a session is using comes from its Skill PreToolUse hook (onSkill): Claude Code does
             // not ask canUseTool about the Skill tool today. Kept here too, in case a release starts asking.
             if (tool === "Skill")
-                this.skillStarted(who, skillNameOf(input) || "?");
-            const active = this.activeSkills.get(who);
+                this.skillStarted(life, who, skillNameOf(input) || "?");
+            const active = life.skills.get(who);
             const current = active && this.now() - active.at < SKILL_WINDOW_MS ? active : undefined;
             const skill = current?.name;
             // skillBash only for a skill that bundles code, and only such a skill is named in a refusal (#495).
@@ -746,18 +757,17 @@ export class Supervisor {
             const ids = ctx.agentId && !worker ? { session: ctx.agentId, agent: agent?.id } : undefined;
             const asked = tool === "Bash" && ids ? { ...input, command: untagWorkerCommand(String(input.command ?? ""), ids) } : input;
             const cwd = (worker || ctx.agentId ? agent?.worktree_path : undefined) ?? this.orchestratorCwd();
-            if (tool === "Bash" && !worker)
-                await this.refreshSandbox();
+            if (tool === "Bash")
+                await this.refreshSandbox(life);
             // Before every agent command, a snapshot of its place (src/backup), taken here in the daemon.
             const watched = WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, this.ledger, (text) => this.alert("backupFailed", text)) : undefined;
             // The policy tells a worker by its agentId: a worker session's is its own session.
-            const d = decidePermission(tool, asked, { ...ctx, agentId: worker?.session ?? ctx.agentId, worktree: agent?.worktree_path ?? undefined, cwd, root: project.paths.root, state: watched?.state, restricted: plan()?.mode === "restricted", env: this.ownEnv(), skill: codeSkill }, config);
+            const d = decidePermission(tool, asked, { ...ctx, agentId: worker?.session ?? ctx.agentId, worktree: agent?.worktree_path ?? undefined, cwd, root: project.paths.root, state: watched?.state, restricted: life.plan.mode === "restricted", env: this.ownEnv(), skill: codeSkill }, config);
             const allowed = () => (tool === "Bash" && ids ? { allow: true, updatedInput: { ...input, command: tagWorkerCommand(String(input.command ?? ""), ids) } } : { allow: true });
             if (d.allow)
                 return allowed();
             if (d.ask) {
-                if (!worker)
-                    await this.refreshSandbox();
+                await this.refreshSandbox(life);
                 const r = await approve(this.ledger, project.paths.root, { ...d.ask, agent: agent?.id ?? identity.role, stream: agent?.stream_id ?? undefined, cwd, snapshot: watched?.snapshot }, { waitMs: this.options.approvalWaitMs, pollMs: this.options.approvalPollMs });
                 if (r.allow)
                     return allowed();
@@ -790,16 +800,14 @@ export class Supervisor {
      * and error types only. No #alerts post (#285).
      */
     noteLoaded(loaded) {
-        if (!this.sessionId)
-            return;
-        saveLoaded(this.ledger, { session: this.sessionId, at: new Date(this.now()).toISOString(), ...loaded });
+        saveLoaded(this.ledger, loaded);
         const problems = loadProblems(loaded);
         const key = JSON.stringify(problems);
         const was = this.ledger.getSetting(LOAD_PROBLEMS_KEY);
         if (was === key || (was === undefined && !problems.mcp.length && !problems.plugins.length))
             return;
         this.ledger.setSetting(LOAD_PROBLEMS_KEY, key);
-        this.ledger.logEvent("session.load_problems", { session: this.sessionId, ...problems }, "supervisor");
+        this.ledger.logEvent("session.load_problems", { session: loaded.session, ...problems }, "supervisor");
     }
     /**
      * A command failed on a path the sandbox hides (#264). Every hit is recorded (`sandbox.hidden_read`),
@@ -834,16 +842,16 @@ export class Supervisor {
         return `Orchid: ${hit.path} may exist. The agent sandbox hides ${hit.folder} from commands, so it reads as missing. Do not report it as missing or not installed.`;
     }
     /** A session (or one of its subagents) started a skill: its commands get skillBash, and a refusal names the skill. */
-    skillStarted(who, name) {
+    skillStarted(life, who, name) {
         // A skill whose folder Orchid cannot find keeps skillBash, as before (src/skills/skills.ts skillRunsCode).
         let code;
         try {
-            code = skillRunsCode(name, { root: this.options.project.paths.root, orchidPlugin: this.pluginDir(), loaded: readLoaded(this.ledger), env: this.ownEnv() });
+            code = skillRunsCode(name, { root: this.options.project.paths.root, orchidPlugin: this.pluginDir(), loaded: life.loaded ?? readLoaded(this.ledger), env: this.ownEnv() });
         }
         catch {
             code = undefined;
         }
-        this.activeSkills.set(who, { name, at: this.now(), code: code ?? true });
+        life.skills.set(who, { name, at: this.now(), code: code ?? true });
     }
     async consume(session) {
         for await (const event of session.events) {
@@ -864,10 +872,8 @@ export class Supervisor {
     handle(session, event) {
         switch (event.type) {
             case "init":
-                if (event.claudeVersion)
-                    this.noteClaudeVersion(event.claudeVersion);
-                if (event.loaded)
-                    this.noteLoaded(event.loaded);
+                if (this.life)
+                    this.sessionUp(this.life, event);
                 break;
             case "text":
                 this.lastText = event.text;
@@ -900,8 +906,8 @@ export class Supervisor {
                 break;
             case "turn_end":
                 this.turnActive = false;
-                // The orchestrator's skill was for this turn; its workers' skills run out with the window.
-                this.activeSkills.delete("orchestrator");
+                // The orchestrator's skill was for this turn; a worker's ends with its session.
+                this.life?.skills.delete("orchestrator");
                 this.turnEnded(event);
                 break;
             case "sandbox_failed": {

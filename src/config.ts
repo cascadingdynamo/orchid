@@ -359,7 +359,7 @@ export const DEFAULT_CONFIG: OrchidConfig = {
   orchestratorBash: ["git"],
   // No read-only program (ls, cat, grep, find...) in these lists: every agent already runs them with
   // safe arguments, and a listed program runs with any arguments, which drops that check (#279).
-  workerBash: ["git", "npm", "npx", "node", "pnpm", "yarn", "pytest", "python", "python3", "make"],
+  workerBash: ["git", "npm", "npx", "node", "pnpm", "yarn", "pytest", "python", "python3", "pip", "pip3", "uv", "cargo", "go", "make"],
   allowedTools: [],
   allowApiBilling: false,
   apiBudget: { monthlyUsd: 0 },

@@ -6,6 +6,7 @@ import { backupDir, backupNow, clonePlaces, failureCategory, latestSnapshots, pr
 import { agentReach, projectWritable } from "../authority/sandbox.js";
 import { prepareWorkerTmp, prepareWorkerTmpRoots, tmpFits, tmpLimit } from "../authority/worker-tmp.js";
 import { agentPlaceOf } from "../git/daemon-git.js";
+import { allowedHosts } from "../authority/network.js";
 import { ensureOrchestratorPlace } from "../git/admin.js";
 import { lastVerified } from "../authority/real-base.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
@@ -18,12 +19,13 @@ import { readLoaded } from "../skills/skills.js";
  */
 export { MODE_SETTING, modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 /**
- * What every session's sandbox plan is made from (#317): the project, its config, and the plugin folders
- * the last session reported loading, shown to commands so a skill's scripts run (#264, #266).
+ * What every session's sandbox plan is made from (#317): the project, its config, the hosts the owner
+ * allowed (#596), and the plugin folders the session reported loading (`plugins`; before it has, the
+ * last session's), shown to commands so a skill's scripts run (#264, #266).
  */
-export function sandboxInput(root, config, support, ledger, env = process.env) {
-    const plugins = ledger ? readLoaded(ledger)?.plugins.map((p) => p.path) : undefined;
-    return { root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env, plugins };
+export function sandboxInput(root, config, support, ledger, env = process.env, loaded) {
+    const plugins = loaded ?? (ledger ? readLoaded(ledger)?.plugins.map((p) => p.path) : undefined);
+    return { root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env, plugins, hosts: ledger ? allowedHosts(ledger) : [] };
 }
 /**
  * The sandbox plan for the project, made the one way every session and command gets it: the
@@ -33,10 +35,10 @@ export function sandboxInput(root, config, support, ledger, env = process.env) {
  * sandboxInput, so none of them drops the loaded plugins (#296). Nothing else in src/ asks for a
  * plan: guards in test/setup/secrets-file-ready.test.ts and test/supervisor/session-start.test.ts.
  */
-export function planSandbox(root, config, support, ledger, env = process.env, session) {
+export function planSandbox(root, config, support, ledger, env = process.env, session, plugins) {
     const extraWrite = config.agentSandbox.extraWrite ?? [];
     prepareSecretsFile(env, undefined, agentReach(root, projectWritable(root, extraWrite)));
-    return sandboxPlan({ ...sandboxInput(root, config, support, ledger, env), session });
+    return sandboxPlan({ ...sandboxInput(root, config, support, ledger, env, plugins), session });
 }
 /** Set the project up for a sandboxed session and say how agents will run. */
 export function prepareSandbox(root, config, support, ledger, env = process.env) {
@@ -63,14 +65,18 @@ export function prepareSandbox(root, config, support, ledger, env = process.env)
 export function workerSandbox(root, config, support, session, ledger, env = process.env) {
     prepareWorkerTmpRoots();
     prepareWorkerTmp(session.tmp);
-    // Through planSandbox like every other plan, so the secrets file is there before each worker's sandbox too.
-    const plan = planSandbox(root, config, support, ledger, env, session);
+    const plan = workerPlan(root, config, support, session, ledger, env);
     if (plan.mode !== "refused")
         for (const d of plan.mkdirs)
             mkdirSync(d, { recursive: true });
     if (plan.mode === "restricted")
         mkdirSync(session.tmp, { recursive: true });
-    return hideOtherCaches(plan, root, session.cache);
+    return plan;
+}
+/** A worker's plan alone, made again while it runs: its folders are already there, its temp folder in use. */
+export function workerPlan(root, config, support, session, ledger, env = process.env, plugins) {
+    // Through planSandbox like every other plan, so the secrets file is there before each worker's sandbox too.
+    return hideOtherCaches(planSandbox(root, config, support, ledger, env, session, plugins), root, session.cache);
 }
 /**
  * What Claude Code answers a tool call with when its sandbox is required and could not start: the whole
