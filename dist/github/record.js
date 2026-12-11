@@ -365,10 +365,11 @@ export async function syncGitHub(ledger, config, source, options = {}) {
                 if (asked && !left.length)
                     left.push(...(verification(ledger, t.id)?.points ?? []).filter((p) => !p.ok).map((p) => p.text));
                 const mode = gateMode(config, "close_verify");
-                const key = closeKey(left);
                 // In block mode only the owner's yes closes it; the verifier's report saying a point does
                 // not hold is when they are asked, with Orchid's recommendation to keep it open.
                 const v = verification(ledger, t.id);
+                // With the commit checked: a yes to closing one landing is none to a later one with the same points left.
+                const key = closeKey([...left, v?.commit ?? ""]);
                 if (left.length && mode === "block" && v && !asked)
                     askOwnerOverride(ledger, closecheckTag(t.id), key, `Close issue #${t.issue} (${t.id}) with ${left.length} point(s) the verifier did not check: ${left.map((p) => `"${p}"`).join(", ")}?`, "reject", "Keep it open until the work does all of it.");
                 if (left.length && (mode === "warn" || (asked ? isYes(asked) : ownerOverride(ledger, closecheckTag(t.id), key)))) {

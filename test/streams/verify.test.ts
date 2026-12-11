@@ -164,6 +164,45 @@ describe("close: every point checked on the default branch", () => {
     expect(runNext()).toBe(ROADMAP_MAY_BE_DONE);
   });
 
+  it("a yes to closing anyway is to that landing: a later one gets a verifier, its own count, and keeps the issue open (#613 review)", async () => {
+    const ledger = testLedger(path.join(tempRepo(), ".orchid", "orchid.db"));
+    const owner = { id: "owner", kind: "owner" as const };
+    const gh = new FakeIssueSource();
+    const n = gh.add({ title: "Tabs", labels: ["orchid"], body: "- Tabs\n" }).number;
+    const config: OrchidConfig = { ...DEFAULT_CONFIG, github: { repo: "me/app", label: "orchid", roadmap: false } };
+    ledger.addTask({ id: "T1", title: "Tabs", issue: n });
+    const run = ledger.startRun({ task_id: "T1", kind: "test", command: "npm test", cwd: "/r", commit_sha: "c1", clean: true });
+    ledger.finishRun(run.id, 0, 1);
+    const land = (commit: string) => {
+      ledger.updateTask("T1", { status: "done" });
+      clearLanding(ledger, "T1"); // as `orchid task done` does
+      recordLanding(ledger, "T1", { commit });
+    };
+    const fail = (commit: string) => {
+      land(commit);
+      recordVerification(ledger, ledger.getTask("T1")!, { commit, ...parseVerification("## Proof\n- npm test => ran\n## Checklist\n- [ ] Tabs => two\n"), actor: "v1" }, owner);
+      return ledger.getTask("T1")!.status;
+    };
+    const waiting = () => awaitingVerification(ledger).map((t) => t.id);
+    expect(["c1", "c2", "c3"].map(fail)).toEqual(["planned", "planned", "done"]);
+    ledger.answerQuestion(ledger.listQuestions("open")[0]!.id, "yes", owner);
+    expect(waiting()).toEqual([]);
+    await syncGitHub(ledger, config, gh);
+    expect(gh.issues.get(n)!.state).toBe("closed");
+
+    // A regression: planned again, its issue reopened, and its fix lands.
+    ledger.updateTask("T1", { status: "planned", stream_id: null });
+    await syncGitHub(ledger, config, gh);
+    land("c4");
+    expect(waiting()).toEqual(["T1"]);
+    await syncGitHub(ledger, config, gh);
+    expect(gh.issues.get(n)!.state).toBe("open");
+    expect(["c4", "c5", "c6"].map(fail)).toEqual(["planned", "planned", "done"]);
+    expect(ledger.listQuestions("open")).toHaveLength(1);
+    await syncGitHub(ledger, config, gh);
+    expect(gh.issues.get(n)!.state).toBe("open");
+  });
+
   it("reads the verifier's report, and lists the points it has not checked", () => {
     const ledger = new Ledger(":memory:");
     const t = ledger.addTask({ id: "GH-7", title: "Tabs", status: "done", issue: 7 });

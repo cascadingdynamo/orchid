@@ -243,12 +243,16 @@ export const closecheckTag = (task) => `closecheck:${task}`;
 const failedChecks = (ledger, task) => ledger.listEvents({ kind: "task.verify_failed", limit: 100_000 }).filter((e) => e.payload.task === task);
 /**
  * The question whether to close the task anyway, while its last failed check is the one that asked:
- * unset once it is tried again, or when the question was withdrawn (the next failed check asks anew).
+ * unset once it is tried again, when the question was withdrawn (the next failed check asks anew), or
+ * once the work landed anew: that clears the report it was asked about, and a yes is to that landing only.
  */
 export function closeQuestion(ledger, task) {
     if (task.status !== "done")
         return undefined;
-    const id = failedChecks(ledger, task.id).at(-1)?.payload.question;
+    const last = failedChecks(ledger, task.id).at(-1)?.payload;
+    if (!last || verification(ledger, task.id)?.commit !== last.commit)
+        return undefined;
+    const id = last.question;
     const q = id === undefined ? undefined : ledger.getQuestion(Number(id));
     return q?.agent_id === closecheckTag(task.id) && (q.status === "open" || ownerAnswered(q)) ? q : undefined;
 }
@@ -262,7 +266,10 @@ function failedCheck(ledger, task, v) {
     const wrong = v.points.filter((p) => !p.ok && (p.evidence || p.unticked)).map((p) => `${p.text}: ${p.evidence || "unticked, with no reason given"}`);
     if (!wrong.length || workState(ledger, task) !== "landed")
         return;
-    const n = failedChecks(ledger, task.id).filter((e) => !e.payload.retry).length + 1;
+    // A yes to closing it ended the count: what landed since starts its own.
+    const all = failedChecks(ledger, task.id);
+    const closed = all.map((e) => e.payload.question !== undefined && isYes(ledger.getQuestion(Number(e.payload.question)))).lastIndexOf(true);
+    const n = all.slice(closed + 1).filter((e) => !e.payload.retry).length + 1;
     let question;
     if (n >= CHECKS_BEFORE_ASKING) {
         question = askOwnerOverride(ledger, closecheckTag(task.id), `check ${n} on ${v.commit.slice(0, 10)}`, `Close ${task.id} (${task.title}) anyway? Its check on main failed ${n} times. What is still wrong: ${wrong.join("; ")}. Approve closes it as it is. Reject has it fixed again: add a note to say how.`, "reject", "Keep it open until the work does all of it.").id;

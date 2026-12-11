@@ -286,11 +286,14 @@ const failedChecks = (ledger: Ledger, task: string) => ledger.listEvents({ kind:
 
 /**
  * The question whether to close the task anyway, while its last failed check is the one that asked:
- * unset once it is tried again, or when the question was withdrawn (the next failed check asks anew).
+ * unset once it is tried again, when the question was withdrawn (the next failed check asks anew), or
+ * once the work landed anew: that clears the report it was asked about, and a yes is to that landing only.
  */
 export function closeQuestion(ledger: Ledger, task: Task): Question | undefined {
   if (task.status !== "done") return undefined;
-  const id = failedChecks(ledger, task.id).at(-1)?.payload.question;
+  const last = failedChecks(ledger, task.id).at(-1)?.payload;
+  if (!last || verification(ledger, task.id)?.commit !== last.commit) return undefined;
+  const id = last.question;
   const q = id === undefined ? undefined : ledger.getQuestion(Number(id));
   return q?.agent_id === closecheckTag(task.id) && (q.status === "open" || ownerAnswered(q)) ? q : undefined;
 }
@@ -304,7 +307,10 @@ export function closeQuestion(ledger: Ledger, task: Task): Question | undefined 
 function failedCheck(ledger: Ledger, task: Task, v: Verification): void {
   const wrong = v.points.filter((p) => !p.ok && (p.evidence || p.unticked)).map((p) => `${p.text}: ${p.evidence || "unticked, with no reason given"}`);
   if (!wrong.length || workState(ledger, task) !== "landed") return;
-  const n = failedChecks(ledger, task.id).filter((e) => !e.payload.retry).length + 1;
+  // A yes to closing it ended the count: what landed since starts its own.
+  const all = failedChecks(ledger, task.id);
+  const closed = all.map((e) => e.payload.question !== undefined && isYes(ledger.getQuestion(Number(e.payload.question)))).lastIndexOf(true);
+  const n = all.slice(closed + 1).filter((e) => !e.payload.retry).length + 1;
   let question: number | undefined;
   if (n >= CHECKS_BEFORE_ASKING) {
     question = askOwnerOverride(
