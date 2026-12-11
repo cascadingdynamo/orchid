@@ -45,13 +45,14 @@ describe("Idle's worker-start rule has one owner (#170, #317)", () => {
       if (file === IDLE) continue;
       for (const m of text.matchAll(/\bworkerStart(?:Held|Refusal)\(([^;]*)\)/g)) {
         const args = m[1]!;
-        // isCheckerFor reads the binding `agent register --reproduce/--verify` wrote; app.ts's
-        // `checker` is that command's own --reproduce/--verify, before the row exists.
-        expect(args, `${file}: ${m[0]}`).toMatch(file === "src/cli/app.ts" ? /,\s*checker\s*\)?$/ : /isCheckerFor\(/);
+        // checking reads the binding `agent register --reproduce/--verify/--review` wrote; app.ts's
+        // are that command's own options, before the row exists, and what the ledger says landed.
+        expect(args, `${file}: ${m[0]}`).toMatch(file === "src/cli/app.ts" ? /,\s*landedWork \? "landed" : checker\s*\)?$/ : /\bchecking\(/);
         expect(args, `${file}: ${m[0]}`).not.toMatch(/\.kind\b|"reviewer"/);
       }
     }
     expect(all.find((s) => s.file === "src/cli/app.ts")!.text).toContain("const checker = !!(opts.verify ?? opts.reproduce);");
+    expect(all.find((s) => s.file === "src/cli/app.ts")!.text).toContain('const landedWork = opts.review ? blindReview(p.ledger, opts.review)?.status === "pending" : !!verifies && workState(p.ledger, verifies) === "landed";');
   });
 
   it("spawnProblem, the gate of orchid agent start and the hook, refuses exactly when the rule holds", () => {

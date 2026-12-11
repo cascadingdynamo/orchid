@@ -26,7 +26,7 @@ export function freshAgentWork(p, cmd) {
     const out = [];
     const toVerify = awaitingVerification(p.ledger);
     if (toVerify.length) {
-        out.push(`Also: ${toVerify.length} landed task(s) wait for a verifier: ${toVerify.slice(0, 3).map((t) => (t.issue ? `${t.id} (issue #${t.issue}, open until then)` : t.id)).join(", ")}. Register it with \`${cmd} agent register --role worker --kind reviewer --verify <id>\` (Orchid makes its worktree on the default branch) and start an orchid:verifier worker there with \`${cmd} task checklist <id>\`; it records \`${cmd} task verify <id> --file -\`, the report on stdin.`);
+        out.push(`Also: ${toVerify.length} landed task(s) wait for a verifier (an issue closes only after): ${toVerify.slice(0, 3).map((t) => (t.issue ? `${t.id} (issue #${t.issue})` : t.id)).join(", ")}. Register it with \`${cmd} agent register --role worker --kind reviewer --verify <id>\` (Orchid makes its worktree on the default branch) and start an orchid:verifier worker there with \`${cmd} task checklist <id>\`; it records \`${cmd} task verify <id> --file -\`, the report on stdin.`);
     }
     const pending = pendingBlindReviews(p.ledger);
     const spawn = `Register it with \`${cmd} agent register --role worker --kind reviewer --review <stream>\` (Orchid makes its worktree at the commit under review) and start a fresh orchid:blind-reviewer worker there with only the output of \`${cmd} review brief <stream>\`, nothing else.`;

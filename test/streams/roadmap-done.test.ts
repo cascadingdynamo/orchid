@@ -10,7 +10,9 @@ import { FakeChatClient } from "../../src/discord/fake.js";
 import { FakeIssueSource, GhIssueSource } from "../../src/github/issues.js";
 import { makeForge } from "../../src/forge/forge.js";
 import { checkRoadmapDone, type IssueLookup } from "../../src/streams/roadmap-done.js";
-import { isCheckerFor, recordReproduction } from "../../src/streams/verify.js";
+import { bindReviewer, checking, finishBlindReview } from "../../src/streams/blind-review.js";
+import { afterMerged } from "../../src/streams/merge.js";
+import { bindChecker, isCheckerFor, recordReproduction, recordVerification } from "../../src/streams/verify.js";
 import { spawnProblem } from "../../src/supervisor/spawn.js";
 import { nextWork } from "../../src/streams/next.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
@@ -237,13 +239,43 @@ describe("Idle when the roadmap is done (#130)", () => {
     expect(isIdle(t.ledger)).toBe(true);
   });
 
-  it("`orchid next` enters it, tells the terminal once, and then offers only fixes", async () => {
+  it("an agent's `orchid next` only reads: it turns Idle neither on nor off (#608)", async () => {
     const t = doneProject();
-    const first = await orchid(t.repo, AGENT, t.issues, "next");
-    expect(first.err).toMatch(/^The roadmap is done: every ROADMAP task's issue is closed, so Orchid is in Maintenance\./);
-    expect(first.out).toMatch(/Orchid is in Maintenance: the roadmap is done, so only reproduced bug and security fixes start/);
-    const second = await orchid(t.repo, AGENT, t.issues, "next");
-    expect(second.err).toBe("");
+    expect((await orchid(t.repo, AGENT, t.issues, "next")).out).toMatch(/Every task is done\. The roadmap may be done\./);
+    expect(isIdle(t.ledger)).toBe(false);
+    await t.check();
+    expect((await orchid(t.repo, AGENT, t.issues, "next")).out).toMatch(/Orchid is in Maintenance: the roadmap is done, so only reproduced bug and security fixes start/);
+    t.ledger.addTask({ id: "T2", title: "Lexer", milestone: "Phase 2", status: "ready" });
+    await orchid(t.repo, AGENT, t.issues, "next");
+    expect(idleState(t.ledger)?.by).toBe(ROADMAP_DONE);
+    expect(await t.check()).toEqual({ changed: "left" });
+  });
+
+  it("waits until what landed is reviewed and verified, and lets its checkers start in Maintenance (#608)", async () => {
+    const t = doneProject();
+    t.ledger.addStream({ id: "parser", lane: "feature", owned_paths: [], branch: "feat/parser" });
+    t.ledger.addTask({ id: "T2", title: "Lexer", milestone: "Phase 1", status: "done", stream_id: "parser" });
+    t.ledger.updateStream("parser", { status: "merged" });
+    afterMerged(t.ledger, "parser", t.repo);
+    expect(await t.check()).toEqual({});
+    finishBlindReview(t.ledger, "parser", "owner");
+    expect(await t.check(), "T2 is not verified").toEqual({});
+    recordVerification(t.ledger, t.ledger.getTask("T2")!, { commit: "abc", proof: "npm test => passed", points: [{ text: "Lexer", ok: true, evidence: "ran" }], actor: "owner" }, { id: "owner", kind: "owner" });
+    expect(await t.check()).toEqual({ changed: "entered" });
+    // Work that lands after that is checked too, though it is a feature's; new work on it still waits.
+    for (const id of ["v1", "r1"]) t.ledger.registerAgent({ id, role: "worker", kind: "reviewer", task_id: "T2", worktree_path: `/places/${id}` });
+    bindChecker(t.ledger, "v1", "T2", "verify");
+    bindReviewer(t.ledger, "r1", "parser");
+    t.ledger.setSetting("work.verified:T2", "");
+    t.ledger.setSetting("review.blind:parser", JSON.stringify({ stream: "parser", status: "pending", findings: [] }));
+    expect(workerStartRefusal(t.ledger, "T2", DEFAULT_CONFIG, checking(t.ledger, "v1", "T2"))).toBeUndefined();
+    expect(workerStartRefusal(t.ledger, "T2", DEFAULT_CONFIG, checking(t.ledger, "r1", "T2"))).toBeUndefined();
+    t.ledger.registerAgent({ id: "w1", role: "worker", task_id: "T2" });
+    expect(workerStartRefusal(t.ledger, "T2", DEFAULT_CONFIG, checking(t.ledger, "w1", "T2"))).toMatch(/Orchid is in Maintenance/);
+    t.ledger.addTask({ id: "F9", title: "Themes", status: "ready" });
+    t.ledger.registerAgent({ id: "v9", role: "worker", kind: "reviewer", task_id: "F9", worktree_path: "/places/v9" });
+    bindChecker(t.ledger, "v9", "F9", "verify");
+    expect(workerStartRefusal(t.ledger, "F9", DEFAULT_CONFIG, checking(t.ledger, "v9", "F9")), "a verifier of work not landed").toMatch(/Orchid is in Maintenance/);
   });
 
   it("posts one Discord notice with a Resume button", async () => {

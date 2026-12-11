@@ -5,6 +5,7 @@ import { runCli } from "../../src/cli/app.js";
 
 import { loadConfig } from "../../src/config.js";
 import { effectivePriorities, ownsPath, usageBudget } from "../../src/streams/next.js";
+import { wantVerification } from "../../src/streams/verify.js";
 import { MAINTENANCE_LANE } from "../../src/maintenance/sweep.js";
 import { git, tempRepo, testLedger, testEnv } from "../helpers.js";
 
@@ -30,6 +31,42 @@ function repoWith(config: Record<string, unknown>) {
 }
 
 const ledgerOf = (repo: string) => testLedger(path.join(repo, ".orchid", "orchid.db"));
+
+describe("why orchid next has nothing to start (#490)", () => {
+  const next = async (repo: string) => (await orchid(repo, ["next"])).out.split("\n")[0];
+
+  it("no work yet: it names the questions that wait, and never says the roadmap may be done", async () => {
+    const repo = repoWith({});
+    expect(await next(repo)).toBe("Nothing to start: No work is planned yet, and no question is open. Ask the owner what they want built.");
+    const l = ledgerOf(repo);
+    const ids = ["What is it for?", "What first?"].map((text) => l.askQuestion({ text, kind: "text" }).id);
+    expect(await next(repo)).toBe(`Nothing to start: No work is planned yet. It waits for the owner's answer to questions #${ids[0]}, #${ids[1]}.`);
+  });
+
+  it("everything done", async () => {
+    const repo = repoWith({});
+    ledgerOf(repo).addTask({ id: "T1", title: "Sum", status: "done" });
+    expect(await next(repo)).toBe("Nothing to start: Every task is done. The roadmap may be done.");
+  });
+
+  it("work under way: what each task waits for", async () => {
+    const repo = repoWith({});
+    const l = ledgerOf(repo);
+    l.addStream({ id: "web", lane: "feature", branch: "feat/web" });
+    l.addTask({ id: "T1", title: "Page", status: "verifying", stream_id: "web" });
+    l.addTask({ id: "T2", title: "Colour", status: "blocked" });
+    l.registerAgent({ id: "w2", role: "worker", task_id: "T2" });
+    l.askQuestion({ text: "Which colour?", kind: "text", agent_id: "w2" });
+    expect(await next(repo)).toMatch(/^Nothing to start: T1 is built and being checked: record its self-check, then `orchid task done T1`\. T2 is blocked until the owner answers its question\.$/);
+    l.updateTask("T1", { status: "done" });
+    l.updateTask("T2", { status: "dropped" });
+    expect(await next(repo)).toMatch(/^Nothing to start: stream web is finished and waits to be merged: the owner says yes with ✅ in Discord or `orchid stream merge web` in their terminal, and Orchid merges it\.$/);
+    l.updateStream("web", { status: "merged" });
+    wantVerification(l, "web");
+    expect(await next(repo)).toMatch(/landed task\(s\) wait for a verifier.*: T1/);
+    expect((await orchid(repo, ["next"])).out).toContain("Nothing to start: T1 landed and waits for its verifier.");
+  });
+});
 
 describe("orchid next and the stream cap", () => {
   it("opens streams while slots are free, then continues them, and says why it waits", async () => {

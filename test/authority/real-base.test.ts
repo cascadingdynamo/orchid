@@ -495,7 +495,7 @@ describe("#89 review: fake history, symbolic refs, an unset-up forge, owner keys
     git(w.repo, "commit", "-q", "-am", "feat: landed locally");
     const r = await w.orchid("stream", "open", "next", "--branch", "orchid/next", "--worktree", "next");
     expect(r.code).toBe(1);
-    expect(r.err).toMatch(/^Refused: refs\/heads\/main is at \w{7}, which is not on the forge's main.*merge.requirePr is off.*push main to the forge \(git push origin main\)/);
+    expect(r.err).toMatch(/^Refused: refs\/heads\/main is at \w{7}, which is not on the forge's main.*without PRs.*push main to the forge \(git push origin main\)/);
     expect(r.err).not.toMatch(/reset|move the ref/);
     git(w.repo, "push", "-q", "origin", "main");
     expect((await w.orchid("stream", "open", "next", "--branch", "orchid/next", "--worktree", "next")).code).toBe(0);

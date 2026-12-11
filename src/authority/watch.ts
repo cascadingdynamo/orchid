@@ -115,6 +115,7 @@ export function plainSetting(key: string): string {
     "usage.free": "spending freely",
   };
   if (named[key]) return named[key]!;
+  if (key.startsWith("land.approved:")) return `your yes to merging ${key.slice("land.approved:".length)}`;
   if (key.startsWith("goal:")) return `the release goal "${key.slice("goal:".length)}"`;
   if (key.startsWith(`${PIECE_PREFIX}goal/`)) return `your answer about the goal "${key.slice(`${PIECE_PREFIX}goal/`.length)}"`;
   if (key.startsWith(`${PIECE_PREFIX}task/`)) return `your answer about the task ${key.slice(`${PIECE_PREFIX}task/`.length)}`;

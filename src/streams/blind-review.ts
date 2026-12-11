@@ -126,7 +126,7 @@ export const isBoundReviewer = (ledger: Ledger, agent: string) => !!binding(ledg
 /** What Orchid registered `agent` to check, for the rule on starting a worker in Idle (src/actors/idle.ts). */
 export function checking(ledger: Ledger, agent: string | null | undefined, taskId: string | null | undefined): Checking {
   const review = agent ? binding(ledger, agent) : undefined;
-  if (review && blindReview(ledger, review.stream)?.status === "pending") return "landed";
+  if (review && ledger.getAgent(agent!)?.kind === "reviewer" && blindReview(ledger, review.stream)?.status === "pending") return "landed";
   if (!isCheckerFor(ledger, agent, taskId)) return false;
   const task = ledger.getTask(taskId!);
   return task && workState(ledger, task) === "landed" ? "landed" : true;

@@ -22,7 +22,7 @@ import {
 import type { CiSource } from "../../src/github/ci.js";
 import { tempDir, tempRepo, testEnv } from "../helpers.js";
 import { runCli } from "../../src/cli/app.js";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const BODY = `The lexer drops tabs.
@@ -133,10 +133,10 @@ describe("after: CI failing in the reproducing test reopens the issue", () => {
 });
 
 describe("the verifier's commands", () => {
-  async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
+  async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, stdin = "") {
     const out: string[] = [];
     const err: string[] = [];
-    const code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t), echoRuns: false });
+    const code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t), echoRuns: false, stdin: async () => stdin });
     return { code, out: out.join("\n"), err: err.join("\n") };
   }
 
@@ -163,7 +163,8 @@ describe("the verifier's commands", () => {
     expect(partial.code).toBe(1);
     expect(partial.out).toMatch(/1 point\(s\) left, so the issue stays open: "errors name the column"/);
     writeFileSync(report, "## Proof\n- npm test => 3 passed\n## Checklist\n- [x] tabs count as one column => tab width test\n- [x] errors name the column => column test\n");
-    expect((await orchid(repo, ["task", "verify", "GH-7", "--file", report])).out).toMatch(/^GH-7: every point checked on [0-9a-f]{10}\.$/);
+    // On stdin too: a verifier leaves no file behind (#610).
+    expect((await orchid(repo, ["task", "verify", "GH-7", "--file", "-"], {}, readFileSync(report, "utf8"))).out).toMatch(/^GH-7: every point checked on [0-9a-f]{10}\.$/);
     expect((await orchid(repo, ["task", "show", "GH-7"])).out).toMatch(/Status verified/);
   });
 });

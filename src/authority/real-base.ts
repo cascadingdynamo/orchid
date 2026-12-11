@@ -4,7 +4,6 @@ import { spawnGit } from "../git/daemon-git.js";
 import { commitAt, commits, isAncestor } from "../git/gate-read.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
-import { prRequired } from "../streams/merge.js";
 import { LINE_BREAK } from "../text/lines.js";
 
 /**
@@ -124,6 +123,13 @@ export function baseProblem(root: string, names: BaseNames, real: string, o: { l
   return `${out.join(". ")}. Orchid won't land, merge, sync, release or start streams until this is resolved: reset it to the forge's ${names.base} (git fetch ${names.remote} ${names.base}, then move the ref to ${real.slice(0, 7)}), or land that work through a PR. Orchid never moves local main or your work back itself`;
 }
 
+/** Whether local `base` is where Orchid's own last merge put it (src/streams/local-land.ts): landed work, whatever the config says. */
+function landedHere(root: string, base: string, ledger?: Ledger): boolean {
+  const commit = ledger?.listEvents({ kind: "stream.merged_locally", limit: 100_000 }).at(-1)?.payload.commit;
+  const at = commit ? commitAt(root, `refs/heads/${base}`) : undefined;
+  return !!at?.ok && at.out === commit;
+}
+
 /**
  * The base's real head, fetched and checked against the main repository, before Orchid starts from
  * or publishes main. Records it as the last verified head. `{ problem }` means: refuse the step.
@@ -138,7 +144,7 @@ export async function verifiedBase(root: string, config: Config, pulls: PullRequ
   if ("problem" in real) problem = real.problem;
   else {
     const missing = haveCommit(root, names, real.sha);
-    problem = missing ? `Orchid can't check ${names.base}: ${missing}` : baseProblem(root, names, real.sha, { localLanding: !prRequired(root, config).on });
+    problem = missing ? `Orchid can't check ${names.base}: ${missing}` : baseProblem(root, names, real.sha, { localLanding: config.merge?.requirePr === false || landedHere(root, names.base, ledger) });
     kind = missing ? "unknown" : `ahead:${[...(problem ?? "").matchAll(/(refs\/\S+) is at/g)].map((m) => m[1]).join(",")}`;
   }
   if (problem) {

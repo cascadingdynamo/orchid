@@ -150,7 +150,7 @@ export function landLocally(env, stream, sha, o = {}) {
         if (problem)
             return { merged: false, hold: problem };
         const protectedFiles = protectedFilesChanged(root, config, sha, before).files;
-        const m = runGit(["-C", root, "merge", "-q", "--ff-only", "--no-overwrite-ignore", commit], { cwd: root, what: "git merge" });
+        const m = runGit(["-C", root, "merge", "-q", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", commit], { cwd: root, what: "git merge" });
         if (!m.ok)
             return held("orchid", `${m.why}.`);
         // The owner's yes covered these: the watch over them takes the new text as Orchid's own write.
@@ -170,7 +170,8 @@ export function landLocally(env, stream, sha, o = {}) {
         if (!m.ok)
             return held("orchid", `${m.why}.`);
     }
-    return done(commit);
+    const now = commitAt(root, baseRef);
+    return now.ok && now.out === commit ? done(commit) : held("orchid", `Git did not move ${base} to ${commit.slice(0, 7)}.`);
 }
 /** The commit main moves to: the stream's own where main has not moved, else a merge of both, made without a checkout. */
 function mergeTarget(root, before, sha, message) {

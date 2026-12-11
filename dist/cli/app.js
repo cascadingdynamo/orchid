@@ -32,6 +32,7 @@ import { Command, CommanderError, Option } from "commander";
 import { normalizePath, repoRelative } from "../git/worktrees.js";
 import { gitState, readGitState } from "../git/git-state.js";
 import { savedPr, workState } from "../streams/work-state.js";
+import { bringBackStreams } from "../streams/bring-back.js";
 import { builtCommit, landLocally, noteBuilt } from "../streams/local-land.js";
 import { runTreeNote } from "../ledger/ledger.js";
 import { Project, projectPaths } from "../ledger/project.js";
@@ -1805,6 +1806,7 @@ export async function runCli(argv, deps) {
             if (who().kind !== "owner" && who().kind !== "unconfirmed")
                 throw new Error(`Refused: only the owner merges into ${baseOf(config)}. When ${name} is finished Orchid asks them, and merges it on their yes.`);
             requireOwner(who(), "stream.merged");
+            bringBackStreams(p.ledger, p.paths.root, baseOf(config), deps.err);
             const sha = builtCommit(p.ledger, p.paths.root, name);
             const r = sha ? landLocally({ ledger: p.ledger, root: p.paths.root, config }, name, sha, { terminal: true }) : undefined;
             if (!r?.merged) {

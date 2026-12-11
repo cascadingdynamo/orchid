@@ -234,7 +234,7 @@ describe("from an empty project to verified work on main", () => {
     expect(chat.sent.filter((m) => m.content.startsWith("Merged stream")).at(-1)!.content).toMatch(/Merged stream .*hello.* into main\./);
 
     // Checked by fresh agents Orchid registered; until then nothing says it is done.
-    expect(await bash(orch, "orchid next")).toMatch(/1 landed task\(s\) wait for a verifier: hello/);
+    expect(await bash(orch, "orchid next")).toMatch(/1 landed task\(s\) wait for a verifier.*: hello/);
     await daemon.roadmap();
     expect(idleState(ledger)).toBeUndefined();
     const verifier = await worker("--kind reviewer --verify hello", "verifier");
@@ -256,6 +256,10 @@ describe("from an empty project to verified work on main", () => {
     expect(idleState(ledger)?.by).toBe("roadmap done");
     const kinds = ledger.listEvents({ limit: 100_000 }).map((e) => e.kind);
     for (const alarm of ["authority.forgery_detected", "authority.lock_tampered", "sandbox.new_top_level", "guard.denied", "stream.merge_held"]) expect(kinds).not.toContain(alarm);
+    // What nobody put on main still raises the alarm.
+    writeFileSync(path.join(root, "stray.txt"), "?");
+    await bash(orch, "orchid next");
+    expect(ledger.listEvents({ kind: "sandbox.new_top_level" }).map((e) => e.payload.paths)).toEqual([["stray.txt"]]);
     expect(git(root, "worktree", "list").split("\n")).toHaveLength(1);
   }, budget(240_000, "runs a project from init to verified work through the real CLI, daemon, hook and OS sandbox: about 40 sandboxed commands"));
 });
