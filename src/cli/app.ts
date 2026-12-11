@@ -3166,7 +3166,9 @@ export function choiceAnswer(q: (Question & { revision: number }) | undefined, c
  * way round. Each line is quoted, so the owner's words are shown as theirs.
  */
 function requestLines(ledger: Ledger, taskId: string): string[] {
-  const r = ownerRequest(ledger, taskId);
-  if (!r) return [];
-  return [`The owner's request (${r.ref}), which the plan must keep: every explicit requirement in it, and nothing it excludes. Verification checks each line.`, ...r.text.split(/\r?\n/).map((l) => `> ${l}`)];
+  const request = ownerRequest(ledger, taskId);
+  if (!request) return [];
+  // Not a question's text: the owner's own message, quoted line by line.
+  const { ref, text } = request;
+  return [`The owner's request (${ref}), which the plan must keep: every explicit requirement in it, and nothing it excludes. Verification checks each line.`, ...text.split(LINE_BREAK).map((l) => `> ${l}`)];
 }

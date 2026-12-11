@@ -3240,8 +3240,10 @@ export function choiceAnswer(q, choice, typed, stamp) {
  * way round. Each line is quoted, so the owner's words are shown as theirs.
  */
 function requestLines(ledger, taskId) {
-    const r = ownerRequest(ledger, taskId);
-    if (!r)
+    const request = ownerRequest(ledger, taskId);
+    if (!request)
         return [];
-    return [`The owner's request (${r.ref}), which the plan must keep: every explicit requirement in it, and nothing it excludes. Verification checks each line.`, ...r.text.split(/\r?\n/).map((l) => `> ${l}`)];
+    // Not a question's text: the owner's own message, quoted line by line.
+    const { ref, text } = request;
+    return [`The owner's request (${ref}), which the plan must keep: every explicit requirement in it, and nothing it excludes. Verification checks each line.`, ...text.split(LINE_BREAK).map((l) => `> ${l}`)];
 }
