@@ -1,4 +1,5 @@
 import { taskChecklist, uncovered } from "./checklist.js";
+import { heldLabel, taskHold } from "./env-hold.js";
 /**
  * Built, landed, verified: the one place that decides how far a finished task's work has got.
  * The ledger keeps its `done` status (the done gate's evidence is about the branch), but no
@@ -79,8 +80,14 @@ export function isVerified(ledger, task) {
         return false;
     return uncovered(taskChecklist(ledger, task), v.points).length === 0;
 }
-/** The status to show for a task: its ledger status, with done shown as built, landed or verified. */
-export function statusLabel(ledger, task) {
+/**
+ * The status to show for a task: its ledger status, with done shown as built, landed or verified, and
+ * a task a cause in the machine holds shown with that cause, since when, and what to do (#500).
+ */
+export function statusLabel(ledger, task, cmd) {
+    const hold = taskHold(ledger, task.id);
+    if (hold)
+        return heldLabel(hold, cmd);
     return workState(ledger, task) ?? task.status;
 }
 /** Counts of finished work in a set of tasks, as one short line: "1 built, 2 landed of 4". */

@@ -19,6 +19,8 @@ export type SessionEvent =
   | { type: "rate_limit"; limit: UsageLimitInfo }
   /** Claude Code compacted the conversation. */
   | { type: "compacted"; trigger: "manual" | "auto"; preTokens?: number }
+  /** Claude Code's sandbox could not start, so no sandboxed command of the session can run (#498). `error`: its reason. Once per session. */
+  | { type: "sandbox_failed"; error: string }
   /** The session ended. `error` is set when it ended without being asked to. */
   | { type: "exit"; error?: string };
 

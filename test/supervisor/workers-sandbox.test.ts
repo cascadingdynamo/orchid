@@ -1,18 +1,21 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { agentCacheDir, worktreesRoot, type SandboxSettings } from "../../src/authority/index.js";
+import { onPath } from "../../src/authority/sandbox.js";
 import { orchestratorPlace } from "../../src/git/admin.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { agentSocketPath, serveAgents, workerSocketPath, type AgentServer } from "../../src/daemon/rpc.js";
 import { socketRoots } from "../../src/daemon/socket-path.js";
+import { tmpFits } from "../../src/authority/worker-tmp.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { prepareSandbox } from "../../src/supervisor/sandboxing.js";
 import { WorkerPool } from "../../src/supervisor/workers.js";
-import { git, stubHome, tempDir, tempRepo, testProject } from "../helpers.js";
-import { noRealRun, realSandboxMissing, runSandboxed, startRuntime, startTwoWorkers, type Runtime } from "../real-sandbox.js";
+import { git, onCleanup, stubHome, tempDir, tempRepo, testProject } from "../helpers.js";
+import { noRealRun, realSandboxMissing, REAL_SANDBOX_REQUIRED, runSandboxed, startRuntime, startTwoWorkers, type Runtime } from "../real-sandbox.js";
 
 /**
  * Worker A's sandbox, as the pool starts it, run for real by @anthropic-ai/sandbox-runtime: the
@@ -57,7 +60,7 @@ describe("a worker's sandbox, run by sandbox-runtime (#106)", () => {
       runtime = started.runtime;
       const args = {
         own: a.place, tmp: a.tmp, other: b.place, orchestrator: orchestratorPlace(repo), main: repo, orchid: path.join(repo, ".orchid"),
-        otherTmp: b.tmp, otherSecret: path.join(b.tmp, "secret.txt"), otherCache: path.dirname(b.tmp), ownSock: a.socket, otherSock: b.socket, shared: w.shared.path,
+        otherTmp: b.tmp, otherSecret: path.join(b.tmp, "secret.txt"), otherCache: b.options.env.XDG_CACHE_HOME!, ownSock: a.socket, otherSock: b.socket, shared: w.shared.path,
       };
       const r = await runSandboxed(runtime, PROBE, args);
       expect(r.code, r.stderr).toBe(0);
@@ -90,6 +93,36 @@ const connect = (p) => new Promise((r) => { const s = require("node:net").connec
   console.log(JSON.stringify(out));
 })();
 `;
+
+/**
+ * A tmux server of the test's own (#536), under a private name: never the owner's or another job's.
+ * With `tmpdir` its socket goes in <tmpdir>/tmux-<uid>/, otherwise in tmux's default /tmp/tmux-<uid>/.
+ * Killed when the test ends. Undefined when tmux is not installed.
+ */
+function privateTmux(tmpdir?: string): string | undefined {
+  if (!onPath("tmux")) return undefined;
+  const name = `orchid536-${randomBytes(6).toString("hex")}`;
+  const { TMUX: _t, TMUX_PANE: _p, TMUX_TMPDIR: _d, ...rest } = process.env;
+  const env = { ...rest, ...(tmpdir ? { TMUX_TMPDIR: tmpdir } : {}) };
+  const tmux = (...args: string[]) => execFileSync("tmux", ["-L", name, ...args], { env, encoding: "utf8" }).trim();
+  tmux("-f", "/dev/null", "new-session", "-d", "-s", "probe", "sleep 600");
+  const socket = tmux("display-message", "-p", "#{socket_path}");
+  onCleanup(() => {
+    try {
+      tmux("kill-server");
+    } catch {
+      // Already gone.
+    }
+    rmSync(socket, { force: true });
+  });
+  return socket;
+}
+
+/** Without tmux: fails where a real sandbox run is required on Linux (CI), else skips. */
+function noTmux(ctx: { skip: (note: string) => void }): void {
+  if (process.platform === "linux" && REAL_SANDBOX_REQUIRED) return noRealRun(ctx, "tmux not installed (Ubuntu-based: apt install tmux; Arch-based: pacman -S tmux)");
+  ctx.skip("tmux not installed.");
+}
 
 describe("the owner's other projects, under the real sandbox (#403)", () => {
   const missing = realSandboxMissing();
@@ -153,9 +186,12 @@ describe("the owner's other projects, under the real sandbox (#403)", () => {
         const started = await pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
         const options = runner.sessions.at(-1)!.options;
         const tmp = options.env.TMPDIR!;
-        // The worker's temp folder is inside the folder of projects: the case #403 found open.
-        expect(tmp.startsWith(path.join(home, "p") + path.sep)).toBe(true);
-        const worker = await probe(options.sandbox!, { ...common, own: { place: started.place, tmp, cache: path.dirname(tmp) } });
+        // The worker's temp folder is inside the folder of projects when the sandbox's sockets fit there: the
+        // case #403 found open. Where this machine's temp folder makes the project too deep, it is in
+        // Orchid's per-user folder instead (#498), and must be just as reachable.
+        const cache = options.env.XDG_CACHE_HOME!;
+        expect(tmp.startsWith(path.join(home, "p") + path.sep)).toBe(tmpFits(path.join(cache, "tmp")));
+        const worker = await probe(options.sandbox!, { ...common, own: { place: started.place, tmp, cache } });
         if (typeof worker === "string") return noRealRun(ctx, worker);
         expect(worker).toEqual({ decoy: false, otherProject: false, project: true, place: true, tmp: true, cache: true });
       } finally {
@@ -283,5 +319,132 @@ describe("the owner's other projects, under the real sandbox (#403)", () => {
       for (const s of servers) await s.close();
       vi.unstubAllEnvs();
     }
+  });
+  it("keeps a worker from reaching the owner's tmux server in /tmp, and its own socket and temp folder reachable (#536)", async (ctx) => {
+    if (missing) return noRealRun(ctx, missing);
+    const tmux = privateTmux();
+    if (!tmux) return noTmux(ctx);
+    try {
+      const { common, runner, pool } = fakeProjects();
+      try {
+        const started = await pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
+        const options = runner.sessions.at(-1)!.options;
+        const worker = await probe(options.sandbox!, { ...common, own: { place: started.place, tmp: options.env.TMPDIR! }, sock: { own: started.socket, tmux } });
+        if (typeof worker === "string") return noRealRun(ctx, worker);
+        expect(worker).toEqual({ decoy: false, otherProject: false, project: true, place: true, tmp: true, own: true, tmux: false });
+      } finally {
+        await pool.stopAll();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps the orchestrator from reaching the owner's tmux server and a bare control socket inside its own temp folder, which stays writable (#536)", async (ctx) => {
+    if (missing) return noRealRun(ctx, missing);
+    let kitty: Server | undefined;
+    try {
+      const { repo, common, project } = fakeProjects();
+      // A stand-in for /tmp: the orchestrator writes it, and it holds a tmux server's folder and a
+      // terminal's control socket right in it (as kitty's --listen-on unix:/tmp/kitty-N does).
+      const systemTmp = tempDir();
+      const tmux = privateTmux(systemTmp);
+      if (!tmux) return noTmux(ctx);
+      expect(tmux.startsWith(systemTmp + path.sep)).toBe(true);
+      const bare = path.join(systemTmp, "kitty-1");
+      kitty = createServer((c) => c.end());
+      await new Promise<void>((resolve) => kitty!.listen(bare, resolve));
+      vi.stubEnv("TMPDIR", systemTmp);
+      const plan = prepareSandbox(repo, DEFAULT_CONFIG, { supported: true, missing: [] }, project.ledger);
+      const shared = await serveAgents(agentSocketPath(repo), async () => 0);
+      try {
+        const orchestrator = await probe(plan.settings!, { ...common, own: { tmp: systemTmp }, sock: { shared: shared.path, tmux, kitty: bare } });
+        if (typeof orchestrator === "string") return noRealRun(ctx, orchestrator);
+        expect(orchestrator).toEqual({ decoy: false, otherProject: false, project: true, tmp: true, shared: true, tmux: false, kitty: false });
+      } finally {
+        await shared.close();
+      }
+    } finally {
+      kitty?.close();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps a worker from reaching a tmux server started after its plan was made, its folder empty or not there yet (#536 review)", async (ctx) => {
+    if (missing) return noRealRun(ctx, missing);
+    if (!onPath("tmux")) return noTmux(ctx);
+    try {
+      for (const before of ["absent", "empty"] as const) {
+        const { common, runner, pool } = fakeProjects();
+        // tmux's own folder setting, so the folder's state when the plan is made is the test's to set.
+        const tmuxTmp = tempDir();
+        if (before === "empty") mkdirSync(path.join(tmuxTmp, `tmux-${process.getuid!()}`), { mode: 0o700 });
+        vi.stubEnv("TMUX_TMPDIR", tmuxTmp);
+        try {
+          const started = await pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" });
+          const options = runner.sessions.at(-1)!.options;
+          // The server starts only now, after the worker's sandbox settings are fixed.
+          const tmux = privateTmux(tmuxTmp)!;
+          const worker = await probe(options.sandbox!, { ...common, own: { place: started.place, tmp: options.env.TMPDIR! }, sock: { own: started.socket, tmux } });
+          if (typeof worker === "string") return noRealRun(ctx, worker);
+          expect(worker, before).toEqual({ decoy: false, otherProject: false, project: true, place: true, tmp: true, own: true, tmux: false });
+        } finally {
+          await pool.stopAll();
+          vi.unstubAllEnvs();
+        }
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+/** Runs in the sandbox, in a worker's place: an ordinary command, and what of the other worker's temp folder it reaches. */
+const DEEP_PROBE = `
+const fs = require("node:fs"), cp = require("node:child_process");
+const a = JSON.parse(process.argv[1]);
+const status = cp.spawnSync("git", ["status", "--porcelain=v1"], { cwd: a.place, encoding: "utf8" });
+const put = (f) => { try { fs.writeFileSync(f, "x"); return fs.readFileSync(f, "utf8") === "x"; } catch { return false; } };
+const read = (f) => { try { fs.readFileSync(f, "utf8"); return true; } catch { return false; } };
+const list = (d) => { try { fs.readdirSync(d); return true; } catch { return false; } };
+console.log(JSON.stringify({ gitStatus: status.status === 0 ? "ok" : (status.stderr || String(status.error)), ownTmp: put(a.tmp + "/probe.txt"), otherTmp: read(a.otherSecret) || list(a.otherTmp) || put(a.otherTmp + "/probe.txt") }));
+`;
+
+describe("a worker of a deeply nested project with spaces in its path, run by sandbox-runtime (#498)", () => {
+  // #317 class 4: a path Orchid chooses (the worker's TMPDIR) must fit what is put in it, here the
+  // sandbox's network bridge sockets. Under the old `<project>-worktrees/.agent-cache/<agent>/tmp` the
+  // runtime could not start: "Failed to create bridge sockets after 5 attempts", and no command ran.
+  it("starts the worker's real sandbox and runs git status in its place, its temp folder its own", async (ctx) => {
+    const missing = realSandboxMissing();
+    if (missing) return noRealRun(ctx, missing);
+    const repo = path.join(tempDir(), "lint checker tests", "client work in progress", "a deeply nested folder", "orchid-full");
+    mkdirSync(repo, { recursive: true });
+    git(repo, "init", "-q", "-b", "main");
+    // The old place would not fit: that is what this guards.
+    expect(tmpFits(path.join(agentCacheDir(repo), "wa", "tmp"))).toBe(false);
+    const w = await startTwoWorkers(repo, undefined, (b) => writeFileSync(path.join(b.tmp, "secret.txt"), "B's"));
+    let runtime: Runtime | undefined;
+    try {
+      const { a, b } = w;
+      expect(tmpFits(a.tmp), a.tmp).toBe(true);
+      expect(a.tmp).not.toContain(" ");
+      git(a.place, "init", "-q", "-b", "main");
+      // Claude Code makes its bridge sockets in its own TMPDIR, which Orchid sets to the worker's (plan.env).
+      vi.stubEnv("TMPDIR", a.tmp);
+      const started = await startRuntime(a.options.sandbox!);
+      // Never skipped: a sandbox that cannot start here is the bug itself.
+      if ("error" in started) throw new Error(started.error);
+      runtime = started.runtime;
+      const r = await runSandboxed(runtime, DEEP_PROBE, { place: a.place, tmp: a.tmp, otherTmp: b.tmp, otherSecret: path.join(b.tmp, "secret.txt") });
+      expect(r.code, r.stderr).toBe(0);
+      expect(JSON.parse(r.stdout.trim().split("\n").at(-1)!)).toEqual({ gitStatus: "ok", ownTmp: true, otherTmp: false });
+    } finally {
+      await runtime?.SandboxManager.reset();
+      vi.unstubAllEnvs();
+      await w.stop();
+    }
+    // Its temp folder outside the agent cache goes when its session does.
+    expect(existsSync(w.a.tmp)).toBe(false);
+    expect(existsSync(w.b.tmp)).toBe(false);
   });
 });

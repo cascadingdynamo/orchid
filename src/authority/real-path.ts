@@ -215,6 +215,40 @@ export function within(inner: string, outer: string): boolean {
   return a === b || a.startsWith(b.endsWith(path.sep) ? b : b + path.sep);
 }
 
+/** How one place lies against another (placeOverlap): the same place, inside it, or holding it. */
+export type PlaceOverlap = "same" | "inside" | "contains";
+
+/**
+ * THE one comparison of two places that may not overlap (#410; #317 class 5): `a` is the same place
+ * as `b`, lies inside it, or contains it, or undefined when neither holds the other. Both are
+ * resolved as real() walks them (links followed, `..` taken after the link, on-disk letter case),
+ * then compared by within() (pathKey: case folded where the disk folds it, either separator on
+ * Windows, a trailing separator ignored), so `w` and `w2` are apart. A path real() cannot resolve (a
+ * link loop, a UNC path) is compared by its text, made absolute with `.` and `..` folded
+ * (path.resolve), not by where it leads: it is still compared rather than skipped, but a link in it
+ * is not followed, so another spelling of the same folder may not match it.
+ * The place rule (src/ledger/stream-place.ts holderConflict) and placeTaken (src/git/admin.ts) ask
+ * only this; a static guard in test/ledger/stream-place.test.ts keeps it the only one.
+ */
+export function placeOverlap(a: string, b: string): PlaceOverlap | undefined {
+  const x = placeOf(a);
+  const y = placeOf(b);
+  if (pathKey(x) === pathKey(y)) return "same";
+  if (within(x, y)) return "inside";
+  if (within(y, x)) return "contains";
+  return undefined;
+}
+
+/**
+ * A place where it really leads (real()), or its text made absolute (path.resolve) when that cannot
+ * be told. The path is made absolute without folding `..` first: `a/link/..` is the link target's
+ * parent, as the OS walks it, not `a`.
+ */
+function placeOf(p: string): string {
+  const abs = path.isAbsolute(p) ? p : process.cwd() + path.sep + p;
+  return tryReal(abs) ?? path.resolve(p);
+}
+
 /** `\\?\`, `\\.\` (either slash) and `\??\`: Windows' prefixes that pass a path to the OS as it is. */
 const DEVICE = /^(?:[\\/]{2}[?.]|\\\?\?)[\\/]/;
 /** The start of a UNC path (`\\server\share`), in either slash. */

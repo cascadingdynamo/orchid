@@ -1,3 +1,4 @@
+import { baseOf } from "../streams/landed.js";
 import { execGit } from "../git/daemon-git.js";
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -101,7 +102,7 @@ export function registerDocsCommands(program: Command, deps: CliDeps, setExit: (
   docs
     .command("check", { isDefault: true })
     .description("Flag references to nothing, out-of-date generated sections, decision frontmatter and missing descriptions; print advice on docs whose code moved on, orphans and growth.")
-    .option("--base <ref>", "compare with this ref (default: main or master)")
+    .option("--base <ref>", "compare with this ref (default: the base branch)")
     .option("--json", "print JSON")
     .option("--strict", "exit 1 on a correctness finding (for CI); advice never fails")
     .action((opts: { base?: string; json?: boolean; strict?: boolean }) => {
@@ -109,7 +110,7 @@ export function registerDocsCommands(program: Command, deps: CliDeps, setExit: (
       const config = loadConfig(root);
       const catalog = loadCatalog(path.join(root, ".orchid"));
       const found = checkDocs(root, config.docs, {
-        base: opts.base,
+        base: opts.base ?? baseOf(config),
         commands: new Set(commandPaths(program).map((c) => c.path)),
         configKeys: configKeys(),
         symbols: catalog?.source === "typescript" ? new Set(catalog.entries.map((e) => e.name)) : undefined,
@@ -160,11 +161,11 @@ export function registerDocsCommands(program: Command, deps: CliDeps, setExit: (
   docs
     .command("size")
     .description("Lines, growth on this branch, the largest doc and staleness. Informational.")
-    .option("--base <ref>", "compare with this ref (default: main or master)")
+    .option("--base <ref>", "compare with this ref (default: the base branch)")
     .action((opts: { base?: string }) => {
       const root = gitRoot(deps.cwd);
       const config = loadConfig(root);
-      deps.out(sizeReport(root, config.docs, docAreas(root, config.docs), opts.base));
+      deps.out(sizeReport(root, config.docs, docAreas(root, config.docs), opts.base ?? baseOf(config)));
     });
   docs
     .command("walk")

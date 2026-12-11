@@ -112,6 +112,8 @@ describe("hooks for stream agents", () => {
     expect(peek.getSetting(`heartbeat:${id}`)).toMatch(/^\d{4}-/);
     peek.close();
     for (let i = 0; i < 3; i++) await hook("pre-compact", { trigger: "auto" });
+    // It reports done, as its brief's last step says: only reported work goes to be checked (#500).
+    await orchid(repo, ["agent", "update", id, "--status", "done"]);
     await hook("subagent-stop", { last_assistant_message: "Form validation done; tests for the date field still fail." });
 
     const l = testLedger(path.join(repo, ".orchid", "orchid.db"));

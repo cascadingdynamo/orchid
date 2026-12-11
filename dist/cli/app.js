@@ -81,7 +81,7 @@ import { landStream, protectedHold, seemsToChangeProtected } from "../streams/la
 import { integrationPressure, pressureLines, waitLabel } from "../streams/pressure.js";
 import { revertStream } from "../streams/revert.js";
 import { EXIT_WAIT_TIMEOUT, joinCommand, runJob } from "../jobs/run.js";
-import { ciVerdict } from "../github/ci.js";
+import { ciVerdict, latestRuns } from "../github/ci.js";
 import { forgeRunsOn, isForgeRun, markForgeRun, recordedUnder } from "../direction/evidence.js";
 import { formatGatesReport, gatesReport, streamPromotions } from "../ledger/gates-report.js";
 import { publishPromoted, QUEUED_LABEL } from "../github/issues.js";
@@ -585,7 +585,7 @@ export async function runCli(argv, deps) {
         const config = loadConfig(p.paths.root);
         const row = p.ledger.getAgent(id);
         const taskBefore = row?.task_id ? p.ledger.getTask(row.task_id) : undefined;
-        const problem = spawnProblem({ project: p, config }, id, caller.kind === "owner" ? "cli" : "agent");
+        const problem = spawnProblem({ project: p, config }, id, caller.kind === "owner" ? "cli" : "agent", "agent start", opts.type);
         if (problem) {
             refuseWorker(p.ledger, { agent: id, type: opts.type }, problem);
             deps.err(`Refused: ${problem}`);
@@ -1436,7 +1436,7 @@ export async function runCli(argv, deps) {
     const stream = program.command("stream").description("Streams: one branch in one worktree, one editing agent at a time.");
     stream
         .command("open <name>")
-        .description("Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode, or with a --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place, or an existing place with another branch checked out. A refused open makes nothing on disk. With --worktree, its place starts from main's head on the forge, and opening is refused while main here is past it.")
+        .description("Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode, or with a --worktree that is, lies inside or holds the main checkout, the orchestrator's place or another live stream's place, or an existing place with another branch checked out. A refused open makes nothing on disk. With --worktree, its place starts from the base branch's head on the forge, and opening is refused while the base branch here is past it.")
         .option("--lane <lane>", "fix or feature; with --task, the tasks' own lane (a different one is refused); else feature")
         .option("--display <name>", "name shown in Discord and the board")
         .option("--branch <branch>")
@@ -1631,7 +1631,7 @@ export async function runCli(argv, deps) {
     });
     stream
         .command("update <name>")
-        .description("Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream. A --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place is refused, and so is a --branch or --worktree that leaves the stream recording a branch its place does not have checked out.")
+        .description("Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream. A --worktree that is, lies inside or holds the main checkout, the orchestrator's place or another live stream's place is refused, and so is bringing a merged or dropped stream back while another live stream has its branch or such a place, and a --branch or --worktree that leaves the stream recording a branch its place does not have checked out.")
         .addOption(new Option("--status <status>").choices(STREAM_STATUSES))
         .option("--owns <paths>", "comma-separated path globs", list)
         .option("--depends <streams>", "comma-separated streams that must merge before it opens (replaces the list)", list)
@@ -2070,6 +2070,10 @@ export async function runCli(argv, deps) {
     let hookExit = 0;
     /** Set when `orchid supervise` runs its daemon here: a setup problem then exits EXIT_CONFIG, which nothing restarts. */
     let supervising = false;
+    /** The daemon `orchid supervise` started here: a failure after its start stops it, so its hold lets the process end (#515). */
+    let startedDaemon;
+    /** Takes `orchid supervise`'s stop listeners away when the run ends, so none outlives it. */
+    let dropStopListeners;
     program
         .command("run [kind] [command...]")
         .description("Run a test, build or check through the machine-wide queue and record it as evidence: orchid run test -- npm test. " +
@@ -2197,7 +2201,7 @@ export async function runCli(argv, deps) {
             deps.out(`Updated: ${report.updated.join(", ")}`);
         if (report.unchanged.length)
             deps.out(`Left as is: ${report.unchanged.join(", ")}`);
-        for (const n of report.notes)
+        for (const n of [...report.base, ...report.notes])
             deps.out(n);
         deps.out("Orchid is set up. Start Claude Code in this folder; the orchestrator gets its state on startup and after every /clear.");
         // init leaves the first commit to the owner (docs/decisions/2026-12-10-init-leaves-the-first-commit-to-the-owner.md): said here, once (#489).
@@ -2240,7 +2244,7 @@ export async function runCli(argv, deps) {
         .description("Check what this branch adds: project pattern rules, module boundaries, and code copied from elsewhere. Records a \"check\" run as evidence.")
         .option("--task <id>", "the task (default: the task you work on); runs in its worktree from the main checkout")
         .option("--stream <id>", "run in this stream's worktree")
-        .option("--base <ref>", "compare with this ref (default: main or master)")
+        .option("--base <ref>", "compare with this ref (default: the base branch)")
         .option("--presets", "list the ready-made pattern rules")
         .option("--json", "print JSON")
         .action((opts) => {
@@ -2295,7 +2299,7 @@ export async function runCli(argv, deps) {
         }
         else {
             if (!result.base)
-                deps.err("No main or master branch to compare with; pass --base <ref>.");
+                deps.err(`No ${opts.base ?? baseOf(config)} branch to compare with; pass --base <ref>.`);
             if (result.findings.length) {
                 deps.out(formatFindings(result.findings));
                 const byGate = [...new Set(result.findings.map((f) => f.gate))].map((g) => `${g} (${modes[g] ?? "warn"})`);
@@ -2461,7 +2465,7 @@ export async function runCli(argv, deps) {
         if (!sha)
             throw new Error(`"${asked}" is not a commit Orchid can find here; give the full commit id, or a branch as refs/heads/<name> or refs/remotes/<remote>/<name>.`);
         const source = deps.ci ?? requireForge(p.paths.root, config).ci();
-        const checks = await source.checkRuns(sha);
+        const checks = await latestRuns(source, sha);
         const short = sha.slice(0, 10);
         const elsewhere = checks.find((c) => c.sha && c.sha.toLowerCase() !== sha);
         if (elsewhere)
@@ -2726,7 +2730,7 @@ export async function runCli(argv, deps) {
         .command("dashboard")
         .description("Orchid's status page. `on` and `off` turn it on and off, `key` makes the access key other devices sign in with; `--open` opens it in your browser, signed in so its state button works (the one-time link it uses is never printed). With no option it says who can see it. Owner only.")
         .option("--open", "open the dashboard in your browser, signed in (asks the running dashboard for a new one-time link if needed)")
-        .option("--link", "write a new one-time link to the dashboard's link file (~/.config/orchid/dashboard-link)")
+        .option("--link", "write a new one-time link to the dashboard's link file (dashboard-link in Orchid's private folder)")
         .option("--install-launcher", "add Orchid dashboard to your app menu (Linux)")
         .action(async (opts) => {
         if (opts.installLauncher) {
@@ -2860,7 +2864,7 @@ export async function runCli(argv, deps) {
         // The keeper: run the daemon as a child, restart it onto a new version when an update is ready.
         if (opts.keeper && !opts.child) {
             const { spawn } = await import("node:child_process");
-            const { runKeeper } = await import("../update/keeper.js");
+            const { childExit, runKeeper } = await import("../update/keeper.js");
             const { writeKeeperPid, realShell, orchidRoot } = await import("../update/update.js");
             writeKeeperPid(process.pid, deps.env);
             let child;
@@ -2879,12 +2883,24 @@ export async function runCli(argv, deps) {
             hookExit = await runKeeper({
                 spawnChild: () => new Promise((resolve) => {
                     child = spawn(process.execPath, [process.argv[1], ...argv, "--child"], { stdio: "inherit", env: deps.env });
-                    child.on("exit", (code) => resolve(code));
+                    child.on("exit", (code, signal) => resolve(childExit(code, signal)));
                 }),
                 shell: deps.shell ?? realShell,
                 root: deps.orchidRoot ?? orchidRoot(),
                 env: deps.env,
                 log: deps.out,
+                // The daemon's projects, whose ledgers a rollback must not move below (#488); best effort, the child reports a bad projects file itself.
+                projects: await (async () => {
+                    try {
+                        if (!opts.projects)
+                            return [projectPaths(deps.cwd, deps.env).root];
+                        const { loadProjects } = await import("../daemon.js");
+                        return loadProjects(path.resolve(deps.cwd, opts.projects)).map((p) => p.root);
+                    }
+                    catch {
+                        return [];
+                    }
+                })(),
                 stop: stopping.signal,
             });
             return;
@@ -2892,6 +2908,41 @@ export async function runCli(argv, deps) {
         const { startDaemon, loadProjects } = await import("../daemon.js");
         // The private folder this Orchid uses and its sandbox denies, for the owner's commands to use too (#188).
         const { clearRunningUserDir, recordRunningUserDir } = await import("../setup/env.js");
+        // How this run ends: a stop (Ctrl+C, SIGTERM, the dashboard's Stop) or a restart for an update.
+        // The stop signals are listened for from here, before the running-dir record is written and
+        // the daemon starts and writes its lock, until the run ends (`finally` takes them away): a
+        // signal during the start, the dashboard's included, stops it once the start is done, never
+        // mid-way. One Ctrl+C can arrive more than once (the terminal sends it to this child and its
+        // keeper, which sends it on): the handlers stay installed and only the first acts, so a copy
+        // can't kill this process in the middle of the stop below. A later press says the stop is
+        // still running; the one after forces the exit, so a start or stop that hangs stays stoppable,
+        // and takes the record away first, so the doctor finds no stale one (#517, #495,
+        // src/process/stop-signals.ts).
+        const { onStopSignals } = await import("../process/stop-signals.js");
+        let started = false;
+        let end;
+        const ended = new Promise((resolve) => (end = resolve));
+        const signals = onStopSignals(() => {
+            if (!started)
+                deps.out("Stopping once the start finishes...");
+            end(false);
+        }, {
+            say: deps.out,
+            exit: (code) => {
+                clearRunningUserDir(deps.home, deps.env);
+                process.exit(code);
+            },
+        });
+        dropStopListeners = () => signals.dispose();
+        // A stop begun from the dashboard or for an update: a signal after it is a no-op too.
+        const stop = () => {
+            signals.begin();
+            end(false);
+        };
+        const restart = () => {
+            signals.begin();
+            end(true);
+        };
         recordRunningUserDir(deps.env, process.platform, deps.home);
         // One Claude login is shared by every project on the machine: pace and cap across them all.
         // Sessions inherit this, so `orchid stream open` in any project sees the same account.
@@ -2939,31 +2990,6 @@ export async function runCli(argv, deps) {
             login = loginKind(status);
             deps.out(status.loggedIn ? `Using ${claude} (logged in with ${status.authMethod ?? "unknown method"}). API key variables are removed from the orchestrator's environment.` : `Using ${claude} with the API key in the environment (not logged in; allowApiBilling is on).`);
         }
-        // How this run ends: a stop (Ctrl+C, SIGTERM, the dashboard's Stop) or a restart for an update.
-        // The stop signals are listened for from here, before the daemon starts and writes its lock:
-        // a signal during the start stops it once the start is done, never mid-way. One Ctrl+C can
-        // arrive more than once (the terminal sends it to this child and its keeper, which sends it
-        // on): the handlers stay installed and only the first acts, so a copy can't kill this process
-        // in the middle of the stop below. A later press says the stop is still running; the one after
-        // forces the exit, so a start or stop that hangs stays stoppable (#517, src/process/stop-signals.ts).
-        const { onStopSignals } = await import("../process/stop-signals.js");
-        let started = false;
-        let end;
-        const ended = new Promise((resolve) => (end = resolve));
-        const signals = onStopSignals(() => {
-            if (!started)
-                deps.out("Stopping once the start finishes...");
-            end(false);
-        }, { say: deps.out });
-        // A stop begun from the dashboard or for an update: a signal after it is a no-op too.
-        const stop = () => {
-            signals.begin();
-            end(false);
-        };
-        const restart = () => {
-            signals.begin();
-            end(true);
-        };
         const daemon = await startDaemon({
             projects,
             runner: new SdkSessionRunner(),
@@ -2977,6 +3003,7 @@ export async function runCli(argv, deps) {
             onRestart: opts.child ? restart : undefined,
             checkUpdates: true,
         });
+        startedDaemon = daemon;
         let server;
         let follower;
         // The dashboard's Stop ends the run as Ctrl+C does: the one stop sequence below.
@@ -3021,8 +3048,6 @@ export async function runCli(argv, deps) {
             await (await import("../dashboard-host.js")).closeNow(server);
         await follower?.stop();
         await daemon.stop();
-        // A clean stop takes its record away, so no later command trusts a folder no Orchid uses (#303).
-        clearRunningUserDir(deps.home);
     });
     try {
         // Every owner-only action let through is recorded before it acts, for the daemon's watch (src/authority/watch.ts).
@@ -3043,7 +3068,7 @@ export async function runCli(argv, deps) {
         // good: a restart would only repeat it (src/setup/setup-problem.ts).
         // An unborn HEAD found later than the first-run check (a project's history reset under it) is the same setup problem.
         if (supervising && (err instanceof SetupProblem || err instanceof ConfigError || isUnborn(err))) {
-            (await import("../setup/env.js")).clearRunningUserDir(deps.home);
+            (await import("../setup/env.js")).clearRunningUserDir(deps.home, deps.env);
             deps.err(`Orchid stopped (exit ${EXIT_CONFIG}, a setup problem): fix the above, then start Orchid again.`);
             return EXIT_CONFIG;
         }
@@ -3051,14 +3076,22 @@ export async function runCli(argv, deps) {
         // ends this process and its keeper with EXIT_START. Any other failure is a crash the keeper
         // restarts, waiting longer each time (#489).
         if (supervising && err instanceof StartProblem) {
-            (await import("../setup/env.js")).clearRunningUserDir(deps.home);
+            (await import("../setup/env.js")).clearRunningUserDir(deps.home, deps.env);
             deps.err(`Orchid could not start (exit ${EXIT_START}): fix the above, then start Orchid again.`);
             return EXIT_START;
         }
         return 1;
     }
     finally {
+        // Every stop of supervise (a clean one, a failed start, a signal) takes its record away while it is still its own, so no later command trusts a folder no Orchid uses (#303, #495).
+        dropStopListeners?.();
+        if (supervising)
+            (await import("../setup/env.js")).clearRunningUserDir(deps.home, deps.env);
         project?.close();
+        // A failure after the daemon started (a dashboard port in use, say) stops it too: its hold
+        // would otherwise keep this process up with nothing running. A clean stop has let it go already.
+        if (startedDaemon?.held())
+            await startedDaemon.stop().catch((err) => deps.err(`orchid: stopping after the failure: ${err.message}`));
     }
 }
 /** The package version, plus the commit when Orchid runs from a git checkout (npm link). */

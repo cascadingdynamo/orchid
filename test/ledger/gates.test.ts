@@ -205,6 +205,8 @@ describe("task gates in warn mode (the default)", () => {
     const l0 = new Ledger(path.join(repo, ".orchid", "orchid.db"));
     l0.updateAgent(id, { session_id: "sub-9" });
     l0.close();
+    // It reports done, as its brief's last step says: only reported work goes to be checked (#500).
+    await orchid(repo, ["agent", "update", id, "--status", "done"]);
     await orchid(repo, ["hook", "subagent-stop"], {}, { cwd: repo, session_id: "s1", agent_id: "sub-9", last_assistant_message: "done" });
     const l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
     expect(l.getTask("T1")!.status).toBe("verifying");

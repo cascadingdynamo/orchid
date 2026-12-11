@@ -374,7 +374,10 @@ describe("one session's sandbox (#106)", () => {
     const input = { root: t.root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home: t.home, tmp: "/tmp", platform: "linux" as const, support: supported, env: {} };
     const plan = sandboxPlan(input);
     expect(plan.settings!.filesystem.allowWrite).toEqual(expect.arrayContaining([path.join(t.wt, "A"), path.join(t.wt, "B"), path.join(t.wt, ".agent-cache"), "/tmp"]));
-    expect(plan.settings!.filesystem.denyRead).not.toContain(t.run);
+    // The orchestrator too reaches only its own socket in .orchid/run, not a worker's (#393).
+    expect(plan.settings!.filesystem.denyRead).toContain(t.run);
+    expect(plan.settings!.filesystem.allowRead).toContain(agentSocketPath(t.root));
+    expect(plan.settings!.filesystem.allowRead).not.toContain(t.run);
     // The daemon's shared socket: .orchid/run/agent.sock, or on Windows a named pipe.
     expect(plan.settings!.network.allowUnixSockets).toEqual([agentSocketPath(t.root)]);
     expect(plan.env.TMPDIR).toBeUndefined();

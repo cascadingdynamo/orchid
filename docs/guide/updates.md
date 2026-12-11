@@ -33,6 +33,8 @@ Claude login) exits with code 70 (`EX_SOFTWARE`), and the keeper stops too, unle
 applied, which it rolls back. Fix it, then start Orchid again. Every other failure, at start or
 later (a network blip at Discord's login, a ledger another Orchid held for a moment), is a crash:
 the keeper restarts it at once, then after 2, 4, 8 and 16 seconds, and stops after five in a row.
+A daemon ended by a signal while the keeper was not stopping it (the out-of-memory killer's
+SIGKILL, a native crash) is a crash too, reported as 128 plus the signal's number (137, 139).
 
 ## Stopping
 
@@ -86,6 +88,26 @@ version fails to start. Nothing updates until you press it.
 
 A rollback restores the ledger from the backup taken before the update. The ledger it replaces
 is kept beside the backups in `.orchid/backups/replaced-<time>/`, not deleted.
+
+## Stale update records and rollbacks below a ledger
+
+The update in flight is kept in `update.json`, beside the job queue. Orchid acts on it (applies
+it, rolls it back, announces it) only while the install is still at the commit that record
+expects: its `from` before the update and after a rollback, its `to` once applied. If the
+install has moved since (a `git pull` by hand, another update), the record is stale: the next
+Orchid start moves it aside into the update-stale folder beside it, says so once, and changes nothing.
+A record names the install it moves: another Orchid checkout sharing the same state folder (a
+development checkout next to the installed one) leaves it alone.
+`orchid update --status` shows a stale record without moving it.
+
+A rollback never moves the install to code that cannot open a ledger. Before going back,
+Orchid reads the old version's ledger schema from its source (the length of the migrations list
+in its `src/ledger/schema.ts`, read with `git show`, never run) and compares it with every ledger
+it knows: each project this machine's Orchid has run, and the projects it runs now, as the
+rollback would leave them after restoring their backups. If any ledger would be newer, Orchid
+refuses, stays on the new version, stops the keeper, and prints which ledgers and the commands to
+recover: start it again or update forward, or restore those ledgers from `.orchid/backups/` and
+then `git -C <install> reset --keep <commit>` by hand.
 
 ## One-time manual update to the committed-dist/ release
 

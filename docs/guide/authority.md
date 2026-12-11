@@ -546,6 +546,8 @@ variables or loop in a separate command.
   are fine). Its work lands through PRs, from a stream's worktree. The one exception brings the
   checkout up to date with landed work: `git merge --ff-only origin/<base>` and
   `git pull --ff-only origin <base>`, the base named (a bare pull follows main's upstream config).
+  `<base>` is the resolved base branch, kept in `.orchid/base-branch.json` once found, so an
+  `origin/HEAD` an agent points elsewhere later does not change which branch this allows.
 - In the main checkout, changing what `git pull` follows there: `git branch -u`,
   `--set-upstream-to` or `--unset-upstream`, and `git config` writes to `branch.*.merge`,
   `branch.*.remote`, `remote.*.url`, `remote.*.fetch` and `url.*.insteadOf` (#89). This is a small
@@ -612,11 +614,28 @@ Agents run as your Unix user, and a worker may run node, npm and python, which c
 your user can: write the ledger file, or edit the config, past every check above. Orchid cannot
 stop that; it notices. The daemon applies your decisions itself and keeps a note of each one in
 its own memory, with a ledger event (`authority.owner_applied`) naming the Discord interaction.
-Every few seconds it compares your answers, Idle, the pause, spending freely, the purpose, the goals, events labelled as your
+Every few seconds it compares your answers, Idle, the pause, spending freely, the purpose, the goals,
+your applied answers about the intent (the purpose, the next release, what is out of scope), events labelled as your
 Discord decisions, and the owner keys of orchid.config.json with what it last saw. A change it did
-not make is put back, logged as `authority.forgery_detected`, reported once in #alerts with what
-changed and when, and Idle goes on so no new work starts. A gate that read a forged answer in the
-seconds before it was put back may already have moved; the alert names it so you can look.
+not make is put back, logged as `authority.forgery_detected`, reported once in #alerts (in the
+terminal without Discord) with what changed and when, and Idle goes on so no new work starts. A
+put-back purpose or out-of-scope answer takes its section of ROADMAP.md back with it, so the file
+and the ledger agree. A put-back answer about the intent is not lost: Orchid's own pass applies
+your real answer to that question within a minute. The same holds for the first plan: a goal or task
+marked accepted or dropped that Orchid did not settle itself goes back to waiting on you, and your
+real answer applies once; a task you accept while its goal still waits on you waits with it
+instead of being dropped. A goal you dropped with `orchid goal drop` may be proposed again;
+that new proposal is not taken for forged. The alert ends with what to do if it was you: from Discord with
+Discord, otherwise stop Orchid, do it again in your terminal, run `orchid idle off` and start Orchid
+again. A gate that read a forged answer in the seconds before it was put back may already have
+moved; the alert names it so you can look.
+
+Your decisions about the purpose, the goals and the first plan become owner decisions only in
+Orchid's own approvals pass (every minute, in the daemon's process) or in your own terminal with
+Orchid stopped. `orchid plan apply` from an agent, or from a terminal while Orchid runs agents,
+applies nothing and says Orchid will apply your answers on its next pass. Answers you give with Orchid
+stopped are part of what Orchid starts from, never taken for forged; an answer Orchid stopped
+part-way through applying is applied once on its next start.
 
 It watches actions as well as state, so changing a decision, acting on it and changing it back
 between two checks is still seen:
@@ -626,8 +645,8 @@ between two checks is still seen:
   go back to their status, a task it created out of the inbox goes back to the inbox, and what
   cannot be put back (a release, archived files, applied adoption drafts) is named in the alert
   with how to undo it. A merged or dropped stream is put back unless another live stream (or a
-  `stream open` still making its place) now has its branch or its place (the same folder, or one its
-  place lies inside). Then that stream keeps them, this one stays merged or dropped, and the same alert says so
+  `stream open` still making its place) now has its branch or its place (the same folder, one its place
+  lies inside, or one that holds its place). Then that stream keeps them, this one stays merged or dropped, and the same alert says so
   once, naming both streams and the branch or place: for example "x stays dropped because y now
   works on branch orchid/w. To bring x back, finish or drop y, then run `orchid stream update x
   --status open`." Nothing else stops a put-back: which branch the stream's own place has checked

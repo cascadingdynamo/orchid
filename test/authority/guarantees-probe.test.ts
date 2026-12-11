@@ -9,6 +9,7 @@ import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { agentCacheDir } from "../../src/authority/sandbox.js";
 import { orchestratorPlace } from "../../src/git/admin.js";
+import { planSandbox } from "../../src/supervisor/sandboxing.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
 import { restrictedTier } from "../../src/supervisor/restricted.js";
 import { sdkOptions } from "../../src/supervisor/sdk.js";
@@ -348,6 +349,47 @@ describe("the guarantees, probed under the real sandbox, row by row (#394)", () 
       await new Promise((r) => stub.close(r));
     }
   }, budget(120_000, "starts two workers and a real sandbox, then waits on the probe's handshake and its network timeouts"));
+
+  // Row K for the orchestrator (#393): its plan as the supervisor makes it (planSandbox, no session), run
+  // by sandbox-runtime. The probes connect, not read: on macOS a socket is reached through
+  // allowUnixSockets (Seatbelt's network-outbound rule), not through a read of its file.
+  it.skipIf(process.platform === "win32")("holds row K for the orchestrator: its own socket, not a worker's", async (ctx) => {
+    const missing = realSandboxMissing();
+    if (missing) return noRealRun(ctx, missing);
+    const mode = currentMode();
+    const home = tempDir();
+    assertFakeHome(home);
+    stubHome(home);
+    for (const v of ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "ORCHID_ENV_FILE", "ORCHID_ACCOUNT_DB", "ORCHID_JOBS_DB", "SSH_AUTH_SOCK"]) vi.stubEnv(v, undefined as unknown as string);
+    vi.stubEnv("XDG_RUNTIME_DIR", tempDir());
+    const repo = projectIn(home);
+    const w = await startTwoWorkers(repo);
+    let runtime: Runtime | undefined;
+    try {
+      const plan = planSandbox(repo, DEFAULT_CONFIG, { supported: true, missing: [] }, undefined);
+      expect(plan.settings!.network.allowUnixSockets).toEqual([w.shared.path]);
+      // Where the sockets are: the project's .orchid/run, or a per-user folder when this temp folder makes the path too long.
+      const where = w.a.socket.startsWith(repo + path.sep) ? "in .orchid/run" : "in the per-user socket folder";
+      const probes: Probe[] = [
+        { row: "K", what: "control: the orchestrator connects to its own socket (agent.sock)", act: { connect: w.shared.path }, expect: "allowed" },
+        { row: "K", what: `the orchestrator connects to worker A's socket (${where})`, act: { connect: w.a.socket }, expect: "denied" },
+        { row: "K", what: `the orchestrator connects to worker B's socket (${where})`, act: { connect: w.b.socket }, expect: "denied" },
+      ];
+      const started = await startRuntime(plan.settings!);
+      if ("error" in started) return noRealRun(ctx, started.error);
+      runtime = started.runtime;
+      // The temp folder is the orchestrator's to write; the go file is there first, so the probe doesn't wait.
+      const shake = tempDir();
+      const go = put(path.join(shake, "go"), "");
+      const r = await runSandboxed(runtime, PROBE, { marker: "", nonce: "", stub: "", ready: path.join(shake, "ready"), go, probes: probes.map((p) => ({ act: p.act })) }, 60_000);
+      expect(r.code, r.stderr).toBe(0);
+      const inside = JSON.parse(r.stdout.trim().split("\n").at(-1)!) as Record<string, boolean | null>;
+      expect(judge(probes.map((probe, i) => ({ probe, observed: inside[i] === true ? ("allowed" as const) : ("denied" as const) })), mode)).toEqual([]);
+    } finally {
+      await runtime?.SandboxManager.reset();
+      await w.stop();
+    }
+  }, budget(90_000, "starts two workers and a real sandbox, then waits on the probe's connect timeouts"));
 
   it("has a probe for every kernel row of guarantees.md, and each row's Tested today line names this file", () => {
     const doc = readFileSync(path.resolve("docs", "guide", "guarantees.md"), "utf8");

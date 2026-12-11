@@ -54,14 +54,14 @@ describe("the owner's intent (#97)", () => {
     const { root, ledger, roadmap } = project();
     writeFileSync(roadmap, "# Roadmap\n\nSome intro.\n");
     askIntent(ledger, "Widgets", foundInRepo(root));
-    expect(applyIntent(ledger, roadmap, "approvals")).toEqual([]);
+    expect(applyIntent(ledger, roadmap, OWNER, "approvals")).toEqual([]);
     // An answer that is not the owner's (written straight into the ledger) is no answer.
     ledger.db.prepare("UPDATE questions SET status = 'answered', answer = 'Ship it all', answered_by = 'worker' WHERE id = ?").run(byTag(ledger, intentTag("release")).id);
-    expect(applyIntent(ledger, roadmap, "approvals")).toEqual([]);
+    expect(applyIntent(ledger, roadmap, OWNER, "approvals")).toEqual([]);
     const purpose = byTag(ledger, intentTag("purpose"));
     ledger.answerQuestion(purpose.id, "Make widgets scriptable.", OWNER);
     ledger.answerQuestion(byTag(ledger, intentTag("out-of-scope")).id, "A GUI editor", OWNER);
-    const applied = applyIntent(ledger, roadmap, "approvals");
+    const applied = applyIntent(ledger, roadmap, OWNER, "approvals");
     expect(applied.map((a) => a.kind)).toEqual(["purpose", "out-of-scope"]);
     expect(getPurpose(ledger)).toMatchObject({ sentence: "Make widgets scriptable.", set_by: "approvals" });
     expect(getIntent(ledger, "out-of-scope")).toMatchObject({ text: "A GUI editor" });
@@ -69,7 +69,7 @@ describe("the owner's intent (#97)", () => {
     expect(text.indexOf("**Purpose:** Make widgets scriptable.")).toBeLessThan(text.indexOf("**Out of scope:** A GUI editor"));
     expect(text).toContain("Some intro.");
     // Applied once.
-    expect(applyIntent(ledger, roadmap, "approvals")).toEqual([]);
+    expect(applyIntent(ledger, roadmap, OWNER, "approvals")).toEqual([]);
   });
 
   it("writes nothing to ROADMAP.md when nothing is out of scope", () => {
@@ -77,7 +77,7 @@ describe("the owner's intent (#97)", () => {
     writeFileSync(roadmap, "# Roadmap\n");
     askIntent(ledger, "Widgets", foundInRepo(root));
     ledger.answerQuestion(byTag(ledger, intentTag("out-of-scope")).id, "Nothing yet", OWNER);
-    expect(applyIntent(ledger, roadmap, "approvals").map((a) => a.kind)).toEqual(["out-of-scope"]);
+    expect(applyIntent(ledger, roadmap, OWNER, "approvals").map((a) => a.kind)).toEqual(["out-of-scope"]);
     expect(readFileSync(roadmap, "utf8")).toBe("# Roadmap\n");
   });
 });
