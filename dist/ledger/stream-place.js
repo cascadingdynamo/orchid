@@ -1,5 +1,6 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
+import { placeOverlap } from "../authority/real-path.js";
 import { placeTaken, streamPlaceName } from "../git/admin.js";
 import { currentBranch } from "../git/gate-read.js";
 import { inWriteTransaction } from "./open.js";
@@ -37,26 +38,13 @@ export function branchKey(branch) {
 }
 /** The branch as git names it in a place: without `refs/heads/`. */
 const gitName = (branch) => branch.replace(/^refs\/heads\//, "");
-function realOr(p) {
-    try {
-        return realpathSync.native(p);
-    }
-    catch {
-        return path.resolve(p);
-    }
-}
-/** Whether `dir` is, or lies inside, `place` (links followed). */
-export function samePlaceOrInside(dir, place) {
-    const d = realOr(dir);
-    const r = realOr(place);
-    return d === r || d.startsWith(r + path.sep);
-}
 /**
  * The holder half of the rule: the other holder (live stream, or open being made) that has
- * `claim`'s branch (as branchKey compares them) or whose place `claim`'s place is or lies inside,
- * if any. It reads no place and runs no process. placeClaimProblem asks it first; the owner
- * watch's put-back of a merged or dropped stream asks only it (#374), since a stream's own place
- * holding another branch, none, or one git cannot read for a moment takes nothing from another stream.
+ * `claim`'s branch (as branchKey compares them), or whose place `claim`'s place is, lies inside or
+ * holds (placeOverlap, both directions: #410), if any. It reads no place and runs no process.
+ * placeClaimProblem asks it first; the owner watch's put-back of a merged or dropped stream asks only
+ * it (#374), since a stream's own place holding another branch, none, or one git cannot read for a
+ * moment takes nothing from another stream. Ledger.placeHolder asks it too.
  */
 export function holderConflict(claim, holders) {
     const others = holders.filter((h) => h.id !== claim.id);
@@ -73,13 +61,25 @@ export function holderConflict(claim, holders) {
     const wt = claim.worktree;
     if (!wt)
         return undefined;
-    const h = others.find((o) => o.worktree && samePlaceOrInside(wt, o.worktree));
-    return h ? { holder: h, place: wt, problem: `${wt} is in stream ${h.id}'s place` } : undefined;
+    for (const h of others) {
+        const overlap = h.worktree ? placeOverlap(wt, h.worktree) : undefined;
+        if (!overlap || !h.worktree)
+            continue;
+        return { holder: h, place: h.worktree, overlap, problem: placeProblem(wt, h, h.worktree, overlap) };
+    }
+    return undefined;
+}
+/** Why `wt` may not be a stream's place while `h` holds `place`: plain cause and effect, naming both, and what to do. */
+function placeProblem(wt, h, place, overlap) {
+    const whose = `stream ${h.id}'s place`;
+    const how = overlap === "contains" ? `${wt} holds ${whose} ${place}` : overlap === "inside" ? `${wt} is in ${whose} ${place}` : `${wt} is ${whose}`;
+    const fix = h.making ? `Stream ${h.id} is being opened there now: wait for it, or give this stream another place.` : `Finish or drop stream ${h.id} first, or give this stream another place.`;
+    return `${how}; one place belongs to one stream. ${fix}`;
 }
 /**
  * Why `claim` may not stand, or undefined when it may:
  * - another holder has its branch or place (holderConflict);
- * - its place is, or lies inside, the main checkout or the orchestrator's place, or (when Orchid
+ * - its place is, lies inside, or holds the main checkout or the orchestrator's place, or (when Orchid
  *   is to make it) is not `<project>-worktrees/<name>`;
  * - its place is already there with another branch checked out, or none, or git could not say
  *   (context.place, read before the transaction): a stream that records one branch while its place
@@ -94,8 +94,7 @@ export function placeClaimProblem(claim, holders, context = {}) {
     if (!wt)
         return undefined;
     if (context.root) {
-        const places = holders.filter((h) => h.id !== claim.id).map((o) => ({ id: o.id, worktree: o.worktree }));
-        const judged = context.make ? streamPlaceName(context.root, wt, places) : placeTaken(context.root, wt, places);
+        const judged = context.make ? streamPlaceName(context.root, wt) : placeTaken(context.root, wt);
         const problem = typeof judged === "string" ? judged : judged && "problem" in judged ? judged.problem : undefined;
         if (problem)
             return problem;

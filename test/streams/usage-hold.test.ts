@@ -1,4 +1,5 @@
 import { writeFileSync } from "node:fs";
+import { DEFAULT_OWNER_FILES } from "../../src/authority/owner-files.js";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { ownerSpendFreely, ownerSpendPaced, spendFreelyText } from "../../src/actors/owner-state.js";
@@ -285,10 +286,10 @@ describe("only the owner changes what Orchid may spend (#232 review)", () => {
       { maxStreams: 4, usage: { mode: "pace", hardLimit: 0.9 }, allowApiBilling: true },
       { maxStreams: 4, usage: { mode: "pace", hardLimit: 0.9 }, apiBudget: { monthlyUsd: 500 } },
     ]) {
-      expect(protectedChange("orchid.config.json", before, JSON.stringify(after))).toMatch(/maxStreams, lanes, usage, allowApiBilling or apiBudget/);
+      expect(protectedChange("orchid.config.json", before, JSON.stringify(after), DEFAULT_OWNER_FILES)).toMatch(/maxStreams, lanes, usage, allowApiBilling or apiBudget/);
     }
     // Other keys stay the agent's to change.
-    expect(protectedChange("orchid.config.json", before, JSON.stringify({ maxStreams: 4, usage: { mode: "pace", hardLimit: 0.9 }, stallMinutes: 30 }))).toBeUndefined();
+    expect(protectedChange("orchid.config.json", before, JSON.stringify({ maxStreams: 4, usage: { mode: "pace", hardLimit: 0.9 }, stallMinutes: 30 }), DEFAULT_OWNER_FILES)).toBeUndefined();
   });
 
   it("the daemon's watch puts back spending freely and the pause when something else wrote them", () => {

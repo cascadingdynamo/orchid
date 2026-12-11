@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { openLedgerDb } from "./open.js";
-import { branchKey, holderConflict, placeClaimProblem, readPlace, samePlaceOrInside } from "./stream-place.js";
+import { branchKey, holderConflict, placeClaimProblem, readPlace } from "./stream-place.js";
 import { hostname } from "node:os";
 import { changeable, normalizeQuestion, noteable, planAsk, planAskInput, RepeatRefused, withFinding, tookRecommendation } from "./questions.js";
 import { isReservedTag, RESERVED_NAMES, requireOwner, ROLE_IDS } from "../authority/index.js";
@@ -695,9 +695,9 @@ export class Ledger {
     branchHolder(id, branch) {
         return branch ? this.claimHolder({ id, branch })?.holder.id : undefined;
     }
-    /** The live stream, or open being made, other than `id` whose place is `dir`, holds it or lies in it, if any. */
+    /** The live stream, or open being made, other than `id` whose place `dir` is, lies in or holds (the rule's holder half), if any. */
     placeHolder(id, dir) {
-        return this.claimHolders(id).find((h) => h.worktree && (samePlaceOrInside(dir, h.worktree) || samePlaceOrInside(h.worktree, dir)))?.id;
+        return this.claimHolder({ id, worktree: dir })?.holder.id;
     }
     /** What a claim by `id` must not take: the other live streams, then the other opens still making their places. */
     claimHolders(id) {
@@ -914,8 +914,9 @@ export class Ledger {
      * Put a stream's status back as it was before a forged owner action (#374; #317 class 5). Putting
      * a merged or dropped stream back to a live status revives it, so the rule's holder half
      * (claimHolder) judges it in the same write transaction as the write: when another live stream,
-     * or an open being made, now has its branch or place, nothing is written and `held` names it and
-     * which of the two. Nothing else refuses a put-back: what the stream's own place has checked out
+     * or an open being made, now has its branch, or a place that is, lies inside or holds this one's
+     * (#410), nothing is written and `held` names it, its branch or its place, how the places lie and
+     * this stream's own place (`own`). Nothing else refuses a put-back: what the stream's own place has checked out
      * (another branch, none, or a read that fails) takes nothing from another stream, and refusing on
      * it would let a forged drop stick. It reads no place. For the watch only.
      */
@@ -927,7 +928,7 @@ export class Ledger {
             const claim = streamClaimOf(before, { status: status });
             const held = claim ? this.claimHolder(claim) : undefined;
             if (held)
-                return { held: { by: held.holder.id, making: held.holder.making === true, branch: held.branch, place: held.place } };
+                return { held: { by: held.holder.id, making: held.holder.making === true, branch: held.branch, place: held.place, overlap: held.overlap, own: held.place ? (claim?.worktree ?? undefined) : undefined } };
             this.db.prepare("UPDATE streams SET status = ? WHERE id = ?").run(status, id);
             return {};
         })();

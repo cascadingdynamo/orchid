@@ -10,6 +10,7 @@ import { listGoals, type Who } from "./goals.js";
 import { lstatSync } from "node:fs";
 import { fileProblemOf, findPurpose, getPurpose, hasOutOfScopeSection, hasPurposeSection, rulesNothingOut, setPurpose, withOutOfScope, withPurposeSection } from "./purpose.js";
 import { readText, rewriteText } from "../text/lines.js";
+import { roadmapPath } from "../authority/owner-files.js";
 
 /**
  * The owner's intent (#97): a project's first plan starts from what the owner wants, not from what
@@ -58,9 +59,15 @@ export interface FoundInRepo {
   headings: { file: string; heading: string }[];
 }
 
-/** The files openSections reads, for start's check that each is a regular file (#514). */
-export function sectionFiles(roadmap = "ROADMAP.md"): string[] {
-  return [roadmap, "TODO.md"];
+/**
+ * The files openSections reads, for start's check that each is a regular file (#514): the roadmap
+ * where the config puts it (roadmapPath, #487) and TODO.md. `file` is the name to show.
+ */
+export function sectionFiles(root: string, roadmap = "ROADMAP.md"): { file: string; full: string }[] {
+  return [
+    { file: roadmap, full: roadmapPath(root, { roadmap }) },
+    { file: "TODO.md", full: path.join(root, "TODO.md") },
+  ];
 }
 
 /**
@@ -70,8 +77,7 @@ export function sectionFiles(roadmap = "ROADMAP.md"): string[] {
  */
 export function openSections(root: string, roadmap = "ROADMAP.md"): FoundInRepo["headings"] {
   const headings: FoundInRepo["headings"] = [];
-  for (const file of sectionFiles(roadmap)) {
-    const full = path.join(root, file);
+  for (const { file, full } of sectionFiles(root, roadmap)) {
     if (!existsSync(full)) continue;
     let text: string;
     try {

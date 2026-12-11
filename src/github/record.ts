@@ -26,6 +26,7 @@ import { rmSync } from "node:fs";
 import { scratchDir } from "../git/scratch.js";
 import { Ledger as LedgerClass } from "../ledger/ledger.js";
 import { EPIC_LABEL, QUEUED_LABEL, WAITING_LABEL, syncIssues, type GitHubAccess, type Issue, type IssueComment, type IssueSource, type Milestone, type PullRequest, type SyncResult } from "./issues.js";
+import { roadmapPath } from "../authority/owner-files.js";
 
 /**
  * GitHub as the durable record (Marc: "encourage proper documentation, and not just rely on
@@ -92,7 +93,7 @@ export interface RecordOptions {
 
 /** The options a real sync uses: ROADMAP.md's text, and the configured board (if any). */
 export function recordOptions(root: string, config: OrchidConfig, board?: ProjectBoard): RecordOptions {
-  const file = path.join(root, config.roadmap);
+  const file = roadmapPath(root, config);
   const roadmap = existsSync(file) ? readText(file) : undefined;
   const project = config.github?.project;
   // The Projects board is GitHub's; on GitLab and Gitea it is off (projectForge says why).

@@ -1,3 +1,4 @@
+import { onStopSignals } from "../process/stop-signals.js";
 import { DiscordJsChatClient } from "./discordjs.js";
 import { HelloBot } from "./hello.js";
 
@@ -25,9 +26,8 @@ try {
 }
 console.log("Orchid hello bot is running. Ctrl+C to stop.");
 
-const shutdown = async () => {
+// The first stop signal stops the bot; repeats while it stops are no-ops (#517).
+onStopSignals(async () => {
   await bot.stop();
   process.exit(0);
-};
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
+});

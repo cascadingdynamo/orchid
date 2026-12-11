@@ -8,13 +8,20 @@ import { listGoals } from "./goals.js";
 import { lstatSync } from "node:fs";
 import { fileProblemOf, findPurpose, getPurpose, hasOutOfScopeSection, hasPurposeSection, rulesNothingOut, setPurpose, withOutOfScope, withPurposeSection } from "./purpose.js";
 import { readText, rewriteText } from "../text/lines.js";
+import { roadmapPath } from "../authority/owner-files.js";
 export const INTENT_KINDS = ["purpose", "release", "out-of-scope"];
 export const intentTag = (kind) => `intent:${kind}`;
 const KEY = (kind) => `intent:${kind}`;
 const NOTHING_YET = "Nothing yet";
-/** The files openSections reads, for start's check that each is a regular file (#514). */
-export function sectionFiles(roadmap = "ROADMAP.md") {
-    return [roadmap, "TODO.md"];
+/**
+ * The files openSections reads, for start's check that each is a regular file (#514): the roadmap
+ * where the config puts it (roadmapPath, #487) and TODO.md. `file` is the name to show.
+ */
+export function sectionFiles(root, roadmap = "ROADMAP.md") {
+    return [
+        { file: roadmap, full: roadmapPath(root, { roadmap }) },
+        { file: "TODO.md", full: path.join(root, "TODO.md") },
+    ];
 }
 /**
  * The headings of ROADMAP.md (or the configured roadmap) and TODO.md that are not marked done. A
@@ -23,8 +30,7 @@ export function sectionFiles(roadmap = "ROADMAP.md") {
  */
 export function openSections(root, roadmap = "ROADMAP.md") {
     const headings = [];
-    for (const file of sectionFiles(roadmap)) {
-        const full = path.join(root, file);
+    for (const { file, full } of sectionFiles(root, roadmap)) {
         if (!existsSync(full))
             continue;
         let text;

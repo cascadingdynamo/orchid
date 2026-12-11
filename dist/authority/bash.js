@@ -10,7 +10,8 @@ import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { execOption, GIT_COMMANDS, gitSubcommand, lfsKind, parseGitArgs } from "./git-args.js";
 import { gitLineProblem, isGit, mayRunGit } from "./git-line.js";
 import { discoveredRepoProblem, namedRepoProblem, ownGitPlaces, PLANTED_ADVICE } from "./git-repo.js";
-import { PROTECTED_FILES, PROTECTED_NAMES, SETTINGS_NAME, shellWriteProblem } from "./paths.js";
+import { protectedNames, protectedTopFiles, SETTINGS_NAME, shellWriteProblem } from "./paths.js";
+import { ownerDirection } from "./owner-files.js";
 import { LineDisk, STEADY } from "./line-disk.js";
 import { oneLook, pathKey, PROCESS_WHY, processPath, real, tryReal, UnresolvablePath } from "./real-path.js";
 import { localPathWords } from "./remote.js";
@@ -92,9 +93,9 @@ function underOrchid(word, dir, root) {
     const rel = path.relative(top, at).split(path.sep);
     return pathKey(rel[0] ?? "") === ".orchid";
 }
-/** What a folder must not hold when it is hard-linked whole: Orchid's state and the owner's files. */
-const HELD = [".orchid", ".git", "orchid.config.json", "ROADMAP.md", ".claude/settings.json", ".claude/settings.local.json"];
-/** Whether `word` (from `dir`) is a folder holding one of HELD in the main checkout or the worktree (`.`, `.claude`, a parent). */
+/** What a folder must not hold when it is hard-linked whole: Orchid's state and the owner's files, the configured roadmap among them (#343). */
+const held = (scope) => [".orchid", ".git", ...protectedTopFiles(ownerDirection(scope.root))];
+/** Whether `word` (from `dir`) is a folder holding one of held() in the main checkout or the worktree (`.`, `.claude`, a parent). */
 function holdsProtected(word, dir, scope) {
     const p = expandPath(dir, word);
     if (p === UNKNOWN)
@@ -105,6 +106,7 @@ function holdsProtected(word, dir, scope) {
     // Where another command of the line may change the links on it, also as each spelling is written (line-disk.ts).
     const line = disk(scope).at(p);
     const places = line.relinked ? [at, ...line.spellings.map((s) => path.resolve(s))] : [at];
+    const HELD = held(scope);
     return [scope.root, scope.worktree].some((top) => {
         const tops = top ? [tryReal(top), path.resolve(top)] : [];
         return tops.some((t) => t !== undefined && places.some((a) => HELD.some((h) => {
@@ -171,7 +173,7 @@ function writeProblem(word, dir, scope, asTree = false) {
     if (settings || !path.isAbsolute(file) || (steady && !existsSync(file)))
         return settings;
     // A directory (`git checkout -- .`) restores everything under it, the protected files too.
-    for (const name of [...PROTECTED_FILES, "ROADMAP.md"]) {
+    for (const name of protectedTopFiles(ownerDirection(scope.root))) {
         const under = path.join(file, name);
         if (!steady || existsSync(under)) {
             const p = shellWriteProblem(under, scope);
@@ -183,7 +185,7 @@ function writeProblem(word, dir, scope, asTree = false) {
 }
 /** `rel`, a path of the checkout, judged by its name (links not followed), and as a folder written whole: what lands under it by name. */
 function nameProblem(rel, scope, asTree) {
-    const names = asTree ? [rel, path.posix.join(rel, SETTINGS_FILE), ...[...PROTECTED_FILES, "ROADMAP.md"].map((n) => path.posix.join(rel, n))] : [rel];
+    const names = asTree ? [rel, path.posix.join(rel, SETTINGS_FILE), ...protectedTopFiles(ownerDirection(scope.root)).map((n) => path.posix.join(rel, n))] : [rel];
     for (const n of names) {
         const problem = shellWriteProblem(n, scope, "checkout");
         if (problem)
@@ -714,7 +716,7 @@ function gitProblem(words, at, scope) {
 }
 /**
  * The names a glob in a written word is judged as (round 12): each name a protected path is made of
- * (src/authority/paths.ts PROTECTED_NAMES, the patterns the rules are made from, round 13) that the
+ * (src/authority/paths.ts protectedNames, the patterns the rules are made from, round 13) that the
  * component's pattern may meet (meetName: `settings-*` meets `settings*.json` on settings-.json),
  * and `x` for any other. A component bash may rewrite is matched by its pattern alone, never against
  * the folder on disk, which may change between the check and the run. So `R*` may be ROADMAP.md,
@@ -722,12 +724,12 @@ function gitProblem(words, at, scope) {
  * not only when dotglob is on (round 14): it is kept, since Claude Code's shell snapshot replays the
  * owner's shopt settings, but marked, so a refusal says so and names a plain name first.
  */
-function globNames(part) {
+function globNames(part, scope) {
     const dot = mayStartWith(part, ".");
     // bash matches a leading dot only by a dot written as one (an extglob's own, `@(.x)`, counted too).
     const plain = part.replace(/^[@!+*?]\(/, "");
     const written = plain.startsWith(".") || plain.startsWith(`${LIT}.`);
-    const met = PROTECTED_NAMES.flatMap((n) => meetName(part, n) ?? []).map((name) => ({ name, dotglob: name.startsWith(".") && !written }));
+    const met = protectedNames(ownerDirection(scope.root)).flatMap((n) => meetName(part, n) ?? []).map((name) => ({ name, dotglob: name.startsWith(".") && !written }));
     return [...met, { name: "x", dotglob: false }, ...(dot ? [".", ".."].map((name) => ({ name, dotglob: false })) : [])];
 }
 /** The most candidate paths one written word is judged as before it is refused as too many. */
@@ -774,7 +776,7 @@ function writtenProblem(word, dir, scope, asTree = false, plantedIn) {
             return refuse("is in a folder Orchid can't place before it runs");
         let candidates = [{ path: "", dotglob: false }];
         for (const part of parts.slice(k)) {
-            const names = mayExpand(part) ? globNames(part) : [{ name: globUnescape(part), dotglob: false }];
+            const names = mayExpand(part) ? globNames(part, scope) : [{ name: globUnescape(part), dotglob: false }];
             // `**` (globstar) may also be no folder at all.
             if (part === "**")
                 names.push({ name: "", dotglob: false });
@@ -808,7 +810,7 @@ function contentsProblem(t, dir, scope) {
     if (problem)
         return problem;
     if (mayExpand(t.source) || holdsProtected(t.text, dir, scope))
-        return `${t.text} holds protected files (the owner's settings and config, ROADMAP.md, .git, .orchid), and a folder's contents copied into it may replace them. Copy into a folder of its own.`;
+        return `${t.text} holds protected files (the owner's settings and config, the roadmap, .git, .orchid), and a folder's contents copied into it may replace them. Copy into a folder of its own.`;
     return undefined;
 }
 /**

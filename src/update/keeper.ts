@@ -1,4 +1,5 @@
 import { copyFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
+import { constants as osConstants } from "node:os";
 import path from "node:path";
 import { CLOSED_PIPE_EXIT } from "../cli/pipes.js";
 import { EXIT_CONFIG, EXIT_START } from "../setup/setup-problem.js";
@@ -16,7 +17,7 @@ import { applyUpdate, RESTART_CODE, rollback, writeUpdateState, type Shell, type
  */
 
 export interface KeeperDeps {
-  /** Start the daemon child and resolve with its exit code (null for a signal). */
+  /** Start the daemon child and resolve with its exit (`childExit`: 128 + the signal's number when a signal ended it). */
   spawnChild(): Promise<number | null>;
   shell: Shell;
   root: string;
@@ -37,6 +38,17 @@ export interface KeeperDeps {
    * `systemctl stop` during a backoff waited for the give-up and spawned children meanwhile).
    */
   stop?: AbortSignal;
+}
+
+/**
+ * A child's exit as a shell reports it: its code, or 128 + the signal's number when a signal ended
+ * it (SIGKILL 137, SIGSEGV 139). Null only for a signal with no number here. Either way not 0: a
+ * child a signal ended did not stop cleanly (#517).
+ */
+export function childExit(code: number | null, signal: NodeJS.Signals | null): number | null {
+  if (code !== null) return code;
+  const n = signal ? osConstants.signals[signal] : undefined;
+  return n ? 128 + n : null;
 }
 
 /** Wait `ms`, or less when `stop` aborts. */
@@ -123,13 +135,16 @@ export async function runKeeper(deps: KeeperDeps): Promise<number> {
       if (state?.status === "ready") applyReady(state, deps);
       continue;
     }
-    if (code === 0 || code === null) return 0;
+    // Only a clean exit ends the keeper. A child a signal ended that the keeper was not asked to
+    // stop (the OOM killer's SIGKILL, a native crash's SIGSEGV, a kill of the child alone) crashed:
+    // restarted below like any other crash, never taken for a clean stop (#517).
+    if (code === 0) return 0;
     // A crash with no update in flight: restart a few times, waiting longer each time, then give
     // up. One that ran healthy for a while starts the count again.
     if (now() - started >= healthyMs) crashes = 0;
     if (++crashes > (deps.maxCrashRestarts ?? 5)) {
       deps.log(`Orchid exited with ${code} ${crashes} times in a row; the keeper stops. Check the log above.`);
-      return code;
+      return code ?? 1;
     }
     const delay = restartDelay(crashes);
     deps.log(code === CLOSED_PIPE_EXIT ? `Orchid exited with ${code}: its output pipe closed; restarting (${crashes}).` : `Orchid exited with ${code}; restarting (${crashes})${delay ? ` in ${delay / 1000} s` : ""}.`);

@@ -149,7 +149,13 @@ rewrites one of Orchid's by restating it or sharing its subject.
 One list in `src/authority/paths.ts`, for the Edit tools and the shell alike: the main checkout's
 orchid.config.json, `.claude/settings*.json` anywhere, `.git`, git's own config (`~/.gitconfig`),
 Orchid's ledger and lock, the rest of the daemon's state under `.orchid/` (`.orchid/backup.git`,
-`.orchid/run/`, `.orchid/staging/`, the mirrors, STATE.md), and the purpose section of ROADMAP.md.
+`.orchid/run/`, `.orchid/staging/`, the mirrors, STATE.md), and the purpose section of the roadmap. The roadmap
+is wherever the config's `roadmap` key puts it (docs/ROADMAP.md, say), and ROADMAP.md at the
+top is protected too: the files Orchid reads as your direction and the files it protects come from
+one list (`src/authority/owner-files.ts`, #343), so they can't name two different files. An
+agent can't change the `roadmap` key. A roadmap you put outside the project is not on that list.
+A folder the roadmap is in (docs for docs/ROADMAP.md) can't be moved, deleted or replaced by a
+link or another folder from an agent's shell; change the files in it one by one.
 Under `.orchid/` the orchestrator edits only plans, stream notes and drafts (`.orchid/plans/`,
 `.orchid/streams/`, `.orchid/skills/drafts/`, `.orchid/decisions/drafts/`; `AGENT_STATE` in the
 same file, also the default `orchestratorEditable`). Paths are judged where they really lead,
@@ -181,8 +187,8 @@ its own worktree and never under `.orchid/`. In a worktree's orchid.config.json 
 key but gates, enforcement, actors, attribution, questions, idle, discord, the permission lists,
 the agent sandbox, backups, github, forge, merge.base, merge.requirePr, merge.requiredChecks,
 release.remote/branch, what Orchid may spend (maxStreams, lanes, usage, allowApiBilling and
-apiBudget), the models sessions run on (model and models), and the generated paths a merge
-rebuilds (generated), which are yours. The shell cannot show Orchid what a write leaves behind, so through the shell those
+apiBudget), the models sessions run on (model and models), the generated paths a merge
+rebuilds (generated), and which file is the roadmap (roadmap), which are yours. The shell cannot show Orchid what a write leaves behind, so through the shell those
 files are refused whole: use the Edit tool for the rest of a config or roadmap.
 
 ## What is enforced
@@ -326,8 +332,9 @@ How the list of your logins and Orchid's folder is matched against what an agent
   patch. A copy to a name that is no folder writes that name alone, so `cp ROADMAP.md
   ROADMAP.md.bak` runs; into a folder it writes `<folder>/<name>` for each source. rsync -R and
   --files-from land each source's path after its last `/./` under the target, and rsync's long
-  options may be abbreviated. ROADMAP.md and orchid.config.json are protected only at the top of
-  the checkout or a place (round 16): a ROADMAP.md in a subfolder is the project's own file.
+  options may be abbreviated. The roadmap and orchid.config.json are protected only where the
+  config puts them in the checkout or a place (round 16, #343): another ROADMAP.md in a subfolder
+  is the project's own file.
 - The disk is read only where no other command on the same line may change it first (round 15,
   src/authority/line-disk.ts). Where one may, a glob is judged by its pattern, a target both as
   its name and as a folder, a path as written as well as where its links lead, and a write
@@ -645,8 +652,8 @@ between two checks is still seen:
   go back to their status, a task it created out of the inbox goes back to the inbox, and what
   cannot be put back (a release, archived files, applied adoption drafts) is named in the alert
   with how to undo it. A merged or dropped stream is put back unless another live stream (or a
-  `stream open` still making its place) now has its branch or its place (the same folder, or one its
-  place lies inside). Then that stream keeps them, this one stays merged or dropped, and the same alert says so
+  `stream open` still making its place) now has its branch or its place (the same folder, one its place
+  lies inside, or one that holds its place). Then that stream keeps them, this one stays merged or dropped, and the same alert says so
   once, naming both streams and the branch or place: for example "x stays dropped because y now
   works on branch orchid/w. To bring x back, finish or drop y, then run `orchid stream update x
   --status open`." Nothing else stops a put-back: which branch the stream's own place has checked
