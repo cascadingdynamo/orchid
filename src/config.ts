@@ -2,7 +2,8 @@ import { DEFAULT_IDENTITY, identityConfig, type IdentityConfig } from "./identit
 import { DEFAULT_RELEASE, releaseConfig, type ReleaseConfig } from "./release/config.js";
 import { releaseDefault, resolveBaseBranch, type BaseBranch, type ConfiguredBase } from "./git/base-branch.js";
 import { docsConfig, type DocsConfig } from "./docs/docs-config.js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { readRegularFile } from "./fs/regular-file.js";
 import path from "node:path";
 import { inAgentCall } from "./authority/applied.js";
 import { placeProblem } from "./authority/places.js";
@@ -424,7 +425,7 @@ function ownerApproved(root: string, file: string): Record<string, unknown> | un
   if (!trusted) return undefined;
   let disk: Record<string, unknown> | undefined;
   try {
-    const raw = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as unknown) : {};
+    const raw = existsSync(file) ? (JSON.parse(readRegularFile(file)) as unknown) : {};
     if (raw && typeof raw === "object" && !Array.isArray(raw)) disk = raw as Record<string, unknown>;
   } catch {
     // Unreadable (it may be forged): the owner's baseline stands for all of it.
@@ -439,7 +440,7 @@ export function loadConfig(root: string): OrchidConfig {
   let raw: unknown = approved;
   if (!approved) {
     try {
-      raw = JSON.parse(readFileSync(file, "utf8"));
+      raw = JSON.parse(readRegularFile(file));
     } catch (err) {
       throw new Error(`${CONFIG_FILE} is not valid JSON: ${(err as Error).message}`);
     }
@@ -686,7 +687,7 @@ export function projectBase(root: string): BaseBranch {
   const file = path.join(root, CONFIG_FILE);
   let raw: ConfiguredBase = (ownerApproved(root, file) as ConfiguredBase | undefined) ?? {};
   try {
-    if (!trustedConfig(root) && existsSync(file)) raw = (JSON.parse(readFileSync(file, "utf8")) as ConfiguredBase | null) ?? {};
+    if (!trustedConfig(root) && existsSync(file)) raw = (JSON.parse(readRegularFile(file)) as ConfiguredBase | null) ?? {};
   } catch {
     // An unreadable config is loadConfig's to report; the base then comes from git.
   }

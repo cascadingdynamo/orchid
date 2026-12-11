@@ -1,4 +1,3 @@
-import { realpathSync } from "node:fs";
 import path from "node:path";
 
 /**
@@ -29,31 +28,19 @@ export interface TrustedConfig {
 
 const baselines = new Map<string, () => TrustedConfig | undefined>();
 
-function keys(root: string): string[] {
-  const out = [path.resolve(root)];
-  try {
-    const real = realpathSync(root);
-    if (!out.includes(real)) out.push(real);
-  } catch {
-    // Not there (yet): the plain path only.
-  }
-  return out;
-}
+/** A checkout by its resolved root: the daemon and the CLI it runs for the owner (runAsOwner) both name it by the project root. */
+const keyOf = (root: string): string => path.resolve(root);
 
 /** Register the owner-approved config for the checkout at `root`; returns the function that takes it away again. */
 export function trustConfigOf(root: string, baseline: () => TrustedConfig | undefined): () => void {
-  const at = keys(root);
-  for (const k of at) baselines.set(k, baseline);
+  const at = keyOf(root);
+  baselines.set(at, baseline);
   return () => {
-    for (const k of at) if (baselines.get(k) === baseline) baselines.delete(k);
+    if (baselines.get(at) === baseline) baselines.delete(at);
   };
 }
 
 /** The owner-approved config for `root` while a watch over it runs in this process; undefined when none does. */
 export function trustedConfig(root: string): TrustedConfig | undefined {
-  for (const k of keys(root)) {
-    const get = baselines.get(k);
-    if (get) return get();
-  }
-  return undefined;
+  return baselines.get(keyOf(root))?.();
 }

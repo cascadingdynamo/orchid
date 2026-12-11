@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { StampCache, stampEntries } from "../fs/stamp-cache.js";
 import { trustedConfig } from "./trusted-config.js";
@@ -76,7 +76,7 @@ export function ownerDirection(root: string): OwnerFiles {
   return lists.get(root, () => stampEntries([file]), () => {
     let text: string;
     try {
-      text = readFileSync(file, "utf8");
+      text = readRegularFile(file);
     } catch {
       return DEFAULT_OWNER_FILES;
     }
