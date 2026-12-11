@@ -399,7 +399,13 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
 
 /** Does `file` (relative, forward slashes) fall in one of the stream's owned path globs? */
 export function ownsPath(patterns: string[], file: string): boolean {
-  return patterns.some((p) => globToRegExp(p).test(file));
+  return pathMatcher(patterns)(file);
+}
+
+/** ownsPath for many files: the globs are compiled once. */
+export function pathMatcher(patterns: string[]): (file: string) => boolean {
+  const compiled = patterns.map(globToRegExp);
+  return (file) => compiled.some((re) => re.test(file));
 }
 
 function globToRegExp(glob: string): RegExp {

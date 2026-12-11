@@ -504,9 +504,10 @@ export function remoteBranchesWith(root: string, sha: string): GateRead<string[]
   return ok(r.out.split(GIT_OUTPUT).filter(Boolean));
 }
 
-/** A commit in a range: its id, its committer time (seconds), its whole message, and (when asked) the files it changes. */
+/** A commit in a range: its id, its parents' ids, its committer time (seconds), its whole message, and (when asked) the files it changes. */
 export interface Commit {
   sha: string;
+  parents: string[];
   time: number;
   body: string;
   files: string[];
@@ -514,37 +515,36 @@ export interface Commit {
 
 /**
  * The commits in `from..to` (all of `to`'s history when `from` is undefined), newest first, each
- * with its message; with `files`, the names it changes (merges list none); with `paths`, only
- * commits that change one of them, read as globs only when `glob` says so. Read with -z and a
+ * with its message; with `files`, the names it changes (merges list none, or with `mergeFiles` the
+ * ones that differ from every parent: a conflict resolved by hand). Read with -z and a
  * marker no commit can know in advance, so a message or a file name can't make one commit read as
  * two, or hide one.
  */
-export function commits(root: string, from: string | undefined, to: string, o: { files?: boolean; noMerges?: boolean; max?: number; since?: string; paths?: string[]; glob?: boolean } = {}): GateRead<Commit[]> {
+export function commits(root: string, from: string | undefined, to: string, o: { files?: boolean; mergeFiles?: boolean; noMerges?: boolean; max?: number; since?: string } = {}): GateRead<Commit[]> {
   const mark = `@orchid-${randomBytes(12).toString("hex")}@`;
   const args = [
-    ...(o.glob ? ["--glob-pathspecs"] : []),
     "log",
     "-z",
     "--no-color",
     "--no-decorate",
-    `--format=${mark}%H%x00%ct%x00%B%x00`,
+    `--format=${mark}%H%x00%P%x00%ct%x00%B%x00`,
     ...(o.files ? ["--name-only", "--no-renames"] : []),
+    ...(o.mergeFiles ? ["--diff-merges=combined"] : []),
     ...(o.noMerges ? ["--no-merges"] : []),
     ...(o.max ? [`--max-count=${o.max}`] : []),
     ...(o.since ? [`--since=${o.since}`] : []),
     "--end-of-options",
     from ? `${from}..${to}` : to,
     "--",
-    ...(o.paths ?? []),
   ];
-  const r = run(root, args, [], !o.glob);
+  const r = run(root, args);
   const range = from ? ` since ${short(from)}` : "";
   if (!r.ok) return fail(r, `git could not read the commits ${side(to)} adds${range}`);
   const out: Commit[] = [];
   for (const chunk of r.out.split(mark).slice(1)) {
-    const [sha = "", time = "", body, ...rest] = chunk.split("\0");
+    const [sha = "", parents = "", time = "", body, ...rest] = chunk.split("\0");
     if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha) || !/^\d+$/.test(time) || body === undefined) return failed(`git's list of the commits ${side(to)} adds${range} could not be read`, REFETCH);
-    out.push({ sha, time: Number(time), body, files: rest.map((f) => f.replace(/^\n/, "")).filter(Boolean) });
+    out.push({ sha, parents: parents.split(" ").filter(Boolean), time: Number(time), body, files: rest.map((f) => f.replace(/^\n/, "")).filter(Boolean) });
   }
   return ok(out);
 }

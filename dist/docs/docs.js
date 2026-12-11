@@ -1,9 +1,9 @@
 import { baseRefs } from "../git/refs.js";
-import { blobAt, changes, commits, mergeBase as gateMergeBase, trackedFiles as gateTrackedFiles } from "../git/gate-read.js";
+import { blobAt, changes, WORKTREE, commits, mergeBase as gateMergeBase, trackedFiles as gateTrackedFiles } from "../git/gate-read.js";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
-import { ownsPath } from "../streams/next.js";
+import { ownsPath, pathMatcher } from "../streams/next.js";
 import { checkHits, cleanArea, mappedAreas } from "./hits.js";
 import { checkStructure } from "./lean.js";
 import { checkWalk } from "./walk.js";
@@ -149,22 +149,39 @@ export function touchedWithoutDocs(root, areas, base) {
 export function areasFor(file, areas) {
     return areas.filter((a) => ownsPath(a.code, file));
 }
+/** A commit and everything it descends from: what `git log <sha>..HEAD` leaves out. */
+function withAncestors(sha, parents) {
+    const known = new Set();
+    const queue = sha ? [sha] : [];
+    for (let c = queue.pop(); c !== undefined; c = queue.pop()) {
+        if (known.has(c))
+            continue;
+        known.add(c);
+        queue.push(...(parents.get(c) ?? []));
+    }
+    return known;
+}
 /** Docs whose area's code moved on since the doc last changed or was verified. */
 export function staleDocs(root, areas, config) {
     const out = [];
     const seen = new Set();
+    const tracked = trackedFiles(root);
+    // The whole history in one read: a git per doc and area took most of the check's time.
+    // Advice only: a log git can't read counts no commits rather than holding anything.
+    const log = commits(root, undefined, "HEAD", { files: true, mergeFiles: true });
+    const history = log.ok ? log.out : [];
+    const parents = new Map(history.map((c) => [c.sha, c.parents]));
     for (const area of areas) {
-        for (const doc of trackedFiles(root, (f) => ownsPath(area.docs, f))) {
+        const inCode = pathMatcher(area.code);
+        const touching = history.filter((c) => c.files.some(inCode));
+        for (const doc of tracked.filter(pathMatcher(area.docs))) {
             if (seen.has(`${doc}\0${area.name}`))
                 continue;
             seen.add(`${doc}\0${area.name}`);
-            const lastRead = commits(root, undefined, "HEAD", { max: 1, paths: [doc] });
             const verified = VERIFIED.exec(readText(path.join(root, doc)))?.[1];
             const verifiedAt = verified ? Date.parse(`${verified}T23:59:59Z`) / 1000 : 0;
-            // Advice only: a log git can't read counts no commits rather than holding anything.
-            const last = lastRead.ok ? lastRead.out[0]?.sha : undefined;
-            const since = commits(root, last, "HEAD", { paths: area.code, glob: true });
-            const commitCount = since.ok ? since.out.filter((c) => c.time > verifiedAt).length : 0;
+            const known = withAncestors(history.find((c) => c.files.includes(doc))?.sha, parents);
+            const commitCount = touching.filter((c) => c.time > verifiedAt && !known.has(c.sha)).length;
             if (commitCount >= config.staleAfterCommits) {
                 out.push({ check: "stale", advice: true, file: doc, area: area.name, commits: commitCount, message: `${commitCount} commits to "${area.name}" code since this doc last changed or was verified. Update it, then \`orchid docs verify ${doc}\`.` });
             }
@@ -330,13 +347,22 @@ export function checkReferences(root, config, ctx = {}) {
     return notesAsAdvice(root, config, out);
 }
 const looksLikeArgument = (w) => /^(a|an|the|to|for|with|and|or|on|in|is|it|then|run|again|first|once|its|their|that|this|now|when|after|before)$/.test(w);
+/** Whether a doc is the same here as at the base, in one read, so only the changed ones are read there. None when git can't say. */
+function sameAsBase(root, base) {
+    const listed = base ? changes(root, base, WORKTREE) : undefined;
+    if (!listed?.ok)
+        return () => false;
+    const changed = new Set(listed.out);
+    const tracked = new Set(trackedFiles(root));
+    return (doc) => tracked.has(doc) && !changed.has(doc);
+}
 /** How far a doc grew on this branch, and whether that is worth a word. */
-function growth(root, doc, base, config) {
+function growth(root, doc, base, same, config) {
     const now = lineCount(readText(path.join(root, doc)));
     // A doc new on this branch has no size before: no growth to report. Advice only: one git can't
     // read is reported the same way rather than holding anything.
-    const was = base ? blobAt(root, base, doc, "base") : undefined;
-    const before = was?.ok && was.out.kind === "file" ? lineCount(was.out.text) : undefined;
+    const was = base && !same(doc) ? blobAt(root, base, doc, "base") : undefined;
+    const before = same(doc) ? now : was?.ok && was.out.kind === "file" ? lineCount(was.out.text) : undefined;
     const flagged = before !== undefined && now - before >= config.growthMinLines && (now - before) / Math.max(before, 1) > config.growth;
     return { now, before, flagged };
 }
@@ -349,10 +375,11 @@ function growth(root, doc, base, config) {
 export function checkSizes(root, config, base) {
     const out = [];
     const b = adviceBase(root, base);
+    const same = sameAsBase(root, b);
     for (const doc of docFiles(root, config.scan)) {
         if (ownsPath(config.history, doc))
             continue;
-        const g = growth(root, doc, b, config);
+        const g = growth(root, doc, b, same, config);
         if (g.flagged) {
             const pct = Math.round(((g.now - g.before) / g.before) * 100);
             out.push({
@@ -413,7 +440,8 @@ export function sizeReport(root, config, areas, base) {
     const stale = new Map();
     for (const s of staleDocs(root, areas, { ...config, staleAfterCommits: 0 }))
         stale.set(s.file, Math.max(stale.get(s.file) ?? 0, s.commits));
-    const docs = docFiles(root, config.scan).map((doc) => ({ doc, ...growth(root, doc, b, config) }));
+    const same = sameAsBase(root, b);
+    const docs = docFiles(root, config.scan).map((doc) => ({ doc, ...growth(root, doc, b, same, config) }));
     const largest = Math.max(0, ...docs.map((d) => d.now));
     const rows = docs.map((d) => {
         const flags = [d.now === largest && largest > 0 ? "largest" : "", d.flagged ? `grew >${Math.round(config.growth * 100)}%` : "", ownsPath(config.hubs, d.doc) ? "hub" : "", (stale.get(d.doc) ?? 0) >= config.staleAfterCommits ? "stale" : ""].filter(Boolean).join(", ");
