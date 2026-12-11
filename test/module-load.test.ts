@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { availableParallelism } from "node:os";
 import { budget } from "./time-budget.js";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -11,8 +12,10 @@ import { describe, expect, it } from "vitest";
  * loading) crashes or not depending on which module a process imports first. The CLI worked
  * only because of its import order; importing orchestrator/prompt.js first crashed.
  *
- * One child process imports each src module in turn with tsx's tsImport, which gives every
- * call its own fresh module graph, so each module is the first one loaded, as in a new process.
+ * Child processes import each src module with tsx's tsImport, which gives every call its own fresh
+ * module graph, so each module is the first one loaded, as in a new process. The modules are split
+ * across a few children that run at once: one child doing all of them took 47 s on an idle Deck and
+ * over 90 s under the full suite, and the cost grows with every module added (#421).
  * Entry points (files with no exports, such as cli/main.ts) are skipped: they run on import.
  */
 
@@ -47,12 +50,20 @@ describe("module load order", () => {
   it("loads every src module on its own, first in a fresh module graph", async () => {
     const files = modules(SRC);
     expect(files.length).toBeGreaterThan(100);
-    const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", LOADER], {
-      cwd: path.resolve("."),
-      env: { ...process.env, LOAD_MODULES: JSON.stringify(files) },
-      maxBuffer: 16 * 1024 * 1024,
-    });
-    const failed = JSON.parse(stdout.trim().split("\n").at(-1)!) as { file: string; error: string }[];
+    const children = Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)));
+    const parts = Array.from({ length: children }, (_, i) => files.filter((_, j) => j % children === i));
+    const results = await Promise.all(
+      parts.map((part) =>
+        promisify(execFile)(process.execPath, ["--input-type=module", "-e", LOADER], {
+          cwd: path.resolve("."),
+          env: { ...process.env, LOAD_MODULES: JSON.stringify(part) },
+          maxBuffer: 16 * 1024 * 1024,
+        }),
+      ),
+    );
+    const failed = results.flatMap(({ stdout }) => JSON.parse(stdout.trim().split("\n").at(-1)!) as { file: string; error: string }[]);
+    // Every module was imported by exactly one child.
+    expect(parts.flat().sort()).toEqual(files);
     expect(failed.map((f) => `${path.relative(SRC, f.file)}: ${f.error}`)).toEqual([]);
   }, budget(120_000, "imports every src module in a fresh module graph, one after another"));
 });
