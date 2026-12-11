@@ -31,6 +31,7 @@ const ALLOWED: Record<string, string> = {
   // This process's own records.
   "authority/applied.ts notes": `${OWN_STATE}: the daemon's own writes, the proof an owner answer came from it`,
   "authority/applied.ts rounds": OWN_STATE,
+  "authority/place-jail.ts scratches": "not a cache: the scratch folders of the jailed gits running now, each added when made and taken out when removed",
   "git/process.ts jailer": "a setting, not a cache: the place jail's judge daemon-git.ts sets once when it loads (setJailer), never read from disk",
   "authority/place-jail.ts forced": "a setting, not a cache: the jail a test runs as if the machine had (forceJail), never read from disk",
   "authority/worker-tmp-root.ts rootForTests": "a setting, not a cache: the test suite's own root for workers' temp folders, set once per test file (test/setup-env.ts), never read from disk",

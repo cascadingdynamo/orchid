@@ -130,4 +130,60 @@ describe("a folder swapped for a link mid-snapshot or mid-restore reaches nothin
       budget(60_000, "restores of a place while a second process swaps a folder for a link"),
     );
   }
+
+  it(
+    "snapshot: no object of backup.git (another place's snapshot) ever enters a place's snapshot through a link into backup.git, and does without the jail (the control)",
+    async (ctx) => {
+      const why = cantRace() ?? (placeJail() ? undefined : "no jail on this machine");
+      if (why) return ctx.skip(why);
+      const root = tempRepo();
+      const ledger = rootLedger(root);
+      addStreamWorktree(root, "s1", "orchid/s1", "HEAD");
+      addStreamWorktree(root, "s2", "orchid/s2", "HEAD");
+      const [place, other] = ["s1", "s2"].map((n) => path.join(worktreesRoot(root), n)) as [string, string];
+      writeFileSync(path.join(other, "theirs.md"), "another place's work\n");
+      backupNow(ledger, root, other);
+      const blob = git(root, "hash-object", path.join(other, "theirs.md"));
+      const objects = path.join(backupDir(root), "objects", blob.slice(0, 2));
+      expect(readdirSync(objects)).toContain(blob.slice(2));
+      mkdirSync(path.join(place, "d"));
+      writeFileSync(path.join(place, "d", "x"), "the agent's own\n");
+      symlinkSync(objects, path.join(place, "l"));
+      // What a snapshot of s1 took from inside d/ other than d/x: backup.git's object files.
+      const foreign = () => {
+        const ref = latestSnapshot(root, worktreeKey(place))?.commit;
+        if (!ref) return [];
+        return git(root, "--git-dir", backupDir(root), "ls-tree", "-r", "--name-only", ref)
+          .split("\n")
+          .filter((f) => f.startsWith("d/") && f !== "d/x");
+      };
+      const exchanging = startExchanging(place);
+      let leakedUnjailed = false;
+      try {
+        for (let i = 0; i < 60; i++) {
+          writeFileSync(path.join(place, "tick"), String(i));
+          try {
+            backupNow(ledger, root, place);
+          } catch {
+            // A snapshot that fails is fine: nothing of backup.git may come in.
+          }
+          expect(foreign(), `try ${i}: backup.git's objects are in this place's snapshot`).toEqual([]);
+        }
+        forceJail(null);
+        for (let i = 0; i < 300 && !leakedUnjailed; i++) {
+          writeFileSync(path.join(place, "tick"), `c${i}`);
+          try {
+            backupNow(ledger, root, place);
+          } catch {
+            // As above.
+          }
+          leakedUnjailed = foreign().length > 0;
+        }
+      } finally {
+        await exchanging.stop();
+      }
+      expect(leakedUnjailed, "outside the jail the exchange never won: the test is not racing").toBe(true);
+    },
+    budget(60_000, "hundreds of snapshots of a place while a second process swaps a folder for a link into backup.git"),
+  );
 });

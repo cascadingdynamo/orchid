@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { real as realPath, tryReal } from "./real-path.js";
 import path from "node:path";
@@ -121,45 +122,103 @@ export function jailWords(jail, dirs, git, env = [], cwd) {
     words.push("--chdir", runIn, "--", ...vars);
     return words;
 }
-/** Where `cat` is: the one program a jailed read runs. */
-function catProgram() {
-    return existsSync("/usr/bin/cat") ? "/usr/bin/cat" : "/bin/cat";
-}
-/** How long a jailed read of one small git file may take: a named pipe swapped in waits until then. */
+/** The shell a jailed read runs: it copies each file into a scratch folder with `cat`, in one jail entry. */
+const SH = "/bin/sh";
+/** Copy each named file into `$1/<n>` (by a temporary name, so a failed copy leaves none). */
+const COPY_EACH = 'd=$1; shift; i=0; for f in "$@"; do cat -- "$f" > "$d/t" 2>/dev/null && mv -f "$d/t" "$d/$i"; i=$((i+1)); done; :';
+/** How long a jailed read of a few git files may take: a named pipe swapped in waits until then. */
 const READ_TIMEOUT_MS = 30_000;
 /**
- * The bytes of `file`, in the agent's place `place`, read inside the jail (at most `max`), or
- * undefined when it is not a regular file or can't be read. Without a jail, read without following
- * a link at its name (see the top of this file).
+ * The bytes of each of `files` (each at most its `max`), in the agent's place `place` of the
+ * project `root`, read in ONE jail entry, or undefined for a file that is not a regular file or
+ * can't be read. The jail binds the place read-only and a scratch folder made for this read, into
+ * which each file is copied; nothing else of Orchid's. Without a jail, each is read without
+ * following a link at its name (see the top of this file).
  */
-export function readPlaceFile(place, file, max) {
-    try {
-        if (!lstatSync(file).isFile())
-            return undefined;
-    }
-    catch {
-        return undefined;
-    }
-    const jail = placeJail();
-    if (!jail) {
+export function readPlaceFiles(root, place, files) {
+    const plain = files.map(({ file }) => {
         try {
-            return readRegularBytes(file, max, { noFollow: true });
+            return lstatSync(file).isFile();
         }
         catch {
-            return undefined;
+            return false;
         }
+    });
+    const jail = placeJail();
+    if (!jail) {
+        return files.map(({ file, max }, i) => {
+            if (!plain[i])
+                return undefined;
+            try {
+                return readRegularBytes(file, max, { noFollow: true });
+            }
+            catch {
+                return undefined;
+            }
+        });
     }
-    const words = [...jailWords(jail, { ro: [place] }, catProgram(), [["PATH", "/usr/bin:/bin"]]), catProgram(), "--", file];
-    const r = spawnSync(words[0], words.slice(1), { stdio: ["ignore", "pipe", "pipe"], maxBuffer: max, timeout: READ_TIMEOUT_MS, killSignal: "SIGKILL", env: { PATH: "/usr/bin:/bin" } });
-    if (r.status !== 0 || r.error) {
+    const scratch = jailScratch(root);
+    try {
+        const words = [...jailWords(jail, { ro: [place], rw: [scratch] }, SH, [["PATH", "/usr/bin:/bin"]]), SH, "-c", COPY_EACH, "sh", scratch, ...files.map((f) => f.file)];
+        const r = spawnSync(words[0], words.slice(1), { stdio: ["ignore", "ignore", "pipe"], timeout: READ_TIMEOUT_MS, killSignal: "SIGKILL", env: { PATH: "/usr/bin:/bin" } });
         const said = String(r.stderr ?? "").split(LINE_BREAK)[0] ?? "";
-        // The jail itself failing is no "can't be read": the caller must not go on as if the file were absent.
-        if (/^(bwrap|sandbox-exec):/.test(said))
-            throw new Error(`Orchid reads an agent's repository only inside an OS sandbox, which could not start: ${said}`);
-        return undefined;
+        // The jail itself failing is no "can't be read": the caller must not go on as if the files were absent.
+        if (r.error || r.status !== 0 || /^(bwrap|sandbox-exec):/.test(said))
+            throw new Error(`Orchid reads an agent's repository only inside an OS sandbox, which could not start: ${said || String(r.error ?? r.signal ?? r.status)}`);
+        return files.map(({ max }, i) => {
+            if (!plain[i])
+                return undefined;
+            try {
+                return readRegularBytes(path.join(scratch, String(i)), max, { noFollow: true });
+            }
+            catch {
+                return undefined;
+            }
+        });
     }
-    return r.stdout;
+    finally {
+        dropJailScratch(scratch);
+    }
 }
+/**
+ * The folders made for one jailed git each (#537 re-review): the only folders of Orchid's a place
+ * jail binds. Never backup.git, a mirror or any other folder Orchid keeps: a link the agent swaps
+ * into its place resolves inside the jail, so anything bound is something the agent can make git
+ * read. A scratch folder holds only what that one git writes from the place (and the place's own
+ * snapshot index), it lives in .orchid/staging (which no agent reads) under a random name, and it
+ * is removed when the git is done.
+ */
+const scratches = new Set();
+/** A new scratch folder under `root`'s .orchid/staging for one jailed git; drop it with dropJailScratch. */
+export function jailScratch(root) {
+    const dir = path.resolve(root, ".orchid", "staging", `jail-${process.pid}-${randomBytes(9).toString("hex")}`);
+    mkdirSync(dir, { recursive: true });
+    scratches.add(dir);
+    return dir;
+}
+export function dropJailScratch(dir) {
+    scratches.delete(path.resolve(dir));
+    rmSync(dir, { recursive: true, force: true });
+}
+/** The scratch folder `p` is in (or is), if any. */
+export function jailScratchOf(p) {
+    const r = path.resolve(p);
+    return [...scratches].find((s) => r === s || r.startsWith(s + path.sep));
+}
+/**
+ * Copy the folder `from` (Orchid's own) into the place `place` inside the place jail, with `from`
+ * read-only and the place the only folder it can write: a link in the place leads nowhere else it
+ * can write. A restore's writes on macOS (Linux writes with no race at all, daemon-write.ts
+ * writeTreeAt). Throws when the copy fails.
+ */
+export function copyIntoPlace(jail, from, place) {
+    const cp = "/bin/cp";
+    const words = [...jailWords(jail, { ro: [from], rw: [place] }, cp, [["PATH", "/usr/bin:/bin"]]), cp, "-pR", `${from}/.`, `${place}/`];
+    const r = spawnSync(words[0], words.slice(1), { stdio: ["ignore", "ignore", "pipe"], timeout: COPY_TIMEOUT_MS, killSignal: "SIGKILL", env: { PATH: "/usr/bin:/bin" } });
+    if (r.status !== 0 || r.error)
+        throw new Error(`Orchid could not write the snapshot's files into ${place}: ${String(r.stderr ?? r.error ?? "").split(LINE_BREAK)[0]}`);
+}
+const COPY_TIMEOUT_MS = 300_000;
 /** How deep a copy of a git folder goes: objects/<xx>/<file> and refs nested as deep as gitFolderProblem walks. */
 const COPY_DEPTH = 32;
 /** The largest file of a git folder Orchid copies: a pack file. */

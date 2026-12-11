@@ -361,7 +361,7 @@ describe("every git with an agent's place as its work tree runs in the place jai
     expect(readFileSync(path.join(SRC, "git", "process.ts"), "utf8")).toMatch(/const jail = jailer\?\.\(args, options\.env, options\.cwd\);/);
   });
 
-  it("a status in a place, a snapshot and a restore of it each start git inside the jail", async (ctx) => {
+  it("a status, a diff, a snapshot and a restore of a place start git only in a jail that binds nothing of Orchid's but a scratch folder", async (ctx) => {
     if (process.platform === "win32") return ctx.skip("The recording jail is a shell script.");
     const { forceJail } = await import("../../src/authority/place-jail.js");
     const { backupNow, latestSnapshot, restoreFiles, worktreeKey } = await import("../../src/backup/index.js");
@@ -377,23 +377,63 @@ describe("every git with an agent's place as its work tree runs in the place jai
     forceJail({ kind: "bwrap", program: recorder });
     try {
       const starts = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
-      const seen = (what: string, run: () => void, word: RegExp) => {
+      const orchid = path.join(repo, ".orchid");
+      const home = process.env.HOME ?? "";
+      const xdg = process.env.XDG_CONFIG_HOME ?? "";
+      // Every folder a jail binds, and how (#537 re-review): the system's, the place, the project's
+      // .git, the place's own mirror, the owner's global git config, and a scratch folder made for
+      // that one git. Never backup.git or any other folder of Orchid's; never the place writable.
+      const allowed = (dir: string, how: string) =>
+        ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/nix"].includes(dir) ||
+        (dir === place && how === "--ro-bind") ||
+        dir === path.join(repo, ".git") ||
+        dir.startsWith(path.join(repo, ".git") + path.sep) ||
+        dir.startsWith(path.join(orchid, "mirrors", "worktrees-s1")) ||
+        dir.startsWith(path.join(orchid, "staging", "jail-")) ||
+        (how === "--ro-bind" && (dir.startsWith(home + path.sep) || (xdg !== "" && dir.startsWith(xdg + path.sep))) && /(\.gitconfig|git\/(config|ignore|attributes))$/.test(dir));
+      const binds = (line: string) => [...line.matchAll(/(--ro-bind|--bind) (\S+) \S+/g)].map((m) => ({ how: m[1]!, dir: m[2]! }));
+      const seen = (what: string, run: () => void, word?: RegExp) => {
         const before = starts().length;
         run();
         const mine = starts().slice(before);
-        expect(mine.filter((l) => word.test(l)), what).not.toEqual([]);
-        // Each git of it has the place bound read-only, and nothing writes into it.
-        for (const l of mine.filter((m) => m.includes(place))) expect(l, what).toContain(`--ro-bind ${place} ${place}`);
+        if (word) expect(mine.filter((l) => word.test(l)), what).not.toEqual([]);
+        for (const l of mine) expect(binds(l).filter((b) => !allowed(b.dir, b.how)), `${what}: ${l}`).toEqual([]);
+        return mine;
       };
       seen("status", () => execGit(["-C", place, "status", "--porcelain"], { cwd: place, encoding: "utf8" }), / status /);
+      seen("diff", () => execGit(["diff", "HEAD"], { cwd: place, encoding: "utf8" }), / diff /);
       seen("snapshot", () => backupNow(rootLedger(repo), repo, place), / add -A /);
+      writeFileSync(path.join(place, "work.txt"), "changed\n");
+      seen("snapshot of a change", () => backupNow(rootLedger(repo), repo, place), / add -A /);
       const commit = latestSnapshot(repo, worktreeKey(place))!.commit;
-      const before = starts().length;
-      restoreFiles(rootLedger(repo), repo, commit, place);
-      const restore = starts().slice(before);
-      expect(restore.some((l) => / checkout-index /.test(l) && l.includes(`--bind ${place} ${place}`))).toBe(true);
+      // A restore writes the place without git in it: no git it starts has the place as its work tree.
+      const restore = seen("restore", () => restoreFiles(rootLedger(repo), repo, commit, place));
+      expect(restore.filter((l) => / checkout-index /.test(l))).toEqual([]);
+      // A git folder named with no work tree, run from a place: the place is its work tree, jailed (nit).
+      const bare = path.join(tempDir(), "b.git");
+      git(tempDir(), "init", "-q", "--bare", bare);
+      expect(() => execGit(["--git-dir", bare, "status"], { cwd: place, encoding: "utf8" })).toThrow(/the place jail binds only/);
+      expect(() => execGit(["--git-dir", path.join(repo, ".orchid", "backup.git"), "ls-files"], { cwd: place, encoding: "utf8" })).toThrow(/the place jail binds only/);
     } finally {
       forceJail(undefined);
     }
+  });
+
+  it("knows every jail profile Orchid builds: each call of jailWords is listed here, with what it binds", () => {
+    const sites = files(SRC).flatMap((f) =>
+      readFileSync(f, "utf8")
+        .split("\n")
+        .filter((l) => /\bjailWords\(jail/.test(l) && !/function jailWords/.test(l))
+        .map((l) => `${path.relative(SRC, f).split(path.sep).join("/")}: ${l.trim().slice(0, 60)}`),
+    );
+    // readPlaceFiles: the place read-only, a scratch folder for the copies writable. copyIntoPlace: Orchid's restore folder read-only, the place writable.
+    // jailed (the other side of a fetch from or push to a clone): the clone read-only, or writable for a push.
+    // placeJailFor (every git with a place as its work tree): see the test above.
+    expect(sites.sort()).toEqual([
+      "authority/place-jail.ts: const words = [...jailWords(jail, { ro: [from], rw: [place] ",
+      "authority/place-jail.ts: const words = [...jailWords(jail, { ro: [place], rw: [scratc",
+      "git/daemon-git.ts: jail ? `${jailWords(jail.jail, jail.dirs, gitProgram(), [[\"P",
+      "git/daemon-git.ts: return jailWords(jail, { ro: [...ro, ...globalConfigFiles(en",
+    ].sort());
   });
 });
