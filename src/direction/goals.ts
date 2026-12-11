@@ -38,8 +38,11 @@ export function listGoals(ledger: Ledger): Goal[] {
   return rows.map((r) => JSON.parse(r.value) as Goal);
 }
 
+/** The ledger setting a goal is kept under: `goal:<goalKey>`. */
+export const goalSetting = (name: string) => PREFIX + goalKey(name);
+
 export function getGoal(ledger: Ledger, name: string): Goal | undefined {
-  const raw = ledger.getSetting(PREFIX + goalKey(name));
+  const raw = ledger.getSetting(goalSetting(name));
   return raw ? (JSON.parse(raw) as Goal) : undefined;
 }
 

@@ -1,4 +1,6 @@
 import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { firstRun, firstRunProblem } from "../git/first-run.js";
+import { FIRST_COMMIT, IDENTITY_FIX, shortBranch } from "../git/unborn.js";
 import os from "node:os";
 import path from "node:path";
 import { CONFIG_FILE, ConfigError, loadConfig, type OrchidConfig } from "../config.js";
@@ -16,7 +18,7 @@ import { dashboardSettingsFile, listenAddress, readDashboardSettings, whoCanSee 
 import { lockfileConflict, lockfileIn, lockfileList } from "./lockfile.js";
 import { Ledger } from "../ledger/ledger.js";
 import { emptyDir } from "./empty-dir.js";
-import { envDir, holds, orchidUserDir, ownerUserDir, readRunningRecord, runningUserDirRecord, secretsFolderProblem } from "./user-paths.js";
+import { envDir, holds, orchidUserDir, ownerUserDir, readRunningRecord, readRunningRecords, runningUserDirRecord, secretsFolderProblem } from "./user-paths.js";
 import { agentReach, agentWriteAreas, defaultDomains, installHelp, projectWritable, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { quote } from "../sandbox/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
@@ -461,8 +463,19 @@ export function agentCdCheck(env: NodeJS.ProcessEnv, home = os.homedir()): Check
  * ignored (#303): not yours alone, or left by an Orchid that is no longer running.
  */
 export function userDirCheck(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform, home: string = os.homedir()): Check | undefined {
-  const record = readRunningRecord(home);
-  const file = runningUserDirRecord(home);
+  // Two running Orchids, each with its own folder: this shell's and the default (review of #499).
+  const live = readRunningRecords(env, platform, home).flatMap((r) => (r.state === "ok" ? [r] : []));
+  if (live.length > 1 && new Set(live.map((r) => path.resolve(r.dir))).size > 1) {
+    const [shell, standard] = live;
+    return {
+      name: "Orchid's folder",
+      level: "warn",
+      detail: `two running Orchids use different private folders: ${shell!.dir} (process ${shell!.pid}) and ${standard!.dir} (process ${standard!.pid}); your dashboard commands use ${standard!.dir}`,
+      fix: "Stop the Orchid you don't mean to run, or set XDG_CONFIG_HOME in this shell as that Orchid has it.",
+    };
+  }
+  const record = readRunningRecord(env, platform, home);
+  const file = record.state === "none" ? runningUserDirRecord(env, platform, home) : record.file;
   if (record.state === "untrusted") {
     return {
       name: "Orchid's folder",
@@ -579,6 +592,18 @@ export function projectSteps(o: DoctorOptions & { root: string }): DoctorStep[] 
   const settings = once(() => [".claude/settings.json", ".claude/settings.local.json"].map((f) => (existsSync(path.join(root, f)) ? readText(path.join(root, f)) : "")).join("\n"));
   return [
     { name: "Project", run: () => project().line ?? { name: "Project", level: "ok", detail: `${CONFIG_FILE} is valid` } },
+    // What stops `orchid supervise` on a first run (#489): no commits yet, or no git name and email. Silent when neither.
+    withConfig("Commits", () => {
+      const state = firstRun(root);
+      const problem = firstRunProblem(root, state);
+      if (!problem) return undefined;
+      const [detail, fix] = state.unborn && state.existing
+        ? [`this checkout's branch ${shortBranch(state.branch ?? "HEAD")} has no commits: Orchid needs one with commits to start`, `git switch ${shortBranch(state.existing)}`]
+        : state.unborn
+          ? ["no commits yet: Orchid needs one to start", state.noIdentity ? `${IDENTITY_FIX} Then run: ${FIRST_COMMIT}` : `Run: ${FIRST_COMMIT}`]
+          : ["git has no name and email to commit with, so agents' commits fail", IDENTITY_FIX];
+      return { name: "Commits", level: "fail", blocking: false, detail, fix };
+    }),
     withConfig("Usage pacing", usagePacingCheck),
     withConfig(".gitignore", () => {
       const ignore = existsSync(path.join(root, ".gitignore")) ? readFileSync(path.join(root, ".gitignore"), "utf8") : "";

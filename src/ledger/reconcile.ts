@@ -1,5 +1,6 @@
 import { placeKey, type Worktree, type WorktreeSource } from "../git/worktrees.js";
 import type { Agent, Ledger } from "./ledger.js";
+import { orchestratorPlace } from "../git/admin.js";
 import { AGENT_STATUSES, TERMINAL_AGENT_STATUSES } from "./schema.js";
 
 /** Liveness of an agent's Claude session. "unknown" when the probe has nothing to go on. */
@@ -57,12 +58,15 @@ export function worktreeViews(listed: Worktree[], agents: Agent[]): WorktreeView
     if (!keys.has(p)) keys.set(p, placeKey(p));
     return keys.get(p);
   };
+  // Orchid's own orchestrator place is no one's worktree to decide about: never an orphan (#521).
+  const main = listed.find((w) => w.main);
+  const own = main ? keyOf(orchestratorPlace(main.path)) : undefined;
   return listed.map((wt) => {
     const agentIds = agents
       .filter((a) => a.worktree_path && keyOf(a.worktree_path) === wt.path)
       .map((a) => a.id);
     // A prunable entry is a worktree git still knows about whose directory is gone.
-    return { ...wt, agentIds, orphan: !wt.main && !wt.bare && !wt.prunable && agentIds.length === 0 };
+    return { ...wt, agentIds, orphan: !wt.main && !wt.bare && !wt.prunable && agentIds.length === 0 && wt.path !== own };
   });
 }
 

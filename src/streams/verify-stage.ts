@@ -1,4 +1,4 @@
-import type { CheckRun, CiSource } from "../github/ci.js";
+import { latestRuns, type CheckRun, type CiSource } from "../github/ci.js";
 import type { Ledger, Stream } from "../ledger/ledger.js";
 import { NOT_READY_LABEL, type PullRequests } from "../forge/pulls.js";
 import { baseOf } from "./landed.js";
@@ -197,11 +197,10 @@ async function settleCancelled(env: StageEnv, stream: Stream, rec: StageRecord):
     return `PR #${rec.pr} for ${stream.id}: ${did.join("; ")}.`;
   };
   if (!pr || pr.state !== "open" || pr.headSha !== rec.sha) return done([]);
-  const runs = await ci.checkRuns(rec.sha!);
+  // The latest result of each check (#446): a check whose latest run is the cancelled one has not run again.
+  const runs = await latestRuns(ci, rec.sha!);
   if (runs.some((r) => r.status !== "completed")) return undefined;
-  const byName = new Map<string, string[]>();
-  for (const r of runs) byName.set(r.name, [...(byName.get(r.name) ?? []), r.conclusion ?? ""]);
-  const stale = !runs.length || [...byName.values()].some((c) => c.every((x) => x === "cancelled"));
+  const stale = !runs.length || runs.some((r) => r.conclusion === "cancelled");
   return done(stale ? await rerunOnce(ci, rec.cancelled!, rec.sha!) : []);
 }
 

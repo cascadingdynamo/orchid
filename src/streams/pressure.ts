@@ -233,12 +233,14 @@ export interface Pressure {
   history: LandingHistory;
   /** Stuck PRs Orchid can act on with no fix round under way: each will need a slot to finish. */
   finishingNeeded: number;
+  /** The globs of generated files (generatedPaths): they never hold work. */
+  generated: string[];
 }
 
 const LIVE = new Set(["open", "review"]);
 
 /** Integration pressure now, from the ledger alone: this project's own streams and events. */
-export function integrationPressure(ledger: Ledger, config: Pick<OrchidConfig, "maxStreams">, now = Date.now()): Pressure {
+export function integrationPressure(ledger: Ledger, config: Pick<OrchidConfig, "maxStreams" | "generated">, now = Date.now()): Pressure {
   const history = landingHistory(ledger, config);
   const stuck: PrWait[] = [];
   const external: PrWait[] = [];
@@ -263,17 +265,24 @@ export function integrationPressure(ledger: Ledger, config: Pick<OrchidConfig, "
       (prolonged ? stuck : external).push({ ...base, state: prolonged ? "prolonged" : "external", since: known.externalSince });
     }
   }
-  return { on: stuck.length > history.baseline, stuck, external, history, finishingNeeded: stuck.filter((w) => w.state === "actionable").length };
+  return { on: stuck.length > history.baseline, stuck, external, history, finishingNeeded: stuck.filter((w) => w.state === "actionable").length, generated: generatedPaths(config) };
 }
 
 /**
  * Files tooling rebuilds, which never hold work and never make a real conflict: a change to them is
  * regenerated after the other lands. Narrow on purpose, since a project's hand-written `.d.ts` or
- * patched vendor code is real work. TODO: the owner-only `generated` setting (#463, config.generated)
- * is now on main; this list should come from its paths.
+ * patched vendor code is real work.
  */
 const GENERATED = ["**/dist/**", "**/node_modules/**", "**/*.min.js"];
-export const authored = (file: string) => !ownsPath(GENERATED, file);
+
+/**
+ * The globs of generated files: the list above and the paths the owner declares in `generated`
+ * (#463, config.generated), which `orchid stream regenerate` rebuilds on a merge of main (#475).
+ * Matched as that merge matches them (ownsPath, as regenerateOnly does), never by a second matcher.
+ */
+export const generatedPaths = (config: Pick<OrchidConfig, "generated">): string[] => [...GENERATED, ...config.generated.flatMap((g) => g.paths)];
+/** Whether `file` is written by hand: in none of `generated` (generatedPaths). */
+export const authored = (file: string, generated: string[]) => !ownsPath(generated, file);
 
 /**
  * Why `task` would worsen the jam: it changes files a stuck PR changes or works in, or it depends on
@@ -291,7 +300,7 @@ export function blockedBy(ledger: Ledger, task: Task, p: Pressure): string | und
     const dep = task.depends_on.find((id) => ledger.getTask(id)?.stream_id === w.stream);
     if (dep) return `${task.id} waits for ${pr} to land: it depends on ${dep}, which is in that PR`;
     const s = ledger.getStream(w.stream);
-    const own = w.files.filter(authored);
+    const own = w.files.filter((f) => authored(f, p.generated));
     const area = w.state === "conflict" ? own : [...(s ? streamArea(ledger, s) : []), ...own];
     const shared = files.find((f) => ownsPath(area, f) || own.some((x) => ownsPath([f], x)));
     if (shared) return `${task.id} waits for ${pr} to land: both change ${shared}`;

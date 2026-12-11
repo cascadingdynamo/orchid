@@ -88,7 +88,8 @@ describe("orchid doctor and the project config", () => {
   });
 
   it("with allowApiBilling and an API key in the environment, no subscription login is needed (#223)", () => {
-    const shell = fakeShell({ "claude auth status": { code: 0, stdout: JSON.stringify({ loggedIn: false }) } });
+    // The real CLI exits 1 when logged out, with its answer on stdout (2.1.341, #489).
+    const shell = fakeShell({ "claude auth status": { code: 1, stdout: JSON.stringify({ loggedIn: false }) } });
     // A fake key: only its presence counts.
     const withKey = { ...env(), ANTHROPIC_API_KEY: "fake-key" };
     const ok = machineChecks({ root: repoWithConfig({ allowApiBilling: true, apiBudget: { monthlyUsd: 10 } }), env: withKey, shell }).find((c) => c.name === "Claude login");
@@ -266,14 +267,15 @@ describe("orchid doctor's API budget check (#142)", () => {
 describe("Orchid's folder in this shell and in the running Orchid", () => {
   it("warns when they differ, and says nothing when they agree or nothing is recorded", () => {
     const home = tempDir();
-    const service = { XDG_CONFIG_HOME: path.join(tempDir(), "service") };
+    // The service sets no XDG_CONFIG_HOME, the shell does (in a shell profile, say).
+    const service = {};
     const shell = { XDG_CONFIG_HOME: path.join(tempDir(), "shell") };
     expect(userDirCheck(shell, "linux", home)).toBeUndefined();
     recordRunningUserDir(service, "linux", home);
     expect(userDirCheck(service, "linux", home)).toBeUndefined();
     const c = userDirCheck(shell, "linux", home)!;
     expect(c).toMatchObject({ name: "Orchid's folder", level: "warn" });
-    expect(c.detail).toContain(path.join(service.XDG_CONFIG_HOME, "orchid"));
+    expect(c.detail).toContain(path.join(home, ".config", "orchid"));
     expect(c.detail).toContain(path.join(shell.XDG_CONFIG_HOME, "orchid"));
     expect(c.fix).toContain("XDG_CONFIG_HOME");
   });
@@ -282,18 +284,18 @@ describe("Orchid's folder in this shell and in the running Orchid", () => {
   it.runIf(process.platform !== "win32")("warns when the record is not to be trusted", () => {
     const home = tempDir();
     recordRunningUserDir({}, "linux", home);
-    chmodSync(runningUserDirRecord(home), 0o666);
+    chmodSync(runningUserDirRecord({}, "linux", home), 0o666);
     const c = userDirCheck({}, "linux", home)!;
     expect(c).toMatchObject({ name: "Orchid's folder", level: "warn" });
     expect(c.detail).toContain("ignores");
     expect(c.detail).toContain("open to other users");
-    expect(c.fix).toContain(runningUserDirRecord(home));
+    expect(c.fix).toContain(runningUserDirRecord({}, "linux", home));
   });
 
   it("says when the record names an Orchid that is no longer running", () => {
     const home = tempDir();
     recordRunningUserDir({}, "linux", home);
-    const file = runningUserDirRecord(home);
+    const file = runningUserDirRecord({}, "linux", home);
     const rec = JSON.parse(readFileSync(file, "utf8"));
     writeFileSync(file, JSON.stringify({ ...rec, pid: NO_SUCH_PID }), { mode: 0o600 });
     const c = userDirCheck({}, "linux", home)!;

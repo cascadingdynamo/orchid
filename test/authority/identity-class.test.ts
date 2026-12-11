@@ -265,7 +265,8 @@ describe("fails closed where Orchid can't tell (review of #351)", () => {
       ["Read", { file_path: "/proc/1/environ" }],
       ["Read", { file_path: "/proc/self/environ" }],
       ["Read", { file_path: "/proc/thread-self/cmdline" }],
-      ["Read", { file_path: "/proc/4242/task/4243/environ" }],
+      // Beyond pid_max, so no host has it (#447); a live PID is test/authority/proc-identity-order.test.ts.
+      ["Read", { file_path: "/proc/4294967296/task/4294967297/environ" }],
       ["Read", { file_path: "/proc//1/mem" }],
       ["Grep", { pattern: "ORCHID_SESSION_KEY", path: "/proc" }],
       ["Grep", { pattern: "x", path: "/proc/1" }],

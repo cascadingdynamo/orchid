@@ -1,3 +1,4 @@
+import { heldLabel, taskHold } from "./env-hold.js";
 import { MAINTENANCE_LANE } from "../maintenance/sweep.js";
 import { isSpikeStream } from "./spike.js";
 import { fixesAllowed, HOURS, idleStatus, maintenanceWork } from "../actors/index.js";
@@ -265,7 +266,8 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
     if (activeEditor(ledger, stream.id)) continue;
     const mine = tasks
       .filter((t) => t.stream_id === stream.id && (t.status === "ready" || t.status === "paused" || (t.status === "running" && !t.owner_agent)))
-      .filter((t) => depsDone(ledger, t) && allowed(t))
+      // A task a cause in the machine holds comes back only through the hold's re-check (#500).
+      .filter((t) => depsDone(ledger, t) && allowed(t) && !taskHold(ledger, t.id))
       .sort(byRank);
     if (mine[0]) candidates.push({ stream, task: mine[0] });
   }
@@ -353,6 +355,11 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
   const parts: string[] = [];
   if (refusals.length) parts.push(`ready work is waiting for a slot (${[...new Set(refusals)].join("; ")})`);
   if (busy.length) parts.push(`streams with an editor at work: ${busy.join(", ")}`);
+  // Held by a cause in the machine (#500): shown with the cause, never offered as resumable.
+  for (const t of tasks) {
+    const hold = taskHold(ledger, t.id);
+    if (hold) parts.push(`${t.id} is ${heldLabel(hold, config.hookCommand)}`);
+  }
   if (planned) parts.push(`${planned} planned task(s) wait for the tasks they depend on`);
   for (const line of pressureLines(pressure)) parts.push(line.replace(/\.$/, ""));
   if (inbox) parts.push(`${inbox} inbox item(s) wait for the owner to promote them`);

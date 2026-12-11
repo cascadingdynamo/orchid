@@ -3,11 +3,12 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { sessionCacheDir, worktreesRoot } from "../../src/authority/index.js";
+import { tmpFits, workerTmpDir } from "../../src/authority/worker-tmp.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { callDaemon, serveAgents, SOCKET_VAR, type CallIdentity } from "../../src/daemon/rpc.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { agentEnded, WorkerPool, workerType, workerTypes, type WorkerEnd } from "../../src/supervisor/workers.js";
-import { handoffPath } from "../../src/streams/heal.js";
+import { failedAttempts, handoffPath } from "../../src/streams/heal.js";
 import { setSkillOverride } from "../../src/skills/manage.js";
 import { bindReviewer, claimReviewerSession } from "../../src/streams/blind-review.js";
 import { legacyStream, onCleanup, tempRepo, testProject, writeGitFile } from "../helpers.js";
@@ -73,8 +74,8 @@ describe("the worker pool (#106)", () => {
     expect(fs.denyWrite).toContain(t.b.worktree_path);
     expect(fs.allowWrite).toContain(sessionCacheDir(t.repo, "wa"));
     expect(s.options.sandbox!.network.allowUnixSockets).toEqual([info.socket]);
-    expect(s.options.env).toMatchObject({ ORCHID_ROLE: "worker", ORCHID_AGENT_ID: "wa", ORCHID_TASK_ID: "T1", ORCHID_SESSION_ID: info.session, [SOCKET_VAR]: info.socket, TMPDIR: path.join(sessionCacheDir(t.repo, "wa"), "tmp") });
-    expect(existsSync(path.join(sessionCacheDir(t.repo, "wa"), "tmp"))).toBe(true);
+    expect(s.options.env).toMatchObject({ ORCHID_ROLE: "worker", ORCHID_AGENT_ID: "wa", ORCHID_TASK_ID: "T1", ORCHID_SESSION_ID: info.session, [SOCKET_VAR]: info.socket, TMPDIR: workerTmpDir(t.repo, "wa") });
+    expect(existsSync(workerTmpDir(t.repo, "wa"))).toBe(true);
     expect(t.ledger.getAgent("wa")).toMatchObject({ status: "running", session_id: info.session });
     expect(t.pool.list().map((w) => w.agent)).toEqual(["wa"]);
   });
@@ -123,7 +124,11 @@ describe("the worker pool (#106)", () => {
 
   it("ends the agent with its session: done, the task to verifying, the handoff, and the result for the orchestrator", async () => {
     const t = setup();
-    t.runner.script = (_m, s) => s.emit({ type: "text", text: "T1 built on its branch; tests pass." });
+    t.runner.script = (_m, s) => {
+      // Its brief's last step: it reports itself done (#500).
+      t.ledger.updateAgent("wa", { status: "done" }, "wa");
+      s.emit({ type: "text", text: "T1 built on its branch; tests pass." });
+    };
     await t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "Do T1." });
     await settle();
     expect(t.ledger.getAgent("wa")).toMatchObject({ status: "done", last_summary: "T1 built on its branch; tests pass." });
@@ -132,6 +137,61 @@ describe("the worker pool (#106)", () => {
     expect(t.ended[0]).toMatchObject({ ok: true, type: "orchid:implementer", text: "T1 built on its branch; tests pass." });
     expect(t.runner.current!.closed).toBe(true);
     expect(t.pool.list()).toEqual([]);
+  });
+
+  it("counts an implementer that ended without reporting as a failed attempt, and sends its task to no check (#500)", async () => {
+    const t = setup();
+    // Its commands could not run, so it never reported; its turn still ended "ok".
+    t.runner.script = (_m, s) => s.emit({ type: "text", text: "I could not run anything." });
+    await t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "Do T1." });
+    await settle();
+    expect(t.ledger.getAgent("wa")!.status).toBe("failed");
+    expect(t.ledger.getAgent("wa")!.last_summary).toMatch(/ended without reporting: no `orchid agent update wa --status done`/);
+    expect(t.ledger.getTask("T1")!.status).toBe("running");
+    expect(failedAttempts(t.ledger, "T1").map((a) => a.id)).toEqual(["wa"]);
+    expect(t.ended[0]).toMatchObject({ ok: false });
+  });
+
+  it("takes a report of blocked, or a wait on its own question, as a report: not a failed attempt (#500 review)", async () => {
+    const t = setup();
+    t.runner.script = (_m, s) => {
+      t.ledger.updateAgent("wa", { status: "blocked", last_summary: "needs the API key" }, "wa");
+      s.emit({ type: "text", text: "Blocked." });
+    };
+    await t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "Do T1." });
+    await settle();
+    expect(failedAttempts(t.ledger, "T1")).toEqual([]);
+    t.ledger.updateTask("T1", { status: "running" });
+    t.ledger.registerAgent({ id: "wq", role: "worker", task_id: "T1", worktree_path: t.place("q"), status: "queued" });
+    t.runner.script = (_m, s) => {
+      t.ledger.askQuestion({ text: "Which date format?", agent_id: "wq", recommend: "ISO", options: ["ISO", "US"], why: "Test reason." });
+      s.emit({ type: "text", text: "Waiting for the owner." });
+    };
+    await t.pool.start({ agent: "wq", type: "orchid:implementer", prompt: "Do T1." });
+    await settle();
+    expect(t.ledger.getAgent("wq")!.status).not.toBe("failed");
+    expect(failedAttempts(t.ledger, "T1")).toEqual([]);
+  });
+
+  it("keeps the old rule for other types: a reviewer's end sends its task on as before (#500 review)", async () => {
+    const t = setup();
+    t.ledger.updateAgent("wb", { task_id: "T1" });
+    t.runner.script = (_m, s) => s.emit({ type: "text", text: "Looked." });
+    await t.pool.start({ agent: "wb", type: "orchid:reviewer", prompt: "Review." });
+    await settle();
+    expect(t.ledger.getAgent("wb")!.status).toBe("done");
+    expect(t.ledger.getTask("T1")!.status).toBe("verifying");
+  });
+
+  it("sends a task to be checked only when its worker reported done (#500)", () => {
+    const t = setup();
+    agentEnded(t.project, t.ledger.getAgent("wa")!, { summary: "ended", implementer: true }, "hook");
+    expect(t.ledger.getTask("T1")!.status).toBe("running");
+    t.ledger.updateTask("T1", { status: "running" });
+    t.ledger.registerAgent({ id: "wc", role: "worker", task_id: "T1", worktree_path: t.place("c"), status: "running" });
+    t.ledger.updateAgent("wc", { status: "done" }, "wc");
+    agentEnded(t.project, t.ledger.getAgent("wc")!, { summary: "built", implementer: true }, "hook");
+    expect(t.ledger.getTask("T1")!.status).toBe("verifying");
   });
 
   it("marks a worker whose session fails as failed, and leaves its task where it was", async () => {
@@ -143,6 +203,24 @@ describe("the worker pool (#106)", () => {
     expect(t.ledger.getAgent("wa")!.last_summary).toContain("process exited with code 1");
     expect(t.ledger.getTask("T1")!.status).toBe("running");
     expect(t.ended[0]).toMatchObject({ ok: false, error: "process exited with code 1" });
+  });
+
+  it("gives a worker a temp folder the sandbox's sockets fit in, kept while it runs and through a restart, removed when it ends (#498)", async () => {
+    const t = setup();
+    t.runner.script = () => new Promise(() => {});
+    const start = () => t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "Do T1." }).then(() => t.runner.current!.options.env.TMPDIR!);
+    const tmp = await start();
+    expect(tmpFits(tmp)).toBe(true);
+    expect(existsSync(tmp)).toBe(true);
+    // A stop and a start at once: the old session's end never removes the folder the new one made.
+    const stopping = t.pool.stop("wa");
+    const again = await start();
+    await stopping;
+    expect(again).toBe(tmp);
+    expect(existsSync(tmp)).toBe(true);
+    await t.pool.stopAll();
+    // In the agent cache it stays, as before; in Orchid's per-user folder it goes.
+    expect(existsSync(tmp)).toBe(tmp.startsWith(sessionCacheDir(t.repo, "wa")));
   });
 
   it("stops sessions for Orchid's own reasons without ending their agents", async () => {

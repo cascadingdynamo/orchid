@@ -182,16 +182,22 @@ export function integrationPressure(ledger, config, now = Date.now()) {
             (prolonged ? stuck : external).push({ ...base, state: prolonged ? "prolonged" : "external", since: known.externalSince });
         }
     }
-    return { on: stuck.length > history.baseline, stuck, external, history, finishingNeeded: stuck.filter((w) => w.state === "actionable").length };
+    return { on: stuck.length > history.baseline, stuck, external, history, finishingNeeded: stuck.filter((w) => w.state === "actionable").length, generated: generatedPaths(config) };
 }
 /**
  * Files tooling rebuilds, which never hold work and never make a real conflict: a change to them is
  * regenerated after the other lands. Narrow on purpose, since a project's hand-written `.d.ts` or
- * patched vendor code is real work. TODO: the owner-only `generated` setting (#463, config.generated)
- * is now on main; this list should come from its paths.
+ * patched vendor code is real work.
  */
 const GENERATED = ["**/dist/**", "**/node_modules/**", "**/*.min.js"];
-export const authored = (file) => !ownsPath(GENERATED, file);
+/**
+ * The globs of generated files: the list above and the paths the owner declares in `generated`
+ * (#463, config.generated), which `orchid stream regenerate` rebuilds on a merge of main (#475).
+ * Matched as that merge matches them (ownsPath, as regenerateOnly does), never by a second matcher.
+ */
+export const generatedPaths = (config) => [...GENERATED, ...config.generated.flatMap((g) => g.paths)];
+/** Whether `file` is written by hand: in none of `generated` (generatedPaths). */
+export const authored = (file, generated) => !ownsPath(generated, file);
 /**
  * Why `task` would worsen the jam: it changes files a stuck PR changes or works in, or it depends on
  * a task in one. Undefined when it is independent. A PR stuck only on a conflict with another of
@@ -211,7 +217,7 @@ export function blockedBy(ledger, task, p) {
         if (dep)
             return `${task.id} waits for ${pr} to land: it depends on ${dep}, which is in that PR`;
         const s = ledger.getStream(w.stream);
-        const own = w.files.filter(authored);
+        const own = w.files.filter((f) => authored(f, p.generated));
         const area = w.state === "conflict" ? own : [...(s ? streamArea(ledger, s) : []), ...own];
         const shared = files.find((f) => ownsPath(area, f) || own.some((x) => ownsPath([f], x)));
         if (shared)

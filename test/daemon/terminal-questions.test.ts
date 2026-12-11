@@ -1,7 +1,10 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { startDaemon } from "../../src/daemon.js";
+import Database from "../../src/db/sqlite.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { NEEDS_YOU } from "../../src/ledger/answer-how.js";
+import { openEnvHold, type EnvHold } from "../../src/streams/env-hold.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { tempRepo } from "../helpers.js";
 
@@ -13,6 +16,13 @@ import { tempRepo } from "../helpers.js";
  */
 
 const quiet = { pollMs: 0, watchMs: 0, questionMs: 0 } as const;
+
+/** A write made outside Orchid's own process, as an agent with the ledger file would make it. */
+function rawWrite(repo: string, sql: string, ...args: (string | number | null)[]) {
+  const db = new Database(path.join(repo, ".orchid", "orchid.db"), { busyTimeoutMs: 5000 });
+  db.prepare(sql).run(...args);
+  db.close();
+}
 
 describe("the supervise terminal without Discord (#495)", () => {
   it("prints each new question once, in one marked block with the command that answers it", async () => {
@@ -164,6 +174,40 @@ describe("the supervise terminal without Discord (#495)", () => {
       expect(printed[0]).toContain(">>   Choice 3: nom");
       expect(printed[0]).toMatch(/>> {5}orchid question answer 1 --choice 3 --of r\d+ {3}\(recommended\)/);
       expect(printed[0]).toContain(">>   | Which parser now?");
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  it("brings every kind of owner notice through the same two paths: a held worker start as its question's block, a put-back decision as a marked line", async () => {
+    const repo = tempRepo();
+    const lines: string[] = [];
+    const daemon = await startDaemon({ projects: [{ name: "app", root: repo }], runner: new FakeSessionRunner(), ...quiet, log: (l) => lines.push(l) });
+    try {
+      const r = daemon.projects[0]!;
+      // Workers can't start (#500): the supervisor asks one question, and that question is the whole notice.
+      r.project.ledger.addTask({ id: "T1", title: "one", status: "paused" });
+      const { hold } = openEnvHold(r.project.ledger, "sandbox", "bwrap: No such file or directory", "T1");
+      const before = lines.length;
+      (r.supervisor as unknown as { envNotice(h: EnvHold): void }).envNotice(hold);
+      daemon.tellOwner();
+      const printed = lines.slice(before);
+      expect(printed, JSON.stringify(printed)).toHaveLength(1);
+      expect(printed[0]).toMatch(/^\n>> \[app\] Orchid needs you: question #\d+, a choice/);
+      expect(printed[0]).toContain(">>   | Workers can't start: the ");
+      expect(printed[0]).toMatch(/>> {5}orchid question answer \d+ --choice 1 --of r\d+ {3}\(recommended\)/);
+      // An owner decision written outside Orchid and put back (#506): one line, marked as needing the owner.
+      const q = r.project.ledger.askQuestion({ text: "Ship it?", recommend: "approve", why: "green" });
+      daemon.tellOwner();
+      const mark = lines.length;
+      rawWrite(repo, "UPDATE questions SET status = 'answered', answer = 'Approved', answered_by = 'owner' WHERE id = ?", q.id);
+      daemon.checkOwners();
+      const put = lines.slice(mark).filter((l) => l.includes("outside Orchid's own process"));
+      expect(put, JSON.stringify(lines.slice(mark))).toHaveLength(1);
+      expect(put[0]!.startsWith(`${NEEDS_YOU} [app] `), put[0]).toBe(true);
+      expect(put[0]).toContain("orchid supervise --no-discord");
+      expect(lines.join("\n")).not.toContain("Discord ");
+      expect(lines.join("\n")).not.toMatch(/#alerts|#inbox/);
     } finally {
       await daemon.stop();
     }

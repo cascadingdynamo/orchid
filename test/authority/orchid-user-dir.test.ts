@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -163,25 +163,37 @@ describe("relative folders in the environment are ignored, as the XDG spec says 
 });
 
 describe("the folder the running Orchid uses (#188)", () => {
-  it("is recorded in the default folder, which every deny list holds, and the owner's commands use it", () => {
+  it("is recorded in the running Orchid's own folder, and a shell that sets XDG_CONFIG_HOME where the service does not still finds it", () => {
     const home = tempDir();
-    const service = { XDG_CONFIG_HOME: path.join(tempDir(), "service-config") };
+    const service = {};
     const shell = { XDG_CONFIG_HOME: path.join(tempDir(), "shell-config") };
     // Nothing recorded: the shell's own folder.
     expect(ownerUserDir(shell, "linux", home)).toBe(orchidUserDir(shell, "linux", home));
     recordRunningUserDir(service, "linux", home);
-    expect(runningUserDirRecord(home)).toBe(path.join(home, ".config", "orchid", "running-dir"));
-    for (const env of [{}, service, shell]) expect(orchidPrivateDirs(env, home)).toContain(path.dirname(runningUserDirRecord(home)));
+    expect(runningUserDirRecord(service, "linux", home)).toBe(path.join(home, ".config", "orchid", "running-dir"));
+    for (const env of [{}, service, shell]) expect(orchidPrivateDirs(env, home)).toContain(path.dirname(runningUserDirRecord(service, "linux", home)));
     expect(ownerUserDir(shell, "linux", home)).toBe(orchidUserDir(service, "linux", home));
     // The service denies the folder it recorded.
     expect(orchidPrivateDirs(service, home)).toContain(ownerUserDir(shell, "linux", home));
   });
 
+  // #495: an Orchid with its own XDG_CONFIG_HOME keeps its record there, never in the default folder.
+  it("is kept in $XDG_CONFIG_HOME/orchid when the service sets it, and nothing is written in the home folder", () => {
+    const home = tempDir();
+    const service = { XDG_CONFIG_HOME: path.join(tempDir(), "service-config") };
+    recordRunningUserDir(service, "linux", home);
+    expect(runningUserDirRecord(service, "linux", home)).toBe(path.join(service.XDG_CONFIG_HOME, "orchid", "running-dir"));
+    expect(readdirSync(home)).toEqual([]);
+    expect(ownerUserDir(service, "linux", home)).toBe(orchidUserDir(service, "linux", home));
+    // A shell without it is another Orchid's: its own folder.
+    expect(ownerUserDir({}, "linux", home)).toBe(orchidUserDir({}, "linux", home));
+  });
+
   it("ignores a record that is not one absolute path", () => {
     const home = tempDir();
     for (const text of ["relative/orchid\n", "", "/a\n/b\n"]) {
-      mkdirSync(path.dirname(runningUserDirRecord(home)), { recursive: true, mode: 0o700 });
-      writeFileSync(runningUserDirRecord(home), text, { mode: 0o600 });
+      mkdirSync(path.dirname(runningUserDirRecord({}, "linux", home)), { recursive: true, mode: 0o700 });
+      writeFileSync(runningUserDirRecord({}, "linux", home), text, { mode: 0o600 });
       expect(ownerUserDir({}, "linux", home), JSON.stringify(text)).toBe(orchidUserDir({}, "linux", home));
     }
   });
@@ -199,8 +211,7 @@ describe("trusting the running Orchid's record (#303)", () => {
     return { home, service, dir: orchidUserDir(service, "linux", home) };
   }
   /** Write a record by hand, mode 0600 unless given. */
-  function writeRecord(home: string, body: unknown, mode = 0o600): void {
-    const file = runningUserDirRecord(home);
+  function writeRecord(file: string, body: unknown, mode = 0o600): void {
     mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     rmSync(file, { force: true });
     writeFileSync(file, typeof body === "string" ? body : JSON.stringify(body), { mode });
@@ -209,46 +220,46 @@ describe("trusting the running Orchid's record (#303)", () => {
   const alive = { pid: process.pid, token: osProcessProbe.startToken(process.pid) ?? null };
 
   it("is accepted when it and its folder are yours alone and its Orchid runs", () => {
-    const { home, dir } = recorded();
-    expect(runningUserDir(home)).toBe(dir);
-    expect(readRunningRecord(home)).toMatchObject({ state: "ok", dir, pid: process.pid });
+    const { home, service, dir } = recorded();
+    expect(runningUserDir(service, "linux", home)).toBe(dir);
+    expect(readRunningRecord(service, "linux", home)).toMatchObject({ state: "ok", dir, pid: process.pid });
   });
 
   it.runIf(posix)("is ignored when the record is a symlink, even to a private file", () => {
-    const { home, dir } = recorded();
+    const { home, service, dir } = recorded();
     const elsewhere = path.join(tempDir(), "rd");
     writeFileSync(elsewhere, JSON.stringify({ dir, ...alive }), { mode: 0o600 });
-    rmSync(runningUserDirRecord(home));
-    symlinkSync(elsewhere, runningUserDirRecord(home));
-    expect(runningUserDir(home)).toBeUndefined();
+    rmSync(runningUserDirRecord(service, "linux", home));
+    symlinkSync(elsewhere, runningUserDirRecord(service, "linux", home));
+    expect(runningUserDir(service, "linux", home)).toBeUndefined();
     expect(ownerUserDir({}, "linux", home)).toBe(orchidUserDir({}, "linux", home));
-    expect(readRunningRecord(home)).toMatchObject({ state: "untrusted", reason: expect.stringContaining("symlink") });
+    expect(readRunningRecord(service, "linux", home)).toMatchObject({ state: "untrusted", reason: expect.stringContaining("symlink") });
   });
 
   // #303 review (N1): judged on the descriptor read, never on a separate look at the path.
   it.runIf(posix)("is judged on the file it reads: a FIFO there is refused without waiting for a writer", () => {
-    const { home } = recorded();
-    rmSync(runningUserDirRecord(home));
-    expect(spawnSync("mkfifo", [runningUserDirRecord(home)]).status).toBe(0);
-    expect(readRunningRecord(home)).toMatchObject({ state: "untrusted", reason: expect.stringContaining("named pipe (FIFO), not a regular file") });
+    const { home, service } = recorded();
+    rmSync(runningUserDirRecord(service, "linux", home));
+    expect(spawnSync("mkfifo", [runningUserDirRecord(service, "linux", home)]).status).toBe(0);
+    expect(readRunningRecord(service, "linux", home)).toMatchObject({ state: "untrusted", reason: expect.stringContaining("named pipe (FIFO), not a regular file") });
   });
 
   it.runIf(posix)("is ignored when the record is readable or writable by others", () => {
-    const { home, dir } = recorded();
+    const { home, service, dir } = recorded();
     for (const mode of [0o666, 0o644, 0o620]) {
-      writeRecord(home, { dir, ...alive }, mode);
-      expect(runningUserDir(home), mode.toString(8)).toBeUndefined();
+      writeRecord(runningUserDirRecord(service, "linux", home), { dir, ...alive }, mode);
+      expect(runningUserDir(service, "linux", home), mode.toString(8)).toBeUndefined();
     }
   });
 
   it.runIf(posix)("is ignored when the record or its folder belongs to another user", () => {
-    const { home } = recorded();
-    expect(readRunningRecord(home, { uid: process.getuid!() + 1 })).toMatchObject({ state: "untrusted" });
-    expect(runningUserDir(home, { uid: process.getuid!() + 1 })).toBeUndefined();
+    const { home, service } = recorded();
+    expect(readRunningRecord(service, "linux", home, { uid: process.getuid!() + 1 })).toMatchObject({ state: "untrusted" });
+    expect(runningUserDir(service, "linux", home, { uid: process.getuid!() + 1 })).toBeUndefined();
   });
 
   it.runIf(posix)("is ignored when the folder it names is relative, not an orchid folder, a symlink, or open to others", () => {
-    const { home, dir } = recorded();
+    const { home, service, dir } = recorded();
     const open = path.join(tempDir(), "open", "orchid");
     mkdirSync(open, { recursive: true, mode: 0o755 });
     chmodSync(open, 0o755);
@@ -257,27 +268,27 @@ describe("trusting the running Orchid's record (#303)", () => {
     const link = path.join(tempDir(), "orchid");
     symlinkSync(dir, link);
     for (const named of ["relative/orchid", open, notOrchid, link, path.join(tempDir(), "missing", "orchid")]) {
-      writeRecord(home, { dir: named, ...alive });
-      expect(runningUserDir(home), named).toBeUndefined();
-      expect(readRunningRecord(home).state, named).toBe("untrusted");
+      writeRecord(runningUserDirRecord(service, "linux", home), { dir: named, ...alive });
+      expect(runningUserDir(service, "linux", home), named).toBeUndefined();
+      expect(readRunningRecord(service, "linux", home).state, named).toBe("untrusted");
     }
   });
 
   it("is ignored when its Orchid is gone, and the doctor calls it stale", () => {
-    const { home, dir } = recorded();
-    writeRecord(home, { dir, pid: NO_SUCH_PID, token: null });
-    expect(runningUserDir(home)).toBeUndefined();
-    expect(readRunningRecord(home)).toMatchObject({ state: "stale", dir });
+    const { home, service, dir } = recorded();
+    writeRecord(runningUserDirRecord(service, "linux", home), { dir, pid: NO_SUCH_PID, token: null });
+    expect(runningUserDir(service, "linux", home)).toBeUndefined();
+    expect(readRunningRecord(service, "linux", home)).toMatchObject({ state: "stale", dir });
   });
 
   it("is removed on a clean stop, only by the Orchid that wrote it", () => {
     const { home, service, dir } = recorded();
-    writeRecord(home, { dir, pid: process.pid + 1, token: null });
-    clearRunningUserDir(home);
-    expect(existsSync(runningUserDirRecord(home))).toBe(true);
+    writeRecord(runningUserDirRecord(service, "linux", home), { dir, pid: NO_SUCH_PID, token: null });
+    clearRunningUserDir(home, service, "linux");
+    expect(existsSync(runningUserDirRecord(service, "linux", home))).toBe(true);
     recordRunningUserDir(service, "linux", home);
-    clearRunningUserDir(home);
-    expect(existsSync(runningUserDirRecord(home))).toBe(false);
+    clearRunningUserDir(home, service, "linux");
+    expect(existsSync(runningUserDirRecord(service, "linux", home))).toBe(false);
   });
 
   // The reviewer's poc.mjs: extraWrite ["~/.config"] must not open Orchid's private folder.
@@ -286,16 +297,16 @@ describe("trusting the running Orchid's record (#303)", () => {
     const cfg = path.join(home, ".config", "orchid");
     const root = path.join(home, "Projects", "p");
     mkdirSync(root, { recursive: true });
-    const plan = sandboxPlan({ root, home, env: {}, base: "main", remote: "origin", tmp: "/tmp", support: supported, config: { ...DEFAULT_AGENT_SANDBOX, extraWrite: ["~/.config"] }, exists: () => true, platform: "linux" });
+    // The running Orchid's own sandbox: its environment names the folder it recorded.
+    const plan = sandboxPlan({ root, home, env: service, base: "main", remote: "origin", tmp: "/tmp", support: supported, config: { ...DEFAULT_AGENT_SANDBOX, extraWrite: ["~/.config"] }, exists: () => true, platform: "linux" });
     const fs_ = plan.settings!.filesystem;
     expect(fs_.allowWrite).toContain(path.join(home, ".config"));
     expect(fs_.denyWrite).toContain(cfg);
     // The folder the running Orchid recorded, wherever its XDG_CONFIG_HOME put it.
     expect(fs_.denyWrite).toContain(dir);
-    for (const env of [{}, service]) {
-      expect(writeDeniedPath(path.join(cfg, "running-dir"), env, home), JSON.stringify(env)).toBe(cfg);
-      expect(writeDeniedPath(path.join(dir, "dashboard.json"), env, home), JSON.stringify(env)).toBeDefined();
-    }
+    for (const env of [{}, service]) expect(writeDeniedPath(path.join(cfg, "running-dir"), env, home), JSON.stringify(env)).toBe(cfg);
+    expect(writeDeniedPath(path.join(dir, "running-dir"), service, home)).toBeDefined();
+    expect(writeDeniedPath(path.join(dir, "dashboard.json"), service, home)).toBeDefined();
     // The Write tool and the shell's name check refuse it too.
     const context = { root, cwd: root, env: { HOME: home } };
     stubHome(home);

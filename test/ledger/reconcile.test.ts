@@ -1,4 +1,7 @@
-import { rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, rmSync } from "node:fs";
+import path from "node:path";
+import { orchestratorPlace } from "../../src/git/admin.js";
 import { describe, expect, it } from "vitest";
 import { GitWorktreeSource } from "../../src/git/worktrees.js";
 import { Ledger } from "../../src/ledger/ledger.js";
@@ -14,6 +17,18 @@ function setup() {
 }
 
 describe("reconcile", () => {
+  it("never reports Orchid's own orchestrator place as an orphan (#521)", () => {
+    const { repo, ledger, source, probe } = setup();
+    const place = orchestratorPlace(repo);
+    mkdirSync(path.dirname(place), { recursive: true });
+    execFileSync("git", ["-C", repo, "worktree", "add", "-q", "--detach", place], { stdio: "ignore" });
+    const stray = addWorktree(repo, "stray");
+    const result = reconcile(ledger, source, probe);
+    expect(result.orphans.map((o) => o.path)).toEqual([stray]);
+    expect(ledger.listEvents({ kind: "worktree.orphan" }).map((e) => e.payload.path)).toEqual([stray]);
+  });
+
+
   it("reports a worktree with no agent as an orphan, never deletes it, and logs it once", () => {
     const { repo, ledger, source, probe } = setup();
     const wt = addWorktree(repo, "stray");

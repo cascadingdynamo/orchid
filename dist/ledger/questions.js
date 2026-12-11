@@ -120,6 +120,7 @@ export function normalizeQuestion(raw, now) {
         unblocks: input.unblocks?.trim() || null,
         recommended: rec?.recommended ?? null,
         recommend_why: rec?.why ?? null,
+        override_key: input.override_key ?? null,
     };
 }
 // ---- recommendations ------------------------------------------------------------------------

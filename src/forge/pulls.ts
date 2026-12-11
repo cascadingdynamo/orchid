@@ -1,4 +1,4 @@
-import type { CheckRun } from "../github/ci.js";
+import { latestPerCheck, WAITING, type CheckRun } from "../github/ci.js";
 import { ghComments, type IssueComment } from "../github/issues.js";
 import { execRunner, type CliRunner } from "./cli.js";
 
@@ -300,54 +300,110 @@ export function protectedRejection(text: string): boolean {
 }
 
 const PASSING = new Set(["success", "neutral", "skipped"]);
-/** Run statuses that mean the check waits for a runner (GitHub's queued, waiting, requested, pending). */
-const WAITING = new Set(["queued", "waiting", "requested", "pending"]);
 
 export interface ChecksState {
   green: boolean;
   passed: string[];
   failed: string[];
-  /** Checks with a run in progress. */
+  /** Checks with a run in progress. Each field reads only the latest result of a check (#446). */
   pending: string[];
-  /** Checks whose every unfinished run waits for a CI runner (none in progress yet). */
+  /** Checks whose latest run waits for a CI runner (none in progress yet). */
   queued: string[];
   /** Required checks that have not reported on the commit at all. */
   missing: string[];
-  /** Required checks whose every finished run was skipped: no evidence that they ran (#339). */
+  /** Required checks whose latest result is a skip: no evidence that they ran (#339). */
   skipped: string[];
   /**
-   * Checks whose every run was cancelled before any step started (#260): no runner took the job.
+   * Checks whose latest run was cancelled before any step started (#260): no runner took the job.
    * That is runner capacity, not a result, so they are neither failed nor passed.
    */
   noRunner: string[];
+  /**
+   * The exact jobs to rerun for `noRunner`: the check's own latest job, or for a joined check
+   * (#527) the latest jobs of its parts no runner took, all from the run that decides the check.
+   * Rerunning a part starts the joined job again as its dependent; rerunning the joined job alone
+   * would not start its parts, and rerunning a superseded run's jobs could cancel the current run.
+   */
+  noRunnerJobs: CheckRun[];
+}
+
+/** A part of a joined check (#525): `<check> · part i of n`. */
+const partOf = (name: string, check: string): { i: number; n: number } | undefined => {
+  const prefix = `${check} · part `;
+  if (!name.startsWith(prefix)) return undefined;
+  const m = /^(\d+) of (\d+)$/.exec(name.slice(prefix.length));
+  return m ? { i: Number(m[1]), n: Number(m[2]) } : { i: 0, n: 0 };
+};
+
+/**
+ * The jobs of joined check `name`'s parts no runner took (#527), when that is all that kept it
+ * from passing: a job that joins the parts of a split platform fails when any part did not pass,
+ * so its own failure says nothing about why. `latest` is one result per check name, the latest
+ * (latestPerCheck, the one rule for which result is newest). The joined check's latest result
+ * decides, and only parts whose latest result is in that same CI run count (matched by the forge's
+ * run id, never by name alone): a superseded run on the same commit never explains away or rescues
+ * anything. The parts must be all there, as many as their names say; each part's latest result must
+ * have finished and either passed or never started (CheckRun.started === false). One part that
+ * really failed, or started and was cancelled, or a part missing, makes the check failed. Undefined then.
+ */
+function partsNoRunner(joined: CheckRun, latest: Iterable<CheckRun>, passing: (r: CheckRun) => boolean): CheckRun[] | undefined {
+  if (joined.runId === undefined) return undefined;
+  let count: number | undefined;
+  const seen = new Set<number>();
+  const stuck: CheckRun[] = [];
+  for (const r of latest) {
+    const p = partOf(r.name, joined.name);
+    if (!p) continue;
+    // A part name that does not parse, parts that disagree on how many there are, or a part whose
+    // latest result is in another run: not a split of this run that Orchid can read.
+    if (!p.n || p.i < 1 || p.i > p.n || (count !== undefined && count !== p.n) || r.runId !== joined.runId) return undefined;
+    count = p.n;
+    seen.add(p.i);
+    if (r.status !== "completed") return undefined;
+    if (passing(r)) continue;
+    if (!neverRan(r)) return undefined;
+    stuck.push(r);
+  }
+  if (count === undefined || seen.size !== count) return undefined;
+  return stuck.length ? stuck : undefined;
 }
 
 /** A run cancelled before any of its steps started, as the forge's step data says (never a guess). */
 export const neverRan = (r: CheckRun) => r.status === "completed" && r.conclusion === "cancelled" && r.started === false;
 
 /**
- * Whether a commit's checks allow it into main. With a required list, each named check must
- * have passed (a rerun that passed counts) and others are ignored; without one, every check
- * that ran must pass, and at least one must have run. A required check that only skipped has not
- * passed (#339): CI that holds costly checks for a landing candidate must leave them out, never
- * skip them, and a skip is never evidence that the check ran on the commit that lands.
+ * Whether a commit's checks allow it into main. Only the latest result of each check name counts
+ * (#446, latestPerCheck): a rerun that passed after a failure passes, and a rerun that failed after
+ * a pass fails. With a required list, each named check must have passed and others are ignored;
+ * without one, every check that ran must pass, and at least one must have run. A required check
+ * whose latest result is a skip has not passed (#339): CI that holds costly checks for a landing
+ * candidate must leave them out, never skip them, and a skip is never evidence that the check ran
+ * on the commit that lands.
  */
 export function checksState(runs: CheckRun[], required?: string[]): ChecksState {
-  const byName = new Map<string, CheckRun[]>();
-  for (const r of runs) byName.set(r.name, [...(byName.get(r.name) ?? []), r]);
+  const byName = new Map(latestPerCheck(runs).map((r) => [r.name, r]));
   const names = required?.length ? required : [...byName.keys()];
-  const s: ChecksState = { green: false, passed: [], failed: [], pending: [], queued: [], missing: [], skipped: [], noRunner: [] };
+  const s: ChecksState = { green: false, passed: [], failed: [], pending: [], queued: [], missing: [], skipped: [], noRunner: [], noRunnerJobs: [] };
   const passing = (r: CheckRun) => PASSING.has(r.conclusion ?? "") && !(required?.length && r.conclusion === "skipped");
   for (const name of names) {
-    const mine = byName.get(name);
-    if (!mine?.length) s.missing.push(name);
-    else if (mine.some((r) => r.status !== "completed")) (mine.some((r) => r.status !== "completed" && !WAITING.has(r.status)) ? s.pending : s.queued).push(name);
-    else if (mine.some(passing)) s.passed.push(name);
-    else if (required?.length && mine.every((r) => r.conclusion === "skipped")) s.skipped.push(name);
-    // A run that started and was then cancelled or timed out is a real result: only runs that
-    // never started a step are capacity. One run that started makes the check failed.
-    else if (mine.every(neverRan)) s.noRunner.push(name);
-    else s.failed.push(name);
+    const r = byName.get(name);
+    if (!r) s.missing.push(name);
+    else if (r.status !== "completed") (WAITING.has(r.status) ? s.queued : s.pending).push(name);
+    else if (r.conclusion === "skipped" && required?.length) s.skipped.push(name);
+    else if (passing(r)) s.passed.push(name);
+    // A run that started and was then cancelled or timed out is a real result: only a latest run
+    // that never started a step is capacity (#260).
+    else if (neverRan(r)) {
+      s.noRunner.push(name);
+      s.noRunnerJobs.push(r);
+    } else {
+      // A joined check (#525) fails when a part no runner took: that is capacity too, rerun through its parts (#527).
+      const parts = partsNoRunner(r, byName.values(), passing);
+      if (parts) {
+        s.noRunner.push(name);
+        s.noRunnerJobs.push(...parts);
+      } else s.failed.push(name);
+    }
   }
   s.green = names.length > 0 && s.passed.length === names.length;
   return s;

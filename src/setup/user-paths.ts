@@ -42,12 +42,22 @@ export function orchidPrivateDirs(env: NodeJS.ProcessEnv = process.env, home: st
 }
 
 /**
- * Where `orchid supervise` records the private folder it uses: in the default ~/.config/orchid,
- * which every deny list holds whatever its environment says (orchidPrivateDirs). The owner's shell
- * may set XDG_CONFIG_HOME where the service does not, or the other way round (#188).
+ * Where `orchid supervise` records the private folder it uses: running-dir in that folder itself
+ * (orchidUserDir), so an Orchid with its own XDG_CONFIG_HOME (or %APPDATA%) keeps its record
+ * there and never touches another Orchid's (#495). Each Orchid's sandbox denies its own folder
+ * (orchidPrivateDirs), and every deny list holds the default ~/.config/orchid.
  */
-export function runningUserDirRecord(home: string = os.homedir()): string {
-  return path.join(home, ".config", "orchid", "running-dir");
+export function runningUserDirRecord(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, home: string = os.homedir()): string {
+  return path.join(orchidUserDir(env, platform, home), "running-dir");
+}
+
+/**
+ * The records the owner's commands look at, in order: this environment's own, then the default
+ * folder's (XDG_CONFIG_HOME left out). The second is for #188: a shell that sets XDG_CONFIG_HOME
+ * (in a shell profile, say) while the service does not still finds the running Orchid.
+ */
+export function runningRecordFiles(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, home: string = os.homedir()): string[] {
+  return [...new Set([runningUserDirRecord(env, platform, home), runningUserDirRecord({ ...env, XDG_CONFIG_HOME: undefined }, platform, home)])];
 }
 
 /** What `orchid supervise` records: its private folder, and its pid and start token, so a record left by a dead Orchid is told apart. */
@@ -62,11 +72,11 @@ export interface RunningRecord {
  * The record as read: none; ok (to be used); stale (its Orchid is gone); or untrusted, with why.
  * Only an ok record is used.
  */
-export type RunningRecordState = { state: "none" } | ({ state: "ok" | "stale" } & RunningRecord) | { state: "untrusted"; reason: string };
+export type RunningRecordState = { state: "none" } | ({ state: "ok" | "stale"; file: string } & RunningRecord) | { state: "untrusted"; file: string; reason: string };
 
 export interface RunningRecordOptions {
-  /** Tells a live Orchid from a dead one. Default the OS's. */
-  probe?: Pick<ProcessProbe, "alive">;
+  /** Tells a live Orchid from a dead one, and an Orchid from another process. Default the OS's. */
+  probe?: Pick<ProcessProbe, "alive" | "commandLine">;
   /** The owner the record and its folder must have. Default this process's uid; tests pass another. */
   uid?: number;
 }
@@ -116,20 +126,56 @@ function pause(ms: number): void {
  * dashboard commands at a folder it reads, so it is used only when the record and the folder it
  * names are yours alone (notYoursAlone), the folder is absolute and named orchid, and the Orchid
  * that wrote it still runs. Every agent is also kept from writing there (writeDeniedPaths in
- * src/authority/sandbox.ts).
+ * src/authority/sandbox.ts). A record names the folder it is in, or it is not trusted (#495): every
+ * Orchid records itself in its own folder, so a record can only confirm that folder, never point
+ * elsewhere. A shell's own folder may be one the running Orchid's sandbox does not deny; a record
+ * planted there could otherwise send the owner's commands to a folder an agent reads. Its process
+ * must also be running `orchid supervise` (runsSupervise). Of the records in runningRecordFiles,
+ * an ok one is used, the default folder's when both are (readRunningRecords); with none ok, the
+ * first there (stale or not trusted) is returned, for the doctor to say why.
  */
-export function readRunningRecord(home: string = os.homedir(), o: RunningRecordOptions = {}): RunningRecordState {
-  const file = runningUserDirRecord(home);
+export function readRunningRecord(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, home: string = os.homedir(), o: RunningRecordOptions = {}): RunningRecordState {
+  const read = readRunningRecords(env, platform, home, o);
+  const ok = read.filter((r) => r.state === "ok");
+  return ok.at(-1) ?? read.find((r) => r.state !== "none") ?? { state: "none" };
+}
+
+/**
+ * Each record in runningRecordFiles, judged, in that order: this shell's, then the default
+ * folder's. When both are ok, the default one is used (readRunningRecord): it is always denied to
+ * agents, and the shell's folder may not be; the doctor warns that two Orchids run with
+ * different folders.
+ */
+export function readRunningRecords(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, home: string = os.homedir(), o: RunningRecordOptions = {}): RunningRecordState[] {
+  return runningRecordFiles(env, platform, home).map((file) => readRunningRecordFile(file, o));
+}
+
+/**
+ * Whether `pid` runs `orchid supervise`, by its arguments: "supervise" after an argument that names
+ * orchid (the `orchid` command, or a path through an orchid folder to its main.js). True where the
+ * arguments can't be read (not Linux): the pid and start token are all there is. This process
+ * counts as itself: it reads a record it may have written (and tests run supervise in-process).
+ */
+export function runsSupervise(pid: number, probe: Pick<ProcessProbe, "commandLine"> = osProcessProbe): boolean {
+  if (pid === process.pid) return true;
+  const argv = probe.commandLine?.(pid);
+  if (argv === undefined) return true;
+  const at = argv.indexOf("supervise");
+  return at > 0 && argv.slice(0, at).some((a) => /orchid/i.test(a));
+}
+
+/** One record file, judged as readRunningRecord says. Also what `orchid supervise` asks before it writes its own (src/setup/env.ts). */
+export function readRunningRecordFile(file: string, o: RunningRecordOptions = {}): RunningRecordState {
   const uid = o.uid ?? process.getuid?.();
   let rec: Partial<RunningRecord> | undefined;
   // Written in place (writePrivateFile): a read while Orchid writes it may catch it empty or half
   // written, so a record that does not parse is read again a few times before it counts as not Orchid's.
   for (let tries = 0; ; tries++) {
     const read = readRecordFile(file, uid);
-    if (read.state === "none" || read.state === "untrusted") return read;
+    if (read.state === "none" || read.state === "untrusted") return read.state === "none" ? read : { ...read, file };
     // Being rewritten as it was read: read again, as for a record that does not parse.
     if (read.state === "changing") {
-      if (tries >= 3) return { state: "untrusted", reason: `${file} was being rewritten each time Orchid read it` };
+      if (tries >= 3) return { state: "untrusted", file, reason: `${file} was being rewritten each time Orchid read it` };
       pause(20);
       continue;
     }
@@ -137,28 +183,33 @@ export function readRunningRecord(home: string = os.homedir(), o: RunningRecordO
       rec = JSON.parse(read.text) as Partial<RunningRecord>;
       break;
     } catch {
-      if (tries >= 3) return { state: "untrusted", reason: `${file} is not a record Orchid wrote` };
+      if (tries >= 3) return { state: "untrusted", file, reason: `${file} is not a record Orchid wrote` };
       pause(20);
     }
   }
-  if (!rec || typeof rec.dir !== "string" || typeof rec.pid !== "number" || !(typeof rec.token === "string" || rec.token === null)) return { state: "untrusted", reason: `${file} is not a record Orchid wrote` };
+  if (!rec || typeof rec.dir !== "string" || typeof rec.pid !== "number" || !(typeof rec.token === "string" || rec.token === null)) return { state: "untrusted", file, reason: `${file} is not a record Orchid wrote` };
   const dir = rec.dir;
-  if (!path.isAbsolute(dir) || path.basename(dir) !== "orchid") return { state: "untrusted", reason: `${dir} is not an absolute path to a folder named orchid` };
+  if (path.resolve(dir) !== path.dirname(path.resolve(file))) return { state: "untrusted", file, reason: `${file} names ${dir}, not the folder it is in` };
+  if (!path.isAbsolute(dir) || path.basename(dir) !== "orchid") return { state: "untrusted", file, reason: `${dir} is not an absolute path to a folder named orchid` };
   let st: Stats;
   try {
     st = lstatSync(dir);
   } catch {
-    return { state: "untrusted", reason: `${dir} is not there` };
+    return { state: "untrusted", file, reason: `${dir} is not there` };
   }
   const badDir = notYoursAlone(dir, st, "folder", uid);
-  if (badDir) return { state: "untrusted", reason: badDir };
+  if (badDir) return { state: "untrusted", file, reason: badDir };
   const record: RunningRecord = { dir, pid: rec.pid, token: rec.token ?? null };
-  return { state: (o.probe ?? osProcessProbe).alive(rec.pid, rec.token) ? "ok" : "stale", ...record };
+  const probe = o.probe ?? osProcessProbe;
+  if (!probe.alive(rec.pid, rec.token)) return { state: "stale", file, ...record };
+  // A live process that is not an Orchid (pid 1, say): anyone could name it (review of #499).
+  if (!runsSupervise(rec.pid, probe)) return { state: "untrusted", file, reason: `${file} names process ${rec.pid}, which is not \`orchid supervise\`` };
+  return { state: "ok", file, ...record };
 }
 
 /** The private folder the running Orchid recorded, when the record is to be trusted (readRunningRecord). */
-export function runningUserDir(home: string = os.homedir(), o: RunningRecordOptions = {}): string | undefined {
-  const r = readRunningRecord(home, o);
+export function runningUserDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, home: string = os.homedir(), o: RunningRecordOptions = {}): string | undefined {
+  const r = readRunningRecord(env, platform, home, o);
   return r.state === "ok" ? r.dir : undefined;
 }
 
@@ -168,7 +219,7 @@ export function runningUserDir(home: string = os.homedir(), o: RunningRecordOpti
  * sandbox denies, else this environment's. Written by recordRunningUserDir (src/setup/env.ts).
  */
 export function ownerUserDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, home: string = os.homedir()): string {
-  return runningUserDir(home) ?? orchidUserDir(env, platform, home);
+  return runningUserDir(env, platform, home) ?? orchidUserDir(env, platform, home);
 }
 
 /** The secrets file: ORCHID_ENV_FILE when it is an absolute path (a relative one is ignored, as XDG folders are), normalised as the deny side resolves it; else .env in Orchid's folder. */
@@ -314,11 +365,11 @@ export const SQLITE_SIDE_FILES = ["-wal", "-shm", "-journal"] as const;
 
 /**
  * The files the updater and the daemon's keeper keep beside the job queue (src/update/update.ts):
- * the update in flight, the keeper's pid and the last update check. They name versions, project
- * roots and a pid.
+ * the update in flight, the keeper's pid, the last update check, and the folder of stale update
+ * records moved aside (src/update/record.ts, #488). They name versions, project roots and a pid.
  */
 // supervise.log (and its rotated copy) holds the full text of what the terminal shortens, which can name paths and commands (#495).
-export const BESIDE_JOBS_DB = { update: "update.json", daemon: "daemon.json", updateCheck: "update-check.json", superviseLog: "supervise.log", superviseLogRotated: "supervise.log.1" } as const;
+export const BESIDE_JOBS_DB = { update: "update.json", daemon: "daemon.json", updateCheck: "update-check.json", staleUpdates: "update-stale", superviseLog: "supervise.log", superviseLogRotated: "supervise.log.1" } as const;
 
 /**
  * The machine-state files, for the deny side: the account database and the job queue wherever
