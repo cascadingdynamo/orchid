@@ -101,6 +101,15 @@ pace, so 1 stream, fix lane only. To use more before the reset, run orchid usage
 free-until-reset or set usage.mode to "off".` The orchestrator reads it from `orchid next` and
 passes it on when nothing can start.
 
+### What `orchid next` picks first
+
+Among work that can start: critical work, then interrupted work, then higher priority (a task
+another task depends on ranks at least as high), then work that serves your request or an
+accepted goal before improvements you promoted from the inbox and review findings, then the
+order tasks were added. A task your request depends on counts as serving it. Work that can't
+start doesn't hold anything back: while your request is blocked, an improvement still starts.
+An open stream continues its own task before a new stream opens.
+
 ### Finish before starting
 
 Usage pacing slows work when the account runs low. Integration pressure slows only the new work
