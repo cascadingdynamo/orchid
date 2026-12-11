@@ -50,11 +50,16 @@ export function agentEnv(root, call, base = process.env) {
         ...(id.jobHeld ? { ORCHID_JOB_HELD: "1" } : {}),
     };
 }
-function syncStreams(root) {
+/**
+ * Bring every stream's commits into the main repository before an agent's command reads it. A
+ * stream that can't come back is said to the orchestrator, who tells the owner, once per cause
+ * (#537); a worker's command records nothing and says nothing about other streams.
+ */
+function syncStreams(root, tell) {
     try {
         const ledger = new Ledger(projectPaths(root, {}).db);
         try {
-            bringBackStreams(ledger, root, baseOf(loadConfig(root)));
+            bringBackStreams(ledger, root, baseOf(loadConfig(root)), tell);
         }
         finally {
             ledger.close();
@@ -86,7 +91,7 @@ export function agentCliHandler(root, extra = {}) {
             return 1;
         }
         // The main repository learns of agents' commits from their clones before any command reads it.
-        syncStreams(root);
+        syncStreams(root, call.identity.role === "orchestrator" ? (line) => call.err(`orchid: ${line}`) : undefined);
         const { runCli } = await import("../cli/app.js");
         // The binding goes in-process: no variable the command or its project code sets can change it.
         const deps = { ...extra, cwd: call.cwd, env: agentEnv(root, call), bound: call.identity, out: call.out, err: call.err, stdin: call.stdin };

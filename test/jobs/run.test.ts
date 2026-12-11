@@ -1,4 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
+import { makePlace } from "../../src/git/daemon-git.js";
+import { copyOwnerSessionFiles } from "../../src/git/admin.js";
+import { readGitState } from "../../src/git/git-state.js";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
@@ -270,5 +273,57 @@ describe("orchid run and memory (#150)", () => {
     });
     expect(r.exitCode).toBe(75);
     expect(lines.at(-1)).toMatch(/no memory for a test run after 0\.001 minutes: needed 1\.8 GB free; giving up \(exit 75\)/);
+  });
+});
+
+describe("a run whose tree Orchid couldn't read (#537)", () => {
+  it("records why, says so, and is never shown as a dirty tree; the sandbox's empty placeholder counts clean", async () => {
+    const t = setup();
+    const place = makePlace(t.repo, "worktrees", "s1", { branch: "orchid/s1", from: "HEAD" });
+    const alternates = path.join(place, ".git", "objects", "info", "alternates");
+    const ledger = t.ledger();
+    ledger.addTask({ id: "T1", title: "x" });
+    const lines: string[] = [];
+    const run = (command: string) =>
+      runJob({ kind: "test", command, cwd: place, project: t.repo, logDir: path.join(tempDir(), "runs"), task_id: "T1", config: DEFAULT_CONFIG, ledger, queue: t.jobs, env: testEnv(), echo: false, log: (l) => lines.push(l) });
+
+    // Borrows objects: refused, so the tree can't be read.
+    writeFileSync(alternates, "/elsewhere/.git/objects\n");
+    expect((await run("true")).exitCode).toBe(0);
+    expect(lines.at(-1)).toMatch(/Orchid couldn't read the tree: .*borrows objects from elsewhere/);
+    expect(lines.at(-1)).not.toMatch(/uncommitted/);
+    // The sandbox's empty placeholder: read, and clean.
+    writeFileSync(alternates, "");
+    expect((await run("true")).exitCode).toBe(0);
+    // Really dirty.
+    writeFileSync(path.join(place, "new.txt"), "x\n");
+    expect((await run("true")).exitCode).toBe(0);
+
+    const [unread, clean, dirty] = ledger.listRuns({ task_id: "T1" });
+    expect(unread).toMatchObject({ clean: null, commit_sha: null });
+    expect(unread!.tree_problem).toMatch(/borrows objects from elsewhere/);
+    expect(clean).toMatchObject({ clean: 1, tree_problem: null, commit_sha: git(t.repo, "rev-parse", "HEAD").trim() });
+    expect(dirty).toMatchObject({ clean: 0, tree_problem: null });
+    ledger.close();
+
+    const shown = (await orchid(t.repo, t.jobs, {}, "task", "show", "T1")).out;
+    const row = (id: number) => shown.split("\n").find((l) => l.includes(`#${id} test`))!;
+    expect(row(unread!.id)).toMatch(/\(couldn't read the tree: .*borrows objects from elsewhere/);
+    expect(row(unread!.id)).not.toContain("dirty tree");
+    expect(row(clean!.id)).not.toMatch(/dirty tree|couldn't read/);
+    expect(row(dirty!.id)).toContain("(dirty tree)");
+  });
+});
+
+describe("the owner's session files Orchid copies into a place (#537)", () => {
+  it("never make its tree dirty to Orchid; what the agent excludes in its clone still does", () => {
+    const t = setup();
+    const place = makePlace(t.repo, "worktrees", "s1", { branch: "orchid/s1", from: "HEAD" });
+    copyOwnerSessionFiles(t.repo, place);
+    expect(readGitState(place)).toMatchObject({ ok: true, out: { clean: true } });
+    // The clone's own info/exclude is the agent's to write: Orchid's reads never take it.
+    writeFileSync(path.join(place, ".git", "info", "exclude"), "hidden.txt\n/.claude/settings.local.json\n/CLAUDE.local.md\n");
+    writeFileSync(path.join(place, "hidden.txt"), "work\n");
+    expect(readGitState(place)).toMatchObject({ ok: true, out: { clean: false } });
   });
 });

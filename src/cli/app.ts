@@ -31,7 +31,7 @@ import { fileURLToPath } from "node:url";
 import { Command, CommanderError, Option } from "commander";
 import { normalizePath, repoRelative, type WorktreeSource } from "../git/worktrees.js";
 import { gitState } from "../git/git-state.js";
-import type { AgentPatch, Ledger, Run, Task } from "../ledger/ledger.js";
+import { runTreeNote, type AgentPatch, type Ledger, type Run, type Task } from "../ledger/ledger.js";
 import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe, type ReconcileResult, type SessionProbe } from "../ledger/reconcile.js";
 import { AGENT_ROLES, AGENT_STATUSES, TASK_STATUSES, type AgentRole, type AgentStatus, type TaskStatus } from "../ledger/schema.js";
@@ -1206,7 +1206,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           `Gate mode: ${mode}${mode === "strict" ? " (block, no ratchet exceptions, a clean adversarial review and evidence on the final commit)" : ""}`,
           t.plan_path ? `Plan: ${t.plan_path}` : "",
           t.depends_on.length ? `Depends on: ${t.depends_on.join(", ")}` : "",
-          ...(runs.length ? ["Runs:", ...runs.map((r) => `  #${r.id} ${r.kind} ${r.exit_code === 0 ? "passed" : r.exit_code === null ? "running" : `failed (${r.exit_code})`} on ${r.commit_sha?.slice(0, 10) ?? "?"}${r.clean ? "" : " (dirty tree)"}: ${r.command}`)] : []),
+          ...(runs.length ? ["Runs:", ...runs.map((r) => `  #${r.id} ${r.kind} ${r.exit_code === 0 ? "passed" : r.exit_code === null ? "running" : `failed (${r.exit_code})`} on ${r.commit_sha?.slice(0, 10) ?? "?"}${runTreeNote(r)}: ${r.command}`)] : []),
           ...(check ? formatSelfCheck(check) : t.status === "verifying" || t.status === "done" ? ["Self-check: none recorded."] : []),
           ...(reviews.length ? ["Reviews:", ...reviews.map((e) => `  ${e.payload.adversarial ? "adversarial " : ""}${e.payload.verdict} on ${String(e.payload.commit ?? "?").slice(0, 10)}${e.payload.summary ? `: ${e.payload.summary}` : ""}`)] : []),
           ...evidenceLines(p.ledger, t.id).filter(Boolean),
@@ -2258,6 +2258,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         branch: state.branch ?? undefined,
         commit_sha: state.commit ?? undefined,
         clean: state.clean ?? undefined,
+        tree_problem: state.problem,
       });
       noteRunBase(p.ledger, run.id, state.commit, p.paths.root, config);
       // A check git couldn't run is a failed run, never a clean one (#307).

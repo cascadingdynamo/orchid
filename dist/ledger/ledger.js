@@ -26,6 +26,18 @@ export function agentIdProblem(id) {
         return `Agent id ${JSON.stringify(id.slice(0, 80))} is not a name: use letters, digits, _, . and -, starting with a letter or digit, no "..", at most 64 characters.`;
     return undefined;
 }
+/**
+ * What a run's listing says about its tree (#537): nothing when it was clean, "dirty tree" only when
+ * git said it had changes, and why when git couldn't read it. A tree Orchid couldn't read is never
+ * shown as a dirty one.
+ */
+export function runTreeNote(r) {
+    if (r.clean === 1)
+        return "";
+    if (r.clean === 0)
+        return " (dirty tree)";
+    return r.tree_problem ? ` (couldn't read the tree: ${r.tree_problem})` : " (tree not read)";
+}
 export { branchKey } from "./stream-place.js";
 /** Ledger.openReadOnly's option: not in LedgerOptions, so only that one opener sets it. */
 const READ_ONLY = Symbol("read-only ledger");
@@ -831,9 +843,9 @@ export class Ledger {
     startRun(input) {
         return this.db.transaction(() => {
             const info = this.db
-                .prepare(`INSERT INTO runs (task_id, stream_id, kind, command, cwd, branch, commit_sha, clean, started_at, log_path)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-                .run(input.task_id ?? null, input.stream_id ?? null, input.kind, input.command, input.cwd, input.branch ?? null, input.commit_sha ?? null, input.clean === undefined ? null : input.clean ? 1 : 0, this.ts(), input.log_path ?? null);
+                .prepare(`INSERT INTO runs (task_id, stream_id, kind, command, cwd, branch, commit_sha, clean, tree_problem, started_at, log_path)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+                .run(input.task_id ?? null, input.stream_id ?? null, input.kind, input.command, input.cwd, input.branch ?? null, input.commit_sha ?? null, input.clean === undefined ? null : input.clean ? 1 : 0, input.clean === undefined ? (input.tree_problem ?? null) : null, this.ts(), input.log_path ?? null);
             const run = this.getRun(Number(info.lastInsertRowid));
             this.event("run.started", { id: run.id, task_id: run.task_id, kind: run.kind, command: run.command, commit: run.commit_sha });
             return run;

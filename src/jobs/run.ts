@@ -123,8 +123,9 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
   try {
 
     // A state git can't read records no commit, so the run is not evidence (#322 review).
+    // A tree git couldn't read is recorded as that, with why (#537), never as a dirty one.
     const read = (options.git ?? readGitState)(options.cwd);
-    const git: GitState = read.ok ? read.out : {};
+    const git: GitState = read.ok ? read.out : { problem: read.why };
     mkdirSync(options.logDir, { recursive: true });
     const run = options.ledger.startRun({
       task_id: options.task_id,
@@ -135,6 +136,7 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
       branch: git.branch,
       commit_sha: git.commit,
       clean: git.clean,
+      tree_problem: git.problem,
     });
     noteRunBase(options.ledger, run.id, git.commit, options.cwd, options.config);
     const logPath = path.join(options.logDir, `${run.id}.log`);
@@ -231,7 +233,11 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
         log(`orchid run: ${options.task_id} failed the same way ${options.config.repeatFailureLimit} times in a row. It is paused and the owner is asked (question #${repeated.questionId}). Stop working on it.`);
       }
     }
-    const where = git.commit ? ` on ${git.commit.slice(0, 10)}${git.clean ? "" : " (uncommitted changes, so it does not count as evidence)"}` : "";
+    const where = git.problem
+      ? ` (Orchid couldn't read the tree: ${git.problem}; so it does not count as evidence)`
+      : git.commit
+        ? ` on ${git.commit.slice(0, 10)}${git.clean ? "" : " (uncommitted changes, so it does not count as evidence)"}`
+        : "";
     log(`orchid run: ${options.kind} ${exitCode === 0 ? "passed" : `failed (exit ${exitCode})`} in ${Math.round(durationMs / 100) / 10}s${where}. Run #${run.id}, log ${logPath}`);
     return { exitCode, runId: run.id, waitedMs };
   } finally {

@@ -4,6 +4,8 @@ import path from "node:path";
 import { ALTERNATE_REFS_NONE, IN_PLACE, INTO_SUBMODULES, NO_PROGRAMS, safeGitConfig, safeGitEnv, type OwnerConfig } from "./safe.js";
 import { adminOf, dropScratchRepo, scratchPin, scratchRepo } from "./scratch.js";
 import { fromGit } from "./reported-path.js";
+import { gitDirAlternatesProblem } from "./alternates.js";
+import { OWNER_EXCLUDE_LINES } from "./owner-files.js";
 import { inodeText } from "../fs/identity.js";
 import { StampCache } from "../fs/stamp-cache.js";
 import { outsideProjects } from "../setup/empty-dir.js";
@@ -658,7 +660,9 @@ function cloneFile(p: string, max = 4096): string | undefined {
 export function cloneProblem(place: string): string | undefined {
   const gitdir = path.join(place, ".git");
   if (!isRealDir(gitdir)) return `${place}/.git is not a folder (a link, or a file pointing elsewhere)`;
-  for (const f of ["objects/info/alternates", "objects/info/http-alternates"]) if (existsSync(path.join(gitdir, f))) return `${place}/.git/${f} borrows objects from elsewhere`;
+  // An empty placeholder the sandbox leaves borrows nothing; anything else that could is refused (#537).
+  const borrows = gitDirAlternatesProblem(gitdir);
+  if (borrows) return borrows;
   if (!isRealDir(path.join(gitdir, "objects"))) return `${place}/.git/objects is not a folder`;
   try {
     for (const n of readdirSync(path.join(gitdir, "objects", "pack"))) if (!lstatSync(path.join(gitdir, "objects", "pack", n)).isFile()) return `${place}/.git/objects/pack/${n} is not a plain file`;
@@ -686,6 +690,15 @@ export function syncMirror(p: AgentPlace, force = false): string {
     plain(["--git-dir", mirror, "config", "gc.auto", "0"], p.root);
     mkdirSync(path.join(mirror, "objects", "info"), { recursive: true });
     writeFileSync(path.join(mirror, "objects", "info", "alternates"), `${path.join(p.root, ".git", "objects")}\n`);
+  }
+  // The owner's session files Orchid copied into the place are no change of the agent's: the
+  // clone's own info/exclude says so to git there, and the mirror's, Orchid's, says so to Orchid's
+  // reads (#537). Written from Orchid's list, never copied from the clone an agent writes.
+  const exclude = path.join(mirror, "info", "exclude");
+  const excluded = `${OWNER_EXCLUDE_LINES.join("\n")}\n`;
+  if (cloneFile(exclude) !== excluded) {
+    mkdirSync(path.dirname(exclude), { recursive: true });
+    writeFileSync(exclude, excluded);
   }
   const print = fingerprint(gitdir);
   const stampFile = path.join(mirror, "orchid-synced");
@@ -1347,8 +1360,10 @@ export function historyCopy(source: string, refs: [string, string][]): { dir: st
   const { dir, gitdir } = scratchRepo("orchid-history-");
   try {
     // A repository that borrows objects from elsewhere is not read, as cloneProblem refuses a clone that does.
-    for (const f of ["objects/info/alternates", "objects/info/http-alternates"]) {
-      for (const at of [path.join(source, ".git", f), path.join(source, f)]) if (existsSync(at)) throw new Error(`Orchid reads no history from ${source}: ${at} borrows objects from elsewhere.`);
+    // Judged as cloneProblem judges a clone's (#537): an empty placeholder borrows nothing.
+    for (const gitdir of [path.join(source, ".git"), source]) {
+      const borrows = gitDirAlternatesProblem(gitdir);
+      if (borrows) throw new Error(`Orchid reads no history from ${source}: ${borrows}.`);
     }
     execGit(["init", "-q", "--bare", gitdir], { cwd: dir, stdio: "ignore" });
     agentRepoGit([...HARDENED_FETCH, "fetch", "-q", "--no-tags", "--no-write-fetch-head", path.resolve(source), ...refs.map(([from, to]) => `+${from}:${to}`)], { cwd: dir, stdio: "ignore", timeout: HISTORY_COPY_TIMEOUT_MS, killSignal: "SIGKILL" });
@@ -1362,17 +1377,22 @@ export function historyCopy(source: string, refs: [string, string][]): { dir: st
 /**
  * Bring an agent's branch into the main repository (to push it, or check it): fetched from the
  * place's mirror, never from the clone itself. The base branch is never written this way.
+ * Undefined when Orchid writes no such branch (the base, a name it does not take) or the place is
+ * none of an agent's; throws when the clone can't be read or the fetch fails (a branch the clone no
+ * longer has, say), so the caller says which stream did not come back and why (#537).
  */
 export function bringBack(root: string, place: string, branch: string, base: string): string | undefined {
   if (!/^[A-Za-z0-9._\/-]{1,200}$/.test(branch) || branch === base || branch.startsWith("refs/")) return undefined;
   const p = agentPlaceOf(place);
   if (!p) return undefined;
   const mirror = syncMirror(p);
+  // A fetch that fails throws, in git's own words: the caller says which stream did not come back (#537).
   try {
     plain(["--git-dir", path.join(root, ".git"), ...HARDENED_FETCH, "fetch", "-q", "--no-tags", "--no-write-fetch-head", mirror, `+refs/heads/${branch}:refs/heads/${branch}`], root);
     return plain(["--git-dir", path.join(root, ".git"), "rev-parse", `refs/heads/${branch}`], root);
-  } catch {
-    return undefined;
+  } catch (err) {
+    const said = String((err as { stderr?: unknown }).stderr ?? "").split(GIT_OUTPUT).map((l) => l.trim()).find(Boolean);
+    throw new Error(`git could not fetch ${branch} from ${place}${said ? ` (${said})` : ""}`);
   }
 }
 
