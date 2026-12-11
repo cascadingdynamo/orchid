@@ -14,6 +14,14 @@ import { getPurpose } from "../../src/direction/purpose.js";
 import type { Ledger } from "../../src/ledger/ledger.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { tempRepo, testEnv, testProject } from "../helpers.js";
+import { budget } from "../time-budget.js";
+
+/**
+ * Each journey here starts the real daemon up to seven times, and each start costs about 1.4 s of git
+ * processes on an idle machine (it remakes the orchestrator's clone, snapshots it first and syncs its
+ * mirror, as every start of Orchid does), several times that while other suites load the machine.
+ */
+const LIFECYCLE = { timeout: budget(45_000, "starts the real daemon up to seven times; each start remakes and snapshots the orchestrator's clone") };
 
 /**
  * The owner's principle (PR #506): Orchid protects WHO authorizes a decision, not HOW an authorized
@@ -107,7 +115,7 @@ function setUpRepo() {
   return { repo, ids };
 }
 
-describe("an owner's intent answers given in their own terminal with Orchid stopped (case 2, then case 4)", () => {
+describe("an owner's intent answers given in their own terminal with Orchid stopped (case 2, then case 4)", LIFECYCLE, () => {
   it("are recorded, applied, amended and kept across restarts; the orchestrator's `plan apply` neither applies nor reverts them (the journey run)", async () => {
     const { repo, ids } = setUpRepo();
     // Recorded: the instructed path, Orchid stopped.
@@ -200,7 +208,7 @@ const taskQuestion = (ledger: Ledger) => {
   return p.question!;
 };
 
-describe("an owner's Accept on a goal and its task (case 2, then case 4)", () => {
+describe("an owner's Accept on a goal and its task (case 2, then case 4)", LIFECYCLE, () => {
   it("given in their own terminal with Orchid stopped, is applied, amended and kept across restarts, and the task is never dropped", async () => {
     const { repo, ids } = setUpRepo();
     await owner(repo, "question", "answer", String(ids.purpose), PURPOSE);
@@ -322,7 +330,7 @@ describe("an owner's Accept on a goal and its task (case 2, then case 4)", () =>
   });
 });
 
-describe("forged owner decisions are still put back whole, and the owner's real answer is never lost (case 1, #507)", () => {
+describe("forged owner decisions are still put back whole, and the owner's real answer is never lost (case 1, #507)", LIFECYCLE, () => {
   it("a forged Accept (goal and piece written straight to the ledger) is put back, and the owner's real Accept applies once", async () => {
     const { repo, ids } = setUpRepo();
     await owner(repo, "question", "answer", String(ids.purpose), PURPOSE);
@@ -438,7 +446,7 @@ describe("an agent's draft of the owner's answers (case 3)", () => {
   });
 });
 
-describe("a goal the owner dropped may be proposed again (#211), and its new Accept is the owner's (review H1)", () => {
+describe("a goal the owner dropped may be proposed again (#211), and its new Accept is the owner's (review H1)", LIFECYCLE, () => {
   it("dropped in Discord while running: the orchestrator's new proposal is never taken for forged, and the owner's Accept applies and survives a restart", async () => {
     const { repo, ids } = setUpRepo();
     const o = new Orchid(repo);
