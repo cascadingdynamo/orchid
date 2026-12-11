@@ -267,7 +267,8 @@ jobs:
     needs: plan
     if: needs.plan.outputs.journeys != '[]'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # From .github/ci-plan.json, where the #412 guard (test/env/time-budget.test.ts) reads it too.
+    timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
       matrix:

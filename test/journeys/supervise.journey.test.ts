@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { onCleanup, tempDir } from "../helpers.js";
 import { budget } from "../time-budget.js";
-import { capturesRoot, journeyEnv, journeyProject, noUpdateCheck, orchid, SIZES, startJourney, type Journey } from "./driver.js";
+import { afterEcho, capturesRoot, journeyEnv, journeyProject, noUpdateCheck, orchid, SIZES, startJourney, WAIT, type Journey } from "./driver.js";
 import { expectedFailTitle, expectStillFailing } from "./expected-fail.js";
 import { READY_TEXT } from "./fake-runner.js";
 
@@ -28,14 +28,15 @@ function supervise(name: string, size: { cols: number; rows: number }, o: { pipe
   return { j, project, captures };
 }
 
-const START_MS = 60_000;
-/** How long an acknowledgement may take to count as immediate, generously: the design asks for one at once. */
-const ACK_MS = 3_000;
+
+/** The line the owner types, and the words an answer to it would use. */
+const TYPED = "please add a README section";
+const ANSWER = /received|queued|not sent|not taken|can't act|cannot act/i;
 
 describe.each(SIZES)("supervise --no-discord at $cols x $rows", (size) => {
   it("starts, shows the orchestrator's first words, and stops cleanly on Ctrl+C", async () => {
     const { j, project } = supervise("start-stop", size);
-    await j.expectScreen(new RegExp(READY_TEXT.replace(/\./g, "\\.")), "the orchestrator's first words show once supervise has started", { ms: START_MS, inTranscript: true });
+    await j.expectScreen(new RegExp(READY_TEXT.replace(/\./g, "\\.")), "the orchestrator's first words show once supervise has started", { ms: WAIT.start, inTranscript: true });
     await j.capture("started");
     expect(j.transcript()).toMatch(/\[demo\] supervising /);
     expect(existsSync(path.join(project, ".orchid", "supervisor.json")), "the supervisor's lock while it runs").toBe(true);
@@ -55,15 +56,17 @@ describe.each(SIZES)("supervise --no-discord at $cols x $rows", (size) => {
   it(expectedFailTitle("droppedInput", "a line typed while Orchid runs gets an immediate acknowledgement"), async () => {
     // Typed while the orchestrator is working through its steps: busy is when an owner most wants an answer.
     const { j, captures } = supervise("typed-input", size, { script: "busy" });
-    await j.expectScreen(/Fake orchestrator: step 1 of 5/, "supervise has started and the orchestrator is working", { ms: START_MS, inTranscript: true });
+    await j.expectScreen(/Fake orchestrator: step 1 of 5/, "supervise has started and the orchestrator is working", { ms: WAIT.start, inTranscript: true });
     await j.capture("working");
-    j.type("please add a README section");
+    const mark = j.mark();
+    j.type(TYPED);
     j.key("Enter");
     await expectStillFailing("droppedInput", captures, async () => {
       // Any answer to the line counts: received, queued, refused with a reason. So does the
-      // orchestrator receiving it. Today neither happens: the tty only echoes it.
-      const acked = await j.until(/received|queued|not sent|not taken|can't act|cannot act/i, { ms: ACK_MS, inTranscript: true });
-      return acked || j.received().some((m) => m.includes("please add a README section"));
+      // orchestrator receiving it. Today neither happens: the tty only echoes it. Only what is
+      // printed after the echo of the line counts, so an earlier or unrelated line can't pass it.
+      const acked = await j.until((x) => ANSWER.test(afterEcho(x.transcriptSince(mark), TYPED)), { ms: WAIT.answer });
+      return acked || j.received().some((m) => m.includes(TYPED));
     });
     await j.capture("typed-no-answer");
     const exit = await j.stop();
@@ -73,9 +76,9 @@ describe.each(SIZES)("supervise --no-discord at $cols x $rows", (size) => {
 
   it(expectedFailTitle("pipedStdin", "lines piped into supervise are read and refused, one line each"), async () => {
     const { j, captures } = supervise("piped-stdin", size, { pipedStdin: "accept\n" });
-    await j.expectScreen(/Fake orchestrator: ready/, "supervise has started with stdin a pipe", { ms: START_MS, inTranscript: true });
+    await j.expectScreen(/Fake orchestrator: ready/, "supervise has started with stdin a pipe", { ms: WAIT.start, inTranscript: true });
     await j.capture("started");
-    await expectStillFailing("pipedStdin", captures, () => j.until(/not taken/i, { ms: ACK_MS, inTranscript: true }));
+    await expectStillFailing("pipedStdin", captures, () => j.until(/not taken/i, { ms: WAIT.answer, inTranscript: true }));
     // The half that holds today: piped text acts as no one and reaches no agent.
     expect(j.received().some((m) => /\baccept\b/.test(m)), "the orchestrator got the piped text").toBe(false);
     await j.capture("piped-no-answer");

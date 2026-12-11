@@ -54,6 +54,10 @@ and cursor, and `NN-label.ansi`, the same screen with colours and attributes. Ea
 `transcript.txt` and `transcript.ansi` with the scrollback. Captures go to `journey-captures/<journey>-<size>/` in the
 checkout, or to `JOURNEY_CAPTURES` when it is set. CI keeps them as the job's artifact for 14 days.
 
+TODO: `@lydell/node-pty` is a beta fork with one maintainer and no npm provenance attestation. It
+was picked because it ships prebuilt binaries with no install script. Move to a stable release
+(the fork's, or Microsoft's `node-pty` once it installs without a compiler) when one is available.
+
 ## Running them
 
 - `npm run test:journeys` runs the suite (vitest, `vitest.journeys.config.ts`). It is not part of
@@ -76,7 +80,11 @@ journeys" jobs, one per platform on Node 26, only when they concern the head:
 - a manual run.
 
 Windows and macOS wait for the landing candidate, as the test jobs do, so a draft runs them on
-Linux only. The journey checks are not required checks yet.
+Linux only. The journey checks are not required checks yet. Each job's timeout is set in the plan
+file, and the time-budget guard holds every journey's Windows hard timeout to a quarter of it.
+Inside a journey, the waits (`WAIT` in `driver.ts`) fit within 75% of the test's timeout, and the
+driver refuses a wait that wouldn't. A hang then fails with the screen it saw, not with vitest's
+bare timeout.
 
 ## What this can't show
 

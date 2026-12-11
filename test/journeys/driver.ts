@@ -7,6 +7,8 @@ import xtermHeadless from "@xterm/headless";
 import xtermSerialize from "@xterm/addon-serialize";
 import { BESIDE_JOBS_DB } from "../../src/setup/user-paths.js";
 import { orchidHome } from "../../src/update/update.js";
+import { beforeEach } from "vitest";
+import { GUARD_SHARE } from "../time-budget.js";
 import type { JourneyOptions } from "./cli-main.js";
 
 /**
@@ -25,6 +27,43 @@ type XTerm = InstanceType<typeof Terminal>;
 const ROOT = path.resolve(import.meta.dirname, "..", "..");
 const TSX = pathToFileURL(path.join(ROOT, "node_modules", "tsx", "dist", "loader.mjs")).href;
 const ENTRY = path.join(import.meta.dirname, "entry.ts");
+
+/**
+ * The deadlines of the waits inside a journey, nominal (each stretches on Windows, as budgets do).
+ * Start, an answer and a stop add up to 43 s, inside 75% of a journey's 60 s budget, so a wait
+ * that times out fails with the screen it saw before vitest's own timeout cuts the test off with no
+ * screen at all. `Journey` checks every wait against the running test's real timeout (`fitsTest`).
+ */
+export const WAIT = {
+  /** From starting the CLI to its first screen of substance (a keeper, a child, the fake model, all from source). */
+  start: 25_000,
+  /** An answer to a typed or piped line: the design asks for one at once. */
+  answer: 3_000,
+  /** From Ctrl+C, or a setup problem, to the CLI's exit. */
+  stop: 15_000,
+} as const;
+
+/** When the running test started and its hard timeout, so no wait is set to outlive it. */
+let currentTest: { started: number; timeout: number } | undefined;
+beforeEach((ctx) => {
+  currentTest = ctx.task.timeout ? { started: Date.now(), timeout: ctx.task.timeout } : undefined;
+});
+
+/**
+ * Throws when a wait of `ms` would end past GUARD_SHARE of the running test's timeout: vitest's
+ * timeout would then end the test first, and the wait's screen would never be shown (#544 review).
+ */
+export function fitsTest(ms: number, what: string, test = currentTest, now = Date.now()): void {
+  if (!test) return;
+  const end = test.started + test.timeout * GUARD_SHARE;
+  if (now + ms > end) throw new Error(`A journey wait (${what}, ${ms} ms) would end ${now + ms - end} ms past ${GUARD_SHARE * 100}% of its test's ${test.timeout} ms timeout, so a hang would show no screen. Shorten the wait (test/journeys/driver.ts WAIT) or give the test a larger budget.`);
+}
+
+/** What `text` shows after the terminal's echo of `typed`, all of it when there is no echo. */
+export function afterEcho(text: string, typed: string): string {
+  const at = text.lastIndexOf(typed);
+  return at < 0 ? text : text.slice(at + typed.length);
+}
 
 /** The sizes every journey runs at (#544 acceptance). */
 export const SIZES = [
@@ -224,6 +263,16 @@ export class Journey {
     return out.join("\n");
   }
 
+  /** A place in the transcript (its line count now), for `transcriptSince`. */
+  mark(): number {
+    return this.transcript().split("\n").length;
+  }
+
+  /** The transcript from `mark` on: what the CLI printed after that point. */
+  transcriptSince(mark: number): string {
+    return this.transcript().split("\n").slice(Math.max(0, mark - 1)).join("\n");
+  }
+
   /** The cursor, 0-based within the visible screen. */
   cursor(): { x: number; y: number } {
     const buf = this.term.buffer.active;
@@ -251,7 +300,8 @@ export class Journey {
   async until(what: RegExp | ((j: Journey) => boolean), o: { ms?: number; inTranscript?: boolean } = {}): Promise<boolean> {
     const test = typeof what === "function" ? () => what(this) : () => what.test(o.inTranscript ? this.transcript() : this.text());
     if (test()) return true;
-    const ms = scaled(o.ms ?? 30_000);
+    const ms = scaled(o.ms ?? WAIT.start);
+    fitsTest(ms, `until ${what instanceof RegExp ? what : "a condition"}`);
     return new Promise((resolve) => {
       const finish = (ok: boolean) => {
         clearTimeout(timer);
@@ -319,12 +369,13 @@ export class Journey {
   }
 
   /** Ctrl+C, then the CLI's exit, or undefined when it is still running after `ms`. */
-  async stop(ms = 30_000): Promise<Exit | undefined> {
+  async stop(ms: number = WAIT.stop): Promise<Exit | undefined> {
     this.key("C-c");
     return this.waitExit(ms);
   }
 
-  async waitExit(ms = 30_000): Promise<Exit | undefined> {
+  async waitExit(ms: number = WAIT.stop): Promise<Exit | undefined> {
+    fitsTest(scaled(ms), "the CLI's exit");
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), scaled(ms))));
     try {

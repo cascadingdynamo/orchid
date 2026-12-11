@@ -265,6 +265,9 @@ describe("which heads run the terminal journeys", () => {
     const job = workflow.split(/^ {2}(?=[a-z-]+:\n)/m).find((j) => j.startsWith("journeys:"))!;
     expect(job).toMatch(/^ {4}if: needs\.plan\.outputs\.journeys != '\[\]'$/m);
     expect(job).toContain("npm run test:journeys");
+    // Its timeout comes from the plan, where the #412 guard (test/env/time-budget.test.ts) reads it.
+    expect(job).toContain("timeout-minutes: ${{ matrix.timeout }}");
+    for (const r of policy.journeys?.run ?? []) expect(Number.isInteger(r.timeout), r.os).toBe(true);
     expect(job).toContain("actions/upload-artifact");
   });
 });

@@ -39,7 +39,7 @@ export interface Policy {
    * (the 0.x.0 releases), or a manual run. Each platform still waits for a landing candidate when
    * the project marks it costly, as the test jobs do.
    */
-  journeys?: { paths: string[]; releaseBranch: string; run: { os: string; node: string }[] };
+  journeys?: { paths: string[]; releaseBranch: string; run: { os: string; node: string; timeout: number }[] };
 }
 
 export interface PlanInput {
@@ -72,7 +72,7 @@ export interface Plan {
   probes: { os: string }[];
   readme: { os: string; node: string }[];
   /** The terminal journey jobs, when the journeys concern this head. */
-  journeys: { os: string; node: string }[];
+  journeys: { os: string; node: string; timeout: number }[];
   /** Why the journeys run on this head, or why they don't. */
   journeysWhy: string;
 }
