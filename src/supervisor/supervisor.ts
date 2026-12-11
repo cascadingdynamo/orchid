@@ -22,11 +22,11 @@ import type { Project } from "../ledger/project.js";
 import type { ReconcileResult } from "../ledger/reconcile.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
-import { questionRefs, taskWaitsFor } from "../streams/worker-status.js";
+import { questionRefs, taskWaitsFor, workerStatuses } from "../streams/worker-status.js";
 import { DELIVERED_KEY, DRAFT_NOTICE_KEY, ownerDecisions, tellingActs } from "./owner-decisions.js";
 import type { LoginKind } from "./auth.js";
 import { SandboxStillWider, SessionLife, sessionStartOptions, type SessionHooks, type SessionIdentity } from "./session-start.js";
-import { refuseWorker, supervisedSpawnProblem, WorkerPool, type WorkerEnd, type WorkerSessionInfo, type WorkerStart } from "./workers.js";
+import { giveTaskBack, refuseWorker, supervisedSpawnProblem, WorkerPool, type WorkerEnd, type WorkerSessionInfo, type WorkerStart } from "./workers.js";
 import { SOCKET_VAR, type AgentServer, type BoundIdentity, type SocketPath } from "../daemon/rpc.js";
 import { endedByEnvironment, healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission, sandboxIsControl } from "./permissions.js";
@@ -533,7 +533,7 @@ export class Supervisor {
     const task = end.agent.task_id ? this.ledger.getTask(end.agent.task_id) : undefined;
     const waits = task ? taskWaitsFor(this.ledger, task).map((q) => q.id) : [];
     const next = `\`${this.options.config.hookCommand} next\``;
-    const ended = task?.status !== "paused" ? "finished." : `ended before ${task.id} was done. ${waits.length ? `It waits for the owner's answer to ${questionRefs(waits)}; Orchid tells you once it is there, and ${next} offers ${task.id} again then.` : `${next} offers ${task.id} again.`}`;
+    const ended = task?.status === "blocked" ? `ended: ${task.id} is blocked, and waits. Once what stopped it is gone, \`${this.options.config.hookCommand} task update ${task.id} --status ready\` has it offered again.` : task?.status !== "paused" ? "finished." : `ended before ${task.id} was done. ${waits.length ? `It waits for the owner's answer to ${questionRefs(waits)}; Orchid tells you once it is there, and ${next} offers ${task.id} again then.` : `${next} offers ${task.id} again.`}`;
     this.sendFromHuman(`Orchid: worker ${end.agent.id} (${what}) ${ended} ${text}`);
   }
 
@@ -634,6 +634,9 @@ export class Supervisor {
     return `Still ${apiLine(l.spent ?? 0, l.budget).replace(/^API /, "")}. Raise ${Supervisor.budgetKey(l.scope)} in orchid.config.json, then ${this.resumeHow}.`;
   }
 
+  /** Silent workers the orchestrator was told of, with the call they have been silent since. */
+  private readonly silentTold = new Map<string, number>();
+
   get state(): SupervisorState {
     return this._state;
   }
@@ -724,6 +727,7 @@ export class Supervisor {
       this.ledger.setSetting("heal.lastEvent", String(row.id ?? 0));
     }
     if (this.ledger.getSetting(DELIVERED_KEY) === undefined) this.ledger.setSetting(DELIVERED_KEY, this.ledger.getSetting("heal.lastEvent"));
+    this.giveBackLost();
     const stale = this.ledger.openSessions();
     for (const s of stale) this.endRecordedSession(s.id, "crash");
     if (stale.length) {
@@ -767,6 +771,22 @@ export class Supervisor {
     }
     // A cause in the machine held work when Orchid last ran (#500): check it again, with one worker.
     this.launch("startup", this.startEnvCheck("start"));
+  }
+
+  /** Workers Orchid ran when it last stopped have no session now: their tasks are offered again, with no retry spent (#615). */
+  private giveBackLost(): void {
+    const { ledger } = this;
+    const started = new Set(ledger.eventsSince(0, "worker.started").map((e) => String(e.payload.session)));
+    const ran = (a: Agent | undefined): a is Agent => !!a?.session_id && started.has(a.session_id) && !this.workers.get(a.id);
+    ledger.transaction(() => {
+      for (const t of ledger.tasksWithStatus(["running"])) {
+        const owner = t.owner_agent ? ledger.getAgent(t.owner_agent) : undefined;
+        if (ran(owner)) giveTaskBack(ledger, owner);
+      }
+      for (const a of ledger.listAgents({ active: true })) {
+        if (a.role === "worker" && (a.status === "running" || a.status === "blocked") && ran(a)) ledger.updateAgent(a.id, { status: "abandoned", last_summary: "Interrupted by Orchid restarting." }, "supervisor");
+      }
+    });
   }
 
   private launch(source: string, firstMessage?: string): void {
@@ -2224,11 +2244,23 @@ export class Supervisor {
     const { ledger } = this;
     const config = this.options.config;
     const now = this.now();
+    const silent: string[] = [];
     if (config.stallMinutes > 0) {
       for (const a of ledger.listAgents()) {
         if (a.role !== "worker" || a.status !== "running") continue;
         const beat = Date.parse(ledger.getSetting(`heartbeat:${a.id}`) ?? a.updated_at);
         if (now - beat >= config.stallMinutes * 60_000) {
+          // Its session is open, so it is silent, not gone: the orchestrator is told once and judges (#615).
+          if (this.workers.get(a.id)) {
+            const is = workerStatuses(ledger).find((w) => w.agent.id === a.id);
+            if (this.silentTold.get(a.id) === beat || is?.state !== "working") continue;
+            this.silentTold.set(a.id, beat);
+            silent.push(
+              `Orchid: worker ${a.id} has started nothing new for ${config.stallMinutes}+ minutes${is.detail && is.detail !== "starting" ? ` (last: ${is.detail})` : ""}. It may be running a long command, so leave it unless you know it is stuck. ` +
+                `\`${config.hookCommand} agent update ${a.id} --status abandoned\` ends it, and Orchid offers its task again.`,
+            );
+            continue;
+          }
           ledger.updateAgent(a.id, { status: "stalled", last_summary: `No tool call for ${config.stallMinutes}+ minutes.` }, "supervisor");
           // The handoff that follows has its own alert; this records who marked it.
           trace(ledger, "supervisorTimer", `marked ${a.id} stalled: no tool call for ${config.stallMinutes}+ minutes`, { to: "ledger" });
@@ -2236,11 +2268,12 @@ export class Supervisor {
       }
     }
 
-    await this.workers.stopReplaced();
+    for (const a of await this.workers.stopAbandoned()) silent.push(`Orchid: worker ${a.id} is closed.${a.task_id ? ` \`${config.hookCommand} next\` offers ${a.task_id} again.` : ""}`);
+    if (!ledger.isOpen) return;
 
     const cursor = Number(ledger.getSetting("heal.lastEvent") ?? "0");
     const events = ledger.eventsSince(cursor);
-    const messages: string[] = [];
+    const messages: string[] = silent;
     let interrupt = false;
     for (const e of events) {
       if (e.kind === "agent.updated") {

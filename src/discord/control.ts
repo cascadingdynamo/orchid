@@ -5,7 +5,7 @@ import { DECLINE_MEMORY_DAYS, streamModel } from "../models/record.js";
 import { modeBadge } from "../authority/sandbox.js";
 import { BACKUP_FAILED } from "../backup/index.js";
 import { bugReport, formatBugReport } from "../bugs/bugs.js";
-import { loadConfig } from "../config.js";
+import { loadConfig, type OrchidConfig } from "../config.js";
 import { eventGate, gatesReport, reviewSlotLines } from "../ledger/gates-report.js";
 import type { ImagePost } from "../ledger/images.js";
 import { changeable, noteable, pollAnswer, recommendationLine, tasksWithOpenQuestion, widgetFor } from "../ledger/questions.js";
@@ -32,7 +32,7 @@ import { integrationPressure, pressureLines, waitLabel } from "../streams/pressu
 import { holdLines, holdReason, modeLine, usageLines } from "../streams/usage-hold.js";
 import { warningLine } from "../ledger/warnings.js";
 import type { SupervisorListener, SupervisorState } from "../supervisor/supervisor.js";
-import { DISCORD_ERRORS, discordError, splitMessage, type ChannelInfo, type ChannelKind, type ChatMessage, type Button, type ButtonPress, type FormSubmit, type PollVote, type Reaction, type SelectChoice, type ChatClient, type Forum, type ReplyOptions, type SlashCommand, type CommandInvocation } from "./chat.js";
+import { cantEdit, DISCORD_ERRORS, discordError, splitMessage, type ChannelInfo, type ChannelKind, type ChatMessage, type Button, type ButtonPress, type FormSubmit, type PollVote, type Reaction, type SelectChoice, type ChatClient, type Forum, type ReplyOptions, type SlashCommand, type CommandInvocation } from "./chat.js";
 import path from "node:path";
 import { listSkills, readLoaded, skillsEmbeds } from "../skills/skills.js";
 import { describeStreamModes, effectiveMode } from "../ledger/modes.js";
@@ -63,6 +63,8 @@ const NOT_NOW_OFFER = "Not for now? Not now moves this stream's open tasks to Ne
 
 /** How often the board is edited for what workers are doing; a change of state shows at once. */
 const BOARD_EDIT_MS = 15_000;
+/** How long nothing runs before the board says Orchid is idle with work to do. */
+const IDLE_MS = 30_000;
 /** How long an archived, locked or forbidden forum post is left before tagging it again. */
 const TAG_BACKOFF_MS = 60 * 60_000;
 
@@ -1125,7 +1127,7 @@ export class ControlBot {
       const said = to.last_summary ?? agent.last_summary;
       const line: Partial<Record<string, string>> = {
         running: `started ${agent.task_id ?? ""}`.trim() + ".",
-        done: `${agent.task_id && this.ledger.getTask(agent.task_id)?.status === "paused" ? "stopped before finishing" : "finished"} ${agent.task_id ?? ""}${said ? `: ${said}` : "."}`,
+        done: `${agent.task_id && this.ledger.getTask(agent.task_id)?.status?.match(/^(paused|blocked)$/) ? "stopped before finishing" : "finished"} ${agent.task_id ?? ""}${said ? `: ${said}` : "."}`,
         blocked: `is blocked${said ? `: ${said}` : "."}`,
         stalled: `stalled${said ? `: ${said}` : "."}`,
         failed: `failed${said ? `: ${said}` : "."}`,
@@ -1162,7 +1164,8 @@ export class ControlBot {
         if (!this.escalated(agent?.task_id) && !(agent && endedByEnvironment(this.ledger, agent))) await this.post("alerts", `${id} failed${summary}`);
         break;
       case "abandoned":
-        await this.post("alerts", `${id} was abandoned${summary}`);
+        // A restart or a pause: the task goes on, and its own line says so.
+        if (!text?.startsWith("Interrupted by ")) await this.post("alerts", `${id} was abandoned${summary}`);
         break;
     }
   }
@@ -1428,9 +1431,8 @@ export class ControlBot {
     const holding = streams.filter((x) => holdsSlot(this.ledger, x)).length;
     // What holds work back, and the spend-freely switch while it is on, in the shared words (usage-hold.ts, #232).
     const lines = [`**Orchid board**${this.label}`, `Stream slots: ${holding} of ${budget.cap} in use${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`, ...holdLines(budget, config.usage, config.hookCommand), ...pressureLines(integrationPressure(this.ledger, config))];
-    const sup = this.options.supervisor?.status();
-    const idle = sup?.state === "running" && !sup.turnActive && !sup.queuedMessages ? idleWork(this.ledger, config, this.options.project.paths.dir) : undefined;
-    if (idle) lines.push(`**Orchid is idle, and approved work waits**: ${"task" in idle ? this.taskName(idle.task) : `stream ${idle.stream.display_name}`}.`);
+    const idle = this.idleLine(config);
+    if (idle) lines.push(idle);
     const workers = workerStatuses(this.ledger);
     const worker = (w: (typeof workers)[number]) => {
       const said = live ? w : { ...w, detail: w.state === "working" ? undefined : w.detail };
@@ -1471,6 +1473,25 @@ export class ControlBot {
     return lines.join("\n");
   }
 
+  /** Since when nothing has run, and what the board says of it (worked out every IDLE_MS, as it reads git and the account). */
+  private idleNow?: { since: number; looked?: number; line?: string };
+
+  /** The board's line while the orchestrator is idle with approved work to do, and has not asked the owner something. */
+  private idleLine(config: OrchidConfig): string | undefined {
+    const sup = this.options.supervisor?.status();
+    const asked = () => this.ledger.listQuestions("open").some((q) => !q.agent_id?.includes(":") && this.ledger.getAgent(q.agent_id ?? "")?.role !== "worker");
+    const works = () => this.ledger.listAgents({ active: true }).some((a) => a.role === "worker" && a.status === "running");
+    if (sup?.state !== "running" || sup.turnActive || sup.queuedMessages || works() || asked()) return void (this.idleNow = undefined);
+    const now = Date.now();
+    const idle = (this.idleNow ??= { since: now });
+    if (now - idle.since >= IDLE_MS && now - (idle.looked ?? 0) >= IDLE_MS) {
+      const work = idleWork(this.ledger, config, this.options.project.paths.dir, this.options.project.paths.root);
+      idle.looked = now;
+      idle.line = work && `**Orchid is idle, and approved work waits**: ${"task" in work ? this.taskName(work.task) : `stream ${work.stream.display_name}`}.`;
+    }
+    return idle.line;
+  }
+
   /** The board last posted, without what each worker is doing, and when. */
   private boardSettled?: { text: string; at: number };
 
@@ -1493,8 +1514,8 @@ export class ControlBot {
       this.ledger.setSetting("discord.boardText", text);
       this.boardSettled = { text: settled, at: Date.now() };
     } catch (err) {
-      // Only a deleted board is posted anew next time; after any other failure the same one is edited again.
-      if (id && discordError(err).code === DISCORD_ERRORS.unknownMessage) this.ledger.setSetting("discord.boardMessage", undefined);
+      // Posted anew next time only once this one can't be edited; after any other failure it is edited again.
+      if (id && cantEdit(err)) this.ledger.setSetting("discord.boardMessage", undefined);
       console.error("updating the board failed:", (err as Error).message);
     }
   }
@@ -1928,9 +1949,9 @@ export class ControlBot {
         }
         this.ledger.setSetting("discord.waitingText", text);
       } catch (err) {
-        // Only a deleted message is forgotten (a new one is posted next time). Anything else
+        // Only one that can't be edited is forgotten (a new one is posted next time). Anything else
         // (network, rate limit, outage) keeps it, to edit on a later sync instead of reposting.
-        if (id && discordError(err).code === DISCORD_ERRORS.unknownMessage) this.ledger.setSetting("discord.waitingMessage", undefined);
+        if (id && cantEdit(err)) this.ledger.setSetting("discord.waitingMessage", undefined);
         console.error("updating Waiting on you failed:", (err as Error).message);
       }
     }

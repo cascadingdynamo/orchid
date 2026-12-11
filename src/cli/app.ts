@@ -627,6 +627,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const holder = opts.session ? sessionHolder(p.ledger.listAgents(), opts.session, id) : undefined;
         if (holder) throw new Error(`--session ${opts.session} already belongs to ${holder.id}: each agent has a session of its own.`);
       }
+      // Abandoned closes a worker's session (#615): the orchestrator's or the owner's call, never another worker's.
+      if (opts.status === "abandoned") requireIdentityEdit(who());
       const patch: AgentPatch = {
         status: opts.status,
         task_id: opts.task,

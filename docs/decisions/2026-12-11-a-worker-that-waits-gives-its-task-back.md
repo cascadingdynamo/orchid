@@ -9,16 +9,29 @@ status: active
 Issues #615 and #600. A worker that asked the owner something and ended left its task `running` under
 a worker that was gone, so nothing offered it again. And nothing showed what a worker was doing.
 
-- An implementer that ends without finishing (it asked, or reported blocked) leaves its task
-  `paused` with no owner: no new task state. While a question of its own, or its command's approval,
+- An implementer that ends without finishing leaves its task with no owner: `paused` when it asked
+  the owner something, `blocked` when it reported blocked with nothing asked. A blocked task is
+  offered again only once someone sets it `ready` (`orchid task update T1 --status ready`); the
+  orchestrator is told once. No new task state, and neither spends a failed attempt. While a question of its own, or its command's approval,
   is open, `orchid next` names that question; then it offers the task again in the same worktree. The relay
   of the owner's answers names the task, so the orchestrator goes on without another message.
 - A worker that asked is never a failed attempt, even when the answer came before it ended.
-- A worker marked stalled kept its session open and a replacement shared its folder. Its session is
-  closed now, and a start is refused while any session is open in that folder.
+- Silence never ends a worker: a long command starts no tool call. A worker whose session is open
+  and has started nothing for `stallMinutes` stays running; the orchestrator is told once per silent
+  stretch, spends no retry, and decides. Only the session's own end, or the orchestrator or owner
+  setting it `abandoned` (workers may not), ends it: Orchid closes the session and offers the task
+  again. A start is refused while any session is open in that folder.
+- Orchid restarting ends the workers it ran: at start their tasks are offered again
+  ("Interrupted by Orchid restarting", never a failed attempt), and an open question of theirs
+  still holds the task until it is answered.
+- The board says Orchid is idle with approved work only after 30 s with nothing running, and never
+  while the orchestrator waits on its own question, a slot or usage pacing.
 - One builder (`src/streams/worker-status.ts`) says what each worker does: the Discord board and
   `orchid status` show it, and the terminal (#539) can. It names a tool call by the program or file only, never
   a command's arguments, which may hold a secret. What workers do edits the board at most every 15 s.
 
-An approval covers one agent's one command, so a new worker's same command asks again. That is the
-authority rule, unchanged.
+An approval covers one agent's one command. The one exception: an ended worker's question, still open
+or answered and unused, stands for the worker started after it, once, when the supervisor's own
+`worker.started` records give both the same task and folder and the request is exactly the same
+(command text, folder, what it does and would lose). Anything an agent wrote (its row's task) never
+counts. Used, cancelled, or anything different, and the owner is asked again.

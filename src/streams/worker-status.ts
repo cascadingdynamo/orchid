@@ -26,7 +26,7 @@ export function taskWaitsFor(ledger: Ledger, task: Task, open = ledger.listQuest
   if (task.status !== "paused" || !open.length) return [];
   return open.filter((q) => {
     const a = questionAgent(ledger, q);
-    return a?.task_id === task.id && a.status === "done";
+    return a?.task_id === task.id && (a.status === "done" || a.status === "abandoned");
   });
 }
 
@@ -88,7 +88,7 @@ export interface WorkerStatus {
   last: string;
 }
 
-const STOPPED: Partial<Record<Agent["status"], string>> = { done: "its task is not finished", stalled: "it did nothing for too long", failed: "it failed", paused: "Orchid paused it", abandoned: "it was replaced" };
+const STOPPED: Partial<Record<Agent["status"], string>> = { done: "its task is not finished", stalled: "it did nothing for too long", failed: "it failed", paused: "Orchid paused it", blocked: "it is blocked", abandoned: "Orchid closed it" };
 
 /**
  * The workers running, and the last one of each unfinished task. `supervised`: Orchid runs, so a
@@ -106,11 +106,11 @@ export function workerStatuses(ledger: Ledger, supervised = true): WorkerStatus[
     const last = beat ?? agent.updated_at;
     const runs = agent.status === "running" && (supervised || !runByOrchid(ledger, agent));
     // A running worker that went on after it asked is working; one that failed or stalled does not wait, as in taskWaitsFor.
-    const waits = (q: Question) => (runs ? !beat || q.created_at >= beat : agent.status === "done");
+    const waits = (q: Question) => (runs ? !beat || q.created_at >= beat : agent.status === "done" || agent.status === "abandoned");
     const questions = openFrom(ledger, agent, open).filter(waits).map((q) => q.id);
     if (questions.length) return { agent, state: "waiting", questions, last };
     if (runs) return { agent, state: "working", detail: beat ? ledger.getSetting(doingKey(agent.id)) : "starting", questions, last };
-    return { agent, state: "stopped", detail: agent.status === "running" ? "Orchid is not running" : (STOPPED[agent.status] ?? agent.status), questions, last };
+    return { agent, state: "stopped", detail: agent.status === "running" ? "Orchid is not running" : agent.status === "done" && ledger.getTask(agent.task_id ?? "")?.status === "blocked" ? STOPPED.blocked : (STOPPED[agent.status] ?? agent.status), questions, last };
   });
 }
 

@@ -61,6 +61,11 @@ function live(store: RecordStore, rec: SessionRecord): boolean {
   return !!agent && agent.session_id === rec.session && agent.status === "running";
 }
 
+/** Whether Orchid still has this session open: its record stands until Orchid forgets it, whatever its agent's row says. */
+export function sessionOpen(store: Pick<RecordStore, "getSetting">, session: string): boolean {
+  return store.getSetting(keyOf(session)) !== undefined;
+}
+
 /** The record of `session` while that session runs, or undefined. A record that does not parse is none (its key could prove nothing). */
 export function sessionRecord(store: RecordStore, session: string): SessionRecord | undefined {
   const raw = store.getSetting(keyOf(session));
