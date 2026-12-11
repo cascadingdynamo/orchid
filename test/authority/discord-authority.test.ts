@@ -70,7 +70,9 @@ describe("A: owner authority comes from Discord while a supervisor runs", () => 
     const repo = tempRepo();
     const r = await orchid(repo, ["idle"], {}, NO_DISCORD);
     expect(r.code).toBe(1);
-    expect(r.err).toMatch(/Stop Orchid and run it again.*fix Discord/);
+    expect(r.err).toMatch(/Stop Orchid \(Ctrl-C in its window; its agents stop with it\), run `orchid idle` again, then start it again: orchid supervise --no-discord/);
+    // The owner runs without Discord: the way on names only what works in the terminal (#495).
+    expect(r.err).not.toContain("Discord");
     const l = ledgerOf(repo);
     expect(l.getSetting("idle")).toBeUndefined();
     l.close();

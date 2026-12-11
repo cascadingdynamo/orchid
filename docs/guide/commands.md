@@ -74,8 +74,9 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid branch restore <name>`: Bring back a branch Orchid removed, at the commit it pointed at (or from refs/archive/<name>), here and on the remote (a spike's branch here only).
 - `orchid next`: What to work on next: continue a stream, open a new one, or wait (and why).
 - `orchid question`: Questions waiting on you.
+- `orchid question list`: The open questions, each with the exact command that answers it. Read-only: agents may run it too; only the owner answers.
 - `orchid question ask <text>`: Ask the owner. Say what kind of answer you need; Orchid picks how it looks in Discord (see the README). One question per decision: restating an open one, or reusing its --about, updates it.
-- `orchid question answer <id> <answer>`: Owner only: answer a question from your own terminal (agents are refused; the owner answers in #inbox too).
+- `orchid question answer <id> [answer]`: Owner only: answer a question from your own terminal (agents are refused; the owner answers in #inbox too).
 - `orchid checkpoint`: Save decisions, next steps and a note to the ledger before a clear.
 - `orchid prompt`: Print the prompt a fresh orchestrator would get.
 - `orchid run [kind] [command]`: Run a test, build or check through the machine-wide queue and record it as evidence: orchid run test -- npm test. Start it in the background from an agent: a Bash call times out long before a busy queue does.
