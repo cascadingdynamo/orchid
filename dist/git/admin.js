@@ -6,6 +6,7 @@ import { placeOverlap } from "../authority/real-path.js";
 import { backupNow } from "../backup/snapshot.js";
 import { makePlace, mirrorDir, PLACE_NAME } from "./daemon-git.js";
 import { GIT_LINE } from "../text/lines.js";
+import { OWNER_EXCLUDE_LINES, OWNER_SESSION_FILES } from "./owner-files.js";
 /**
  * Agents' places under the sandbox (src/authority/sandbox.ts). Agents never write the main
  * repository: each stream, check and the orchestrator works in its own clone, which Orchid makes
@@ -76,8 +77,7 @@ export function ensureOrchestratorPlace(ledger, root, base, remote, verified) {
             replaceFile(path.join(dir, f), empty, dir);
     return dir;
 }
-/** The owner's untracked Claude Code files a session in a place Orchid made reads from its cwd. */
-export const OWNER_SESSION_FILES = [path.join(".claude", "settings.local.json"), "CLAUDE.local.md"];
+export { OWNER_SESSION_FILES } from "./owner-files.js";
 /** What a place holds when the owner has no such file: empty, so no stale copy outlives the owner's. */
 const OWNER_FILE_EMPTY = { [OWNER_SESSION_FILES[0]]: "{}\n", [OWNER_SESSION_FILES[1]]: "" };
 /**
@@ -129,7 +129,7 @@ function copyInto(root, dir) {
     if (git?.isSymbolicLink())
         throw new Error(`${dotGit} is a link; remove it, or make the place again.`);
     if (git?.isFile()) {
-        const lines = OWNER_SESSION_FILES.map((f) => "/" + f.split(path.sep).join("/")).join(" and ");
+        const lines = OWNER_EXCLUDE_LINES.join(" and ");
         return { excludeSkipped: `${dotGit} is a file pointing at another git folder, which Orchid does not write, so git there is not told to ignore ${lines}. Add them to that repository's info/exclude, or a commit in ${dir} may take them.` };
     }
     if (!git?.isDirectory())
@@ -141,7 +141,7 @@ function copyInto(root, dir) {
     const st = lstatSync(exclude, { throwIfNoEntry: false });
     const have = st?.isFile() && st.nlink === 1 ? readRegularFile(exclude, PROJECT_FILE_MAX) : "";
     const lines = new Set(have.split(GIT_LINE));
-    const add = OWNER_SESSION_FILES.map((f) => "/" + f.split(path.sep).join("/")).filter((l) => !lines.has(l));
+    const add = OWNER_EXCLUDE_LINES.filter((l) => !lines.has(l));
     if (!add.length && st?.isFile() && st.nlink === 1)
         return {};
     replaceFile(exclude, `${have}${have && !have.endsWith("\n") ? "\n" : ""}${add.join("\n")}${add.length ? "\n" : ""}`, dir);

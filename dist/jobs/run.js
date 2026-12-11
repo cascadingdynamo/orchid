@@ -81,8 +81,9 @@ export async function runJob(options) {
     // daemon the job's pid is the daemon's, which the queue's reaper never sees die.
     try {
         // A state git can't read records no commit, so the run is not evidence (#322 review).
+        // A tree git couldn't read is recorded as that, with why (#537), never as a dirty one.
         const read = (options.git ?? readGitState)(options.cwd);
-        const git = read.ok ? read.out : {};
+        const git = read.ok ? read.out : { problem: read.why };
         mkdirSync(options.logDir, { recursive: true });
         const run = options.ledger.startRun({
             task_id: options.task_id,
@@ -93,6 +94,7 @@ export async function runJob(options) {
             branch: git.branch,
             commit_sha: git.commit,
             clean: git.clean,
+            tree_problem: git.problem,
         });
         noteRunBase(options.ledger, run.id, git.commit, options.cwd, options.config);
         const logPath = path.join(options.logDir, `${run.id}.log`);
@@ -142,9 +144,17 @@ export async function runJob(options) {
         // for the commit it made, not the one before it.
         if (exitCode === 0 && /^git\s+commit\b/.test(options.command.trim())) {
             const reread = (options.git ?? readGitState)(options.cwd);
-            const after = reread.ok ? reread.out : {};
-            if (after.commit && after.commit !== git.commit) {
-                options.ledger.db.prepare("UPDATE runs SET commit_sha = ?, branch = ?, clean = ? WHERE id = ?").run(after.commit, after.branch ?? null, after.clean === undefined ? null : after.clean ? 1 : 0, run.id);
+            if (!reread.ok) {
+                // The commit may have moved and Orchid can't tell: no evidence for any commit, and the row says why.
+                options.ledger.db.prepare("UPDATE runs SET clean = NULL, tree_problem = ? WHERE id = ?").run(`after the commit: ${reread.why}`, run.id);
+            }
+            else {
+                const after = reread.out;
+                if (after.commit && after.commit !== git.commit) {
+                    const clean = after.clean === undefined ? null : after.clean ? 1 : 0;
+                    const problem = clean === null ? (after.problem ?? "git did not say whether the tree has changes after the commit") : null;
+                    options.ledger.db.prepare("UPDATE runs SET commit_sha = ?, branch = ?, clean = ?, tree_problem = ? WHERE id = ?").run(after.commit, after.branch ?? null, clean, problem, run.id);
+                }
             }
         }
         const finished = options.ledger.finishRun(run.id, exitCode, durationMs);
@@ -198,7 +208,11 @@ export async function runJob(options) {
                 log(`orchid run: ${options.task_id} failed the same way ${options.config.repeatFailureLimit} times in a row. It is paused and the owner is asked (question #${repeated.questionId}). Stop working on it.`);
             }
         }
-        const where = git.commit ? ` on ${git.commit.slice(0, 10)}${git.clean ? "" : " (uncommitted changes, so it does not count as evidence)"}` : "";
+        const where = git.problem
+            ? ` (Orchid couldn't read the tree: ${git.problem}; so it does not count as evidence)`
+            : git.commit
+                ? ` on ${git.commit.slice(0, 10)}${git.clean ? "" : " (uncommitted changes, so it does not count as evidence)"}`
+                : "";
         log(`orchid run: ${options.kind} ${exitCode === 0 ? "passed" : `failed (exit ${exitCode})`} in ${Math.round(durationMs / 100) / 10}s${where}. Run #${run.id}, log ${logPath}`);
         return { exitCode, runId: run.id, waitedMs };
     }

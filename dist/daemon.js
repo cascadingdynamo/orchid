@@ -951,7 +951,7 @@ export async function startDaemon(options) {
                         if (said)
                             r.project.ledger.setSetting("base.problem_said", "");
                         if (landOn) {
-                            bringBackStreams(r.project.ledger, root, baseOf(cfg));
+                            bringBackStreams(r.project.ledger, root, baseOf(cfg), (line) => act(r, "autoLand", line));
                             const reports = await landReady({ ledger: r.project.ledger, root, orchidDir: r.project.paths.dir, config: cfg, pulls: forge.pulls(), ci: forge.ci() });
                             for (const x of reports)
                                 act(r, "autoLand", `${x.action === "waiting" ? `${x.stream} waits to merge: ` : ""}${x.lines.join(" ")}`);

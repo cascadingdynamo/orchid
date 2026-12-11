@@ -160,7 +160,7 @@ const RAW_OK: Record<string, { names: string[]; why: string }> = {
   "src/measure/run.ts": { names: ["execGit"], why: "the measuring run's own scratch repository; a failed git throws and stops the measure" },
   "src/setup/adopt.ts": { names: ["execGit"], why: "adopt's draft of the project (tags, commit count, origin) for the owner to review; a failed read leaves that line out of the draft, and nothing is gated on it" },
   "src/setup/hotspots.ts": { names: ["execGit"], why: "adopt's suggested foundation tasks from recent history; a failed read suggests none, and nothing is gated on it" },
-  "src/backup/snapshot.ts": { names: ["agentRepoGit", "cloneProblem", "execGit", "syncMirror"], why: "backups (writes). worktreeHead(): no HEAD makes the destructive check ask before any history edit (gitWorkState); a for-each-ref that fails throws, never an empty tip list" },
+  "src/backup/snapshot.ts": { names: ["agentRepoGit", "execGit", "syncMirror"], why: "backups (writes). worktreeHead(): no HEAD makes the destructive check ask before any history edit (gitWorkState); a for-each-ref that fails throws, never an empty tip list" },
   "src/cli/app.ts": { names: ["execGit", "spawnGit", "addStreamWorktree", "checkWorktree", "cleanupMerged", "restoreBranch", "tidyBranches"], why: "orchidVersion() (the commit shown next to the version); fullCommit(): a ref git can't read resolves to nothing and `ci sync` refuses, a full id names itself; a fetch before review (a write); stream places and branch upkeep (writes, whose reads go through gate-read in branches.ts)" },
   "src/cli/release.ts": { names: ["execGit"], why: "gitRoot(): the folder a release runs from; one git can't place is the folder itself, where each release step's git then fails on its own. The tags and commits a release reads go through its throwing git()" },
   "src/cli/regenerate.ts": { names: ["runGit"], why: "`orchid stream regenerate` on a stopped merge in the agent's worktree, through the agent-repo entry (agentRepo: true). runGit is Checked: a read that fails fails the command, never \"no conflicts\"; what it stages is then checked to leave nothing unmerged" },
@@ -185,6 +185,7 @@ const RAW_OK: Record<string, { names: string[]; why: string }> = {
 
 /** `<file>` -> the programs it starts with node:child_process; never git, which goes through the git layer. */
 const CHILD_OK: Record<string, string> = {
+  "src/authority/place-jail.ts": "the jail (bwrap or sandbox-exec) around cat reading a clone's HEAD or index as data; git itself it never starts (#537 review)",
   "src/cli/app.ts": "Orchid itself (process.execPath), for the supervised child",
   "src/dashboard-link.ts": "the system's opener for the dashboard link",
   "src/forge/cli.ts": "the forge's CLI",
@@ -540,17 +541,20 @@ describe("every git process is timed and checked (#364, #375)", () => {
 
   it("times every git process it starts and stops it with SIGKILL", () => {
     const text = code(read(PROCESS));
-    // Two starts, each of git by its absolute path with the options through timed().
+    // Two starts, each of git by its absolute path (or the place jail with git after it, started()) with the options through timed().
     expect([...text.matchAll(/\b(?:spawnSync|execFileSync|execFile|spawn|exec|execSync|fork)\(/g)].length).toBe(2);
-    expect([...text.matchAll(/\b(?:spawnSync|execFileSync)\(gitProgram\(\), args, timed\(options, group\)\)/g)].length).toBe(2);
+    expect([...text.matchAll(/\b(?:spawnSync|execFileSync)\(program, words, timed\(\{ \.\.\.options, cwd \}, group\)\)/g)].length).toBe(2);
+    expect([...text.matchAll(/const \[program, words, cwd\] = started\(args, options\);/g)].length).toBe(2);
+    // started(): git itself, or the jail's words then git; the jail is asked of every start (#537 review).
+    expect(text).toMatch(/const jail = jailer\?\.\(args, options\.env, options\.cwd\);\n\s*return jail \? \[jail\[0\]!, \[\.\.\.jail\.slice\(1\), gitProgram\(\), \.\.\.args\], "\/"\] : \[gitProgram\(\), args, options\.cwd\];/);
     expect(text).toMatch(/timeout: budgetOf\(options\.timeout\), killSignal: "SIGKILL"/);
     // In its own process group when Orchid has no terminal (POSIX; ownGroup, decided once per start and
     // used for both the start and the stop), and nothing it started outlives a stop: each start answers through settled().
     expect([...text.matchAll(/const group = ownGroup\(\);/g)].length).toBe(2);
     expect(text).toMatch(/killSignal: "SIGKILL", \.\.\.\(group \? \{ detached: true \} : \{\}\)/);
     expect(text).not.toMatch(/detached: (?!true \})/);
-    expect(text).toMatch(/return settled\(spawnSync\(gitProgram\(\), args, timed\(options, group\)\)[^;]*, startedAt, group\);/);
-    expect(text).toMatch(/return execFileSync\(gitProgram\(\), args, timed\(options, group\)\);\n\s*\} catch \(err\) \{\n\s*throw settled\([^;]*, startedAt, group\);/);
+    expect(text).toMatch(/return settled\(spawnSync\(program, words, timed\(\{ \.\.\.options, cwd \}, group\)\)[^;]*, startedAt, group\);/);
+    expect(text).toMatch(/return execFileSync\(program, words, timed\(\{ \.\.\.options, cwd \}, group\)\);\n\s*\} catch \(err\) \{\n\s*throw settled\([^;]*, startedAt, group\);/);
     // Both ways node stops a git count as a stop, and what the stop left is said in the failure.
     expect(text).toMatch(/const STOPPED = new Set\(\["ETIMEDOUT", "ENOBUFS"\]\);/);
     expect(text).toMatch(/if \(!STOPPED\.has\([^)]*\)\)\) return r;\n\s*const left = stopLeftovers\(r\.pid, startedAt, group\);/);
@@ -635,9 +639,9 @@ describe("every git process is timed and checked (#364, #375)", () => {
     expect(shellRuns(`const r = shell.run("git", ["describe"], root);`)).toEqual([{ line: 1, program: '"git"' }]);
     expect(shellRuns(`const r = o.shell.run(cmd, args, root);`)).toEqual([{ line: 1, program: "cmd" }]);
     // A new process start in the git layer, or an untimed one in process.ts, is caught.
-    const untimed = read(PROCESS).replace("spawnSync(gitProgram(), args, timed(options, group))", "spawnSync(gitProgram(), args, options)");
+    const untimed = read(PROCESS).replace("spawnSync(program, words, timed({ ...options, cwd }, group))", "spawnSync(program, words, options)");
     expect(untimed).not.toBe(read(PROCESS));
-    expect([...code(untimed).matchAll(/\b(?:spawnSync|execFileSync)\(gitProgram\(\), args, timed\(options, group\)\)/g)].length).toBe(1);
+    expect([...code(untimed).matchAll(/\b(?:spawnSync|execFileSync)\(program, words, timed\(\{ \.\.\.options, cwd \}, group\)\)/g)].length).toBe(1);
     // A git always detached (no terminal test), a stop that forgets ENOBUFS, or a group kill of a git in Orchid's own group, is caught.
     const always = code(read(PROCESS).replace("...(group ? { detached: true } : {})", "detached: true"));
     expect(always).not.toMatch(/killSignal: "SIGKILL", \.\.\.\(group \? \{ detached: true \} : \{\}\)/);

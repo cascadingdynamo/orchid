@@ -300,7 +300,7 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     writeFileSync(
       path.join(bin, "git"),
       `#!/bin/sh
-case " $* " in *" write-tree"*) if [ -f "${trigger}" ]; then rm -f "${trigger}"; "${realGit}" "$@"; rc=$?; echo "changed by agent" > "$GIT_WORK_TREE/work.txt"; touch -d "@$(( $(date +%s) - 30 ))" "$GIT_WORK_TREE/work.txt"; "${realGit}" add -A -- . ':(exclude).git'; exit $rc; fi;; esac
+case " $* " in *" write-tree"*) if [ -f "${trigger}" ]; then rm -f "${trigger}"; "${realGit}" "$@"; rc=$?; echo "changed by agent" > "${wt}/work.txt"; touch -d "@$(( $(date +%s) - 30 ))" "${wt}/work.txt"; "${realGit}" --work-tree="${wt}" -C "${wt}" add -A -- . ':(exclude).git'; exit $rc; fi;; esac
 exec "${realGit}" "$@"
 `,
       { mode: 0o755 },

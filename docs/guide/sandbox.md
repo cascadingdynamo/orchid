@@ -229,6 +229,30 @@ name a filter, a textconv or an fsmonitor program, and its `.git` can point anyw
 - The mirror is refreshed from the clone by a local fetch. The other side runs with no hooks, no
   fsmonitor and no alternate-refs command, and every object is checked.
 - A clone whose `.git` is a link, or that borrows objects from elsewhere, is refused.
+- The agent owns its clone's git folder, so it can add a `commondir`, an alternates file or a link
+  after that check and before git reads. So the check is not the boundary. Where there is an OS
+  sandbox (bubblewrap on Linux, Seatbelt on macOS), every read of the clone's git folder runs
+  confined to that place and the system's folders, with no network: the other side of each fetch
+  from it, and the reads of its HEAD and index. Anything the agent plants can lead only to what is
+  already in its own place. Without one (native Windows, Linux without bubblewrap), git never reads
+  the clone's folder. Orchid copies the plain files it needs (HEAD, refs, objects, never
+  `objects/info`), opening each without following a link, checks the copy and fetches from that.
+  In that case the agent runs unsandboxed anyway, as you, and can read your files itself.
+- The same holds for a place's files. Every git Orchid runs with an agent's place as its work tree
+  (a snapshot's `git add -A`, a status, a diff, the check for nested repositories), or from inside
+  a place, runs in that jail with a short list of environment variables. The jail binds the place
+  read-only, the project's `.git`, the place's own mirror and your global git config (all of which
+  the agent reads anyway), and a scratch folder made for that one git. It never binds backup.git
+  or anything else Orchid keeps: a link the agent swaps in leads only to what is bound. A snapshot
+  hashes the place's files into its scratch folder, and Orchid moves the objects into backup.git
+  outside the jail. A restore checks the snapshot out into Orchid's own folder, then writes it
+  into the place: on Linux one name at a time from each folder opened without following a link;
+  on macOS by a copy in the jail, with the place the only folder it can write; on native Windows
+  through the same no-follow writer as Orchid's other writes into a place (one narrow window, at
+  the final rename). A restore never writes through a link out of the place. Without a jail, a
+  snapshot reads only what the agent could read itself, since it runs as you. Each jailed git
+  costs about 15 ms to start on Linux: an unchanged place's snapshot is one, a changed one about
+  three.
 - The base branch and the remote refs in a mirror come from the main repository, never from the
   clone, and Orchid names the base in full everywhere (`refs/remotes/<remote>/<base>`). An agent's
   tag `main` or branch `origin/main` cannot stand in for it.

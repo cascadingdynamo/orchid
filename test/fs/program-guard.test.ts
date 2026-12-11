@@ -26,6 +26,8 @@ const ABSOLUTE = /^(programPath\(|tryProgramPath\(|gitProgram\(\)|windowsProgram
 
 /** `<file>` -> first arguments that are variables, each holding an absolute path, with why. */
 const VARIABLES: Record<string, Record<string, string>> = {
+  "git/process.ts": { program: "started(): gitProgram(), or the place jail's program (tryProgramPath(\"bwrap\") or /usr/bin/sandbox-exec), git's absolute path after it" },
+  "authority/place-jail.ts": { "words[0]!": "the jail's program: tryProgramPath(\"bwrap\") or /usr/bin/sandbox-exec (placeJail)" },
   "dashboard-link.ts": { program: "tryProgramPath of the OS's opener; nothing starts when it is not found" },
   "supervisor/auth.ts": { program: "programPath(claudePath), resolved just above" },
   "update/update.ts": { program: "programPath(cmd), resolved just above; git goes to spawnGit" },

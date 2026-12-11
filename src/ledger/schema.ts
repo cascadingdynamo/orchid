@@ -380,6 +380,14 @@ export const MIGRATIONS: readonly Migration[] = [
   ALTER TABLE questions ADD COLUMN override_key TEXT;
   `,
   },
+  // Why a run's tree state is unknown (#537): git could not read the checkout (a clone Orchid
+  // refused, a damaged index), said as that, never as a dirty tree. Rows from before stay NULL.
+  {
+    name: "run-tree-problem",
+    sql: `
+  ALTER TABLE runs ADD COLUMN tree_problem TEXT;
+  `,
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

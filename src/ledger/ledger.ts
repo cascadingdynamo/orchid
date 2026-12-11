@@ -177,13 +177,26 @@ export interface Run {
   cwd: string;
   branch: string | null;
   commit_sha: string | null;
-  /** 1 if the working tree had no uncommitted changes when the run started. */
+  /** 1 if the working tree had no uncommitted changes when the run started; 0 if it had; null when unknown. */
   clean: number | null;
+  /** Why `clean` is unknown: what kept Orchid from reading the tree (#537). */
+  tree_problem: string | null;
   exit_code: number | null;
   started_at: string;
   ended_at: string | null;
   duration_ms: number | null;
   log_path: string | null;
+}
+
+/**
+ * What a run's listing says about its tree (#537): nothing when it was clean, "dirty tree" only when
+ * git said it had changes, and why when git couldn't read it. A tree Orchid couldn't read is never
+ * shown as a dirty one.
+ */
+export function runTreeNote(r: Pick<Run, "clean" | "tree_problem">): string {
+  if (r.clean === 1) return "";
+  if (r.clean === 0) return " (dirty tree)";
+  return r.tree_problem ? ` (couldn't read the tree: ${r.tree_problem})` : " (tree not read)";
 }
 
 export interface StartRunInput {
@@ -195,6 +208,8 @@ export interface StartRunInput {
   branch?: string;
   commit_sha?: string;
   clean?: boolean;
+  /** Why `clean` is unknown (git couldn't read the tree); kept only when `clean` is unset. */
+  tree_problem?: string;
   log_path?: string;
 }
 
@@ -1235,8 +1250,8 @@ export class Ledger {
     return this.db.transaction(() => {
       const info = this.db
         .prepare(
-          `INSERT INTO runs (task_id, stream_id, kind, command, cwd, branch, commit_sha, clean, started_at, log_path)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO runs (task_id, stream_id, kind, command, cwd, branch, commit_sha, clean, tree_problem, started_at, log_path)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           input.task_id ?? null,
@@ -1247,6 +1262,7 @@ export class Ledger {
           input.branch ?? null,
           input.commit_sha ?? null,
           input.clean === undefined ? null : input.clean ? 1 : 0,
+          input.clean === undefined ? (input.tree_problem ?? null) : null,
           this.ts(),
           input.log_path ?? null,
         );

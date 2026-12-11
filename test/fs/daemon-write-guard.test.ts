@@ -34,7 +34,7 @@ const WRITERS = ["fs/daemon-write.ts", "authority/protected-write.ts", "git/admi
 const FOLLOWS = /\b(writeFileSync|appendFileSync|copyFileSync|cpSync|createWriteStream|writeFile|appendFile|copyFile)\(|\bmkdirSync\([^)]*recursive/;
 
 /** Who may call the protected writers, by module: each writes under a root it names. */
-const PROTECTED_CALLERS = ["authority/after-edit.ts", "authority/watch.ts", "init.ts", "setup/adopt.ts", "setup/wizard.ts", "skills/manage.ts", "attribution/attribution.ts", "streams/generated.ts"];
+const PROTECTED_CALLERS = ["authority/after-edit.ts", "authority/watch.ts", "init.ts", "setup/adopt.ts", "setup/wizard.ts", "skills/manage.ts", "attribution/attribution.ts", "streams/generated.ts", "backup/snapshot.ts"];
 
 describe("the daemon's writes where agents can write never follow a link (#333, #273)", () => {
   it("knows a link-following write when it sees one", () => {
@@ -53,7 +53,8 @@ describe("the daemon's writes where agents can write never follow a link (#333, 
   it("opens a file to write only in the helper, and never without O_NOFOLLOW and O_EXCL", () => {
     const opens = files(SRC).flatMap((f) => code(rel(f)).filter((l) => /\bopenSync\(/.test(l) && /O_WRONLY|O_RDWR|O_CREAT|"w|'w/.test(l)).map((l) => ({ file: rel(f), line: l.trim() })));
     const inWriters = opens.filter((o) => WRITERS.includes(o.file));
-    expect(inWriters.map((o) => o.file)).toEqual(["fs/daemon-write.ts"]);
+    // replaceFile's, and writeTreeAt's (a name in a folder open on a descriptor, #537 re-review).
+    expect(inWriters.map((o) => o.file)).toEqual(["fs/daemon-write.ts", "fs/daemon-write.ts"]);
     for (const o of inWriters) expect(o.line).toMatch(/O_NOFOLLOW/), expect(o.line).toMatch(/O_EXCL/);
   });
 
@@ -63,7 +64,11 @@ describe("the daemon's writes where agents can write never follow a link (#333, 
     const again = lines.findIndex((l) => /\bcheckAgain\(dir/.test(l));
     expect(again).toBeGreaterThan(-1);
     expect(again).toBeLessThan(rename);
-    expect(lines.filter((l) => /\brenameSync\(/.test(l))).toHaveLength(1);
+    // The one other rename is writeTreeAt's, from a name to a name inside one folder held open on a
+    // descriptor (/proc/self/fd), which no link swapped in can redirect.
+    const renames = lines.filter((l) => /\brenameSync\(/.test(l));
+    expect(renames).toHaveLength(2);
+    expect(renames[1]).toMatch(/renameSync\(at\(fd, tmp\), at\(fd, name\)\)/);
   });
 
   it("lists every caller of the protected writers", () => {

@@ -5,6 +5,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { agentRepoGit, execGit, placedCwd, spawnGit } from "../../src/git/daemon-git.js";
 import { IN_PLACE } from "../../src/git/safe.js";
+import { placeJail } from "../../src/authority/place-jail.js";
 import { historyCopy } from "../../src/git/daemon-git.js";
 import { addStreamWorktree, ensureOrchestratorPlace, worktreesRoot } from "../../src/git/admin.js";
 import { checkWorktree } from "../../src/git/check-worktree.js";
@@ -275,9 +276,14 @@ describe("git in an agent's place starts no git in a nested repository (PR #283 
     const { root, place, hits } = hostileFixture();
     const bare = path.join(tempDir(), "b.git");
     git(tempDir(), "init", "-q", "--bare", bare);
-    // backup.git's way: a bare repository named, git run from a place. It has no work tree there.
-    expect(() => execGit(["--git-dir", bare, "for-each-ref"], { cwd: place, encoding: "utf8" })).not.toThrow();
-    expect(spawnGit(["gc", "-q"], { cwd: place, env: { ...process.env, GIT_DIR: bare }, encoding: "utf8" }).status).toBe(0);
+    // A repository named, git run from a place: git may take the place as its work tree, so it runs in
+    // the place jail, which binds no repository of Orchid's or anyone's but the place's own (#537
+    // re-review). Orchid runs backup.git's git from the project's root.
+    if (placeJail()) {
+      expect(() => execGit(["--git-dir", bare, "for-each-ref"], { cwd: place, encoding: "utf8" })).toThrow(/the place jail binds only/);
+      expect(spawnGit(["gc", "-q"], { cwd: place, env: { ...process.env, GIT_DIR: bare }, encoding: "utf8" }).stderr).toMatch(/the place jail binds only/);
+    }
+    expect(() => execGit(["--git-dir", bare, "for-each-ref"], { cwd: tempDir(), encoding: "utf8" })).not.toThrow();
     // A named repository with a work tree takes the folder git runs in as its work tree: judged.
     expect(() => execGit(["--git-dir", path.join(root, ".git"), "gc", "-q"], { cwd: place, encoding: "utf8" })).toThrow(/Orchid runs no git gc in an agent's place/);
     // A work tree named outside the area is all that counts.

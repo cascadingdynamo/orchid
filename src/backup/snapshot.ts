@@ -1,5 +1,8 @@
-import { agentPlaceOf, agentRepoGit, cloneProblem, execGit, HARDENED_FETCH, mirrorDir, syncMirror } from "../git/daemon-git.js";
-import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
+import { agentAreaOf, agentPlaceOf, agentRepoGit, cloneProblem, execGit, HARDENED_FETCH, mirrorDir, syncMirror } from "../git/daemon-git.js";
+import { PROJECT_FILE_MAX, readRegularBytes, readRegularFile } from "../fs/regular-file.js";
+import { copyIntoPlace, dropJailScratch, jailScratch, placeJail } from "../authority/place-jail.js";
+import { copyFileSync, readlinkSync, renameSync, symlinkSync } from "node:fs";
+import { canWriteTreeAt, removeName, replaceFile, safeFolder, writeTreeAt } from "../fs/daemon-write.js";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { GIT_OUTPUT } from "../text/lines.js";
@@ -334,7 +337,6 @@ function snapshotLocked(root: string, worktree: string, options: SnapshotOptions
   const indexDir = path.join(backupDir(root), "orchid-index");
   mkdirSync(indexDir, { recursive: true });
   const index = path.join(indexDir, key);
-  const work = { GIT_WORK_TREE: worktree, GIT_INDEX_FILE: index };
   const max = (options.maxFileMb ?? DEFAULT_BACKUPS.maxFileMb) * 1024 * 1024;
   // Everything below is read from the files and the index as they are NOW, and is read again whole
   // after the index was removed (`capture(true)`): nothing decided before a rebuild is reused after
@@ -345,38 +347,49 @@ function snapshotLocked(root: string, worktree: string, options: SnapshotOptions
     // 5): git compares none, an ignored one cannot make `add` fail on its exclusion, and a nested
     // repository replaced by plain files is snapshotted again. So is anything in Orchid's own folder
     // an index from before #457 holds: `add -A` would keep a tracked entry, ignored or not.
-    dropUnkept(root, work);
-    const candidates = bgit(root, ["ls-files", "-z", "--full-name", "--others", "--modified", "--exclude-standard", "--", ":(top)"], work)
-      .split("\0")
-      .filter(Boolean);
-    const skipped = candidates.filter((f) => {
-      try {
-        const s = statSync(path.join(worktree, f));
-        return s.isFile() && s.size > max;
-      } catch {
-        return false;
-      }
-    });
-    // The worktree's own .git file is not work to keep, nor is a nested repository (ls-files lists
-    // one as `dir/`): its files are its own repository's, and git would keep only a gitlink, which
-    // later snapshots leave out (Orchid's git compares no gitlink, src/git/daemon-git.ts noNestedRepos).
-    // Nothing else untracked and nothing modified (ls-files checks racily clean entries by content):
-    // `add` would change nothing, and is not run (unless the index was just made again: then it holds
-    // nothing, and the listing says nothing about what it should). It would still rewrite the index
-    // whenever an entry is racily clean (a file's mtime in the index's own second), which drops the
-    // index's cached trees and the cached answer below with it.
-    const nested = candidates.filter((f) => f.endsWith("/")).map((f) => f.slice(0, -1));
-    if (rebuilt || candidates.length > nested.length) bgit(root, ["add", "-A", "--", ":(top)", ":(top,exclude,literal).git", ...[...skipped, ...nested].map((f) => `:(top,exclude,literal)${f}`)], work);
-    // A project .gitignore can re-include it (`!.orchid/`) past backup.git's info/exclude: taken out again.
-    if (candidates.some(inOrchidDir)) dropEntries(root, index);
-    let tree: string;
+    dropUnkept(root, index);
+    // Every git that reads the place's files runs on a scratch git folder and index of its own (#537
+    // re-review): in the place jail only the place and that folder are bound, never backup.git.
+    const scratch = scratchFor(root, index);
     try {
-      tree = indexTree(root, index, work);
-    } catch (err) {
-      throw Object.assign(err as Error, { [AT_WRITE_TREE]: true });
+      const work = scratch.work(worktree);
+      const candidates = bgit(root, ["ls-files", "-z", "--full-name", "--others", "--modified", "--exclude-standard", "--", ":(top)"], work)
+        .split("\0")
+        .filter(Boolean);
+      const skipped = candidates.filter((f) => {
+        try {
+          const s = lstatSync(path.join(worktree, f));
+          return s.isFile() && s.size > max;
+        } catch {
+          return false;
+        }
+      });
+      // The worktree's own .git file is not work to keep, nor is a nested repository (ls-files lists
+      // one as `dir/`): its files are its own repository's, and git would keep only a gitlink, which
+      // later snapshots leave out (Orchid's git compares no gitlink, src/git/daemon-git.ts noNestedRepos).
+      // Nothing else untracked and nothing modified (ls-files checks racily clean entries by content):
+      // `add` would change nothing, and is not run (unless the index was just made again: then it holds
+      // nothing, and the listing says nothing about what it should). It would still rewrite the index
+      // whenever an entry is racily clean (a file's mtime in the index's own second), which drops the
+      // index's cached trees and the cached answer below with it.
+      const nested = candidates.filter((f) => f.endsWith("/")).map((f) => f.slice(0, -1));
+      if (rebuilt || candidates.length > nested.length) {
+        bgit(root, ["add", "-A", "--", ":(top)", ":(top,exclude,literal).git", ...[...skipped, ...nested].map((f) => `:(top,exclude,literal)${f}`)], work);
+        scratch.keep(root, index);
+      }
+      // A project .gitignore can re-include it (`!.orchid/`) past backup.git's info/exclude: taken out again.
+      if (candidates.some(inOrchidDir)) dropEntries(root, index);
+      let tree: string;
+      try {
+        tree = indexTree(root, index);
+      } catch (err) {
+        throw Object.assign(err as Error, { [AT_WRITE_TREE]: true });
+      }
+      if (isEmptyTree(tree)) refuseEmptySnapshot(root, worktree, work, skipped, nested);
+      return { tree, skipped };
+    } finally {
+      dropJailScratch(scratch.dir);
     }
-    if (isEmptyTree(tree)) refuseEmptySnapshot(root, worktree, work, skipped, nested);
-    return { tree, skipped };
   };
   // The index is only a cache of file stats: it is made again from the files when it names objects a
   // failed snapshot left behind (would fail every snapshot from now on), and when write-tree failed
@@ -461,17 +474,56 @@ function missingObject(err: unknown): boolean {
 }
 
 /** The tree of a snapshot index: write-tree, or its last answer while the index file is unchanged (see indexTrees). */
-function indexTree(root: string, index: string, work: Record<string, string>): string {
-  return indexTrees.get(index, () => stampIndexFile(index), () => bgit(root, ["write-tree"], work));
+function indexTree(root: string, index: string): string {
+  return indexTrees.get(index, () => stampIndexFile(index), () => bgit(root, ["write-tree"], { GIT_INDEX_FILE: index }));
 }
 
 /**
- * Take every gitlink, and every entry in Orchid's own folder, out of a snapshot index (`work`'s
- * GIT_INDEX_FILE). Read and written as data, with no work tree: `ls-files --stage` and
+ * A scratch git folder for one snapshot's reads of a place (#537 re-review): a bare repository
+ * with backup.git's config and exclude file, no objects, and a link to (or copy of) the place's
+ * snapshot index. Its `work` runs git on the place with it; `keep` moves the objects git wrote into
+ * backup.git and its index over the snapshot index, outside the jail.
+ */
+function scratchFor(root: string, index: string) {
+  const dir = jailScratch(root);
+  const backup = backupDir(root);
+  mkdirSync(path.join(dir, "objects"));
+  mkdirSync(path.join(dir, "refs"));
+  mkdirSync(path.join(dir, "info"));
+  writeFileSync(path.join(dir, "HEAD"), "ref: refs/heads/snapshot\n");
+  writeFileSync(path.join(dir, "config"), readIfExists(path.join(backup, "config")));
+  writeFileSync(path.join(dir, "info", "exclude"), readIfExists(path.join(backup, "info", "exclude")));
+  const own = path.join(dir, "index");
+  // A copy, not a link: a link would change the index's stamp, and every cache keyed on it.
+  if (existsSync(index)) copyFileSync(index, own);
+  return {
+    dir,
+    work: (worktree: string) => ({ GIT_DIR: dir, GIT_WORK_TREE: worktree, GIT_INDEX_FILE: own }),
+    keep: (root_: string, to: string) => {
+      moveObjects(path.join(dir, "objects"), path.join(backupDir(root_), "objects"));
+      if (existsSync(own)) renameSync(own, to);
+    },
+  };
+}
+
+/** Move the object files (loose, and packs) git wrote into a scratch folder's `from` into backup.git's `to`: plain files only, an object already there kept. */
+function moveObjects(from: string, to: string): void {
+  for (const e of readdirSync(from, { withFileTypes: true })) {
+    if (!e.isDirectory() || !(/^[0-9a-f]{2}$/.test(e.name) || e.name === "pack")) continue;
+    const dest = path.join(to, e.name);
+    mkdirSync(dest, { recursive: true });
+    for (const f of readdirSync(path.join(from, e.name), { withFileTypes: true })) {
+      if (!f.isFile() || existsSync(path.join(dest, f.name))) continue;
+      renameSync(path.join(from, e.name, f.name), path.join(dest, f.name));
+    }
+  }
+}
+
+/**
+ * Take every gitlink, and every entry in Orchid's own folder, out of a snapshot index (`file`). Read and written as data, with no work tree: `ls-files --stage` and
  * `update-index --index-info` compare nothing, so no git starts in a nested repository.
  */
-function dropUnkept(root: string, work: { GIT_WORK_TREE: string; GIT_INDEX_FILE: string }): void {
-  const file = work.GIT_INDEX_FILE;
+function dropUnkept(root: string, file: string): void {
   if (!existsSync(file)) return;
   gitlinkFree.get(file, () => stampIndexFile(file), () => {
     dropEntries(root, file);
@@ -552,13 +604,61 @@ export function restoreFiles(ledger: Ledger, root: string, commit: string, workt
 
 function restoreFilesLocked(root: string, commit: string, worktree: string): number {
   mkdirSync(worktree, { recursive: true });
-  const index = path.join(backupDir(root), "orchid-index", `restore-${process.pid}`);
-  const work = { GIT_WORK_TREE: worktree, GIT_INDEX_FILE: index };
-  bgit(root, ["read-tree", commit], work);
-  // A snapshot from before #457 may hold .orchid/ (the ledger, backup.git's own files): never written back.
-  dropEntries(root, index);
-  bgit(root, ["checkout-index", "-a", "-f"], work);
-  return bgit(root, ["ls-files"], work).split(GIT_OUTPUT).filter(Boolean).length;
+  // The index and the checked-out files in a folder made for this restore alone (jailScratch),
+  // outside the place: on macOS the copy into the place binds it read-only, and nothing else of Orchid's.
+  const own = jailScratch(root);
+  try {
+    const index = path.join(own, "index");
+    bgit(root, ["read-tree", commit], { GIT_INDEX_FILE: index });
+    // A snapshot from before #457 may hold .orchid/ (the ledger, backup.git's own files): never written back.
+    dropEntries(root, index);
+    if (agentAreaOf(worktree) !== undefined) restoreIntoPlace(root, worktree, own, index);
+    else bgit(root, ["checkout-index", "-a", "-f"], { GIT_WORK_TREE: worktree, GIT_INDEX_FILE: index });
+    return bgit(root, ["ls-files", "-z", "--stage"], { GIT_INDEX_FILE: index }).split("\0").filter(Boolean).length;
+  } finally {
+    dropJailScratch(own);
+  }
+}
+
+/**
+ * A restore into an agent's place (#537 re-review): git writes the snapshot's files into a folder
+ * of Orchid's own, never into the place, and they go into the place from there. On Linux by
+ * daemon-write.ts writeTreeAt, which opens each folder from the one above it and never follows a
+ * link, so nothing is written outside the place, race or not. On macOS by a copy inside the place
+ * jail, where the place is the only folder it can write. On native Windows (no jail, no openat)
+ * by replaceFile, whose one narrow race is at its rename: agents there run in restricted mode, where
+ * a process racing it is a command the owner approved, which could write those files itself.
+ */
+function restoreIntoPlace(root: string, worktree: string, own: string, index: string): void {
+  const files = path.join(own, "files");
+  mkdirSync(files);
+  bgit(root, ["checkout-index", "-a", "-f"], { GIT_WORK_TREE: files, GIT_INDEX_FILE: index });
+  if (canWriteTreeAt()) {
+    const failed = writeTreeAt(files, worktree);
+    if (failed.length) throw new Error(`Orchid restored ${worktree} except ${failed.length} name${failed.length === 1 ? "" : "s"} it found a link or a file in the way of (${failed.slice(0, 3).join(", ")}${failed.length > 3 ? ", ..." : ""}); it wrote nothing through them.`);
+    return;
+  }
+  const jail = placeJail();
+  if (jail) return copyIntoPlace(jail, files, worktree);
+  writeTreeInto(files, worktree, worktree);
+}
+
+/** The largest file a restore writes back: a snapshot keeps none larger than its own limit. */
+const RESTORE_FILE_MAX = 4 * 1024 * 1024 * 1024;
+
+/** Write every file and link under `from` (Orchid's own) to the same name under `to`, inside the place `place`, through daemon-write. */
+function writeTreeInto(from: string, to: string, place: string): void {
+  for (const e of readdirSync(from, { withFileTypes: true })) {
+    const src = path.join(from, e.name);
+    const dst = path.join(to, e.name);
+    if (e.isDirectory()) {
+      safeFolder(dst, place);
+      writeTreeInto(src, dst, place);
+    } else if (e.isSymbolicLink()) {
+      removeName(dst, place);
+      symlinkSync(readlinkSync(src), dst);
+    } else if (e.isFile()) replaceFile(dst, readRegularBytes(src, RESTORE_FILE_MAX, { noFollow: true }), place, { mode: lstatSync(src).mode & 0o777 });
+  }
 }
 
 /** Saved tips of `ref` (refs/heads/x), oldest first, for restoring a rewritten or deleted branch. */
@@ -592,6 +692,9 @@ function restoreRefLocked(root: string, ref: string, commit: string): void {
     if (!place) throw new Error(`The clone ${m[1]} is gone; its saved commit ${commit.slice(0, 9)} is in .orchid/backup.git.`);
     const problem = cloneProblem(place);
     if (problem) throw new Error(`Not restoring into ${place}: ${problem}.`);
+    // With no OS sandbox (native Windows) Orchid runs no git in the clone (#537 review): the commit's
+    // objects go in as a pack file and the branch as a ref file, written without following a link.
+    if (!placeJail()) return restoreIntoCloneUnjailed(root, place, m[2]!, commit);
     // Into the clone, through the one hardened entry (#317): its receive-pack runs no hook, gc or maintenance of the clone's.
     bgit(root, [...HARDENED_FETCH, "push", "-q", "--no-verify", path.join(place, ".git"), `+${commit}:refs/heads/${m[2]}`], {}, undefined, agentRepoGit);
     return;
@@ -599,6 +702,30 @@ function restoreRefLocked(root: string, ref: string, commit: string): void {
   execGit(["-C", root, "fetch", "-q", "--no-tags", "--no-write-fetch-head", backupDir(root), `+${commit}:refs/orchid/restored`], { cwd: root, stdio: "ignore" });
   execGit(["-C", root, "update-ref", ref, commit], { cwd: root, stdio: "ignore" });
   execGit(["-C", root, "update-ref", "-d", "refs/orchid/restored"], { cwd: root, stdio: "ignore" });
+}
+
+/**
+ * Put `commit` back as the branch `branch` of the clone `place` with no git run in the clone: the
+ * no-sandbox path of restoreRef. backup.git packs everything the commit reaches into a folder of
+ * Orchid's; the pack and its index are written into the clone's objects/pack, and the branch into
+ * its loose ref file (which wins over packed-refs), all through daemon-write.ts, which follows no
+ * link. The clone's hooks, gc and config play no part. A clone whose refs are a reftable is refused.
+ */
+function restoreIntoCloneUnjailed(root: string, place: string, branch: string, commit: string): void {
+  const gitdir = path.join(place, ".git");
+  if (existsSync(path.join(gitdir, "reftable"))) throw new Error(`Not restoring into ${place}: its refs are a reftable, which Orchid writes only with git, and this machine has no OS sandbox to run git there in.`);
+  if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(commit)) throw new Error(`Not a commit id: ${commit}`);
+  const own = jailScratch(root);
+  try {
+    const name = bgit(root, ["pack-objects", "-q", "--revs", path.join(own, "pack")], {}, `${commit}\n`).trim();
+    for (const ext of ["pack", "idx"]) {
+      const file = `pack-${name}.${ext}`;
+      replaceFile(path.join(gitdir, "objects", "pack", file), readRegularBytes(path.join(own, file), RESTORE_FILE_MAX, { noFollow: true }), place, { mode: 0o444 });
+    }
+    replaceFile(path.join(gitdir, "refs", "heads", ...branch.split("/")), `${commit}\n`, place);
+  } finally {
+    dropJailScratch(own);
+  }
 }
 
 /** Worktrees backed up so far (their keys). */
