@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { samePlace } from "../authority/real-path.js";
 import { CONFIG_FILE } from "../config.js";
 import { groupLabel, missingHookGroups, settingsRunOrchid } from "../hooks/hook-set.js";
 import { projectPaths } from "../ledger/project.js";
@@ -9,10 +10,11 @@ import { knownLedgers } from "../update/schema-guard.js";
 import { applyUpdate, describePlan, orchidRoot, defaultUpdateRef, installIdentity, installedVersion, planInstallUpdate, realShell, runningKeeper, writeUpdateState, } from "../update/update.js";
 /**
  * Hooks this version needs that the project's .claude/settings lack (src/hooks/hook-set.ts), as a
- * plain note; undefined outside a project, for a plugin-only install, or with nothing missing.
+ * plain note; undefined outside a project, for a plugin-only install, or with nothing missing, and
+ * in `install`, Orchid's own checkout: a change there would block its next update (#604).
  * `orchid update` changes Orchid, not projects' committed settings, so it says what to run.
  */
-export function missingHooksNote(cwd, env) {
+export function missingHooksNote(cwd, env, install) {
     if (!cwd)
         return undefined;
     let root;
@@ -22,7 +24,7 @@ export function missingHooksNote(cwd, env) {
     catch {
         return undefined;
     }
-    if (!existsSync(path.join(root, CONFIG_FILE)) || !settingsRunOrchid(root))
+    if (samePlace(root, install) || !existsSync(path.join(root, CONFIG_FILE)) || !settingsRunOrchid(root))
         return undefined;
     const missing = missingHookGroups(root);
     if (!missing.length)
@@ -64,7 +66,7 @@ export function registerUpdateCommand(program, deps, setExit) {
             return;
         }
         deps.out(describePlan(plan));
-        const hooksNote = missingHooksNote(deps.cwd, deps.env);
+        const hooksNote = missingHooksNote(deps.cwd, deps.env, root);
         if (hooksNote)
             deps.err(hooksNote);
         if (opts.check) {

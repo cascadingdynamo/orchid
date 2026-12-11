@@ -696,7 +696,7 @@ of a protected file too big to keep a copy of (over 4 MB) is refused before it r
 
 The check needs the post-tool-use hook for the edit tools. A project set up with an older Orchid may
 lack it in `.claude/settings.json`: `orchid doctor` fails and names the missing hook, `orchid update`
-says so, and `orchid init` adds it (keeping your own hooks). Orchid's plugin runs its copy of a hook
+says so (except in Orchid's own install), and `orchid init` adds it (keeping your own hooks). Orchid's plugin runs its copy of a hook
 whenever the settings lack that group (src/hooks/hook-set.ts).
 
 ## At a glance
