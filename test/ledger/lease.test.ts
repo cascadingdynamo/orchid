@@ -373,10 +373,13 @@ describe("a lease in the project's ledger between Orchid's processes (#324, #369
       }
       return real(prefix);
     });
+    // The wait's clock moves with the reads, so a slow machine can't end it before the story does.
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => reads * 50);
     try {
       expect(withLease(ledger, "backup", () => 9, { waitMs: 1_500, startOf: () => undefined })).toBe(9);
     } finally {
       spy.mockRestore();
+      clock.mockRestore();
     }
     expect(reads).toBeGreaterThanOrEqual(6);
     // It came before the later waiter, whose place stays.
