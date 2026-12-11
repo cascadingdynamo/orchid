@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.2 - 2026-12-11
+
+### Fixed
+
+- False stops in orchid update and the first-commit instructions (#592) (e843bcf)
+
 ## 0.6.1 - 2026-12-11
 
 A patch release with bug fixes only (prerelease). Known limitations and how this release was verified: [v0.6.1 release notes](https://github.com/cascadingdynamo/orchid/releases/tag/v0.6.1).
