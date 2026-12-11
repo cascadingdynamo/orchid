@@ -1,4 +1,4 @@
-import { readRegularFile } from "../fs/regular-file.js";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { StampCache, stampEntries } from "../fs/stamp-cache.js";
 import { trustedConfig } from "./trusted-config.js";
@@ -76,7 +76,7 @@ export function ownerDirection(root: string): OwnerFiles {
   return lists.get(root, () => stampEntries([file]), () => {
     let text: string;
     try {
-      text = readRegularFile(file);
+      text = readRegularFile(file, PROJECT_FILE_MAX);
     } catch {
       return DEFAULT_OWNER_FILES;
     }

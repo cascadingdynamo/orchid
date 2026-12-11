@@ -1,4 +1,5 @@
-import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, rmSync, statSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularBytes, readRegularFile } from "../fs/regular-file.js";
 import { replaceFile, safeFolder } from "../fs/daemon-write.js";
 import path from "node:path";
 import { placeOverlap } from "../authority/real-path.js";
@@ -117,7 +118,7 @@ function copyInto(root, dir) {
         const from = path.join(root, f);
         // The owner's own file, in the main checkout (read-only to agents), read as it is, with its own permissions.
         if (existsSync(from))
-            replaceFile(path.join(dir, f), readFileSync(from), dir, { mode: statSync(from).mode & 0o777 });
+            replaceFile(path.join(dir, f), readRegularBytes(from, PROJECT_FILE_MAX), dir, { mode: statSync(from).mode & 0o777 });
         else
             replaceFile(path.join(dir, f), OWNER_FILE_EMPTY[f], dir);
     }
@@ -138,7 +139,7 @@ function copyInto(root, dir) {
     const exclude = path.join(info, "exclude");
     // Read only a plain file of the place's own: never a link's or a hard link's target.
     const st = lstatSync(exclude, { throwIfNoEntry: false });
-    const have = st?.isFile() && st.nlink === 1 ? readFileSync(exclude, "utf8") : "";
+    const have = st?.isFile() && st.nlink === 1 ? readRegularFile(exclude, PROJECT_FILE_MAX) : "";
     const lines = new Set(have.split(GIT_LINE));
     const add = OWNER_SESSION_FILES.map((f) => "/" + f.split(path.sep).join("/")).filter((l) => !lines.has(l));
     if (!add.length && st?.isFile() && st.nlink === 1)

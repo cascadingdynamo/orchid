@@ -1,5 +1,5 @@
 import { agentPlaceOf, agentRepoGit, cloneProblem, execGit, HARDENED_FETCH, mirrorDir, syncMirror } from "../git/daemon-git.js";
-import { readRegularFile } from "../fs/regular-file.js";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { GIT_OUTPUT } from "../text/lines.js";
@@ -296,7 +296,7 @@ const AT_WRITE_TREE = Symbol("write-tree");
 const isEmptyTree = (tree: string) => tree === "4b825dc642cb6eb9a060e54bf8d69288fbee4904" || tree === "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
 const readIfExists = (file: string): string => {
   try {
-    return readFileSync(file, "utf8");
+    return readRegularFile(file, PROJECT_FILE_MAX);
   } catch {
     return "";
   }

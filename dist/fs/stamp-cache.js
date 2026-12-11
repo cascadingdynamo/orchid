@@ -1,4 +1,5 @@
-import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "./regular-file.js";
 import path from "node:path";
 import { inodeText } from "./identity.js";
 /** How recent a stamp's newest time may be and still be trusted: the coarsest common tick. */
@@ -181,7 +182,7 @@ export function resolveGitDirs(dir, bare = false) {
             if (lstatSync(dot).isDirectory())
                 gitdir = dot;
             else {
-                const m = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dot, "utf8"));
+                const m = /^gitdir:\s*(.+?)\s*$/m.exec(readRegularFile(dot, PROJECT_FILE_MAX));
                 if (!m)
                     return undefined;
                 gitdir = path.resolve(dir, m[1]);
@@ -193,7 +194,7 @@ export function resolveGitDirs(dir, bare = false) {
         let common = gitdir;
         let named;
         try {
-            named = readFileSync(path.join(gitdir, "commondir"), "utf8").trim();
+            named = readRegularFile(path.join(gitdir, "commondir"), PROJECT_FILE_MAX).trim();
         }
         catch (err) {
             if (err.code !== "ENOENT")

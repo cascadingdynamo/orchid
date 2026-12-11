@@ -23,6 +23,7 @@ import { reachLines } from "../docs/hits.js";
 import { forgeProblem, projectForge, requireForge } from "../forge/forge.js";
 import { checkRoadmapDone, roadmapDoneLine } from "../streams/roadmap-done.js";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { checkWorktree } from "../git/check-worktree.js";
 import { activeReview, bindReviewer, evidenceLines, isPreMergeFix } from "../streams/blind-review.js";
@@ -642,7 +643,7 @@ export async function runCli(argv, deps) {
                 recommend: "Approve",
                 why: "It passed the plan and spec checks; reject it if the approach is wrong for a high-risk change.",
             });
-            recordPlanAsked(p.ledger, config, id, q.id, readFileSync(result.patch.plan_path, "utf8"));
+            recordPlanAsked(p.ledger, config, id, q.id, readRegularFile(result.patch.plan_path, PROJECT_FILE_MAX));
             result = { ...result, reason: `${result.reason} Asked the owner (question #${q.id}); run this again once it is answered.` };
         }
         // Planned regressions in a plan are approved by the owner at planning time, like a high-risk plan.

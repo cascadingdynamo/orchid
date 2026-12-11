@@ -1,5 +1,6 @@
 import { PRINCIPLES_FILE, writePrinciples } from "./principles.js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import { writeProtected } from "../authority/protected-write.js";
 import path from "node:path";
 import { CONFIG_FILE } from "../config.js";
@@ -121,7 +122,7 @@ async function apiBudgetStep(o, ask, chosen) {
     const file = path.join(o.root, CONFIG_FILE);
     let raw;
     try {
-        raw = JSON.parse(readFileSync(file, "utf8"));
+        raw = JSON.parse(readRegularFile(file, PROJECT_FILE_MAX));
     }
     catch {
         return;

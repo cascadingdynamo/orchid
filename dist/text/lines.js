@@ -1,7 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { readRegularFile } from "../fs/regular-file.js";
-/** The largest file rewriteText edits. */
-const REWRITE_MAX = 64 << 20;
+import { existsSync, writeFileSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 /**
  * Line endings in users' projects (#165). Git for Windows checks files out with CRLF by default
  * (`core.autocrlf=true`), and an old editor may leave a lone CR, so every parser of project text
@@ -69,9 +67,13 @@ function lfFor(raw, eol) {
 export function withEol(lfText, eol) {
     return eol === "\n" ? lfText : lfText.replace(/\n/g, eol);
 }
-/** A project's text file, with LF line endings whatever the checkout used. */
+/**
+ * A project's text file, with LF line endings whatever the checkout used. Only a regular file is
+ * read (readRegularFile, #514): an agent or the owner can put a named pipe or a folder at any
+ * project path, and either throws at once instead of blocking Orchid or reading nothing useful.
+ */
 export function readText(file) {
-    return toLf(readFileSync(file, "utf8"));
+    return toLf(readRegularFile(file, PROJECT_FILE_MAX));
 }
 /**
  * Edit a text file in LF and write it back with its own line ending (eolOf). `edit` gets LF text
@@ -82,7 +84,7 @@ export function readText(file) {
 export function rewriteText(file, edit, o = {}) {
     // Never waits on a named pipe an agent put at the name: the daemon's own passes rewrite
     // ROADMAP.md, and a blocked read would stop them for good (#506 review).
-    const raw = o.missing !== undefined && !existsSync(file) ? o.missing : readRegularFile(file, REWRITE_MAX);
+    const raw = o.missing !== undefined && !existsSync(file) ? o.missing : readRegularFile(file, PROJECT_FILE_MAX);
     const eol = eolOf(raw);
     const before = lfFor(raw, eol);
     const after = edit(before);

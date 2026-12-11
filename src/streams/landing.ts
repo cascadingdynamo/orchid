@@ -1,5 +1,5 @@
 import { agentConfig as readConfig, agentConfigValues as readConfigValues, agentGitOut, agentGitWhere, agentGitWords, type AgentGitWhere } from "../git/agent-git.js";
-import { readFileSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { parseShell, type Command } from "../shell/shell.js";
 import { commandName, isOrchid } from "../shell/command-name.js";
@@ -120,7 +120,7 @@ function fetchHeadIsUpstream(g: GitAt, base: string, remote: string): boolean {
   if (!file || !url || !urlAccepted(url) || g.dir === undefined) return false;
   let text: string;
   try {
-    text = readFileSync(path.resolve(g.dir, file), "utf8");
+    text = readRegularFile(path.resolve(g.dir, file), PROJECT_FILE_MAX);
   } catch {
     return false;
   }

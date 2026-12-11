@@ -8,10 +8,10 @@ import { LAND_PASS_MS, landPassDone } from "./streams/pressure.js";
 import { bringBackStreams } from "./streams/bring-back.js";
 import { ledgerRecorder, liveBranches, openPrBranches, orchidBranches, tidyBranches } from "./git/branches.js";
 import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { loadConfig, projectBase } from "./config.js";
+import { CONFIG_FILE, loadConfig, projectBase } from "./config.js";
 import { baseBranchProblem, baseMoved, baseNotice, describeBase, holdBase, keepBase, releaseHeldBase } from "./git/base-branch.js";
 import { ControlBot, DEFAULT_CHANNELS } from "./discord/control.js";
 import { DiscordProjects } from "./discord/projects.js";
@@ -40,7 +40,8 @@ import { approvedProposals, proposeReleases, settleProposal } from "./release/pr
 import { runRelease } from "./release/release.js";
 import { completeReleases, pendingReleases } from "./release/through-pr.js";
 import { applyApproved } from "./archive/archive.js";
-import { applyIntent, writePendingSections } from "./direction/intent.js";
+import { applyIntent, sectionFiles, writePendingSections } from "./direction/intent.js";
+import { notRegularFile, PROJECT_FILE_MAX, readRegularFile } from "./fs/regular-file.js";
 import { applyPieces, askPieces } from "./direction/plan-pieces.js";
 import { applyMerges } from "./docs/decisions.js";
 import { recordJobUsage, SIZES, tick } from "./schedule/schedule.js";
@@ -64,9 +65,17 @@ export function loadProjects(file) {
     // A projects file that is missing or wrong is the owner's to fix: a setup problem, never restarted (#489).
     if (!existsSync(file))
         throw new SetupProblem(`No projects file at ${file}`);
+    let text;
+    try {
+        // Only a regular file (#514): a named pipe or folder at the name is refused, never waited on.
+        text = readRegularFile(file, PROJECT_FILE_MAX);
+    }
+    catch (err) {
+        throw new SetupProblem(`${file} can't be read: ${err.message}`);
+    }
     let raw;
     try {
-        raw = JSON.parse(readFileSync(file, "utf8"));
+        raw = JSON.parse(text);
     }
     catch (err) {
         throw new SetupProblem(`${file} is not valid JSON: ${err.message}`);
@@ -106,6 +115,26 @@ const INTENT_DONE = {
     release: "Kept your answer about the next release for the plan",
     "out-of-scope": "Kept your answer about what is out of scope",
 };
+/**
+ * Why a project can't start (#514): its config does not load (a ConfigError for a folder or a
+ * named pipe at orchid.config.json), or its roadmap or TODO.md is not a regular file (a
+ * SetupProblem). Undefined when it can.
+ */
+function projectFilesProblem(root) {
+    let config;
+    try {
+        config = loadConfig(root);
+    }
+    catch (err) {
+        return err;
+    }
+    for (const { file: f, full } of sectionFiles(root, config.roadmap)) {
+        const kind = notRegularFile(full);
+        if (kind)
+            return new SetupProblem(`${f} is ${kind}, not a file. Orchid reads the roadmap only from a regular file: move it out of the way and put the file back, then start Orchid again.`);
+    }
+    return undefined;
+}
 export async function startDaemon(options) {
     const log = options.log ?? ((t) => console.log(t));
     const multi = options.projects.length > 1;
@@ -117,6 +146,43 @@ export async function startDaemon(options) {
     const live = () => !stopping;
     /** A timer's failure that is not a closed ledger: logged, and the timer keeps running. */
     const onError = (label) => (err) => log(`${label} failed: ${err instanceof Error ? err.message : String(err)}`);
+    /** Per project, the config problem last said, so a config that stays broken is said once, not every pass (#514). */
+    const configTold = new Map();
+    /** Projects whose broken config was said to hold something (a requested update), said once too. */
+    const holdTold = new Set();
+    /**
+     * A project's config for one pass, read again each time so edits apply without a restart;
+     * undefined when it does not load (bad JSON, a folder, a named pipe an agent made), and the pass
+     * skips the project. Its problem is logged and sent to the owner once, until the config loads
+     * again, which is said once too. `hold` names what waits on it (a requested update): added to
+     * the problem's notice, or said once on its own when the problem was already said.
+     */
+    const configOf = (r, o = {}) => {
+        const say = (text) => {
+            log(`[${r.entry.name}] ${text}`);
+            void r.bot?.alert(text);
+        };
+        try {
+            const cfg = loadConfig(r.project.paths.root);
+            holdTold.delete(r.entry.name);
+            if (configTold.delete(r.entry.name))
+                say(`${CONFIG_FILE} loads again: Orchid's timed jobs run for this project again.`);
+            return cfg;
+        }
+        catch (err) {
+            const problem = `Orchid's timed jobs are skipping this project: ${err.message}`;
+            const hold = o.hold && !holdTold.has(r.entry.name) ? o.hold : undefined;
+            if (hold)
+                holdTold.add(r.entry.name);
+            if (configTold.get(r.entry.name) !== problem) {
+                configTold.set(r.entry.name, problem);
+                say(hold ? `${problem} ${hold}` : problem);
+            }
+            else if (hold)
+                say(hold);
+            return undefined;
+        }
+    };
     /** Log a line and leave it as the actor's trace (src/actors/registry.ts). */
     const act = (r, name, line, o) => {
         log(`[${r.entry.name}] ${line}`);
@@ -180,6 +246,16 @@ export async function startDaemon(options) {
         // left out with its message; the others start. Inside the try: a throw here is torn down like any
         // failed start, every held base let go.
         for (const entry of options.projects) {
+            // First (#514): a config or roadmap that is a folder or a named pipe (or a config that does
+            // not load) is the owner's to fix, said now rather than as a hang or a failed start later.
+            const unreadable = projectFilesProblem(entry.root);
+            if (unreadable && !multi)
+                throw unreadable;
+            if (unreadable) {
+                log(`[${entry.name}] Not started: ${unreadable.message}`);
+                skipped.add(entry.root);
+                continue;
+            }
             if (entry.supervise === false)
                 continue;
             const base = projectBase(entry.root);
@@ -335,8 +411,8 @@ export async function startDaemon(options) {
                     busy = true;
                     try {
                         // Re-read the config and roadmap each pass, so edits apply without a restart.
-                        const cfg = loadConfig(project.paths.root);
-                        if (!actorRuns(project.ledger, cfg, "githubSync"))
+                        const cfg = configOf({ entry, project, bot });
+                        if (!cfg || !actorRuns(project.ledger, cfg, "githubSync"))
                             return;
                         const r = await syncGitHub(project.ledger, cfg, source, recordOptions(project.paths.root, cfg, options.board));
                         // A step that keeps failing (no project scope, say) is logged once, not every pass.
@@ -406,7 +482,13 @@ export async function startDaemon(options) {
             const state = record.state;
             if (!state)
                 return;
-            if (running.some((r) => !actorRuns(r.project.ledger, loadConfig(r.project.paths.root), "updateRestart")))
+            // A project whose config does not load holds the restart: its switches are not known. Only an
+            // update that is asked for is said to wait on it, never one that already ran.
+            const waitingUpdate = state.status === "requested" && !state.pluginOnly;
+            if (running.some((r) => {
+                const cfg = configOf(r, waitingUpdate ? { hold: `The Orchid update waits until ${CONFIG_FILE} loads again.` } : {});
+                return !cfg || !actorRuns(r.project.ledger, cfg, "updateRestart");
+            }))
                 return;
             if (!state.announced && ["applied", "rolled-back", "failed"].includes(state.status)) {
                 writeUpdateState({ ...state, announced: true }, env);
@@ -450,7 +532,9 @@ export async function startDaemon(options) {
         const sweep = (now = Date.now()) => {
             for (const r of running) {
                 try {
-                    const cfg = loadConfig(r.project.paths.root);
+                    const cfg = configOf(r);
+                    if (!cfg)
+                        continue;
                     if (!actorRuns(r.project.ledger, cfg, "healthSweep") || !sweepDue(r.project.ledger, cfg, now))
                         continue;
                     // Its trace stays in the ledger: the sweep posts its own weekly report in #activity (maintenance.report).
@@ -466,7 +550,9 @@ export async function startDaemon(options) {
             const shell = options.shell ?? realShell;
             for (const r of running) {
                 try {
-                    const cfg = loadConfig(r.project.paths.root);
+                    const cfg = configOf(r);
+                    if (!cfg)
+                        continue;
                     const root = r.project.paths.root;
                     if (!actorRuns(r.project.ledger, cfg, "releases"))
                         continue;
@@ -523,7 +609,9 @@ export async function startDaemon(options) {
                 return;
             for (const r of running) {
                 try {
-                    const cfg = loadConfig(r.project.paths.root);
+                    const cfg = configOf(r);
+                    if (!cfg)
+                        continue;
                     if (!actorRuns(r.project.ledger, cfg, "accountClaims"))
                         continue;
                     reportClaim(r.project.ledger, cfg, r.project.paths.root, account);
@@ -537,7 +625,9 @@ export async function startDaemon(options) {
         const pacing = (now = Date.now()) => {
             for (const r of running) {
                 try {
-                    const cfg = loadConfig(r.project.paths.root);
+                    const cfg = configOf(r);
+                    if (!cfg)
+                        continue;
                     if (!actorRuns(r.project.ledger, cfg, "usagePacing"))
                         continue;
                     const b = usageBudget(r.project.ledger, cfg, now, account);
@@ -560,7 +650,9 @@ export async function startDaemon(options) {
             const shell = options.shell ?? realShell;
             for (const r of running) {
                 try {
-                    const cfg = loadConfig(r.project.paths.root);
+                    const cfg = configOf(r);
+                    if (!cfg)
+                        continue;
                     if (!cfg.idle.after || !actorRuns(r.project.ledger, cfg, "idleTrigger"))
                         continue;
                     // 1: no such tag yet. A tag git can't read throws, and this project is tried again next pass.
@@ -581,14 +673,10 @@ export async function startDaemon(options) {
         const hoursFailed = new Set();
         const hoursTick = (now = new Date()) => {
             for (const r of running) {
-                let cfg;
-                try {
-                    cfg = loadConfig(r.project.paths.root);
-                }
-                catch {
-                    // A config that does not load is reported by the jobs that read it each minute; it is not a failed change of Idle.
+                // A config that does not load is said once by configOf; it is not a failed change of Idle.
+                const cfg = configOf(r);
+                if (!cfg)
                     continue;
-                }
                 try {
                     if (!actorRuns(r.project.ledger, cfg, "idleTrigger"))
                         continue;
@@ -629,7 +717,8 @@ export async function startDaemon(options) {
             const shell = options.shell ?? realShell;
             const root = options.orchidRoot ?? orchidRoot();
             try {
-                if (!actorRuns(first.project.ledger, loadConfig(first.project.paths.root), "updateOffer"))
+                const cfg = configOf(first);
+                if (!cfg || !actorRuns(first.project.ledger, cfg, "updateOffer"))
                     return;
                 const check = checkForUpdate(shell, root, env, now);
                 const q = offerUpdate(first.project.ledger, check);
@@ -662,7 +751,9 @@ export async function startDaemon(options) {
         const schedules = (now = Date.now()) => {
             for (const r of running) {
                 try {
-                    const cfg = loadConfig(r.project.paths.root);
+                    const cfg = configOf(r);
+                    if (!cfg)
+                        continue;
                     if (!actorRuns(r.project.ledger, cfg, "schedules", "plumbing"))
                         continue;
                     // Summaries are plumbing and run in Idle; sweeps and orchestrator jobs are development and wait.
@@ -713,7 +804,10 @@ export async function startDaemon(options) {
                 try {
                     // The owner keys (the roadmap these writes go to among them) are the watch's baseline
                     // while it runs, never a config forged between its looks (src/authority/trusted-config.ts).
-                    const cfg = loadConfig(r.project.paths.root);
+                    // configOf loads it through loadConfig, so that holds here too.
+                    const cfg = configOf(r);
+                    if (!cfg)
+                        continue;
                     const root = r.project.paths.root;
                     const ledger = r.project.ledger;
                     if (actorRuns(ledger, cfg, "approvals")) {
@@ -784,7 +878,9 @@ export async function startDaemon(options) {
             try {
                 for (const r of running) {
                     try {
-                        const cfg = loadConfig(r.project.paths.root);
+                        const cfg = configOf(r);
+                        if (!cfg)
+                            continue;
                         const root = r.project.paths.root;
                         // Two actors share this pass: auto-land, and the releases actor finishing a release that
                         // waits on its PR (issue #55), only when one does. Both are development, so Idle holds both.
@@ -849,7 +945,9 @@ export async function startDaemon(options) {
         const tidy = async (now = Date.now()) => {
             for (const r of running) {
                 try {
-                    const cfg = loadConfig(r.project.paths.root);
+                    const cfg = configOf(r);
+                    if (!cfg)
+                        continue;
                     if (!cfg.branches.cleanup || !actorRuns(r.project.ledger, cfg, "branchTidy"))
                         continue;
                     const last = r.project.ledger.getSetting("branches.tidied");

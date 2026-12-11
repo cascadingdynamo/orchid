@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularBytes } from "../fs/regular-file.js";
 import { withViaOrchid } from "../attribution/attribution.js";
 import path from "node:path";
 import { shellGit, type Shell } from "../update/update.js";
@@ -454,7 +455,7 @@ function writeRelease(dir: string, config: ReleaseConfig, plan: ReleasePlan): st
 function commitInCheckout(o: RunReleaseOptions, plan: ReleasePlan, message: string): string[] {
   const { root, config, shell } = o;
   const touched = [...versionFiles(root, config).map(filePath), ...(config.changelog ? [config.changelog.file] : [])];
-  const before = new Map(touched.map((f) => [f, existsSync(path.join(root, f)) ? readFileSync(path.join(root, f)) : undefined]));
+  const before = new Map(touched.map((f) => [f, existsSync(path.join(root, f)) ? readRegularBytes(path.join(root, f), PROJECT_FILE_MAX) : undefined]));
   try {
     const changed = writeRelease(root, config, plan);
     if (changed.length) {

@@ -3,7 +3,8 @@ import { lookOnce, tryReal } from "./real-path.js";
 import path from "node:path";
 import { isAgentEnv } from "./actor.js";
 import { parseWorktreePorcelain, WORKTREE_LIST } from "../git/worktrees.js";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import { resolveGitDirs, StampCache, stampEntries } from "../fs/stamp-cache.js";
 /**
  * Where an agent's command may point Orchid: the main checkout and its git worktrees. The daemon
@@ -61,7 +62,7 @@ export function worktreeListStamp(root) {
         return undefined;
     const config = path.join(dirs.common, "config");
     try {
-        if (/^\s*\[\s*include/im.test(readFileSync(config, "utf8")))
+        if (/^\s*\[\s*include/im.test(readRegularFile(config, PROJECT_FILE_MAX)))
             return undefined;
     }
     catch {
@@ -80,7 +81,7 @@ export function worktreeListStamp(root) {
     // as written, and insidePlaces resolves links at each check.
     for (const n of names) {
         try {
-            if (!path.isAbsolute(readFileSync(path.join(admin, n, "gitdir"), "utf8").trim()))
+            if (!path.isAbsolute(readRegularFile(path.join(admin, n, "gitdir"), PROJECT_FILE_MAX).trim()))
                 return undefined;
         }
         catch {

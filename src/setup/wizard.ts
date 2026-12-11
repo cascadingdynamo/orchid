@@ -1,5 +1,6 @@
 import { PRINCIPLES_FILE, writePrinciples } from "./principles.js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import { writeProtected } from "../authority/protected-write.js";
 import path from "node:path";
 import { CONFIG_FILE } from "../config.js";
@@ -152,7 +153,7 @@ async function apiBudgetStep(o: WizardOptions, ask: Ask, chosen: boolean): Promi
   const file = path.join(o.root, CONFIG_FILE);
   let raw: { allowApiBilling?: boolean; apiBudget?: { monthlyUsd?: number; accountMonthlyUsd?: number } };
   try {
-    raw = JSON.parse(readFileSync(file, "utf8")) as typeof raw;
+    raw = JSON.parse(readRegularFile(file, PROJECT_FILE_MAX)) as typeof raw;
   } catch {
     return;
   }

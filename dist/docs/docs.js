@@ -1,6 +1,7 @@
 import { baseRefs } from "../git/refs.js";
 import { blobAt, changes, commits, mergeBase as gateMergeBase, trackedFiles as gateTrackedFiles } from "../git/gate-read.js";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
 import { checkHits, cleanArea, mappedAreas } from "./hits.js";
@@ -223,7 +224,7 @@ function scripts(root) {
     const names = new Set();
     for (const p of trackedFiles(root, (f) => f === "package.json" || f.endsWith("/package.json"))) {
         try {
-            for (const k of Object.keys(JSON.parse(readFileSync(path.join(root, p), "utf8")).scripts ?? {}))
+            for (const k of Object.keys(JSON.parse(readRegularFile(path.join(root, p), PROJECT_FILE_MAX)).scripts ?? {}))
                 names.add(k);
         }
         catch {

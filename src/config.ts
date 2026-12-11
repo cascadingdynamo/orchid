@@ -3,7 +3,7 @@ import { DEFAULT_RELEASE, releaseConfig, type ReleaseConfig } from "./release/co
 import { releaseDefault, resolveBaseBranch, type BaseBranch, type ConfiguredBase } from "./git/base-branch.js";
 import { docsConfig, type DocsConfig } from "./docs/docs-config.js";
 import { existsSync } from "node:fs";
-import { readRegularFile } from "./fs/regular-file.js";
+import { notRegularFile, PROJECT_FILE_MAX, readRegularFile } from "./fs/regular-file.js";
 import path from "node:path";
 import { inAgentCall } from "./authority/applied.js";
 import { placeProblem } from "./authority/places.js";
@@ -413,6 +413,11 @@ export function laneMinimum(lanes: OrchidConfig["lanes"]): number {
   return Object.values(lanes).reduce((n, l) => n + (l?.min ?? 0), 0);
 }
 
+/** orchid.config.json is not a file Orchid can read: a config problem, with its fix. */
+function notConfigFile(kind: string): ConfigError {
+  return new ConfigError(`${CONFIG_FILE} is ${kind}, not a file.`, `Orchid reads its config only from a regular file: move it out of the way and put the config back as a file (or remove it for the defaults).`);
+}
+
 /**
  * The config file's raw JSON while a watch over `root` runs in this process: what is on disk with
  * every owner key as the owner approved it (src/authority/trusted-config.ts, #343 review), so a
@@ -425,7 +430,7 @@ function ownerApproved(root: string, file: string): Record<string, unknown> | un
   if (!trusted) return undefined;
   let disk: Record<string, unknown> | undefined;
   try {
-    const raw = existsSync(file) ? (JSON.parse(readRegularFile(file)) as unknown) : {};
+    const raw = existsSync(file) ? (JSON.parse(readRegularFile(file, PROJECT_FILE_MAX)) as unknown) : {};
     if (raw && typeof raw === "object" && !Array.isArray(raw)) disk = raw as Record<string, unknown>;
   } catch {
     // Unreadable (it may be forged): the owner's baseline stands for all of it.
@@ -439,8 +444,21 @@ export function loadConfig(root: string): OrchidConfig {
   if (approved ? Object.keys(approved).length === 0 && !existsSync(file) : !existsSync(file)) return withBase(root, { ...DEFAULT_CONFIG }, {});
   let raw: unknown = approved;
   if (!approved) {
+    // Only a regular file is read (#514): an agent or the owner can put a named pipe there, which a
+    // plain read would wait on forever (the daemon loads this every minute), or a folder.
+    const kind = notRegularFile(file);
+    if (kind) throw notConfigFile(kind);
+    let text: string;
     try {
-      raw = JSON.parse(readRegularFile(file));
+      text = readRegularFile(file, PROJECT_FILE_MAX);
+    } catch (err) {
+      // Swapped after the check above: still refused without waiting.
+      const swapped = notRegularFile(file);
+      if (swapped) throw notConfigFile(swapped);
+      throw new Error(`${CONFIG_FILE} can't be read: ${(err as Error).message}`);
+    }
+    try {
+      raw = JSON.parse(text);
     } catch (err) {
       throw new Error(`${CONFIG_FILE} is not valid JSON: ${(err as Error).message}`);
     }
@@ -687,9 +705,9 @@ export function projectBase(root: string): BaseBranch {
   const file = path.join(root, CONFIG_FILE);
   let raw: ConfiguredBase = (ownerApproved(root, file) as ConfiguredBase | undefined) ?? {};
   try {
-    if (!trustedConfig(root) && existsSync(file)) raw = (JSON.parse(readRegularFile(file)) as ConfiguredBase | null) ?? {};
+    if (!trustedConfig(root) && existsSync(file)) raw = (JSON.parse(readRegularFile(file, PROJECT_FILE_MAX)) as ConfiguredBase | null) ?? {};
   } catch {
-    // An unreadable config is loadConfig's to report; the base then comes from git.
+    // An unreadable config (or one that is not a regular file, #514) is loadConfig's to report; the base then comes from git.
   }
   return resolveBaseBranch(root, typeof raw === "object" && !Array.isArray(raw) ? raw : {});
 }

@@ -19,7 +19,8 @@ import { CODE_FILE } from "../maintenance/diff.js";
 import { raiseWarning } from "../ledger/warnings.js";
 import { areaGuidance, readAdvice } from "../docs/lean.js";
 import { effectiveMode } from "../ledger/modes.js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 import { checkoutRoot, relPath, searchBeforeCreate } from "../reuse/guard.js";
@@ -298,7 +299,7 @@ function commentWarnings(payload, ctx, file, tool, input) {
     let current = "";
     try {
         // Raw, not LF: the edit's old_string is matched against the file as it is on disk.
-        current = readFileSync(path.resolve(root, file), "utf8");
+        current = readRegularFile(path.resolve(root, file), PROJECT_FILE_MAX);
     }
     catch {
         current = "";

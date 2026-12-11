@@ -2,7 +2,8 @@ import { repoRelative } from "./git/worktrees.js";
 import { writeProtected } from "./authority/protected-write.js";
 import { PLAN_TEMPLATE } from "./ledger/gates.js";
 import { PR_TEMPLATE } from "./github/roadmap.js";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "./fs/regular-file.js";
 import path from "node:path";
 import { CONFIG_FILE, DEFAULT_CONFIG, loadConfig, projectBase } from "./config.js";
 import { baseBranchProblem, baseNotice, describeBase, keepBase, readKept } from "./git/base-branch.js";
@@ -72,7 +73,7 @@ function readSettings(file) {
     if (!existsSync(file))
         return {};
     try {
-        return JSON.parse(readFileSync(file, "utf8"));
+        return JSON.parse(readRegularFile(file, PROJECT_FILE_MAX));
     }
     catch (err) {
         throw new Error(`.claude/${path.basename(file)} is not valid JSON; fix it before running init: ${err.message}`);
@@ -128,11 +129,11 @@ export function initProject(options) {
     // .gitignore: the ledger is local state, never committed.
     const gitignore = path.join(root, ".gitignore");
     // Read as git reads it: a lone CR is inside a line, not a break, so a pattern after one is not seen by git either.
-    const existing = existsSync(gitignore) ? readFileSync(gitignore, "utf8") : "";
+    const existing = existsSync(gitignore) ? readRegularFile(gitignore, PROJECT_FILE_MAX) : "";
     if (!ignoresOrchid(existing)) {
         rewriteText(gitignore, (t) => t + (t && !t.endsWith("\n") ? "\n" : "") + ".orchid/\n", { missing: "" });
         // A file with only lone CRs (an old Mac file) is one line to git: give the pattern a line of its own.
-        if (!ignoresOrchid(readFileSync(gitignore, "utf8")))
+        if (!ignoresOrchid(readRegularFile(gitignore, PROJECT_FILE_MAX)))
             appendFileSync(gitignore, "\n.orchid/\n");
         (existing ? report.updated : report.created).push(".gitignore");
     }
