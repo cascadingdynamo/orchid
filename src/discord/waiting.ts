@@ -77,8 +77,10 @@ export function waitingItems(ledger: Ledger, links: Links, inboxId: string, orch
   return items;
 }
 
-export function waitingText(items: WaitingItem[], label: string): string {
+/** `blocked`: tasks blocked with nothing asked of the owner yet, as lines; the orchestrator clears each or asks. */
+export function waitingText(items: WaitingItem[], label: string, blocked: string[] = []): string {
   const head = `**Waiting on you**${label} · ${items.length}`;
+  if (!items.length && blocked.length) return [head, ...blocked, "The orchestrator clears it, or asks you here."].join("\n");
   if (!items.length) return `${head}\nNothing needs you right now. Orchid keeps working.`;
   const lines = items.map((i) => {
     const when = `<t:${Math.floor(Date.parse(i.since) / 1000)}:R>`;

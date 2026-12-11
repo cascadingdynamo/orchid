@@ -103,6 +103,32 @@ describe("a worker that stops to wait for the owner (#615)", () => {
     expect(nextWork(t.ledger, t.config, t.project.paths.dir, t.repo)).toMatchObject({ action: "continue", task: { id: "T1" } });
   });
 
+  it("shows a blocked task nobody acted on, on the board and in Waiting on you, in the worker's words, inert", async () => {
+    const t = await world((s, agent) => void t.ledger.updateAgent(agent, { status: "blocked", last_summary: "needs an `API` key" }, agent));
+    await t.startNext();
+    await waitFor(() => t.ledger.getTask("T1")!.status === "blocked", "T1 blocked");
+    expect(await t.board()).toContain("`w1` (T1): stopped: it is blocked: `needs an 'API' key`");
+    const waiting = t.client.inChannel("inbox").find((m) => m.content.startsWith("**Waiting on you**"))!.content;
+    expect(waiting).not.toContain("Nothing needs you");
+    expect(waiting).toContain("**Parse it** (T1) is blocked: `needs an 'API' key`.");
+  });
+
+  it("a blocked task the orchestrator asks the owner about goes on once they answer, with no other message", async () => {
+    const t = await world((s, agent) => void (agent === "w1" ? t.ledger.updateAgent(agent, { status: "blocked", last_summary: "needs an API key" }, agent) : t.ledger.updateAgent(agent, { status: "done" }, agent)));
+    await t.startNext();
+    await waitFor(() => t.runner.sessions[0]!.received.some((m) => m.includes("--about task:T1")), "the orchestrator told how to ask");
+    const err: string[] = [];
+    const code = await runCli(["question", "ask", "Is the API key in place now?", "--type", "choose", "--options", "Yes,Not yet", "--about", "task:T1", "--recommend", "Yes", "--why", "T1 needs it."], { cwd: t.repo, env: testEnv({ ORCHID_ROLE: "orchestrator" }), out: () => {}, err: (e) => err.push(e) });
+    expect(code, err.join("\n")).toBe(0);
+    expect(t.ledger.getTask("T1")!.status).toBe("paused");
+    expect(nextWork(t.ledger, t.config, t.project.paths.dir, t.repo)).toMatchObject({ action: "wait", reason: expect.stringContaining("T1 waits for the owner's answer to question #1") });
+    expect(await t.board()).toContain("`w1` (T1): waiting for your answer to question [#1](");
+    const card = t.client.inChannel("inbox").find((m) => m.id === t.ledger.getQuestion(1)!.discord_message_id)!;
+    await t.client.press(card.id, "q:1:o0", OWNER);
+    await waitFor(() => t.ledger.getTask("T1")!.status === "verifying", "T1 finished by a second worker");
+    expect(failedAttempts(t.ledger, "T1")).toEqual([]);
+  });
+
   it("counts an answer that came just before the worker ended: no failed attempt, and the task goes on", async () => {
     const t = await world((_s, agent) => {
       if (agent !== "w1") return forever();

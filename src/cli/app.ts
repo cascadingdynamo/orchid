@@ -2057,7 +2057,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--recommend <answer>", "the answer you recommend: an option, approve|reject (confirm), run|decline (action); required except for text. Shown first with ⭐, never picked for the owner")
     .option("--why <reason>", "why you recommend it, in one line; required with --recommend")
     .option("--default <option>", "refused: questions have no default")
-    .action((text: string, opts) => {
+    .action(async (text: string, opts) => {
       const asked = opts.run ? splitCommand(opts.run) : [];
       if (asked[0] === "stream" && asked[1] === "merge") {
         const p = open();
@@ -2080,6 +2080,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         recommend: opts.recommend,
         why: opts.why,
       });
+      // A blocked task the question is about waits for its answer, then is offered again (#615).
+      {
+        const { askedAbout } = await import("../streams/worker-status.js");
+        const ledger = open().ledger;
+        const about = ledger.getTask(askedAbout(ledger, r.question) ?? "");
+        if (about?.status === "blocked") ledger.updateTask(about.id, { status: "paused" });
+      }
       if (r.outcome === "same") deps.err(`Question #${r.question.id} already asks this ("${r.question.text}"); it is still open.`);
       if (r.outcome === "updated") deps.err(`Updated question #${r.question.id} instead of asking again: ${r.why}.`);
       const network = ["confirm", "choose", "poll"].includes(r.question.kind) ? asksForNetwork([text, ...(opts.options ?? [])].join("\n")) : undefined;

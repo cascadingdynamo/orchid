@@ -533,7 +533,7 @@ export class Supervisor {
     const task = end.agent.task_id ? this.ledger.getTask(end.agent.task_id) : undefined;
     const waits = task ? taskWaitsFor(this.ledger, task).map((q) => q.id) : [];
     const next = `\`${this.options.config.hookCommand} next\``;
-    const ended = task?.status === "blocked" ? `ended: ${task.id} is blocked, and waits. Once what stopped it is gone, \`${this.options.config.hookCommand} task update ${task.id} --status ready\` has it offered again.` : task?.status !== "paused" ? "finished." : `ended before ${task.id} was done. ${waits.length ? `It waits for the owner's answer to ${questionRefs(waits)}; Orchid tells you once it is there, and ${next} offers ${task.id} again then.` : `${next} offers ${task.id} again.`}`;
+    const ended = task?.status === "blocked" ? `ended: ${task.id} is blocked, and waits. Once what stopped it is gone, \`${this.options.config.hookCommand} task update ${task.id} --status ready\` has it offered again. If only the owner can clear it, ask them with \`--about task:${task.id}\` on the question: their answer offers ${task.id} again.` : task?.status !== "paused" ? "finished." : `ended before ${task.id} was done. ${waits.length ? `It waits for the owner's answer to ${questionRefs(waits)}; Orchid tells you once it is there, and ${next} offers ${task.id} again then.` : `${next} offers ${task.id} again.`}`;
     this.sendFromHuman(`Orchid: worker ${end.agent.id} (${what}) ${ended} ${text}`);
   }
 

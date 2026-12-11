@@ -1,5 +1,6 @@
 import { sessionRecord } from "../authority/session-record.js";
 import type { Agent, Ledger, Question, Task } from "../ledger/ledger.js";
+import { quotedCommand, renderQuestionText } from "../ledger/questions.js";
 import { commandName } from "../shell/command-name.js";
 
 /**
@@ -21,13 +22,26 @@ export function askedOwner(ledger: Ledger, agent: Agent): boolean {
   return ledger.listQuestions().some((q) => q.status !== "cancelled" && questionAgent(ledger, q)?.id === agent.id);
 }
 
-/** The open questions a paused task waits for: those of a worker that ended to wait for them. */
+/** The task a question of the orchestrator or the owner is about (`--about task:T1`). A worker's question never ties a task this way. */
+export function askedAbout(ledger: Ledger, q: Question): string | undefined {
+  const m = /^task:(.+)$/.exec(q.subject ?? "");
+  return m && ledger.getAgent(q.agent_id ?? "")?.role !== "worker" ? m[1] : undefined;
+}
+
+/** The open questions a paused task waits for: those of a worker that ended to wait for them, or asked about it by the orchestrator. */
 export function taskWaitsFor(ledger: Ledger, task: Task, open = ledger.listQuestions("open")): Question[] {
   if (task.status !== "paused" || !open.length) return [];
   return open.filter((q) => {
+    if (askedAbout(ledger, q) === task.id) return true;
     const a = questionAgent(ledger, q);
     return a?.task_id === task.id && (a.status === "done" || a.status === "abandoned");
   });
+}
+
+/** Why a blocked task's worker stopped, in its own words, inert: a code span on one line. */
+export function blockedReason(agent: Agent): string {
+  const said = agent.last_summary?.trim();
+  return said ? `: ${renderQuestionText([quotedCommand(said.slice(0, 160), true)])}` : "";
 }
 
 /** "question #3", "questions #3 and #4". */
@@ -107,10 +121,10 @@ export function workerStatuses(ledger: Ledger, supervised = true): WorkerStatus[
     const runs = agent.status === "running" && (supervised || !runByOrchid(ledger, agent));
     // A running worker that went on after it asked is working; one that failed or stalled does not wait, as in taskWaitsFor.
     const waits = (q: Question) => (runs ? !beat || q.created_at >= beat : agent.status === "done" || agent.status === "abandoned");
-    const questions = openFrom(ledger, agent, open).filter(waits).map((q) => q.id);
+    const questions = [...openFrom(ledger, agent, open).filter(waits), ...(runs ? [] : open.filter((q) => askedAbout(ledger, q) === agent.task_id))].map((q) => q.id);
     if (questions.length) return { agent, state: "waiting", questions, last };
     if (runs) return { agent, state: "working", detail: beat ? ledger.getSetting(doingKey(agent.id)) : "starting", questions, last };
-    return { agent, state: "stopped", detail: agent.status === "running" ? "Orchid is not running" : agent.status === "done" && ledger.getTask(agent.task_id ?? "")?.status === "blocked" ? STOPPED.blocked : (STOPPED[agent.status] ?? agent.status), questions, last };
+    return { agent, state: "stopped", detail: agent.status === "running" ? "Orchid is not running" : agent.status === "blocked" || (agent.status === "done" && ledger.getTask(agent.task_id ?? "")?.status === "blocked") ? STOPPED.blocked + blockedReason(agent) : (STOPPED[agent.status] ?? agent.status), questions, last };
   });
 }
 

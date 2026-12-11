@@ -12,7 +12,7 @@ import { changeable, noteable, pollAnswer, recommendationLine, tasksWithOpenQues
 import type { HumanTicket } from "../supervisor/supervisor.js";
 import { OwnerQueue } from "./owner-queue.js";
 import { MessageAcks, DONE, FAILED } from "./acks.js";
-import { taskWaitsFor, workerLine, workerStatuses } from "../streams/worker-status.js";
+import { blockedReason, taskWaitsFor, workerLine, workerStatuses } from "../streams/worker-status.js";
 import { progressLine, statusLabel } from "../streams/work-state.js";
 import { taskHold } from "../streams/env-hold.js";
 import { endedByEnvironment } from "../streams/heal.js";
@@ -1937,7 +1937,8 @@ export class ControlBot {
     const due = this.reminded.splice(0).filter((id) => this.ledger.getQuestion(id)?.status === "open" && !this.ledger.getSetting(SETTING_REMINDED(id)));
     for (const id of due) this.ledger.setSetting(SETTING_REMINDED(id), "1");
     const items = waitingItems(this.ledger, this.links, this.ids.inbox, this.ids.orchestrator);
-    const text = waitingText(items, this.label);
+    const blocked = items.length ? [] : workerStatuses(this.ledger).filter((w) => w.state === "stopped" && this.ledger.getTask(w.agent.task_id ?? "")?.status === "blocked").map((w) => `${this.taskName(this.ledger.getTask(w.agent.task_id!)!)} is blocked${blockedReason(w.agent)}.`);
+    const text = waitingText(items, this.label, blocked);
     const id = this.ledger.getSetting("discord.waitingMessage");
     if (this.ledger.getSetting("discord.waitingText") !== text || !id) {
       try {

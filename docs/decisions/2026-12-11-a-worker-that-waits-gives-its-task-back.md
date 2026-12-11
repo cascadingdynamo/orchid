@@ -12,7 +12,11 @@ a worker that was gone, so nothing offered it again. And nothing showed what a w
 - An implementer that ends without finishing leaves its task with no owner: `paused` when it asked
   the owner something, `blocked` when it reported blocked with nothing asked. A blocked task is
   offered again only once someone sets it `ready` (`orchid task update T1 --status ready`); the
-  orchestrator is told once. No new task state, and neither spends a failed attempt. While a question of its own, or its command's approval,
+  orchestrator is told once. No new task state, and neither spends a failed attempt.
+  A blocked task is never invisible: its worker's line on the board and Waiting on you show the
+  reason, in a code span. The orchestrator clears it itself, or asks the owner with
+  `orchid question ask ... --about task:T1`: the task waits for that answer as for a worker's own
+  question, then is offered again. Only the orchestrator's or the owner's question ties a task so. While a question of its own, or its command's approval,
   is open, `orchid next` names that question; then it offers the task again in the same worktree. The relay
   of the owner's answers names the task, so the orchestrator goes on without another message.
 - A worker that asked is never a failed attempt, even when the answer came before it ended.
