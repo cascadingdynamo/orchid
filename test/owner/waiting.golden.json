@@ -1,0 +1,151 @@
+{
+  "full": {
+    "pin": "**Waiting on you** · 5\n1. Approve or reject: Tag v0.1.0 now? (#1, <t:1796639400:R>)\n2. Pick one: T4 failed 3 times. What next? (#2, <t:1796640000:R>)\n   Unblocks **Parser** (T4).\n3. ⏰ Type an answer: Which name should the new command have? It is a longer question than the pin shows on one… (#3, <t:1796640600:R>)\n   Unblocks the CLI help.\n4. Press **Promote T5**: Run the archive now? (#4, <t:1796641200:R>)\n5. React ✅ to merge **Web** ([post](<https://discord.test/orch/m-web>), <t:1796642700:R>)\n   Unblocks its slot, and streams that wait for it.",
+    "rows": [
+      {
+        "key": "t:T3",
+        "kind": "blocked",
+        "critical": true,
+        "title": "T3 Tag check fails on macOS",
+        "from": "Docs",
+        "minutes": 193,
+        "command": "orchid task show T3"
+      },
+      {
+        "key": "halted",
+        "kind": "blocked",
+        "critical": true,
+        "title": "Claude Code has no sandbox here.",
+        "from": "Orchid",
+        "minutes": 0,
+        "command": "orchid supervise"
+      },
+      {
+        "key": "t:T5",
+        "kind": "blocked",
+        "critical": false,
+        "title": "T5 Lexer",
+        "from": "the task list",
+        "minutes": 179,
+        "command": "orchid task show T5"
+      },
+      {
+        "key": "q:1",
+        "kind": "question",
+        "critical": false,
+        "title": "Tag v0.1.0 now?",
+        "from": "Orchid",
+        "minutes": 90,
+        "command": "orchid question answer 1 Approved"
+      },
+      {
+        "key": "q:2",
+        "kind": "question",
+        "critical": false,
+        "title": "T4 failed 3 times. What next?",
+        "from": "T4 Parser",
+        "minutes": 80,
+        "command": "orchid question answer 2 --choice 1 --of r11"
+      },
+      {
+        "key": "q:3",
+        "kind": "question",
+        "critical": false,
+        "title": "Which name should the new command have? It is a longer question than the pin shows on one line, so it is cut.",
+        "from": "Orchid",
+        "minutes": 70,
+        "command": "orchid question answer 3 \"<your answer>\""
+      },
+      {
+        "key": "q:4",
+        "kind": "question",
+        "critical": false,
+        "title": "Run the archive now?",
+        "from": "Orchid",
+        "minutes": 60,
+        "command": "orchid task promote T5"
+      },
+      {
+        "key": "merge:api",
+        "kind": "question",
+        "critical": false,
+        "title": "Merge API?",
+        "from": "API",
+        "minutes": 45,
+        "command": "orchid stream merge api"
+      },
+      {
+        "key": "merge:web",
+        "kind": "question",
+        "critical": false,
+        "title": "Merge Web?",
+        "from": "Web",
+        "minutes": 35,
+        "command": "orchid stream merge web"
+      }
+    ]
+  },
+  "landsItself": {
+    "pin": "**Waiting on you** · 5\n1. Approve or reject: Tag v0.1.0 now? (#1, <t:1796639400:R>)\n2. Pick one: T4 failed 3 times. What next? (#2, <t:1796640000:R>)\n   Unblocks **Parser** (T4).\n3. ⏰ Type an answer: Which name should the new command have? It is a longer question than the pin shows on one… (#3, <t:1796640600:R>)\n   Unblocks the CLI help.\n4. Press **Promote T5**: Run the archive now? (#4, <t:1796641200:R>)\n5. React ✅ to merge **Web** ([post](<https://discord.test/orch/m-web>), <t:1796642700:R>)\n   Unblocks its slot, and streams that wait for it.",
+    "rows": [
+      {
+        "key": "t:T3",
+        "kind": "blocked",
+        "critical": true,
+        "title": "T3 Tag check fails on macOS",
+        "from": "Docs",
+        "minutes": 193,
+        "command": "orchid task show T3"
+      },
+      {
+        "key": "t:T5",
+        "kind": "blocked",
+        "critical": false,
+        "title": "T5 Lexer",
+        "from": "the task list",
+        "minutes": 179,
+        "command": "orchid task show T5"
+      },
+      {
+        "key": "q:1",
+        "kind": "question",
+        "critical": false,
+        "title": "Tag v0.1.0 now?",
+        "from": "Orchid",
+        "minutes": 90,
+        "command": "orchid question answer 1 Approved"
+      },
+      {
+        "key": "q:2",
+        "kind": "question",
+        "critical": false,
+        "title": "T4 failed 3 times. What next?",
+        "from": "T4 Parser",
+        "minutes": 80,
+        "command": "orchid question answer 2 --choice 1 --of r11"
+      },
+      {
+        "key": "q:3",
+        "kind": "question",
+        "critical": false,
+        "title": "Which name should the new command have? It is a longer question than the pin shows on one line, so it is cut.",
+        "from": "Orchid",
+        "minutes": 70,
+        "command": "orchid question answer 3 \"<your answer>\""
+      },
+      {
+        "key": "q:4",
+        "kind": "question",
+        "critical": false,
+        "title": "Run the archive now?",
+        "from": "Orchid",
+        "minutes": 60,
+        "command": "orchid task promote T5"
+      }
+    ]
+  },
+  "empty": {
+    "pin": "**Waiting on you** · 0\nNothing needs you right now. Orchid keeps working.",
+    "rows": []
+  }
+}

@@ -1,7 +1,6 @@
 import type { Ledger, Question } from "../ledger/ledger.js";
 import { actionLabel } from "../ledger/owner-actions.js";
-import { questionTaskId } from "../ledger/questions.js";
-import { awaitingMerge } from "../streams/next.js";
+import { SETTING_MERGE_POST, SETTING_REMINDED, waitingOnOwner } from "../owner/waiting.js";
 import type { Links } from "./links.js";
 import { LINE_BREAK } from "../text/lines.js";
 
@@ -25,8 +24,7 @@ export interface WaitingItem {
   since: string;
 }
 
-export const SETTING_REMINDED = (id: number) => `remind:${id}`;
-export const SETTING_MERGE_POST = (stream: string) => `merge-wait:${stream}`;
+export { SETTING_MERGE_POST, SETTING_REMINDED };
 
 function verb(q: Question): string {
   switch (q.kind) {
@@ -48,33 +46,30 @@ function short(text: string, n = 90): string {
   return line.length > n ? `${line.slice(0, n - 1)}…` : line;
 }
 
+/**
+ * The pin's items: from waitingOnOwner (src/owner/waiting.ts), as the pin has always listed them:
+ * questions, and finished streams with a post to react to, in the order they were collected. The
+ * pin reads no root, so a merge is listed wherever its post is (adding blocked tasks, proposals or
+ * the landsItself rule here would change the pin: the owner's choice, not this module's).
+ */
 export function waitingItems(ledger: Ledger, links: Links, inboxId: string, orchestratorId: string): WaitingItem[] {
-  const items: WaitingItem[] = [];
-  for (const q of ledger.listQuestions("open")) {
-    const taskId = questionTaskId(q, (a) => ledger.getAgent(a)?.task_id);
-    const task = taskId ? ledger.getTask(taskId) : undefined;
-    items.push({
-      key: `q:${q.id}`,
-      action: `${verb(q)}: ${short(q.text)}`,
-      where: links.message(`#${q.id}`, inboxId, q.discord_message_id),
-      unblocks: q.unblocks ?? (task ? `**${task.title}** (${task.id})` : undefined),
-      overdue: !!ledger.getSetting(SETTING_REMINDED(q.id)),
-      since: q.created_at,
-    });
-  }
-  for (const s of ledger.listStreams()) {
-    const post = ledger.getSetting(SETTING_MERGE_POST(s.id));
-    if (!post || !awaitingMerge(ledger, s)) continue;
-    items.push({
-      key: `merge:${s.id}`,
-      action: `React ✅ to merge **${s.display_name}**`,
-      where: links.message("post", orchestratorId, post),
-      unblocks: "its slot, and streams that wait for it",
-      overdue: false,
-      since: s.updated_at,
-    });
-  }
-  return items;
+  return waitingOnOwner({ ledger }).flatMap((e): WaitingItem[] => {
+    const q = e.question;
+    if (q && (e.kind === "question" || e.kind === "approval")) {
+      return [{
+        key: e.key,
+        action: `${verb(q)}: ${short(e.title)}`,
+        where: links.message(`#${q.id}`, inboxId, q.discord_message_id),
+        unblocks: e.unblocks ?? (e.task ? `**${e.task.title}** (${e.task.id})` : undefined),
+        overdue: e.overdue,
+        since: e.since,
+      }];
+    }
+    if (e.kind === "merge" && e.stream?.post) {
+      return [{ key: e.key, action: `React ✅ to merge **${e.stream.name}**`, where: links.message("post", orchestratorId, e.stream.post), unblocks: "its slot, and streams that wait for it", overdue: false, since: e.since }];
+    }
+    return [];
+  });
 }
 
 export function waitingText(items: WaitingItem[], label: string): string {

@@ -1,0 +1,110 @@
+import type { OrchidConfig } from "../config.js";
+import type { Ledger, Question } from "../ledger/ledger.js";
+import { questionTaskId, tasksWithOpenQuestion } from "../ledger/questions.js";
+import { TERMINAL_ASKER } from "../ledger/answer-how.js";
+import { prRequired } from "../streams/merge.js";
+import { awaitingMerge } from "../streams/next.js";
+import { LINE_BREAK } from "../text/lines.js";
+
+/**
+ * "Waiting on you", decided once (#544 slice 2, design §2.4; #317 class 5). Discord's pinned
+ * message, the dashboard and the terminal each used to collect it with rules of their own; now
+ * each reads these entries and only formats them, in its own order:
+ * - Discord's pin (src/discord/waiting.ts): questions and merges with a post to react to, unsorted;
+ * - the dashboard (src/dashboard-view.ts): every kind but proposals, critical first, then oldest;
+ * - the terminal's inbox (a later slice): every kind.
+ *
+ * Entries come in collection order, never sorted here (review L1): a halted orchestrator, open
+ * questions, finished streams waiting to merge, blocked tasks, then proposed work.
+ */
+
+export type WaitingKind = "question" | "approval" | "merge" | "blocked" | "halted" | "proposal";
+
+export interface WaitingEntry {
+  /** Stable across reads: "q:7", "merge:web", "t:T12", "halted", "p:T31". */
+  key: string;
+  /** approval: a question that runs or applies something once answered (an owner action, a plan piece, a terminal confirm). */
+  kind: WaitingKind;
+  /** One line: the question's first line, the task, or the halt's reason. Agent text, unescaped: each surface makes it safe for where it goes. */
+  title: string;
+  /** Where it came from: a stream, a task, an agent, or Orchid. */
+  from: string;
+  /** When it started waiting (ISO). */
+  since: string;
+  critical: boolean;
+  /** Reminded once: it waited past questionReminderMinutes (Discord's reminder). */
+  overdue: boolean;
+  /** What the answer lets go ahead, when the asker said. */
+  unblocks?: string;
+  question?: Question;
+  /** The task it is about: the question's task, or the blocked or proposed task itself. */
+  task?: { id: string; title: string; lane: string; severity: string };
+  /** A merge: the stream, and Discord's post to react to, when it made one. */
+  stream?: { id: string; name: string; post?: string };
+}
+
+/** What waitingOnOwner reads. With `root` and `config`, merges Orchid lands itself are left out (prRequired). */
+export interface WaitingSource {
+  ledger: Ledger;
+  root?: string;
+  config?: OrchidConfig;
+  supervisor?: { readonly state: string; readonly haltReason?: string };
+}
+
+/** Discord's markers, kept in the ledger's settings (src/discord/control.ts). */
+export const SETTING_REMINDED = (id: number) => `remind:${id}`;
+export const SETTING_MERGE_POST = (stream: string) => `merge-wait:${stream}`;
+
+const firstLine = (s: string) => s.split(LINE_BREAK)[0]!.trim();
+
+/** A question that runs or applies something once answered. */
+function isApproval(q: Question): boolean {
+  return q.kind === "action" || q.agent_id === TERMINAL_ASKER || !!q.subject?.startsWith("piece:");
+}
+
+/** Everything that waits on the owner now, in collection order. */
+export function waitingOnOwner(src: WaitingSource, now: number = Date.now()): WaitingEntry[] {
+  const { ledger } = src;
+  const entries: WaitingEntry[] = [];
+  const streamName = (id: string | null | undefined) => (id ? ledger.getStream(id)?.display_name : undefined);
+  const agentTask = (a: string) => ledger.getAgent(a)?.task_id;
+  if (src.supervisor?.state === "halted") {
+    entries.push({ key: "halted", kind: "halted", critical: true, title: firstLine(src.supervisor.haltReason ?? "The orchestrator halted."), from: "Orchid", since: new Date(now).toISOString(), overdue: false });
+  }
+  const open = ledger.listQuestions("open");
+  for (const q of open) {
+    const taskId = questionTaskId(q, agentTask);
+    const task = taskId ? ledger.getTask(taskId) : undefined;
+    const from = streamName(task?.stream_id) ?? (task ? `${task.id} ${task.title}` : q.agent_id && !q.agent_id.includes(":") ? q.agent_id : "Orchid");
+    entries.push({
+      key: `q:${q.id}`,
+      kind: isApproval(q) ? "approval" : "question",
+      critical: task?.severity === "critical",
+      title: firstLine(q.text),
+      from,
+      since: q.created_at,
+      overdue: !!ledger.getSetting(SETTING_REMINDED(q.id)),
+      unblocks: q.unblocks ?? undefined,
+      question: q,
+      task: task ? { id: task.id, title: task.title, lane: task.lane, severity: task.severity } : undefined,
+    });
+  }
+  // Where streams land through PRs, Orchid merges them itself (src/streams/land.ts): nothing to ask.
+  const landsItself = src.root !== undefined && src.config !== undefined && prRequired(src.root, src.config).on;
+  for (const s of landsItself ? [] : ledger.listStreams()) {
+    if (!awaitingMerge(ledger, s)) continue;
+    const post = ledger.getSetting(SETTING_MERGE_POST(s.id)) ?? undefined;
+    entries.push({ key: `merge:${s.id}`, kind: "merge", critical: false, title: `Merge ${s.display_name}?`, from: s.display_name, since: s.updated_at, overdue: false, stream: { id: s.id, name: s.display_name, post } });
+  }
+  // A blocked task with its own open question is listed once, as that question.
+  const asked = tasksWithOpenQuestion(open, agentTask);
+  for (const t of ledger.tasksWithStatus(["blocked"])) {
+    if (asked.has(t.id)) continue;
+    entries.push({ key: `t:${t.id}`, kind: "blocked", critical: t.severity === "critical", title: `${t.id} ${t.title}`, from: streamName(t.stream_id) ?? "the task list", since: t.updated_at, overdue: false, task: { id: t.id, title: t.title, lane: t.lane, severity: t.severity } });
+  }
+  // Work an agent proposed, waiting for the owner to promote or drop it (`orchid task promote`).
+  for (const t of ledger.tasksWithStatus(["inbox"])) {
+    entries.push({ key: `p:${t.id}`, kind: "proposal", critical: t.severity === "critical", title: `${t.id} ${t.title}`, from: streamName(t.stream_id) ?? "an agent", since: t.created_at, overdue: false, task: { id: t.id, title: t.title, lane: t.lane, severity: t.severity } });
+  }
+  return entries;
+}
