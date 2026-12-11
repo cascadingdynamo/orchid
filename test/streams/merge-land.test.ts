@@ -38,6 +38,26 @@ describe("Orchid lands its own work", () => {
     expect(env.ledger.listQuestions()).toEqual([]);
   });
 
+  it("never merges a PR whose CI ran on an older main: main goes in first, checked again (#622)", async () => {
+    const w = await world();
+    const env = landEnv(w);
+    finish(w);
+    await landReady(env);
+    w.ci.set(w.head(), "success");
+    // Another stream lands meanwhile: main moves on, on the forge and here.
+    env.ledger.addStream({ id: "lexer", lane: "feature" });
+    env.ledger.updateStream("lexer", { status: "merged" });
+    writeFileSync(path.join(w.repo, "lexer.ts"), "export const g = 1;\n");
+    git(w.repo, "add", "lexer.ts");
+    git(w.repo, "commit", "-q", "-m", "feat: lexer");
+    git(w.repo, "push", "-q", "origin", "main");
+    const r = await landReady(env);
+    expect(r).toMatchObject([{ stream: "parser", action: "waiting" }]);
+    expect(r[0]!.lines.join(" ")).toContain("Main has moved on since its checks ran");
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+    expect(env.ledger.getTask("parser-sync-lexer")).toMatchObject({ stream_id: "parser", status: "ready" });
+  });
+
   it("merges nothing on its own while agents run unsandboxed (restricted mode)", async () => {
     const w = await world();
     const env = landEnv(w);

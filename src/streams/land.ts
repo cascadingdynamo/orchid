@@ -9,7 +9,7 @@ import type { Ledger, Task } from "../ledger/ledger.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { planDeparture, type ProjectChecks } from "../ledger/spec.js";
 import type { OrchidConfig } from "../config.js";
-import { afterMerged, baseOf, currentPr, mergeStreamPr, missingLinks, openStreamPr, prLinks, prRequired, remoteOf, streamTasks, syncBase, type MergeEnv, type MergeOutcome } from "./merge.js";
+import { afterMerged, baseOf, currentPr, mainFirst, mergeStreamPr, missingLinks, openStreamPr, prLinks, prRequired, remoteOf, streamTasks, syncBase, type MergeEnv, type MergeOutcome } from "./merge.js";
 import { awaitingMerge } from "./next.js";
 import { changedAgainstBase, preMergeHold, REFETCH, unknownChanges } from "./pre-merge.js";
 import { isSpikeStream, spikeNeverLands } from "./spike.js";
@@ -246,6 +246,9 @@ export async function landStream(env: LandEnv, stream: string, o: { owner?: bool
   const risky = o.owner ? [] : highRiskTasks(env.ledger, stream);
   let asked: number | undefined;
   const r = await mergeStreamPr(env, stream, (pr) => {
+    // CI ran on the PR against an older main: main goes into the branch and CI runs again first (#622).
+    const behind = mainFirst(env.ledger, env.root, stream, pr.headSha, pr.baseSha);
+    if (behind) return { kind: "tasks", text: behind.text };
     const review = preMergeHold(env.ledger, env.root, env.config, stream, pr);
     if (review) return review;
     if (!o.owner) {

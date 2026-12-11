@@ -49,6 +49,8 @@ Anywhere else, your yes lands it: [Without PRs](#without-prs-your-yes-and-orchid
    by you it counts as your yes. It merges only when all of these hold, naming each that doesn't:
    - the PR goes into main, is open, and its head is the branch's head (push new commits with
      `stream pr`, and wait for CI on them);
+   - its head holds main as the forge has it: CI ran on an older main otherwise, so a worker
+     merges main in and CI runs on the result first (#622);
    - every task in the stream is built (done on its branch);
    - the review is clean: no review warning on its tasks without a fix or reason, and nobody
      has asked for changes on the PR (GitHub and Gitea reviews; on GitLab each reviewer's state,
@@ -78,8 +80,8 @@ Anywhere else, your yes lands it: [Without PRs](#without-prs-your-yes-and-orchid
      ([Where main really is](authority.md#where-main-really-is)).
 
    The forge merges only that commit, so a push after the checks makes the merge fail. Then the
-   stream is marked merged, waiting streams open, an open stream with work left gets a "merge main in" task only if it depends on the merged one or its branch
-   now conflicts with it (git merges a clean one at landing, with no worker), a
+   stream is marked merged, waiting streams open, an open stream with work left that depends on it gets a "merge main in" task (any other stream gets
+   main right before it lands, below), a
    clean main checkout is fast-forwarded to main's head on the forge (never to whatever
    `origin/main` says here), and the stream's branch and worktree
    are cleaned up ([Branch upkeep](branches.md)). The orchestrator may run
@@ -263,7 +265,7 @@ whose CI you don't want to wait on), streams land on local main without a PR (#6
    do: stop Orchid, run `orchid stream merge <stream> --commit <sha>`, start it again.
 2. Orchid merges that commit into main itself. Neither you nor an agent runs Git, and an agent's
    `orchid stream merge` is refused. It runs no Git hook, merge driver or filter program from your
-   Git config (a commit that changes Git LFS files waits for you to merge it), and where main has moved it merges both without touching a file first.
+   Git config (a commit that changes Git LFS files waits for you to merge it).
    A project that names a forge lands this way only with `merge.requirePr` set to false.
 3. The stream is marked merged, its branch is cleaned up, its blind review is asked for, and each of
    its tasks is verified on main, against its issue or, with none, its plan's Done when lines. A
@@ -274,8 +276,12 @@ Orchid holds the merge, says why once, and tries again every 5 minutes without a
 - **You have uncommitted work in a file it changes.** #alerts names the files. Commit or move them.
   Other uncommitted files, such as what `orchid init` left, don't matter.
 - **You are in the middle of a Git rebase, merge, cherry-pick, revert or bisect.** Finish or abort it.
-- **It conflicts with main**, or a review warning has no reason yet. The orchestrator has a worker
-  fix it in the stream, and you are asked again for the new commit.
+- **Main has moved on since its checks ran** (#622). A worker merges main into the stream and runs
+  its checks again, so main never gets a result no check ran on. If that merge is git's own and
+  nothing else changed, your ✅ still covers it and it lands; a conflict resolved by hand or a fix
+  asks you again for the new commit.
+- **A review warning has no reason yet.** The orchestrator has a worker fix it in the stream, and
+  you are asked again for the new commit.
 - **It changes protected files**, or a critical area with no blind review yet: the same holds as for
   a PR. High-risk work needs no second question: the ✅ is your yes.
 

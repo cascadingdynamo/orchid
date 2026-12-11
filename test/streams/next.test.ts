@@ -218,10 +218,14 @@ describe("orchid next and the stream cap", () => {
     await orchid(repo, ["stream", "open", "base"]);
     await orchid(repo, ["stream", "open", "other"]);
     expect((await orchid(repo, ["stream", "open", "later", "--depends", "base"])).out).toBe("later: waiting (waiting for base to merge)");
+    const before = ledgerOf(repo);
+    before.updateStream("other", { depends_on: ["base"] });
+    before.close();
     await orchid(repo, ["stream", "update", "base", "--status", "merged"]);
     const l = ledgerOf(repo);
     expect(l.getStream("later")!.status).toBe("open");
-    expect(l.getTask("other-sync-base")).toMatchObject({ stream_id: "other", status: "ready", title: "Merge main into other (after base merged)" });
+    // Only a stream that builds on what merged gets main now (#622); others get it before they land.
+    expect(l.getTask("other-sync-base")).toMatchObject({ stream_id: "other", status: "ready", title: "Merge main into other (after base merged) and run its checks again" });
     l.close();
   });
 

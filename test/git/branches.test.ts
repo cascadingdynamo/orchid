@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../../src/config.js";
-import { cleanupMerged, ledgerRecorder, openPrBranches, orchidBranches, removedTip, restoreBranch, tidyBranches } from "../../src/git/branches.js";
+import { type BranchPlace, cleanupMerged, ledgerRecorder, openPrBranches, orchidBranches, removedTip, restoreBranch, tidyBranches } from "../../src/git/branches.js";
 import { FakePullRequests } from "../../src/forge/pulls.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { git, tempDir, tempRepo } from "../helpers.js";
@@ -69,6 +69,88 @@ describe("branch upkeep", () => {
     expect(w.has(w.root, "orchid/parser")).toBe(true);
     // The remote copy is on main, so it goes.
     expect(r.done).toEqual([`deleted origin/orchid/parser (was at ${git(w.root, "rev-parse", "--short=7", "orchid/parser")})`]);
+  });
+
+  describe("an agent's clone after its stream merged (#622)", () => {
+    /** A merged branch checked out in a clone at `<root>-worktrees/<name>`, as Orchid's places are. */
+    const merged = () => {
+      const w = world();
+      // As projects do: build output and secrets ignored by .gitignore.
+      writeFileSync(path.join(w.root, ".gitignore"), ".orchid/\nnode_modules/\n.env*\n");
+      git(w.root, "commit", "-q", "-am", "ignore");
+      git(w.root, "push", "-q", "origin", "main");
+      w.branch("orchid/parser", 0, true);
+      const area = path.join(path.dirname(w.root), `${path.basename(w.root)}-worktrees`);
+      mkdirSync(area, { recursive: true });
+      const dir = path.join(area, "parser");
+      execFileSync("git", ["clone", "-q", "-b", "orchid/parser", w.root, dir]);
+      const free = { ...w.place, inUse: () => false };
+      const commit = (file: string) => {
+        writeFileSync(path.join(dir, file), `${file}\n`);
+        git(dir, "add", file);
+        git(dir, "-c", "user.name=w", "-c", "user.email=w@x", "commit", "-q", "-m", file);
+      };
+      return { ...w, dir, free, commit };
+    };
+
+    it("removes a clean one, with its branch, and says nothing is left", () => {
+      const w = merged();
+      // Build output git ignores is not worth keeping.
+      mkdirSync(path.join(w.dir, "node_modules", "x"), { recursive: true });
+      writeFileSync(path.join(w.dir, "node_modules", "x", "index.js"), "");
+      const r = cleanupMerged(w.free, "orchid/parser");
+      expect(r.left).toEqual([]);
+      expect(r.done[0]).toBe(`removed worktree ${w.dir}`);
+      expect(existsSync(w.dir)).toBe(false);
+      expect(w.has(w.root, "orchid/parser")).toBe(false);
+    });
+
+    const kept = (w: ReturnType<typeof merged>, why: RegExp, bp: BranchPlace = w.free) => {
+      const r = cleanupMerged(bp, "orchid/parser");
+      expect(r.left.join("\n")).toMatch(why);
+      expect(r.left.join("\n")).not.toContain("could not remove");
+      expect(existsSync(path.join(w.dir, ".git"))).toBe(true);
+    };
+
+    it("keeps one with a stash", () => {
+      const w = merged();
+      writeFileSync(path.join(w.dir, ".gitignore"), "changed\n");
+      git(w.dir, "-c", "user.name=w", "-c", "user.email=w@x", "stash", "-q");
+      kept(w, /stashed changes/);
+    });
+
+    it("keeps one with a commit on another branch that is nowhere else", () => {
+      const w = merged();
+      git(w.dir, "checkout", "-q", "-b", "idea");
+      w.commit("idea.txt");
+      git(w.dir, "checkout", "-q", "orchid/parser");
+      kept(w, /idea there has commits that are nowhere else/);
+    });
+
+    it("keeps one with an ignored .env file at any depth", () => {
+      const w = merged();
+      mkdirSync(path.join(w.dir, "deep", "er"), { recursive: true });
+      writeFileSync(path.join(w.dir, "deep", "er", ".env.local"), "TOKEN=1\n");
+      kept(w, /deep\/er\/\.env\.local, which git ignores/);
+    });
+
+    it("keeps one a session works in, or when Orchid can't ask", () => {
+      const w = merged();
+      kept(w, /a session may still work there/, { ...w.place, inUse: () => true });
+      kept(w, /a session may still work there/, w.place);
+    });
+
+    it("keeps a place that is a link to a folder elsewhere", () => {
+      const w = merged();
+      const elsewhere = path.join(tempDir(), "elsewhere");
+      execFileSync("git", ["clone", "-q", "-b", "orchid/parser", w.root, elsewhere]);
+      const link = path.join(path.dirname(w.dir), "linked");
+      symlinkSync(elsewhere, link);
+      execFileSync("rm", ["-rf", w.dir]);
+      const r = cleanupMerged(w.free, "orchid/parser");
+      expect(r.left.join("\n")).toMatch(/elsewhere, which is not one of Orchid's stream places/);
+      expect(existsSync(path.join(elsewhere, ".git"))).toBe(true);
+    });
   });
 
   it("never deletes a branch with work that is not on main", () => {

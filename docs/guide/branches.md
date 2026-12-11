@@ -9,8 +9,12 @@ undoing ([the decision](../decisions/2026-12-05-merged-branches-are-cleaned-up-u
   on the forge with `orchid stream update <s> --status merged`), its worktree is removed if it
   is clean, then its branch is deleted here and on the remote. Each is deleted only if its tip
   is on main. A worktree with uncommitted changes is left, with its branch, and the report says
-  so. Orchid's own places are clones, not linked worktrees: one is also left while a session
-  that has not finished works there, or while its head has commits that are not on main.
+  so. Orchid's own places are clones, not linked worktrees, and one is removed only when nothing
+  in it would be lost: no session that has not finished works there, it has no stash, every
+  branch, tag and its head are on main or another branch of the project, and it has no ignored
+  `.env` or `.env.*` file at any depth (ignored build output such as `node_modules` may go). It
+  must really be one of Orchid's stream places, links resolved. Otherwise it is left and the
+  report says which of these holds.
 - **Once a day**, and with `orchid branch tidy`, Orchid's own branches (those of its streams)
   are tidied; any other branch (gh-pages, release branches, someone's PR) is never touched. A
   merged stream's branch already on main is deleted the same way. A branch with work that is

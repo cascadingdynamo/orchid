@@ -1670,7 +1670,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   stream
     .command("update <name>")
-    .description("Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into each open stream that depends on it or now conflicts with it. A --worktree that is, lies inside or holds the main checkout, the orchestrator's place or another live stream's place is refused, and so is bringing a merged or dropped stream back while another live stream has its branch or such a place, and a --branch or --worktree that leaves the stream recording a branch its place does not have checked out.")
+    .description("Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into each open stream that depends on it. A --worktree that is, lies inside or holds the main checkout, the orchestrator's place or another live stream's place is refused, and so is bringing a merged or dropped stream back while another live stream has its branch or such a place, and a --branch or --worktree that leaves the stream recording a branch its place does not have checked out.")
     .addOption(new Option("--status <status>").choices(STREAM_STATUSES))
     .option("--owns <paths>", "comma-separated path globs", list)
     .option("--depends <streams>", "comma-separated streams that must merge before it opens (replaces the list)", list)

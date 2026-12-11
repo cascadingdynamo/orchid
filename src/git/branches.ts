@@ -1,10 +1,13 @@
-import { rmSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
+import path from "node:path";
+import { ORCHESTRATOR_DIR, worktreesRoot } from "./admin.js";
 import { agentPlaceOf, mirrorDir, spawnGit } from "./daemon-git.js";
 import type { PullRequests } from "../forge/pulls.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { GitWorktreeSource, placeKey } from "./worktrees.js";
 import { gitState } from "./git-state.js";
-import { commitAt, hasObject, isAncestor, remoteUrl, type Checked } from "./gate-read.js";
+import { commitAt, ignoredSecrets, hasObject, isAncestor, remoteUrl, type Checked } from "./gate-read.js";
 import { GIT_OUTPUT } from "../text/lines.js";
 
 /**
@@ -147,14 +150,13 @@ function cleanup(p: BranchPlace, branch: string, record?: RecordRemoval): TidyRe
     );
   } else {
     // Orchid's places are clones (src/git/admin.ts), not linked worktrees: `git worktree remove`
-    // always refused them (#622). A clone goes only with its head on the base and no session in it.
-    const clone = wt ? agentPlaceOf(wt.path) : undefined;
-    if (wt && clone && (placeKey(clone.place) ?? clone.place) === wt.path) {
-      const head = gitState(wt.path).commit;
-      if (!p.inUse || p.inUse(wt.path)) report.left.push(`${branch}: kept its worktree ${wt.path}, because a session may still work there. It goes at the next cleanup once that session ends.`);
-      else if (!head || !must(hasObject(p.root, head)) || !contains(p, base, head)) report.left.push(`${branch}: kept its worktree ${wt.path}, because it has commits that are not on ${p.base}.`);
+    // always refused them (#622). One goes only when nothing in it would be lost (cloneKeeps).
+    if (wt && isClone(wt.path)) {
+      const keep = cloneKeeps(p, wt.path);
+      const clone = keep ? undefined : agentPlaceOf(wt.path);
+      if (!clone) report.left.push(`${branch}: kept its worktree ${wt.path}, because ${keep ?? "it is not one of Orchid's places"}.`);
       else {
-        rmSync(wt.path, { recursive: true, force: true });
+        rmSync(clone.place, { recursive: true, force: true });
         rmSync(mirrorDir(clone), { recursive: true, force: true });
         report.done.push(`removed worktree ${wt.path}`);
       }
@@ -179,6 +181,82 @@ function cleanup(p: BranchPlace, branch: string, record?: RecordRemoval): TidyRe
   }
   if (localGone && !tip) git(p.root, ["update-ref", "-d", `refs/remotes/${p.remote}/${branch}`]);
   return report;
+}
+
+/** A clone has a .git folder of its own; a linked worktree has a .git file. */
+function isClone(dir: string): boolean {
+  try {
+    return lstatSync(path.join(dir, ".git")).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Why the clone at `dir` must stay, or undefined when removing it loses nothing: it is one of
+ * Orchid's stream places (by its real path, never through a link), no unfinished agent works in it,
+ * and it has no stash, no ref whose commit no ref of the main repository holds, and no ignored
+ * `.env` or `.env.*` file. Uncommitted work was ruled out before (gitState).
+ */
+function cloneKeeps(p: BranchPlace, dir: string): string | undefined {
+  let real: string;
+  try {
+    if (lstatSync(dir).isSymbolicLink()) return "it is a link, not one of Orchid's own places";
+    real = realpathSync.native(dir);
+  } catch {
+    return "Orchid could not read where it really is";
+  }
+  const area = (() => {
+    try {
+      return realpathSync.native(worktreesRoot(p.root));
+    } catch {
+      return undefined;
+    }
+  })();
+  if (!area || path.dirname(real) !== area || path.basename(real) === ORCHESTRATOR_DIR) return `it really is ${real}, which is not one of Orchid's stream places`;
+  if (!p.inUse || p.inUse(dir)) return "a session may still work there. It goes at the next cleanup once that session ends";
+  // The clone's own refs, read as data: Orchid's git there sees only its branches (daemon-git.ts syncMirror).
+  const refs = cloneRefs(path.join(real, ".git"));
+  if (refs.some((r) => r.ref === "refs/stash")) return "it has stashed changes. Apply or drop them (git stash list), then remove it";
+  // A detached head's commits are on no ref.
+  const head = gitState(real).commit;
+  if (head) refs.push({ ref: "HEAD", commit: head });
+  const lost = refs.filter((r) => !(must(hasObject(p.root, r.commit)) && git(p.root, ["for-each-ref", "--count=1", "--format=x", "--contains", r.commit]).out)).map((r) => r.ref.replace(/^refs\/(heads|tags)\//, ""));
+  if (lost.length) return `${lost.join(", ")} there ${lost.length > 1 ? "have" : "has"} commits that are nowhere else. Push or merge them, then remove it`;
+  const secrets = must(ignoredSecrets(real));
+  if (secrets.length) return `it has ${secrets.slice(0, 3).join(", ")}${secrets.length > 3 ? ` and ${secrets.length - 3} more` : ""}, which git ignores and may hold secrets. Move ${secrets.length > 1 ? "them" : "it"}, then remove it`;
+  return undefined;
+}
+
+/**
+ * Every ref of the git folder `gitdir` but remote-tracking ones, with the commit (or tag) id it
+ * names: loose files under refs/ and packed-refs lines, each read as a plain file, never through a
+ * link. Anything else there throws: Orchid can't tell what it holds.
+ */
+function cloneRefs(gitdir: string): { ref: string; commit: string }[] {
+  const out: { ref: string; commit: string }[] = [];
+  const id = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+  const walk = (dir: string, ref: string, depth: number): void => {
+    if (depth > 12) throw new BranchReadError(`${dir} is nested deeper than Orchid reads refs`);
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const name = `${ref}/${e.name}`;
+      if (name === "refs/remotes") continue;
+      if (e.isDirectory()) walk(path.join(dir, e.name), name, depth + 1);
+      else if (e.isFile()) {
+        const v = readRegularFile(path.join(dir, e.name), 4096).trim();
+        if (id.test(v)) out.push({ ref: name, commit: v });
+        else if (!v.startsWith("ref: ")) throw new BranchReadError(`${path.join(dir, e.name)} holds no commit Orchid can read`);
+      } else throw new BranchReadError(`${path.join(dir, e.name)} is not a plain file`);
+    }
+  };
+  if (existsSync(path.join(gitdir, "refs"))) walk(path.join(gitdir, "refs"), "refs", 0);
+  if (existsSync(path.join(gitdir, "packed-refs"))) {
+    for (const line of readRegularFile(path.join(gitdir, "packed-refs"), PROJECT_FILE_MAX).split(GIT_OUTPUT)) {
+      const [sha, ref] = line.split(" ");
+      if (sha && ref && id.test(sha) && !ref.startsWith("refs/remotes/") && !out.some((r) => r.ref === ref)) out.push({ ref, commit: sha });
+    }
+  }
+  return out;
 }
 
 /** Whether an agent that has not finished works in `dir`: by its own place, or its task's stream's. */

@@ -293,6 +293,8 @@ describe("nothing adds normal work to a spike stream (#136 review)", () => {
     l.addStream({ id: "parser", lane: "feature" });
     l.addTask({ id: "N1", title: "Parser", stream_id: "parser", status: "running" });
     l.addStream({ id: "done-one", lane: "feature" });
+    // Both build on it (#622: only a dependent stream gets main after a merge).
+    for (const s of l.listStreams().filter((x) => x.id !== "done-one")) l.updateStream(s.id, { depends_on: ["done-one"] });
     afterMerged(l, "done-one");
     expect(l.listTasks().filter((t) => t.id.includes("-sync-")).map((t) => t.stream_id)).toEqual(["parser"]);
   });
