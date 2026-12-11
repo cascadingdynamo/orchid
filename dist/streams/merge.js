@@ -1,5 +1,5 @@
 import { execGit } from "../git/daemon-git.js";
-import { commitAt, currentBranch, isAncestor, remoteUrl, symbolicTarget, topLevel, trackedClean } from "../git/gate-read.js";
+import { commitAt, currentBranch, emptyTree, isAncestor, mergeConflicts, remoteUrl, symbolicTarget, topLevel, trackedClean } from "../git/gate-read.js";
 import { isMainPlace } from "../git/admin.js";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { samePlace, tryReal } from "../authority/real-path.js";
@@ -512,7 +512,23 @@ export async function syncBase(root, config, pulls, ledger) {
         return `Fetched ${remote}/${base}; this checkout is not a clean ${base}${!on.ok || !clean.ok ? ` as far as git can tell (${(!on.ok ? on : clean.ok ? undefined : clean)?.why})` : ""}, so it was left as it is.`;
     return gitDo(root, ["merge", "-q", "--ff-only", real.sha]) ? `${base} is now at ${remote}/${base}.` : `Fetched ${remote}/${base} but could not fast-forward ${base}.`;
 }
-/** A merged stream frees its waiters, and every open stream with work left gets a task to merge main in. */
+/**
+ * Whether open stream `other` needs main merged in by a worker now that `name` landed (#622): it
+ * depends on `name`, or its branch conflicts with what landed. A clean one is merged mechanically
+ * at land time (local-land.ts mergeTarget, or the forge's merge), with no agent. When git can't
+ * tell, it gets the task, as before.
+ */
+function needsMain(ledger, root, other, name) {
+    if (other.depends_on.includes(name))
+        return true;
+    const landed = ledger.getStream(name)?.branch;
+    if (!root || !landed || !other.branch)
+        return true;
+    const empty = emptyTree(root);
+    const clash = empty.ok ? mergeConflicts(root, `refs/heads/${other.branch}`, `refs/heads/${landed}`, empty.out) : empty;
+    return !clash.ok || clash.out.length > 0;
+}
+/** A merged stream frees its waiters, and every open stream with work left that needs main (needsMain) gets a task to merge it in. */
 export function afterMerged(ledger, name, root) {
     // A merged stream waits on nothing: its PR leaves integration pressure (#319).
     clearWait(ledger, name);
@@ -530,7 +546,7 @@ export function afterMerged(ledger, name, root) {
         // Only streams with work left need main now; a finished one gets it when it merges
         // (round 4: 12 of 23 workers only merged main into finished streams).
         // A spike stream never lands, so main is never merged into it, and normal work never joins it (#136).
-        if (other.status === "open" && holdsSlot(ledger, other) && !awaitingMerge(ledger, other) && !isSpikeStream(ledger, other)) {
+        if (other.status === "open" && holdsSlot(ledger, other) && !awaitingMerge(ledger, other) && !isSpikeStream(ledger, other) && needsMain(ledger, root, other, name)) {
             const id = `${other.id}-sync-${name}`;
             if (!ledger.getTask(id))
                 ledger.addTask({ id, title: `Merge main into ${other.id} (after ${name} merged)`, status: "ready", lane: other.lane, stream_id: other.id, priority: 1 });

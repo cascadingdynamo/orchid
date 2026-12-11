@@ -78,7 +78,8 @@ Anywhere else, your yes lands it: [Without PRs](#without-prs-your-yes-and-orchid
      ([Where main really is](authority.md#where-main-really-is)).
 
    The forge merges only that commit, so a push after the checks makes the merge fail. Then the
-   stream is marked merged, waiting streams open, open streams get a "merge main in" task, a
+   stream is marked merged, waiting streams open, an open stream with work left gets a "merge main in" task only if it depends on the merged one or its branch
+   now conflicts with it (git merges a clean one at landing, with no worker), a
    clean main checkout is fast-forwarded to main's head on the forge (never to whatever
    `origin/main` says here), and the stream's branch and worktree
    are cleaned up ([Branch upkeep](branches.md)). The orchestrator may run

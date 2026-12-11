@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { isProtectedPath, ownerFiles, protectedChange, protectedUnder } from "../authority/index.js";
 import { blobAt, treeDiff } from "../git/gate-read.js";
 import { actorRuns, trace } from "../actors/index.js";
-import { cleanupMerged, ledgerRecorder } from "../git/branches.js";
+import { cleanupMerged, ledgerRecorder, placesInUse } from "../git/branches.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { planDeparture } from "../ledger/spec.js";
 import { afterMerged, baseOf, currentPr, mergeStreamPr, missingLinks, openStreamPr, prLinks, prRequired, remoteOf, streamTasks, syncBase } from "./merge.js";
@@ -211,7 +211,7 @@ export function cleanUpMerged({ ledger, root, config }, stream) {
     const s = ledger.getStream(stream);
     const after = [];
     if (config.branches.cleanup && actorRuns(ledger, config, "branchCleanup") && s.branch) {
-        const r = cleanupMerged({ root, remote: remoteOf(config), base: baseOf(config) }, s.branch, ledgerRecorder(ledger, "branchCleanup"));
+        const r = cleanupMerged({ root, remote: remoteOf(config), base: baseOf(config), inUse: placesInUse(ledger) }, s.branch, ledgerRecorder(ledger, "branchCleanup"));
         if (r.done.length)
             after.push(`Cleaned up: ${r.done.join("; ")}.${r.removed.length ? ` Undo with orchid branch restore ${s.branch}.` : ""}`);
         if (r.done.length)

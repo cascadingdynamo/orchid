@@ -1,4 +1,5 @@
-import { spawnGit } from "./daemon-git.js";
+import { rmSync } from "node:fs";
+import { agentPlaceOf, mirrorDir, spawnGit } from "./daemon-git.js";
 import type { PullRequests } from "../forge/pulls.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { GitWorktreeSource, placeKey } from "./worktrees.js";
@@ -19,6 +20,8 @@ export interface BranchPlace {
   root: string;
   remote: string;
   base: string;
+  /** Whether a session may still work in a place (placesInUse). Without it Orchid's own places are kept. */
+  inUse?: (dir: string) => boolean;
 }
 
 export interface TidyReport {
@@ -143,7 +146,19 @@ function cleanup(p: BranchPlace, branch: string, record?: RecordRemoval): TidyRe
         : `${branch}: kept its worktree ${wt.path} and the local branch, because git can't tell whether it has uncommitted changes${state.problem ? ` (${state.problem})` : ""}. Check it with \`git status\`, then remove it.`,
     );
   } else {
-    if (wt) {
+    // Orchid's places are clones (src/git/admin.ts), not linked worktrees: `git worktree remove`
+    // always refused them (#622). A clone goes only with its head on the base and no session in it.
+    const clone = wt ? agentPlaceOf(wt.path) : undefined;
+    if (wt && clone && (placeKey(clone.place) ?? clone.place) === wt.path) {
+      const head = gitState(wt.path).commit;
+      if (!p.inUse || p.inUse(wt.path)) report.left.push(`${branch}: kept its worktree ${wt.path}, because a session may still work there. It goes at the next cleanup once that session ends.`);
+      else if (!head || !must(hasObject(p.root, head)) || !contains(p, base, head)) report.left.push(`${branch}: kept its worktree ${wt.path}, because it has commits that are not on ${p.base}.`);
+      else {
+        rmSync(wt.path, { recursive: true, force: true });
+        rmSync(mirrorDir(clone), { recursive: true, force: true });
+        report.done.push(`removed worktree ${wt.path}`);
+      }
+    } else if (wt) {
       const removed = git(p.root, ["worktree", "remove", wt.path]);
       if (removed.ok) report.done.push(`removed worktree ${wt.path}`);
       else report.left.push(`${branch}: could not remove worktree ${wt.path}.`);
@@ -164,6 +179,17 @@ function cleanup(p: BranchPlace, branch: string, record?: RecordRemoval): TidyRe
   }
   if (localGone && !tip) git(p.root, ["update-ref", "-d", `refs/remotes/${p.remote}/${branch}`]);
   return report;
+}
+
+/** Whether an agent that has not finished works in `dir`: by its own place, or its task's stream's. */
+export function placesInUse(ledger: Ledger): (dir: string) => boolean {
+  return (dir) => {
+    const key = placeKey(dir) ?? dir;
+    return ledger.listAgents({ active: true }).some((a) => {
+      const stream = a.stream_id ?? (a.task_id ? ledger.getTask(a.task_id)?.stream_id : undefined);
+      return [a.worktree_path, stream ? ledger.getStream(stream)?.worktree : undefined].some((w) => w && (placeKey(w) ?? w) === key);
+    });
+  };
 }
 
 /** The branches of streams that are not merged or dropped: tidying never touches them. */

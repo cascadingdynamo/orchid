@@ -4,7 +4,7 @@ import { isProtectedPath, ownerFiles, protectedChange, protectedUnder } from "..
 import { blobAt, treeDiff, type Entry } from "../git/gate-read.js";
 import type { CiSource } from "../github/ci.js";
 import { actorRuns, trace } from "../actors/index.js";
-import { cleanupMerged, ledgerRecorder, type TidyReport } from "../git/branches.js";
+import { cleanupMerged, ledgerRecorder, placesInUse, type TidyReport } from "../git/branches.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { planDeparture, type ProjectChecks } from "../ledger/spec.js";
@@ -225,7 +225,7 @@ export function cleanUpMerged({ ledger, root, config }: MergedEnv, stream: strin
   const s = ledger.getStream(stream)!;
   const after: string[] = [];
   if (config.branches.cleanup && actorRuns(ledger, config, "branchCleanup") && s.branch) {
-    const r: TidyReport = cleanupMerged({ root, remote: remoteOf(config), base: baseOf(config) }, s.branch, ledgerRecorder(ledger, "branchCleanup"));
+    const r: TidyReport = cleanupMerged({ root, remote: remoteOf(config), base: baseOf(config), inUse: placesInUse(ledger) }, s.branch, ledgerRecorder(ledger, "branchCleanup"));
     if (r.done.length) after.push(`Cleaned up: ${r.done.join("; ")}.${r.removed.length ? ` Undo with orchid branch restore ${s.branch}.` : ""}`);
     if (r.done.length) trace(ledger, "branchCleanup", r.done.join("; "));
     after.push(...r.left);
