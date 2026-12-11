@@ -283,12 +283,12 @@ describe("nothing is lost, and nothing forged is passed on", () => {
       expect(await t.after(110_000)).toBe(false);
       expect(await t.after(20_000)).toBe(true);
       expect(await t.after(470_000)).toBe(false);
-      expect(t.said("decisionsNotHeard")).toEqual([]);
+      expect(t.said("turnsKeepFailing")).toEqual([]);
       expect(await t.after(20_000)).toBe(true);
       expect(await t.after(86_400_000)).toBe(false);
       expect(t.total()).toBe(4);
       expect(t.said("turnFailed")).toHaveLength(1);
-      expect(t.said("decisionsNotHeard")).toEqual([expect.stringMatching(/turn failed 4 times \(API Error: 529\)\. Your decision is kept/)]);
+      expect(t.said("turnsKeepFailing")).toEqual([expect.stringMatching(/turn failed 4 times \(API Error: 529\).*The decision is kept/)]);
       // The owner writes: it goes out again after their message.
       t.state.fail = false;
       t.s.sendFromHuman("Anything new?", true);
@@ -303,7 +303,7 @@ describe("nothing is lost, and nothing forged is passed on", () => {
       expect(await t.after(31_000)).toBe(true);
       expect(await t.after(86_400_000)).toBe(false);
       expect(t.total()).toBe(2);
-      expect(t.said("decisionsNotHeard")).toEqual([]);
+      expect(t.said("turnsKeepFailing")).toEqual([]);
     });
 
     it("a new decision goes at once and brings it along", async () => {
@@ -358,7 +358,7 @@ describe("nothing is lost, and nothing forged is passed on", () => {
     it("a restart tries again, and the owner is not told a second time", async () => {
       const t = await failing();
       for (const ms of [31_000, 121_000, 481_000]) await t.after(ms);
-      expect(t.said("decisionsNotHeard")).toHaveLength(1);
+      expect(t.said("turnsKeepFailing")).toHaveLength(1);
       await t.s.stop();
       const s = t.make();
       const again: string[] = [];
@@ -371,8 +371,69 @@ describe("nothing is lost, and nothing forged is passed on", () => {
         await idle(s);
       }
       expect(t.heard()).toEqual([4, 4]);
-      expect(again.filter((k) => k === "decisionsNotHeard")).toEqual([]);
+      expect(again.filter((k) => k === "turnsKeepFailing")).toEqual([]);
     });
+  });
+
+  it("what Orchid itself sent in a failed turn (a worker's result) is sent again too, once", async () => {
+    let fail = true;
+    const t = alone((_m, session) => {
+      if (fail && t.runner.current!.received.length > 1) session.endTurn(false, "API Error: 529");
+    });
+    const s = t.make();
+    await s.start();
+    await idle(s);
+    const times = (w: string) => t.runner.current!.received.filter((m) => m.includes(w)).length;
+    s.sendFromHuman("Orchid: worker w1 finished.");
+    await idle(s);
+    s.sendFromHuman("Orchid: worker w2 finished.");
+    await idle(s);
+    expect(s.relayDecisions()).toBe(false);
+    fail = false;
+    s.sendFromHuman("hello", true);
+    await waitFor(() => s.relayDecisions() || times("w1 finished") === 2, "the resend");
+    await idle(s);
+    t.ledger.answerQuestion(t.ask().id, "Approved", OWNER);
+    t.clock.ms += 86_400_000;
+    expect(s.relayDecisions()).toBe(true);
+    await idle(s);
+    expect(s.relayDecisions()).toBe(false);
+    expect([times("w1 finished"), times("w2 finished"), times("hello"), times("answered question")]).toEqual([2, 2, 1, 1]);
+  });
+
+  it("the first message of a session whose turn failed is sent again, so Orchid does not start idle", async () => {
+    const t = alone((_m, session) => {
+      if (t.runner.current!.received.length === 1) session.endTurn(false, "API Error: 529");
+    });
+    const s = t.make();
+    await s.start();
+    await idle(s);
+    expect(s.relayDecisions()).toBe(false);
+    t.clock.ms += 31_000;
+    expect(s.relayDecisions()).toBe(true);
+    await idle(s);
+    expect(t.runner.current!.received.map((m) => m.includes("Orchid started you"))).toEqual([true, true]);
+    t.clock.ms += 86_400_000;
+    expect(s.relayDecisions()).toBe(false);
+  });
+
+  it("a notice of Idle that failed is not sent again once Idle is off", async () => {
+    const t = alone((m, session) => {
+      if (m.includes("Idle is on")) session.endTurn(false, "API Error: 529");
+    });
+    const s = t.make();
+    await s.start();
+    await idle(s);
+    enterIdle(t.ledger, "owner");
+    s.noticeIdle();
+    await idle(s);
+    leaveIdle(t.ledger, "owner");
+    t.clock.ms += 31_000;
+    s.relayDecisions();
+    await idle(s);
+    s.relayDecisions();
+    await idle(s);
+    expect(t.runner.current!.received.filter((m) => m.includes("Idle is"))).toEqual([expect.stringContaining("Idle is on"), expect.stringContaining("Idle is off")]);
   });
 
   it("a drop from a shell that may be an agent's is not told as the owner's", async () => {

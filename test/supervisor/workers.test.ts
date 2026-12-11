@@ -139,6 +139,22 @@ describe("the worker pool (#106)", () => {
     expect(t.pool.list()).toEqual([]);
   });
 
+  it("a report stands when only the closing words were lost to an API error: the orchestrator hears it, and the task moves on (#605)", async () => {
+    const t = setup();
+    for (const [agent, type] of [["wa", "orchid:implementer"], ["wb", "orchid:reviewer"]] as const) {
+      t.runner.script = (_m, s) => {
+        t.ledger.updateAgent(agent, { status: "done", last_summary: "Reported." }, agent);
+        s.emit({ type: "text", text: "API Error: 529" });
+        s.endTurn(false, "API Error: 529");
+      };
+      await t.pool.start({ agent, type, prompt: "Go." });
+      await settle();
+      expect(t.ledger.getAgent(agent)!.status).toBe("done");
+    }
+    expect(t.ended).toMatchObject([{ ok: true, text: "Reported." }, { ok: true, text: "Reported." }]);
+    expect(t.ledger.getTask("T1")!.status).toBe("verifying");
+  });
+
   it("counts an implementer that ended without reporting as a failed attempt, and sends its task to no check (#500)", async () => {
     const t = setup();
     // Its commands could not run, so it never reported; its turn still ended "ok".

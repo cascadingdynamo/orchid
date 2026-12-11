@@ -21,7 +21,7 @@ describe("every supervisor alert is classified by its kind (#503)", () => {
   });
 
   it("what stops work until the owner acts, or needs their check, is needs-you", () => {
-    const needs: AlertKind[] = ["halt", "paused", "budgetStop", "limitOverButPaused", "orchestratorSandboxFailed", "mainCheckoutChanged", "decisionsNotHeard"];
+    const needs: AlertKind[] = ["halt", "paused", "budgetStop", "limitOverButPaused", "orchestratorSandboxFailed", "mainCheckoutChanged", "turnsKeepFailing"];
     for (const k of needs) expect(ALERT_KINDS[k], k).toBe("needs-you");
     expect(Object.entries(ALERT_KINDS).filter(([, c]) => c === "needs-you").map(([k]) => k).sort()).toEqual([...needs].sort());
   });

@@ -519,6 +519,11 @@ export class WorkerPool {
     // its brief's last step is `agent update --status done` (or the task moved on through `task done`),
     // and a session whose commands could not run never gets there. Only a cause Orchid recognised (cause)
     // is spared the count; this is the fallback for the ones it does not.
+    // It reported how it ended, and only its closing words were lost (an API error, say): the report stands.
+    if (failed && !cause && TERMINAL_AGENT_STATUSES.includes(row.status)) {
+      failed = undefined;
+      r.lastText = row.last_summary ?? "";
+    }
     const task0 = row.task_id ? project.ledger.getTask(row.task_id) : undefined;
     const implementer = r.info.type === IMPLEMENTER_TYPE;
     // Reporting blocked, or waiting on its own open question, is a report too.

@@ -21,7 +21,7 @@ import { DELIVERED_KEY, DRAFT_NOTICE_KEY, ownerDecisions, tellingActs } from "./
 import { sessionStartOptions } from "./session-start.js";
 import { refuseWorker, supervisedSpawnProblem, WorkerPool } from "./workers.js";
 import { SOCKET_VAR } from "../daemon/rpc.js";
-import { healAfterFailure, noteStream } from "../streams/heal.js";
+import { endedByEnvironment, healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission } from "./permissions.js";
 import { forgetSession, ORCHID_SUPERVISOR_ASKER, recordSession, tagWorkerCommand, untagWorkerCommand } from "../authority/index.js";
 import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
@@ -67,7 +67,7 @@ export const ALERT_KINDS = {
     permissionDenied: "information",
     credentialHidden: "information",
     turnFailed: "information",
-    decisionsNotHeard: "needs-you",
+    turnsKeepFailing: "needs-you",
     orchestratorCrashed: "information",
     contextWindow: "information",
     checkpointMissing: "information",
@@ -98,9 +98,9 @@ export function checkpointInstruction(cmd) {
 const SKILL_WINDOW_MS = 10 * 60_000;
 const FORCED = new Set(["compaction", "manual", "update"]);
 /** When Claude Code gives no reset time, wait 15, then 30, then 60 minutes between tries. */
-/** Waits before the owner's decisions are sent again after their turn failed; then the owner is told. */
+/** Waits before what Orchid sent is sent again after its turn failed; then the owner is told. */
 const RESEND_MS = [30_000, 2 * 60_000, 8 * 60_000];
-/** The decisions (as their delivered mark) the owner was told could not be passed on. */
+/** The owner was told turns keep failing (the delivered mark then). */
 const UNHEARD_TOLD_KEY = "owner.unheardTold";
 const LIMIT_BACKOFF_MS = [LIMIT_RETRY_MS, 2 * LIMIT_RETRY_MS, 4 * LIMIT_RETRY_MS];
 export const RESUME_NOW = "Resume now (uses extra usage if your plan has it)";
@@ -149,7 +149,16 @@ export class Supervisor {
     replyText = "";
     /** Owner decisions this turn reads, up to this event: delivered once it ends (src/supervisor/owner-decisions.ts). */
     decisionsRead;
-    /** Owner decisions whose turn failed: sent again at `at`, or (Infinity) only once the owner writes or a session starts. */
+    /** What Orchid itself sent for this turn, beyond those decisions and a resend (`resent`): never the owner's message. */
+    sent;
+    /** How many of `unsent` this turn carries. */
+    resent = 0;
+    /** What Orchid sent in turns that failed, to send again. */
+    unsent = [];
+    /** The session's first words, and the last notice of Idle: what replaces them drops them from `unsent`. */
+    begun;
+    idleNotice;
+    /** A turn Orchid started failed, with the owner's decisions up to `last`: sent again at `at`, or (Infinity) only once the owner writes or a session starts. */
     unheard;
     compactions = 0;
     sessionStartEvent = 0;
@@ -664,7 +673,14 @@ export class Supervisor {
         // What the owner decided meanwhile is part of the first message, and delivered with it (#540).
         this.decisionsRead = undefined;
         this.unheard = undefined;
+        this.unsent = this.unsent.filter((t) => t !== this.begun && t !== this.idleNotice);
+        this.resent = 0;
         const decisions = this.takeDecisions();
+        const begin = firstMessage ??
+            (source === "startup"
+                ? "Orchid started you. Your current state is in the system prompt. Continue from the last checkpoint's next steps, or from the roadmap if there is none."
+                : `Orchid reloaded you after a ${source}. Your state is in the system prompt; continue from the last checkpoint's next steps.`);
+        this.begun = this.sent = begin;
         const prompt = buildOrchestratorPrompt(project, config, { workers: "sessions", discord: !this.options.terminal });
         const session = runner.start(sessionStartOptions({
             config,
@@ -673,13 +689,7 @@ export class Supervisor {
             cwd: this.orchestratorCwd(),
             sessionId: id,
             systemPromptAppend: prompt,
-            firstMessage: [
-                firstMessage ??
-                    (source === "startup"
-                        ? "Orchid started you. Your current state is in the system prompt. Continue from the last checkpoint's next steps, or from the roadmap if there is none."
-                        : `Orchid reloaded you after a ${source}. Your state is in the system prompt; continue from the last checkpoint's next steps.`),
-                ...(decisions ? [decisions] : []),
-            ].join("\n\n"),
+            firstMessage: [begin, ...(decisions ? [decisions] : [])].join("\n\n"),
             plan,
             env: { root: project.paths.root, orchidDir: project.paths.dir, extra: this.options.env, identity: { role: "orchestrator", session: id, socket: this.options.env?.[SOCKET_VAR], key } },
             pluginDir,
@@ -1000,7 +1010,7 @@ export class Supervisor {
     }
     /** A turn ended: record its spend, answer the owner, then stop for a limit or the budget, or go on. */
     turnEnded(event) {
-        const retryFailed = this.decisionsDelivered(event);
+        const retryFailed = this.sentTurnEnded(event);
         this.recordTurn(this.sessionId, event);
         const reply = this.replying && this.replyText.trim() ? this.replyText.trim() : undefined;
         if (reply)
@@ -1221,6 +1231,7 @@ export class Supervisor {
         this.replying = msg.owner;
         this.replyText = "";
         this.current = msg;
+        this.sent = msg.owner ? undefined : msg.text;
         msg.started();
         this.session.send(msg.owner ? `${OWNER_PREFIX}\n\n${msg.text}` : msg.text);
     }
@@ -1396,7 +1407,7 @@ export class Supervisor {
         };
         const msg = { text, owner, started, done };
         if (owner && this.ledger.isOpen) {
-            // The owner is here: what their earlier decisions could not reach is tried again after this.
+            // The owner is here: what earlier turns failed on is tried again after this.
             this.unheard = undefined;
             this.ledger.setSetting(UNHEARD_TOLD_KEY, undefined);
         }
@@ -1414,22 +1425,38 @@ export class Supervisor {
         return { queued: !now, ...ticket, edit };
     }
     /**
-     * Tell an idle orchestrator what the owner decided since it was last told, which wakes it. Called by
+     * Tell an idle orchestrator what the owner decided since it was last told, and what Orchid sent in
+     * turns that failed, which wakes it. Called by
      * the daemon every few seconds, at each turn's end, and by the idle timer. Returns whether it sent.
      */
     relayDecisions() {
         if (this._state !== "running" || this.turnActive || !this.session || !actorRuns(this.ledger, this.options.config, "supervisorTimer"))
             return false;
-        const text = this.takeDecisions();
-        if (text === undefined)
+        // A notice of Idle that failed may be out of date by now: a newer one goes instead.
+        if (this.unsent.length)
+            this.noticeIdle();
+        if (this.turnActive)
+            return true;
+        const decisions = this.takeDecisions();
+        const again = this.resendWaits() ? [] : this.unsent;
+        if (decisions === undefined && !again.length)
             return false;
+        const text = [...again, ...(again.length ? ["(Sent again, because the turn failed. If you already acted on any of it, do not repeat it.)"] : []), ...(decisions ? [decisions] : [])].join("\n\n");
         this.sendFromHuman(text);
+        this.sent = undefined;
+        this.resent = again.length;
         if (!this.turnActive) {
-            // The API budget stopped it: the next session's first message carries it, not the outbox too.
+            // The API budget stopped it: it goes in a later session, and not from the outbox too.
+            this.resent = 0;
             this.outbox = this.outbox.filter((m) => m.text !== text);
             this.decisionsRead = undefined;
         }
         return true;
+    }
+    /** A turn failed, and it is too early to send again what it carried, or Idle is on (the owner's or working hours'). */
+    resendWaits() {
+        const idle = idleState(this.ledger)?.by;
+        return !!this.unheard && (this.now() < this.unheard.at || (idle !== undefined && idle !== ROADMAP_DONE));
     }
     /** The message for what the owner decided and the orchestrator has not read, now being sent. */
     takeDecisions() {
@@ -1439,11 +1466,10 @@ export class Supervisor {
         if (this.decisionsRead)
             return undefined;
         if (this.unheard) {
-            // Their turn failed: again when due, and not in Idle (the owner's or working hours'), or at once with something new.
-            const idle = idleState(ledger)?.by;
+            // Their turn failed: again when due, or at once with something new.
             if (look(this.unheard.last).text)
                 this.unheard = undefined;
-            else if (this.now() < this.unheard.at || (idle !== undefined && idle !== ROADMAP_DONE))
+            else if (this.resendWaits())
                 return undefined;
         }
         let found = look();
@@ -1477,35 +1503,42 @@ export class Supervisor {
         return !!told && told.id <= Math.max(Number(this.ledger.getSetting(DELIVERED_KEY) ?? "0"), this.decisionsRead?.last ?? 0);
     }
     /**
-     * A turn ended. If it carried the owner's decisions, they are delivered, or sent again: at once if
-     * Orchid or a usage limit cut it off, else a few times with longer waits, then the owner is told
-     * once. Only their own turn counts, never a checkpoint's. Returns whether a resend failed, which
-     * needs no alert of its own.
+     * A turn ended. What Orchid started it with (the owner's decisions, a worker's result) was heard,
+     * or is sent again: a few times with longer waits, then the owner is told once. Decisions an
+     * interrupt or a usage limit cut off go again at once. A checkpoint's turn carries nothing, so it
+     * never counts. Returns whether the failure needs no alert of its own: it follows one already told.
      */
-    decisionsDelivered(end) {
-        const sent = this.decisionsRead;
-        if (!sent)
-            return false;
-        const { ledger } = this;
+    sentTurnEnded(end) {
+        const { ledger, decisionsRead: read, sent, resent } = this;
         if (end.ok && !end.rateLimited) {
-            ledger.setSetting(DELIVERED_KEY, String(sent.last));
-            if (sent.draft)
+            if (read)
+                ledger.setSetting(DELIVERED_KEY, String(read.last));
+            if (read?.draft)
                 ledger.setSetting(DRAFT_NOTICE_KEY, new Date(this.now()).toISOString());
-            ledger.setSetting(UNHEARD_TOLD_KEY, undefined);
-            this.unheard = undefined;
+            if (ledger.getSetting(UNHEARD_TOLD_KEY) !== undefined)
+                ledger.setSetting(UNHEARD_TOLD_KEY, undefined);
+            this.unsent.splice(0, resent);
+            if (read || resent)
+                this.unheard = undefined;
         }
-        this.decisionsRead = undefined;
-        if (end.ok || end.rateLimited || this.interrupting)
+        this.decisionsRead = this.sent = undefined;
+        this.resent = 0;
+        if (end.ok || end.rateLimited || this.interrupting || !(read || sent || resent))
             return false;
+        if (sent)
+            this.unsent.push(sent);
+        // Something else failed while a resend waits: it joins that one.
+        if (this.unheard && !read && !resent)
+            return true;
         const tries = this.unheard?.tries ?? 0;
         const wait = RESEND_MS[tries];
-        this.unheard = { last: sent.last, tries: tries + 1, at: this.now() + (wait ?? Infinity) };
-        // Once for these decisions, over restarts too (a restart tries again).
         const cursor = ledger.getSetting(DELIVERED_KEY) ?? "0";
+        this.unheard = { last: read?.last ?? Number(cursor), tries: tries + 1, at: this.now() + (wait ?? Infinity) };
+        // Once, over restarts too (a restart tries again).
         if (wait === undefined && ledger.getSetting(UNHEARD_TOLD_KEY) !== cursor) {
             ledger.setSetting(UNHEARD_TOLD_KEY, cursor);
             const how = this.options.terminal ? "stop Orchid and start it again" : "write to the orchestrator";
-            this.alert("decisionsNotHeard", `The orchestrator has not read what you decided: its turn failed ${tries + 1} times (${(end.error ?? "unknown error").slice(0, 300)}). Your decision is kept. To try again, ${how}.`);
+            this.alert("turnsKeepFailing", `The orchestrator's turn failed ${tries + 1} times (${(end.error ?? "unknown error").slice(0, 300)}), so it has not read what it needs to carry on${read ? ", your decision included. The decision is kept" : ""}. To try again, ${how}.`);
         }
         return tries > 0;
     }
@@ -1521,16 +1554,21 @@ export class Supervisor {
             return;
         this.idleTold = variant;
         const cmd = this.options.config.hookCommand;
+        const tell = (t) => {
+            this.unsent = this.unsent.filter((x) => x !== this.idleNotice);
+            this.idleNotice = t;
+            this.sendFromHuman(t);
+        };
         const hold = "Start no development: Orchid refuses new streams, workers and task starts, and holds landing, releases, sweeps and scheduled development jobs. Running work finishes.";
         const file = `When the owner asks for work, file it with \`${cmd} task add\` (it goes to the inbox) and say it waits for resume.`;
         if (idle?.by === ROADMAP_DONE)
-            return void this.sendFromHuman(`Orchid: Maintenance is on. ${roadmapDoneBrief(cmd)}`);
+            return void tell(`Orchid: Maintenance is on. ${roadmapDoneBrief(cmd)}`);
         if (idle?.by === HOURS) {
             const st = idleStatus(this.ledger, this.options.config);
             const landing = this.options.config.idle?.hours?.landing ? " Already-approved work still lands through Orchid's auto-land." : "";
-            return void this.sendFromHuman(`Orchid: Idle is on outside working hours, until working hours start${st.untilText ? ` at ${st.untilText}` : ""}, or the owner resumes. Keep answering the owner, with the context you have. ${hold}${landing} ${file}`);
+            return void tell(`Orchid: Idle is on outside working hours, until working hours start${st.untilText ? ` at ${st.untilText}` : ""}, or the owner resumes. Keep answering the owner, with the context you have. ${hold}${landing} ${file}`);
         }
-        this.sendFromHuman(idle
+        tell(idle
             ? `Orchid: Idle is on (turned on by ${idle.by}). Keep answering the owner, with the context you have. ${hold} ${file}`
             : `Orchid: Idle is off; development continues. Check \`${cmd} status\` and the inbox items filed while idle, then carry on.`);
     }
@@ -2038,6 +2076,9 @@ export class Supervisor {
             this.alert("workerRetry", `Worker ${agent.id} ${status} on ${outcome.taskId}; a fresh agent takes over (attempt ${outcome.attempt + 1} of ${outcome.budget + 1}).`);
             return status === "stalled";
         }
+        // Nothing to restart (a reviewer with no task, or a task already done): the orchestrator may be waiting for it.
+        if (outcome.action === "none" && !endedByEnvironment(ledger, agent))
+            messages.push(`Orchid: worker ${agent.id} ${status}${agent.task_id ? ` on ${agent.task_id}` : ""}, and Orchid starts no fresh agent for it. ${agent.last_summary ?? ""} Check what it left, then carry on.`);
         if (outcome.action === "escalate") {
             // The owner's one notice is the question's card in #inbox (#285 F6); no alert repeats it.
             messages.push(`Orchid: ${outcome.taskId} is paused after ${outcome.attempts} failed attempts; the owner is asked (question #${outcome.questionId}). Work on something else.`);
