@@ -2960,10 +2960,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         deps.out(status.loggedIn ? `Using ${claude} (logged in with ${status.authMethod ?? "unknown method"}). API key variables are removed from the orchestrator's environment.` : `Using ${claude} with the API key in the environment (not logged in; allowApiBilling is on).`);
       }
 
-      // Without Discord, routine lines are one line in the terminal and in full in Orchid's log (#495).
+      // Without Discord the terminal is the owner's interface: it shows what is for the owner, and
+      // Orchid's log gets everything, the full text of each one-line routine notice included (#495,
+      // #544 slice 2: per-step text, traces, timed passes and timer failures are the log's only).
       const { orchidHome } = await import("../update/update.js");
-      const { appendLog } = await import("./pipes.js");
       const { BESIDE_JOBS_DB } = await import("../setup/user-paths.js");
+      const { FileSink, PlainSink } = await import("../output/sink.js");
       const logFile = path.join(orchidHome(deps.env), BESIDE_JOBS_DB.superviseLog);
       const daemon = await startDaemon({
         projects,
@@ -2972,7 +2974,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         notifier,
         log: deps.out,
         startCommand: `${START_NO_DISCORD}${opts.projects ? ` --projects ${shellArg(opts.projects)}` : ""}${opts.watchOnly ? " --watch-only" : ""}`,
-        detail: chat ? undefined : { write: (t) => appendLog(logFile, `${new Date().toISOString()} ${t}`), where: logFile },
+        sink: chat ? undefined : new PlainSink(deps.out, new FileSink(logFile)),
         claudeExecutable: claude,
         // With each project's allowApiBilling and the API key variables present, this decides its billing (#142).
         login,

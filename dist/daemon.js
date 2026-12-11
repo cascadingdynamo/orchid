@@ -56,7 +56,9 @@ import { hoursAt } from "./actors/hours.js";
 import { actorRuns, idleAfter, trace, workingHours } from "./actors/index.js";
 import { everyTick } from "./db/ticks.js";
 import { spikeBranches } from "./streams/spike.js";
-import { NEEDS_YOU, openQuestionsBlock, questionBlock, START_NO_DISCORD, terminalSafe } from "./ledger/answer-how.js";
+import { openQuestionsBlock, questionBlock, START_NO_DISCORD } from "./ledger/answer-how.js";
+import { LineSink, sayTo, stdoutLine } from "./output/sink.js";
+import { setProcessSink } from "./output/report.js";
 import { roadmapPath } from "./authority/owner-files.js";
 /**
  * Read the projects file: a JSON list of { name, root, channels?, supervise? }.
@@ -137,22 +139,27 @@ function projectFilesProblem(root) {
     return undefined;
 }
 export async function startDaemon(options) {
-    const out = options.log ?? ((t) => console.log(t));
     /**
-     * Every terminal line goes through terminalSafe: agents write much of what is printed (questions,
-     * task titles, the orchestrator's text, refused commands), and none of it may carry a control
-     * character or start like an owner line. Only `tell` prints lines Orchid built itself with
-     * NEEDS_YOU: question blocks (agent fields rendered by answer-how.ts) and owner lines (#495).
+     * Everything the daemon says is a typed event (#544 slice 2, design §2.3): what it is decides
+     * where it goes, in the sink (src/output/sink.ts). Every sink makes agent text safe for a terminal
+     * (terminalSafe): no control character, nothing starting like an owner line. Only question blocks,
+     * which Orchid builds itself from safe parts (answer-how.ts), are printed as they are. A line that
+     * needs the owner is marked with NEEDS_YOU where the terminal is the owner's interface (no Discord):
+     * the watch's findings here, the supervisor's alerts by their kind (ALERT_KINDS), questions by
+     * their blocks (#495, #503).
      */
-    const log = (t) => out(terminalSafe(t));
-    const tell = (t) => out(t);
-    /**
-     * A line that needs the owner (an owner decision put back): marked with NEEDS_YOU
-     * without Discord, where the terminal is the owner's interface. Questions do not come here: they
-     * reach the terminal as blocks from the ledger (tellOwner), the one path every question takes (#495).
-     * The supervisor's alerts are marked by their kind (ALERT_KINDS in src/supervisor/supervisor.ts).
-     */
-    const ownerLine = (t) => (options.chat ? log(t) : tell(`${NEEDS_YOU} ${terminalSafe(t)}`));
+    const sink = options.sink ?? new LineSink(options.log ?? stdoutLine, { mark: !options.chat, detail: options.detail });
+    // Modules with no `say` of their own (Discord's handlers, timers, workers) report here too; put back when the daemon stops.
+    const otherSink = setProcessSink(sink);
+    let sinkInstalled = true;
+    const restoreSink = () => {
+        if (sinkInstalled)
+            setProcessSink(otherSink);
+        sinkInstalled = false;
+    };
+    /** What the daemon says about one project; `machine` for the whole machine. */
+    const at = (name) => sayTo(sink, name);
+    const machine = sayTo(sink);
     const multi = options.projects.length > 1;
     const running = [];
     // Recurring work. Each stops itself once the ledger it touches is closed; stop() clears them all
@@ -160,8 +167,22 @@ export async function startDaemon(options) {
     const timers = [];
     let stopping = false;
     const live = () => !stopping;
-    /** A timer's failure that is not a closed ledger: logged, and the timer keeps running. */
-    const onError = (label) => (err) => log(`${label} failed: ${err instanceof Error ? err.message : String(err)}`);
+    /**
+     * A timer or timed pass that failed (not a closed ledger): each failure goes to the log, and the
+     * work keeps running. The third failure of the same work is said to the owner, once (design §2.1).
+     */
+    const failures = new Map();
+    const failed = (project, what, err) => {
+        const message = err instanceof Error ? err.message : String(err);
+        const say = project ? at(project) : machine;
+        say.diag(`${what} failed: ${message}`, { severity: "error" });
+        const key = `${project ?? ""}\u0000${what}`;
+        const n = (failures.get(key) ?? 0) + 1;
+        failures.set(key, n);
+        if (n === 3)
+            say.alert(`${what} has failed 3 times; the last error: ${message}. Orchid keeps trying.`, { severity: "warning" });
+    };
+    const onError = (label) => (err) => failed(undefined, label, err);
     /** Per project, the config problem last said, so a config that stays broken is said once, not every pass (#514). */
     const configTold = new Map();
     /** Projects whose broken config was said to hold something (a requested update), said once too. */
@@ -175,7 +196,7 @@ export async function startDaemon(options) {
      */
     const configOf = (r, o = {}) => {
         const say = (text) => {
-            log(`[${r.entry.name}] ${text}`);
+            at(r.entry.name).alert(text, { severity: "warning" });
             void r.bot?.alert(text);
         };
         try {
@@ -199,10 +220,17 @@ export async function startDaemon(options) {
             return undefined;
         }
     };
-    /** Log a line and leave it as the actor's trace (src/actors/registry.ts). */
+    /**
+     * Say a line and leave it as the actor's trace (src/actors/registry.ts). Activity, except a line
+     * that carries out the owner's answer (`yes`) or that Discord posts in #alerts too (`alert`): the
+     * owner sees those, so an answer never goes unacknowledged (#495).
+     */
     const act = (r, name, line, o) => {
-        log(`[${r.entry.name}] ${line}`);
-        trace(r.project.ledger, name, line, o);
+        if (o?.yes || o?.alert)
+            at(r.entry.name).alert(line);
+        else
+            at(r.entry.name).activity(line);
+        trace(r.project.ledger, name, line, { yes: o?.yes, to: o?.to });
     };
     // The account database shared by the machine's projects, resolved once from the daemon's own
     // environment: its timers use this handle, and each supervisor is told the same file (#216).
@@ -271,7 +299,7 @@ export async function startDaemon(options) {
             if (unreadable && !multi)
                 throw unreadable;
             if (unreadable) {
-                log(`[${entry.name}] Not started: ${unreadable.message}`);
+                at(entry.name).alert(`Not started: ${unreadable.message}`, { severity: "error" });
                 skipped.add(entry.root);
                 continue;
             }
@@ -282,13 +310,13 @@ export async function startDaemon(options) {
             if (problem && !multi)
                 throw new SetupProblem(problem);
             if (problem) {
-                log(`[${entry.name}] Not started: ${problem}`);
+                at(entry.name).alert(`Not started: ${problem}`, { severity: "error" });
                 skipped.add(entry.root);
                 continue;
             }
             for (const line of [baseMoved(entry.root, base), baseNotice(base)])
                 if (line)
-                    log(`[${entry.name}] ${line}`);
+                    at(entry.name).lifecycle(line, { severity: "notice" });
             mkdirSync(path.join(entry.root, ".orchid"), { recursive: true });
             keepBase(entry.root, base);
             holdBase(entry.root, base.branch);
@@ -301,10 +329,10 @@ export async function startDaemon(options) {
             // No session of an earlier daemon runs under this one: their records name no one (src/authority/session-record.ts).
             const forgotten = forgetAllSessions(project.ledger);
             if (forgotten)
-                log(`[${entry.name}] Forgot ${forgotten} session record(s) from an earlier start.`);
+                at(entry.name).diag(`Forgot ${forgotten} session record(s) from an earlier start.`);
             const config = loadConfig(project.paths.root);
             if (entry.supervise !== false)
-                log(`[${entry.name}] ${describeBase(projectBase(project.paths.root))}`);
+                at(entry.name).lifecycle(describeBase(projectBase(project.paths.root)));
             // Agents' orchid commands come here, over a socket only the owner's user can reach; their
             // sandbox keeps them from the ledger and the owner's logins (src/daemon/rpc.ts). Workers have
             // sockets of their own, so every call on this one is the orchestrator session the supervisor
@@ -313,13 +341,13 @@ export async function startDaemon(options) {
             // `orchid agent start` reaches the supervisor made below; a worker's own socket has no way to start workers (#106).
             let starts;
             const workers = { start: (req) => (starts ? starts.startWorker(req) : Promise.reject(new Error("Orchid's supervisor is not running for this project."))) };
-            const agentLog = (t) => log(`[${entry.name}] ${t}`);
+            const agentLog = (t) => at(entry.name).diag(t, { severity: "error" });
             if (entry.supervise !== false) {
                 try {
                     agents = await serveAgents(agentSocketPath(project.paths.root), agentCliHandler(project.paths.root, { ...options.agentCli, workers }), { log: agentLog, bound: () => starts?.orchestratorCaller() });
                 }
                 catch (err) {
-                    log(`[${entry.name}] Agents' orchid commands cannot reach the daemon: ${err.message}`);
+                    at(entry.name).alert(`Agents' orchid commands cannot reach the daemon: ${err.message}`, { severity: "error" });
                 }
             }
             const supervisor = entry.supervise === false
@@ -363,15 +391,16 @@ export async function startDaemon(options) {
                 starting.bot = bot;
                 await bot.start();
                 const setup = bot.setup;
+                const said = at(entry.name);
                 if (setup?.created.length)
-                    log(`[${entry.name}] Discord: created ${setup.created.join(", ")}.`);
+                    said.diag(`Discord: created ${setup.created.join(", ")}.`);
                 if (setup?.recreated.length)
-                    log(`[${entry.name}] Discord: ${setup.recreated.join(", ")} had been deleted; made again.`);
+                    said.diag(`Discord: ${setup.recreated.join(", ")} had been deleted; made again.`);
                 if (setup?.moved.length)
-                    log(`[${entry.name}] Discord: moved ${setup.moved.join(", ")} into the category.`);
+                    said.diag(`Discord: moved ${setup.moved.join(", ")} into the category.`);
                 for (const f of setup?.failed ?? [])
-                    log(`[${entry.name}] Discord: could not set up ${f.name}: ${f.error}`);
-                log(`[${entry.name}] Discord bot ready${options.chat.client.botName?.() ? ` as ${options.chat.client.botName()}` : ""}.`);
+                    said.diag(`Discord: could not set up ${f.name}: ${f.error}`, { severity: "warning" });
+                said.diag(`Discord bot ready${options.chat.client.botName?.() ? ` as ${options.chat.client.botName()}` : ""}.`);
             }
             let watch;
             if (supervisor) {
@@ -383,7 +412,7 @@ export async function startDaemon(options) {
                 watch.start();
                 const w = watch;
                 // What the watch says needs the owner: an owner decision put back, a tampered lock.
-                const say = (t) => ownerLine(`[${entry.name}] ${t}`);
+                const say = (t) => at(entry.name).needsYou(t);
                 const check = () => {
                     // The lock says agents run here; one deleted or changed would let a shell pass for the owner.
                     const tampered = ensureSupervisorLock(project.paths.dir, lock);
@@ -397,26 +426,22 @@ export async function startDaemon(options) {
                 }
             }
             if (supervisor) {
+                const said = at(entry.name);
                 supervisor.on({
                     alert: (t, o) => {
                         if (options.chat)
-                            return log(`[${entry.name}] ${t}`);
-                        // The terminal is the owner's interface here: what needs them is marked, routine lines stay one line (#495).
-                        // With a log for the full text, a routine line is one line here; without one, nothing is dropped.
-                        const brief = o?.brief && options.detail ? `${o.brief} Full text: ${options.detail.where}` : undefined;
-                        if (brief)
-                            options.detail.write(`[${entry.name}] ${plainTimestamps(t)}`);
-                        const line = terminalSafe(`[${entry.name}] ${brief ?? plainTimestamps(t)}`);
-                        if (o?.needsYou)
-                            tell(`${NEEDS_YOU} ${line}`);
-                        else
-                            log(line);
+                            return said.alert(t);
+                        // The terminal is the owner's interface here: what needs them is marked, routine lines stay
+                        // one line with the full text in the log (#495). The kind decides the mark (ALERT_KINDS).
+                        said.alert(plainTimestamps(t), { brief: o?.brief, needsYou: o?.needsYou, severity: o?.needsYou ? "warning" : "notice" });
                     },
-                    state: (s) => log(`[${entry.name}] state: ${s}`),
+                    // The states the owner must know are lifecycle lines; running and clearing are the log's.
+                    state: (s) => (s === "halted" || s === "paused" || s === "limited" ? said.lifecycle(`state: ${s}`, { severity: "warning" }) : said.diag(`state: ${s}`)),
                 });
-                // Without Discord the terminal is the only place to see the orchestrator talk.
+                // Every step's text is activity, for the log (the listener's own doc: "for logs, not for
+                // Discord"); a turn the owner started ends with its reply, which is the owner's.
                 if (!options.chat)
-                    supervisor.on({ text: (t) => log(`[${entry.name}] orchestrator: ${t}`) });
+                    supervisor.on({ text: (t) => said.step(`orchestrator: ${t}`), reply: (t) => said.reply(`orchestrator: ${t}`) });
                 // Main's head from the forge, verified before the orchestrator's place is made from it (#89).
                 if (config.github?.repo || config.forge) {
                     try {
@@ -425,17 +450,17 @@ export async function startDaemon(options) {
                             await verifiedBase(entry.root, config, forge.pulls(), project.ledger);
                     }
                     catch (err) {
-                        log(`[${entry.name}] could not verify main with the forge: ${err.message}`);
+                        failed(entry.name, "verifying main with the forge", err);
                     }
                 }
                 await supervisor.start();
             }
             let sync;
             if (config.github?.dryRun) {
-                log(`[${entry.name}] GitHub sync is in dry-run mode (github.dryRun): preview it with orchid issues sync, then set it to false.`);
+                at(entry.name).lifecycle("GitHub sync is in dry-run mode (github.dryRun): preview it with orchid issues sync, then set it to false.");
             }
             else if (config.github && !options.issues && !projectForge(entry.root, config)) {
-                log(`[${entry.name}] Issue sync is off: ${forgeProblem(entry.root, config)}.`);
+                at(entry.name).lifecycle(`Issue sync is off: ${forgeProblem(entry.root, config)}.`, { severity: "warning" });
             }
             else if (config.github) {
                 const source = options.issues ? options.issues(config.github.repo) : projectForge(entry.root, config).issues();
@@ -455,23 +480,23 @@ export async function startDaemon(options) {
                         const skipped = r.skipped.join("\n");
                         const changed = r.added.length + r.dropped.length + r.promoted.length + r.closed.length + r.created.length + r.closedIssues.length + r.reopened.length + r.milestones.length + r.epics.length + r.prLinks.length;
                         if (changed || skipped !== lastSkipped)
-                            log(`[${entry.name}] ${formatRecordResult(r)}`);
+                            at(entry.name).activity(formatRecordResult(r));
                         if (changed)
                             trace(project.ledger, "githubSync", syncSummary(r));
                         lastSkipped = skipped;
                         // The sync is where closed issues and new ROADMAP tasks arrive: check whether the roadmap is done (#130).
                         const done = await checkRoadmapDone(project.ledger, cfg, project.paths.dir, project.paths.root, (n) => source.get(n, { strict: true }));
                         if (done.say)
-                            log(`[${entry.name}] ${done.say}`);
+                            at(entry.name).activity(done.say);
                         if (done.changed === "entered")
-                            log(`[${entry.name}] ${roadmapDoneLine(cfg.hookCommand)}`);
+                            at(entry.name).lifecycle(roadmapDoneLine(cfg.hookCommand));
                         if (done.changed === "left")
-                            log(`[${entry.name}] new work is queued: Idle (roadmap done) is off, and development continues.`);
+                            at(entry.name).lifecycle("new work is queued: Idle (roadmap done) is off, and development continues.");
                         if (done.changed)
                             supervisor?.noticeIdle();
                     }
                     catch (err) {
-                        log(`[${entry.name}] GitHub sync failed: ${err.message}`);
+                        failed(entry.name, "GitHub sync", err);
                     }
                     finally {
                         busy = false;
@@ -484,21 +509,22 @@ export async function startDaemon(options) {
             starting = undefined;
             // A halt at start runs nothing: say so, after the alert with its reason and fix (#111). That alert
             // is the event and carries the owner's mark; this is the start's state line, so it is not marked again (#503).
+            const started = at(entry.name);
             if (supervisor?.state === "halted")
-                log(`[${entry.name}] halted: nothing runs until you fix the above and ${resumeHow}.`);
+                started.lifecycle(`halted: nothing runs until you fix the above and ${resumeHow}.`, { severity: "warning" });
             else if (supervisor?.state === "paused")
-                log(`[${entry.name}] paused: nothing runs until you ${options.chat ? "send /orchid resume in Discord" : "stop Orchid, run `orchid resume`, and start it again"}.`);
+                started.lifecycle(`paused: nothing runs until you ${options.chat ? "send /orchid resume in Discord" : "stop Orchid, run `orchid resume`, and start it again"}.`, { severity: "warning" });
             else
-                log(`[${entry.name}] ${supervisor ? "supervising" : "watching"} ${project.paths.root}`);
+                started.lifecycle(`${supervisor ? "supervising" : "watching"} ${project.paths.root}`);
             // A lasting state, so the terminal says it at each start (Discord's notice is posted once, on entering).
             if (fixesAllowed(project.ledger))
-                log(`[${entry.name}] ${roadmapDoneLine(config.hookCommand)}`);
+                started.lifecycle(roadmapDoneLine(config.hookCommand));
             // Without Discord the terminal is where questions reach the owner: what is open, once per start,
             // and each new one as it is asked (tellOwner). Discord's inbox does both when it runs (#495).
             if (!options.chat) {
                 const block = openQuestionsBlock(entry.name, project.ledger.listQuestions("open").map((q) => project.ledger.withRevision(q)), { running: !!supervisor, start: startCommand });
                 if (block)
-                    tell(block);
+                    at(entry.name).question(block);
                 told.set(project, project.ledger.lastEventId());
             }
         }
@@ -507,7 +533,7 @@ export async function startDaemon(options) {
         let restarting = false;
         const alertAll = (text) => {
             for (const r of running) {
-                log(`[${r.entry.name}] ${text}`);
+                at(r.entry.name).lifecycle(text);
                 r.project.ledger.logEvent("orchid.update", { text }, "supervisor");
             }
             void Promise.all(running.map((r) => r.bot?.alert(text))).catch(() => undefined);
@@ -522,7 +548,7 @@ export async function startDaemon(options) {
             if (record.dropped)
                 alertAll(record.dropped);
             if (record.unverified !== unverified && record.unverified)
-                log(record.unverified);
+                machine.lifecycle(record.unverified, { severity: "warning" });
             unverified = record.unverified;
             const state = record.state;
             if (!state)
@@ -571,7 +597,7 @@ export async function startDaemon(options) {
             writeUpdateState({ ...state, status: "ready", projects: running.map((r) => r.project.paths.root), announced: false }, env);
             options.onRestart();
         };
-        timers.push(everyTick("daemon update check", () => checkUpdate().catch((err) => log(`update check failed: ${err.message}`)), options.updateCheckMs ?? 30_000, { live, onError: onError("daemon update check") }));
+        timers.push(everyTick("daemon update check", () => checkUpdate().catch((err) => failed(undefined, "update check", err)), options.updateCheckMs ?? 30_000, { live, onError: onError("daemon update check") }));
         void checkUpdate();
         // The weekly health sweep: notes in a weekly report, and inbox tasks only for bugs that keep coming back.
         const sweep = (now = Date.now()) => {
@@ -586,7 +612,7 @@ export async function startDaemon(options) {
                     act(r, "healthSweep", `Weekly health sweep: ${formatSweep(runSweep(r.project.ledger, cfg, r.project.paths.root, { now })).replace(/\n/g, " ")}`);
                 }
                 catch (err) {
-                    log(`[${r.entry.name}] health sweep failed: ${err.message}`);
+                    failed(r.entry.name, "health sweep", err);
                 }
             }
         };
@@ -631,19 +657,19 @@ export async function startDaemon(options) {
                                     ? `Milestone "${p.milestone}": ${result.steps.at(-1) ?? ""}`
                                     : `Release for milestone "${p.milestone}" did not finish: ${result.steps.at(-1) ?? ""}`;
                             settleProposal(r.project.ledger, p.milestone, result.released ? "released" : result.pr ? "pending" : result.plan.version === "none" ? "nothing" : "failed", text);
-                            act(r, "releases", text, { yes: yesTo(r.project.ledger, p.question) });
+                            act(r, "releases", text, { yes: yesTo(r.project.ledger, p.question), alert: true });
                             void r.bot?.alert(text);
                         }
                         catch (err) {
                             const text = `Release for milestone "${p.milestone}" stopped: ${err.message}`;
                             settleProposal(r.project.ledger, p.milestone, "failed", text);
-                            log(`[${r.entry.name}] ${text}`);
+                            at(r.entry.name).alert(text, { severity: "error" });
                             void r.bot?.alert(text);
                         }
                     }
                 }
                 catch (err) {
-                    log(`[${r.entry.name}] release proposals failed: ${err.message}`);
+                    failed(r.entry.name, "release proposals", err);
                 }
             }
         };
@@ -662,7 +688,7 @@ export async function startDaemon(options) {
                     reportClaim(r.project.ledger, cfg, r.project.paths.root, account);
                 }
                 catch (err) {
-                    log(`[${r.entry.name}] account claim failed: ${err.message}`);
+                    failed(r.entry.name, "account claim", err);
                 }
             }
         };
@@ -686,7 +712,7 @@ export async function startDaemon(options) {
                     act(r, "usagePacing", b.level === "ok" ? `streams back to the full cap of ${cfg.maxStreams}` : `stream cap ${b.cap} of ${cfg.maxStreams}: ${b.reason ?? b.level}`);
                 }
                 catch (err) {
-                    log(`[${r.entry.name}] usage pacing failed: ${err.message}`);
+                    failed(r.entry.name, "usage pacing", err);
                 }
             }
         };
@@ -708,7 +734,7 @@ export async function startDaemon(options) {
                     }
                 }
                 catch (err) {
-                    log(`[${r.entry.name}] idle trigger failed: ${err.message}`);
+                    failed(r.entry.name, "idle trigger", err);
                 }
             }
         };
@@ -741,7 +767,7 @@ export async function startDaemon(options) {
                     const text = inside
                         ? `Orchid stayed idle when working hours started: ${err.message}. It tries again every minute without another alert. To work now, send /orchid resume.`
                         : `Orchid did not go idle when working hours ended: ${err.message}. It tries again every minute without another alert. To stop new work now, send /orchid idle.`;
-                    log(`[${r.entry.name}] ${text}`);
+                    at(r.entry.name).alert(text, { severity: "warning" });
                     void r.bot?.alert(text);
                 }
             }
@@ -781,7 +807,7 @@ export async function startDaemon(options) {
                 void checkUpdate();
             }
             catch (err) {
-                log(`Orchid update check failed: ${err.message}`);
+                failed(undefined, "Orchid's update check", err);
             }
         };
         // Scheduled jobs: the owner's plain-English times. Jobs that use Claude check usage first.
@@ -807,26 +833,26 @@ export async function startDaemon(options) {
                     const view = usageView(r, cfg, now);
                     const { ratio } = weekPerSession(r.project.ledger);
                     for (const a of warnAhead(r.project.ledger, now, view.windows ?? [], cfg.usage.hardLimit, cfg.timeZone, ratio)) {
-                        log(`[${r.entry.name}] Scheduled job ${a.risk.schedule.id} may not have the usage to run (the ${a.risk.window} limit); asked what to do (question #${a.question}).`);
+                        at(r.entry.name).activity(`Scheduled job ${a.risk.schedule.id} may not have the usage to run (the ${a.risk.window} limit); asked what to do (question #${a.question}).`);
                     }
                     for (const x of recordJobUsage(r.project.ledger, now, view.windows ?? [], ratio)) {
                         const up = SIZES.indexOf(x.to) > SIZES.indexOf(x.from ?? "medium");
                         const text = `Scheduled job "${x.schedule.id}" is now ${x.to} (was ${x.from}): ${up ? "its last run used more than that size" : "its last five runs all used less"}.`;
-                        log(`[${r.entry.name}] ${text}`);
+                        at(r.entry.name).alert(text);
                         void r.bot?.alert(text);
                     }
                     for (const a of result.asked)
-                        log(`[${r.entry.name}] Scheduled job ${a.schedule.id}: usage is tight, asked whether to run it (question #${a.question}).`);
+                        at(r.entry.name).activity(`Scheduled job ${a.schedule.id}: usage is tight, asked whether to run it (question #${a.question}).`);
                     for (const s of result.skipped)
-                        log(`[${r.entry.name}] Scheduled job ${s.id} skipped, as the owner chose.`);
+                        at(r.entry.name).activity(`Scheduled job ${s.id} skipped, as the owner chose.`);
                     for (const s of result.deferred)
-                        log(`[${r.entry.name}] Scheduled job ${s.id} waits for the usage reset.`);
+                        at(r.entry.name).activity(`Scheduled job ${s.id} waits for the usage reset.`);
                     for (const s of result.run) {
                         if (s.what === "sweep")
                             act(r, "schedules", `Scheduled sweep: ${formatSweep(runSweep(r.project.ledger, cfg, r.project.paths.root, { now })).replace(/\n/g, " ")}`, { to: "ledger" });
                         else if (s.what === "summary") {
                             const text = takeSummary(r.project.ledger, now);
-                            log(`[${r.entry.name}] ${text.replace(/\n/g, " ")}`);
+                            at(r.entry.name).alert(text.replace(/\n/g, " "));
                             trace(r.project.ledger, "schedules", `posted the summary "${s.id}" (set by ${s.by})`, { to: "ledger" });
                             void r.bot?.alert(text);
                         }
@@ -835,11 +861,11 @@ export async function startDaemon(options) {
                             act(r, "schedules", `Scheduled job ${s.id} (set by ${s.by}) sent to the orchestrator.`);
                         }
                         else
-                            log(`[${r.entry.name}] Scheduled job ${s.id} is due, but this project has no orchestrator running.`);
+                            at(r.entry.name).activity(`Scheduled job ${s.id} is due, but this project has no orchestrator running.`);
                     }
                 }
                 catch (err) {
-                    log(`[${r.entry.name}] scheduled jobs failed: ${err.message}`);
+                    failed(r.entry.name, "scheduled jobs", err);
                 }
             }
         };
@@ -875,12 +901,12 @@ export async function startDaemon(options) {
                         // its writes are noted for the watch (applied.ts), so it carries the owner's authority (#495).
                         for (const a of applyIntent(ledger, roadmapPath(root, cfg), OWNER, by, now)) {
                             if (!a.fileProblem) {
-                                act(r, "approvals", `${INTENT_DONE[a.kind]} (#${a.question})`);
+                                act(r, "approvals", `${INTENT_DONE[a.kind]} (#${a.question})`, { alert: true });
                                 continue;
                             }
                             // Applied in the ledger, once; the section follows once the file is plain again (told once, not every minute).
                             const text = `${INTENT_KEPT[a.kind]} (#${a.question}), but ${cfg.roadmap} ${a.fileProblem}, so its section isn't there. Once ${cfg.roadmap} is a plain file again, Orchid writes the missing section into it on its next pass, within a minute, and changes nothing else in it.`;
-                            act(r, "approvals", text);
+                            act(r, "approvals", text, { alert: true });
                             void r.bot?.alert(text);
                         }
                         for (const kind of writePendingSections(ledger, roadmapPath(root, cfg)))
@@ -893,7 +919,7 @@ export async function startDaemon(options) {
                             if (o.outcome === "unclear")
                                 continue; // asked again, quoting their answer: that question is the notice
                             if (o.outcome === "skipped")
-                                act(r, "approvals", `${p.kind === "goal" ? `The goal "${p.name}" was not set` : `Task ${p.task} was not added`} after your yes to #${o.question}: ${o.reason}`);
+                                act(r, "approvals", `${p.kind === "goal" ? `The goal "${p.name}" was not set` : `Task ${p.task} was not added`} after your yes to #${o.question}: ${o.reason}`, { alert: true });
                             else
                                 act(r, "approvals", p.kind === "goal" ? `Set the goal "${p.name}"${o.tasks?.length ? ` with its listed task${o.tasks.length === 1 ? "" : "s"} ${o.tasks.join(", ")} as planned work` : ""}` : `Added task ${p.task} "${p.name}" as planned work for the goal "${p.goal}"`, { yes: yesTo(ledger, o.question) });
                         }
@@ -910,7 +936,7 @@ export async function startDaemon(options) {
                     }
                 }
                 catch (err) {
-                    log(`[${r.entry.name}] approvals failed: ${err.message}`);
+                    failed(r.entry.name, "approvals", err);
                 }
             }
         };
@@ -944,7 +970,7 @@ export async function startDaemon(options) {
                             // Keyed on the kind of problem: its text changes between checks (an HTTP code, the forge's head).
                             if (said !== base.kind) {
                                 r.project.ledger.setSetting("base.problem_said", base.kind);
-                                act(r, landOn ? "autoLand" : "releases", `Nothing lands or releases: ${base.problem}`);
+                                act(r, landOn ? "autoLand" : "releases", `Nothing lands or releases: ${base.problem}`, { alert: true });
                             }
                             continue;
                         }
@@ -961,13 +987,13 @@ export async function startDaemon(options) {
                             const repo = cfg.github?.repo;
                             const publisher = options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg)?.releases();
                             for (const line of await completeReleases({ ledger: r.project.ledger, root, shell: options.shell ?? realShell, config: cfg, pulls: forge.pulls(), ci: forge.ci(), publisher })) {
-                                act(r, "releases", line);
+                                act(r, "releases", line, { alert: true });
                                 void r.bot?.alert(line);
                             }
                         }
                     }
                     catch (err) {
-                        log(`[${r.entry.name}] landing pass failed: ${err.message}`);
+                        failed(r.entry.name, "landing pass", err);
                     }
                     finally {
                         // However it ended (landing off, held, failed): wait records age by these passes (#434).
@@ -976,7 +1002,7 @@ export async function startDaemon(options) {
                             landPassDone(r.project.ledger);
                         }
                         catch (err) {
-                            log(`[${r.entry.name}] could not count the landing pass: ${err.message}`);
+                            failed(r.entry.name, "counting the landing pass", err);
                         }
                     }
                 }
@@ -1010,7 +1036,7 @@ export async function startDaemon(options) {
                     }
                 }
                 catch (err) {
-                    log(`[${r.entry.name}] branch tidy failed: ${err.message}`);
+                    failed(r.entry.name, "branch tidy", err);
                 }
             }
         };
@@ -1038,7 +1064,7 @@ export async function startDaemon(options) {
                 for (const [id, updated] of seen) {
                     const q = r.project.ledger.getQuestion(id);
                     if (q?.status === "open")
-                        tell(questionBlock(r.entry.name, r.project.ledger.withRevision(q), { running: !!r.supervisor, start: startCommand, updated }));
+                        at(r.entry.name).question(questionBlock(r.entry.name, r.project.ledger.withRevision(q), { running: !!r.supervisor, start: startCommand, updated }));
                 }
                 told.set(r.project, top);
             }
@@ -1085,6 +1111,7 @@ export async function startDaemon(options) {
                 finally {
                     // Last, and even when a step above failed: the process may now end once its caller is done.
                     alive.release();
+                    restoreSink();
                     stopped();
                 }
             },
@@ -1097,6 +1124,7 @@ export async function startDaemon(options) {
         // Bases held for projects the start never reached are let go too.
         for (const entry of options.projects)
             releaseHeldBase(entry.root);
+        restoreSink();
         throw err;
     }
 }
@@ -1127,13 +1155,13 @@ export async function runAsOwner(root, argv) {
  * changed and when. The Idle label and the alert name what happened; what to do next follows how
  * Orchid runs: from Discord with it, the exact terminal steps without (#495).
  */
-function forged(project, bot, log, found) {
+function forged(project, bot, say, found) {
     const ledger = project.ledger;
     const running = ledger.listAgents().filter((a) => a.status === "running").map((a) => a.id);
     ledger.logEvent("authority.forgery_detected", { found, running }, "supervisor");
     enterIdle(ledger, forgedIdleLabel(found));
     const text = forgedAlert(found, running, !!bot);
-    log(text);
+    say(text);
     void bot?.alert(text);
 }
 const OUTSIDE = "written outside Orchid's own process";
@@ -1167,10 +1195,10 @@ export function forgedAlert(found, running, discord) {
         `An agent may have written the ledger or the config directly. ${recovery}`);
 }
 /** The supervisor lock was deleted or changed: it is back; say so once, in #alerts. */
-function lockTampered(project, bot, log, what) {
+function lockTampered(project, bot, say, what) {
     project.ledger.logEvent("authority.lock_tampered", { what }, "supervisor");
     const text = `Orchid's lock (.orchid/supervisor.json) was tampered with: ${what}. It is back. Without it a shell could pass for you; owner actions taken meanwhile are checked and put back.`;
-    log(text);
+    say(text);
     void bot?.alert(text);
 }
 /** The owner's yes behind an action: the question and when they answered it. */

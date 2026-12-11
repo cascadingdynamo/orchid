@@ -33,7 +33,7 @@ start the real CLI in a real pseudo-terminal and assert on the screen an owner w
 
 | Journey | What it asserts |
 |---|---|
-| `supervise.journey.test.ts`: start and stop | `orchid supervise --no-discord` starts, shows the orchestrator's first words and holds the lock. Ctrl+C prints "Stopping..." once, exits 0 and removes the lock. |
+| `supervise.journey.test.ts`: start and stop | `orchid supervise --no-discord` starts, says it is supervising and holds the lock. The orchestrator's own first turn is in supervise.log and never on the screen. Ctrl+C prints "Stopping..." once, exits 0 and removes the lock. |
 | `supervise.journey.test.ts`: typed input | **Expected failure.** A line typed while Orchid runs gets no acknowledgement and never reaches the orchestrator. |
 | `supervise.journey.test.ts`: piped stdin | **Expected failure.** `printf 'accept\n' \| orchid supervise --no-discord` gets no "Not taken" line. The safety half holds: the piped text reaches no agent. |
 | `setup.journey.test.ts`: no commits yet | A project with no commits gets one plain sentence naming `git add -A`, no raw git error, and exit 78. **Expected failure:** the window doesn't stay open with the problem and a Check again action. |
