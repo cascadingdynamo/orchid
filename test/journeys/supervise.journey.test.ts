@@ -50,7 +50,7 @@ describe.each(SIZES)("supervise --no-discord at $cols x $rows", (size) => {
     expect(existsSync(path.join(project, ".orchid", "supervisor.json")), "the lock is gone after the stop").toBe(false);
     // The orchestrator was told only what Orchid sent it: its first message.
     expect(j.received()).toHaveLength(1);
-  }, budget(90_000, "inits a project, starts supervise with its keeper and daemon child from source, stops it"));
+  }, budget(60_000, "inits a project, starts supervise with its keeper and daemon child from source, stops it"));
 
   it(expectedFailTitle("droppedInput", "a line typed while Orchid runs gets an immediate acknowledgement"), async () => {
     // Typed while the orchestrator is working through its steps: busy is when an owner most wants an answer.
@@ -69,7 +69,7 @@ describe.each(SIZES)("supervise --no-discord at $cols x $rows", (size) => {
     const exit = await j.stop();
     await j.captureTranscript();
     expect(exit?.exitCode, j.transcript()).toBe(0);
-  }, budget(90_000, "inits a project, starts supervise, types a line and waits for an answer, stops it"));
+  }, budget(60_000, "inits a project, starts supervise, types a line and waits for an answer, stops it"));
 
   it(expectedFailTitle("pipedStdin", "lines piped into supervise are read and refused, one line each"), async () => {
     const { j, captures } = supervise("piped-stdin", size, { pipedStdin: "accept\n" });
@@ -82,5 +82,5 @@ describe.each(SIZES)("supervise --no-discord at $cols x $rows", (size) => {
     const exit = await j.stop();
     await j.captureTranscript();
     expect(exit?.exitCode, j.transcript()).toBe(0);
-  }, budget(90_000, "inits a project, starts supervise with piped stdin, waits for a refusal, stops it"));
+  }, budget(60_000, "inits a project, starts supervise with piped stdin, waits for a refusal, stops it"));
 });
