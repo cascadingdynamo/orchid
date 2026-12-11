@@ -217,7 +217,8 @@ describe("with no OS sandbox (native Windows, Linux without bubblewrap)", () => 
 });
 
 describe("the Seatbelt jail (macOS) names every folder by its real path and starts in one it may read (#537, macOS CI)", () => {
-  it("builds its profile from real paths, and moves into its folder before the program starts", () => {
+  // The profile is Seatbelt's, built from POSIX paths: on Windows there is no Seatbelt and no such path.
+  it.skipIf(process.platform === "win32")("builds its profile from real paths, and moves into its folder before the program starts", () => {
     const real = path.join(tempDir(), "real-place");
     mkdirSync(real);
     const linked = path.join(tempDir(), "linked-place");

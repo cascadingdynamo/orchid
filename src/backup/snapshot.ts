@@ -1,6 +1,5 @@
 import { agentAreaOf, agentPlaceOf, agentRepoGit, cloneProblem, execGit, HARDENED_FETCH, mirrorDir, syncMirror } from "../git/daemon-git.js";
 import { PROJECT_FILE_MAX, readRegularBytes, readRegularFile } from "../fs/regular-file.js";
-import { randomBytes } from "node:crypto";
 import { copyIntoPlace, dropJailScratch, jailScratch, placeJail } from "../authority/place-jail.js";
 import { copyFileSync, readlinkSync, renameSync, symlinkSync } from "node:fs";
 import { canWriteTreeAt, removeName, replaceFile, safeFolder, writeTreeAt } from "../fs/daemon-write.js";
@@ -605,9 +604,9 @@ export function restoreFiles(ledger: Ledger, root: string, commit: string, workt
 
 function restoreFilesLocked(root: string, commit: string, worktree: string): number {
   mkdirSync(worktree, { recursive: true });
-  // The index in a folder of this restore's own, outside the place (#537 review).
-  const own = path.join(backupDir(root), "orchid-index", `restore-${process.pid}-${randomBytes(6).toString("hex")}`);
-  mkdirSync(own, { recursive: true });
+  // The index and the checked-out files in a folder made for this restore alone (jailScratch),
+  // outside the place: on macOS the copy into the place binds it read-only, and nothing else of Orchid's.
+  const own = jailScratch(root);
   try {
     const index = path.join(own, "index");
     bgit(root, ["read-tree", commit], { GIT_INDEX_FILE: index });
@@ -617,7 +616,7 @@ function restoreFilesLocked(root: string, commit: string, worktree: string): num
     else bgit(root, ["checkout-index", "-a", "-f"], { GIT_WORK_TREE: worktree, GIT_INDEX_FILE: index });
     return bgit(root, ["ls-files", "-z", "--stage"], { GIT_INDEX_FILE: index }).split("\0").filter(Boolean).length;
   } finally {
-    rmSync(own, { recursive: true, force: true });
+    dropJailScratch(own);
   }
 }
 

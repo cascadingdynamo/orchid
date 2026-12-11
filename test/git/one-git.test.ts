@@ -412,14 +412,19 @@ describe("every git with an agent's place as its work tree runs in the place jai
         dir.startsWith(path.join(orchid, "staging", "jail-")) ||
         (how === "--ro-bind" && ((home !== "" && dir.startsWith(home + path.sep)) || (xdg !== "" && dir.startsWith(xdg + path.sep))) && /(\.gitconfig|git\/(config|ignore|attributes))$/.test(dir));
       const binds = (line: string) => [...line.matchAll(/(--ro-bind|--bind) (\S+) \S+/g)].map((m) => ({ how: m[1]!, dir: m[2]! }));
-      const seen = (what: string, run: () => void, word?: RegExp) => {
+      const seen = (what: string, run: () => void, word?: RegExp, ok: (dir: string, how: string, line: string) => boolean = allowed) => {
         const before = starts().length;
         run();
         const mine = starts().slice(before);
         if (word) expect(mine.filter((l) => word.test(l)), what).not.toEqual([]);
-        for (const l of mine) expect(binds(l).filter((b) => !allowed(b.dir, b.how, l)), `${what}: ${l}`).toEqual([]);
+        for (const l of mine) expect(binds(l).filter((b) => !ok(b.dir, b.how, l)), `${what}: ${l}`).toEqual([]);
         return mine;
       };
+      // A restore writes the place, and nothing else: its jail (the copy on macOS) binds the place
+      // writable and the folder made for that restore (the snapshot's files) read-only, the same on
+      // every OS. Linux writes without a jail (writeTreeAt); the copy's jail is checked directly below.
+      const system = (dir: string, how: string) => how === "--ro-bind" && (["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/nix"].includes(dir) || gitAt.startsWith(dir + path.sep) || /\/(libexec|share)\/git-core$/.test(dir));
+      const restoring = (dir: string, how: string) => system(dir, how) || (dir === at && how === "--bind") || (dir.startsWith(path.join(orchid, "staging", "jail-")) && how === "--ro-bind");
       seen("status", () => execGit(["-C", place, "status", "--porcelain"], { cwd: place, encoding: "utf8" }), / status /);
       seen("diff", () => execGit(["diff", "HEAD"], { cwd: place, encoding: "utf8" }), / diff /);
       seen("snapshot", () => backupNow(rootLedger(repo), repo, place), / add -A /);
@@ -431,8 +436,17 @@ describe("every git with an agent's place as its work tree runs in the place jai
       seen("snapshot of a change", () => backupNow(rootLedger(repo), repo, place), / add -A /);
       const commit = latestSnapshot(repo, worktreeKey(place))!.commit;
       // A restore writes the place without git in it: no git it starts has the place as its work tree.
-      const restore = seen("restore", () => restoreFiles(rootLedger(repo), repo, commit, place));
+      const restore = seen("restore", () => restoreFiles(rootLedger(repo), repo, commit, place), undefined, restoring);
       expect(restore.filter((l) => / checkout-index /.test(l))).toEqual([]);
+      const { copyIntoPlace, dropJailScratch, jailScratch } = await import("../../src/authority/place-jail.js");
+      const files = jailScratch(repo);
+      writeFileSync(path.join(files, "restored.txt"), "back\n");
+      try {
+        seen("restore's copy into the place", () => copyIntoPlace({ kind: "bwrap", program: recorder }, files, place), / -pR /, restoring);
+      } finally {
+        dropJailScratch(files);
+      }
+      expect(readFileSync(path.join(place, "restored.txt"), "utf8")).toBe("back\n");
       // A git folder named with no work tree, run from a place: the place is its work tree, jailed (nit).
       const bare = path.join(tempDir(), "b.git");
       git(tempDir(), "init", "-q", "--bare", bare);
