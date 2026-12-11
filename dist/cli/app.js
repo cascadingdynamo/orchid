@@ -3130,7 +3130,6 @@ export async function runCli(argv, deps) {
     }
     finally {
         // Every stop of supervise (a clean one, a failed start, a signal) takes its record away while it is still its own, so no later command trusts a folder no Orchid uses (#303, #495).
-        dropStopListeners?.();
         if (supervising)
             (await import("../setup/env.js")).clearRunningUserDir(deps.home, deps.env);
         project?.close();
@@ -3138,6 +3137,8 @@ export async function runCli(argv, deps) {
         // would otherwise keep this process up with nothing running. A clean stop has let it go already.
         if (startedDaemon?.held())
             await startedDaemon.stop().catch((err) => deps.err(`orchid: stopping after the failure: ${err.message}`));
+        // Last: without the handlers the next Ctrl+C ends the process there and then, so nothing may be left to clean up (#580).
+        dropStopListeners?.();
     }
 }
 /** The package version, plus the commit when Orchid runs from a git checkout (npm link). */
