@@ -2,7 +2,9 @@ import { HOOK_EVENTS } from "./hook-set.js";
 import { isCheckerFor } from "../streams/verify.js";
 import { execGit } from "../git/daemon-git.js";
 import { DASHBOARD_PORT_SETTING, dashboardPorts, targetsDashboard } from "./dashboard-guard.js";
-import { isMainPlace } from "../git/admin.js";
+import { isMainPlace, writeExclude } from "../git/admin.js";
+import { agentPlaceOf } from "../git/daemon-git.js";
+import { SANDBOX_PLACEHOLDERS } from "../git/owner-files.js";
 import { workerStartRefusal } from "../actors/index.js";
 import { checkAfterEdit, editProblem, isAgentEnv, keepBeforeEdit, shellAuthorityProblem, tagWorkerCommand, tryReal } from "../authority/index.js";
 import { getPurpose, purposeSection } from "../direction/purpose.js";
@@ -462,12 +464,27 @@ export function withEditKept(pre) {
         return cannotKeep ? deny(cannotKeep) : result;
     };
 }
+/** A file the agent really made where the sandbox has a placeholder (.gitmodules) is its work: git in its place lists it from now on (#601). */
+function showInGit(payload) {
+    const file = path.resolve(payload.cwd ?? "", String(payload.tool_input?.file_path ?? ""));
+    if (!SANDBOX_PLACEHOLDERS.some((f) => `${file.split(path.sep).join("/")}/`.includes(`/${f}/`)))
+        return;
+    try {
+        const at = agentPlaceOf(path.dirname(file));
+        if (at)
+            writeExclude(at.place);
+    }
+    catch {
+        // The place's .git is not one Orchid writes; the edit itself stands.
+    }
+}
 /**
  * PostToolUse: an edit of a protected file is checked on disk (after-edit.ts) and put back when it
  * changed the owner's part; then the picture hook for Read.
  */
 export function postToolUseAll(payload, ctx) {
     if (EDIT_TOOLS.has(payload.tool_name ?? "")) {
+        showInGit(payload);
         let after;
         try {
             const purpose = getPurpose(ctx.project.ledger);

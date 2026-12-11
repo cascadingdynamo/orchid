@@ -10,7 +10,7 @@ import { placesIn } from "../git/daemon-git.js";
 import { enabledPluginDirs } from "../skills/skills.js";
 import { allowEntryProblem } from "../supervisor/restricted.js";
 import { appMenuDirs, envFileDenies, holds, orchidPrivateDirs, orchidStateDirs, orchidStateFiles, runningUserDir } from "../setup/user-paths.js";
-import { lockfilesIn } from "../setup/lockfile.js";
+import { registriesIn } from "../setup/lockfile.js";
 import { globStart, pathKey, streamless, tryReal, within } from "./real-path.js";
 import { braceWords, componentRegex, globEscape, globUnescape, hasGlob, toolPattern } from "../shell/glob.js";
 export const DEFAULT_AGENT_SANDBOX = { required: true, extraWrite: [], extraDenyRead: [], restricted: { allow: [] } };
@@ -452,7 +452,7 @@ export function sharedSocketPlaces(tmp = os.tmpdir()) {
  * Where tmux, GNU screen and zellij keep the owner's server sockets, by their documented defaults
  * and settings, whether the folder is there yet or not (#536 review): tmux's tmux-<uid> in
  * TMUX_TMPDIR and /tmp, zellij's zellij-<uid> (or ZELLIJ_SOCKET_DIR), screen's S-<user> under
- * /run/screen and /var/run/screen, /tmp/screens, or SCREENDIR. A backstop for ownerSocketDenies'
+ * /run/screen and /var/run/screen, /tmp/screens, or SCREENDIR; and Claude Code's. A backstop for ownerSocketDenies'
  * rule, which can only see a socket that is there when the plan is made.
  */
 export function multiplexerFolders(env, uid, user) {
@@ -466,6 +466,8 @@ export function multiplexerFolders(env, uid, user) {
         ...(name ? [`/run/screen/S-${name}`, `/var/run/screen/S-${name}`] : []),
         "/tmp/screens",
         ...abs(env.SCREENDIR),
+        // Claude Code's own sessions and background service (2.1.345), elsewhere only with a runtime folder, hidden whole (#602).
+        ...["/tmp", ...abs(env.CLAUDE_CODE_TMPDIR)].flatMap((d) => [path.join(d, "cc-socks"), path.join(d, `cc-socks-${uid}`), path.join(d, `cc-daemon-${uid}`)]),
     ];
 }
 function safeUserName() {
@@ -603,15 +605,12 @@ export function ownerSocketDenies(scan) {
     return all.filter((p) => !all.some((q) => q !== p && inside(q, p)));
 }
 /**
- * The default allowlist: the registries the project's lockfiles name (src/setup/lockfile.ts). npm's
- * only with JS evidence (a package.json); a project Orchid can't read gets none, and doctor says how
- * to set `allowedDomains` rather than letting a guess through (#250).
+ * The default allowlist: the registries of the lockfiles and manifests (src/setup/lockfile.ts) at the
+ * top of the main checkout and, for a worker, of its own place, where a new project's first manifest
+ * is written (#597). A project Orchid can't read gets none (#250).
  */
-export function defaultDomains(root, exists = existsSync) {
-    const hosts = lockfilesIn(root, exists).flatMap((l) => l.hosts);
-    if (hosts.length)
-        return [...new Set(hosts)];
-    return exists(path.join(root, "package.json")) ? ["registry.npmjs.org"] : [];
+export function defaultDomains(root, exists = existsSync, place) {
+    return [...new Set([root, ...(place ? [place] : [])].flatMap((d) => registriesIn(d, exists)))];
 }
 /** Whether a program is on PATH. */
 export function onPath(name, env = process.env) {
@@ -732,9 +731,8 @@ export function hiddenRead(command, output, fs, home = os.homedir()) {
  * writable (and readable) on their own. An entry inside a deny nested in the folder (the agents'
  * cache folder in the worktrees area) is left out: that deny wins. A folder that holds no write
  * path is given back whole, as before, even inside a written folder, and so is one that cannot be
- * listed. The entries are listed when the plan is made: the orchestrator's plan is made again
- * before its commands (supervisor refreshSandbox), a worker's is not, so a folder made later in a
- * folder given back as entries stays hidden from that worker (the restrictive side).
+ * listed. The entries are listed when the plan is made, and every session's plan
+ * is made again before its commands (SessionLife.refresh).
  */
 export function readableAround(folders, writes, denyRead) {
     const out = [];
@@ -778,7 +776,7 @@ export function sandboxPlan(input) {
     const tmp = session?.tmp ?? input.tmp ?? os.tmpdir();
     const root = input.root;
     const cache = session?.cache ?? agentCacheDir(root);
-    const env = { npm_config_cache: path.join(cache, "npm"), XDG_CACHE_HOME: cache, PIP_CACHE_DIR: path.join(cache, "pip"), YARN_CACHE_FOLDER: path.join(cache, "yarn"), ...(session ? { TMPDIR: tmp } : {}) };
+    const env = { npm_config_cache: path.join(cache, "npm"), XDG_CACHE_HOME: cache, PIP_CACHE_DIR: path.join(cache, "pip"), YARN_CACHE_FOLDER: path.join(cache, "yarn"), PNPM_HOME: path.join(cache, "pnpm"), CARGO_HOME: path.join(cache, "cargo"), GOPATH: path.join(cache, "go"), ...(session ? { TMPDIR: tmp } : {}) };
     const support = input.support ?? sandboxSupport();
     const fix = installHelp(support);
     if (!support.supported) {
@@ -922,7 +920,7 @@ export function sandboxPlan(input) {
             excludedCommands: [],
             filesystem: { allowWrite: [...new Set(allowWrite)], denyWrite: [...new Set(denyWrite)], denyRead: [...new Set(denyRead)], allowRead: [...new Set(allowRead)].filter((p) => p === root || p === own || mkdirs.includes(p) || exists(p)) },
             network: {
-                allowedDomains: input.config.allowedDomains ?? defaultDomains(root, exists),
+                allowedDomains: [...new Set([...(input.config.allowedDomains ?? defaultDomains(root, exists, session?.place)), ...(input.hosts ?? [])])],
                 strictAllowlist: true,
                 allowLocalBinding: false,
                 // The daemon's socket (a session's own, with `session`), through which agents' `orchid` commands run (src/daemon/rpc.ts). Honoured

@@ -20,14 +20,13 @@ import { loadConfig, type ApiBudget } from "../config.js";
 import type { Project } from "../ledger/project.js";
 import type { ReconcileResult } from "../ledger/reconcile.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
-import { buildOrchestratorPrompt, draftCommands, firstPlanWaiting } from "../orchestrator/prompt.js";
-import { listGoals } from "../direction/goals.js";
-import { listPieces } from "../direction/plan-pieces.js";
+import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
+import { DELIVERED_KEY, DRAFT_NOTICE_KEY, ownerDecisions, tellingActs } from "./owner-decisions.js";
 import type { LoginKind } from "./auth.js";
-import { sessionStartOptions, type SessionHooks } from "./session-start.js";
-import { refuseWorker, supervisedSpawnProblem, WorkerPool, type WorkerEnd, type WorkerIdentity, type WorkerSessionInfo, type WorkerStart } from "./workers.js";
+import { SandboxStillWider, SessionLife, sessionStartOptions, type SessionHooks, type SessionIdentity } from "./session-start.js";
+import { refuseWorker, supervisedSpawnProblem, WorkerPool, type WorkerEnd, type WorkerSessionInfo, type WorkerStart } from "./workers.js";
 import { SOCKET_VAR, type AgentServer, type BoundIdentity, type SocketPath } from "../daemon/rpc.js";
-import { healAfterFailure, noteStream } from "../streams/heal.js";
+import { endedByEnvironment, healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission } from "./permissions.js";
 import { forgetSession, ORCHID_SUPERVISOR_ASKER, recordSession, tagWorkerCommand, untagWorkerCommand, type BoundCaller } from "../authority/index.js";
 import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
@@ -36,21 +35,16 @@ import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
 import { actorRuns, HOURS, idleState, idleStatus, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, workerStartHeld, type PausedWork } from "../actors/index.js";
 import type { ContextUsage, OrchestratorSession, SessionEvent, SessionRunner, StartOptions, ToolPermission, UsageLimitInfo } from "./session.js";
-import { loadProblems, readLoaded, saveLoaded, skillNameOf, skillRunsCode } from "../skills/skills.js";
+import { loadProblems, readLoaded, saveLoaded, skillNameOf, skillRunsCode, type SessionLoaded } from "../skills/skills.js";
 import { CHECK_AGAIN, clearEnvHold, ENV_CAUSES, envCauseText, envResolvedText, envHolds, envFixParts, envTag, isCheckAgain, probePassed, probeUnresolved, setHoldQuestion, deferHeal, takeDeferredHeal, sinceText, startEnvCheck, type EnvHold } from "../streams/env-hold.js";
 import { approve, backupTick, before, isSandboxFailure, planSandbox, prepareSandbox, sandboxStartFailure, WRITING_TOOLS } from "./sandboxing.js";
+import { askForHost, refusedHosts } from "../authority/network.js";
 import { MODE_SETTING } from "../authority/sandbox.js";
 import type { SandboxPlan } from "../authority/index.js";
 import { oneLine } from "../ledger/answer-how.js";
 
-/** When the supervisor told the orchestrator to draft the first plan (#495): set once, so the notice goes once. */
-const DRAFT_NOTICE_KEY = "intent.draftNoticed";
-
 export type ClearReason = "task_boundary" | "compaction" | "context" | "manual" | "update";
 export type SupervisorState = "stopped" | "running" | "paused" | "clearing" | "halted" | "limited";
-
-/** Who a session is, for its permissions: the orchestrator, or a worker in a session of its own (#106). */
-export type SessionIdentity = { role: "orchestrator" } | WorkerIdentity;
 
 /**
  * Which agent a session's call is: a worker's own session is always that worker; in the
@@ -103,6 +97,7 @@ export const ALERT_KINDS = {
   permissionDenied: "information",
   credentialHidden: "information",
   turnFailed: "information",
+  turnsKeepFailing: "needs-you",
   orchestratorCrashed: "information",
   contextWindow: "information",
   checkpointMissing: "information",
@@ -192,6 +187,8 @@ export interface SupervisorOptions {
   terminal?: boolean;
   /** How the sessions bill (billingKind in auth.ts). Only "api" checks the API budget (#142). Default subscription. */
   billing?: LoginKind;
+  /** The daemon's watch over owner decisions, run before any is passed on: a forged one is put back first (src/authority/watch.ts). */
+  checkOwner?: () => void;
   /** Serve a socket bound to one worker session (the daemon's agentCliHandler, #106). Without it workers have no socket. */
   serveWorker?: (socket: SocketPath, bound: BoundIdentity) => Promise<AgentServer>;
 }
@@ -216,6 +213,10 @@ const SKILL_WINDOW_MS = 10 * 60_000;
 const FORCED: ReadonlySet<ClearReason> = new Set(["compaction", "manual", "update"]);
 
 /** When Claude Code gives no reset time, wait 15, then 30, then 60 minutes between tries. */
+/** Waits before what Orchid sent is sent again after its turn failed; then the owner is told. */
+const RESEND_MS = [30_000, 2 * 60_000, 8 * 60_000];
+/** The owner was told turns keep failing (the delivered mark then). */
+const UNHEARD_TOLD_KEY = "owner.unheardTold";
 const LIMIT_BACKOFF_MS = [LIMIT_RETRY_MS, 2 * LIMIT_RETRY_MS, 4 * LIMIT_RETRY_MS];
 export const RESUME_NOW = "Resume now (uses extra usage if your plan has it)";
 export const WAIT_FOR_RESET = "Wait for the reset";
@@ -297,6 +298,19 @@ export class Supervisor {
   /** The current turn answers the owner, so its last text goes back to them. */
   private replying = false;
   private replyText = "";
+  /** Owner decisions this turn reads, up to this event: delivered once it ends (src/supervisor/owner-decisions.ts). */
+  private decisionsRead?: { last: number; draft: boolean };
+  /** What Orchid itself sent for this turn, beyond those decisions and a resend (`resent`): never the owner's message. */
+  private sent?: string;
+  /** How many of `unsent` this turn carries. */
+  private resent = 0;
+  /** What Orchid sent in turns that failed, to send again. */
+  private unsent: string[] = [];
+  /** The session's first words, and the last notice of Idle: what replaces them drops them from `unsent`. */
+  private begun?: string;
+  private idleNotice?: string;
+  /** A turn Orchid started failed, with the owner's decisions up to `last`: sent again at `at`, or (Infinity) only once the owner writes or a session starts. */
+  private unheard?: { last: number; tries: number; at: number };
   private compactions = 0;
   private sessionStartEvent = 0;
   private lastText = "";
@@ -321,14 +335,13 @@ export class Supervisor {
   private pluginPrint?: string;
   private pluginHeldNoted = false;
   private reloadingPlugin = false;
-  private readonly activeSkills = new Map<string, { name: string; at: number; code: boolean }>();
   /** Idle as the orchestrator last heard it, so a change is told once. */
   /** The Idle variant the orchestrator was last told of (null: not idle); undefined before the start. */
   private idleTold?: string | null;
   /** The ledger's pause as last followed; undefined until start. */
   private pauseSeen?: boolean;
-  /** How the current session's agents run: sandboxed, restricted (no OS sandbox) or refused. */
-  private sandboxPlan?: SandboxPlan;
+  /** The orchestrator's current session, as it lasts: its sandbox plan, what it loaded, its skills. */
+  private life?: SessionLife;
   private backupTimer?: Tick;
   private readonly alerted = new Set<string>();
   /** The halt already told in this run (a fresh start prints it again, #111). */
@@ -382,9 +395,9 @@ export class Supervisor {
     }
   }
 
-  private orchestratorCwd(): string {
+  private orchestratorCwd(plan = this.life?.plan): string {
     const root = this.options.project.paths.root;
-    return this.sandboxPlan?.mode === "sandboxed" && existsSync(orchestratorPlace(root)) ? orchestratorPlace(root) : root;
+    return plan?.mode === "sandboxed" && existsSync(orchestratorPlace(root)) ? orchestratorPlace(root) : root;
   }
 
   /** The one way an alert leaves the supervisor: its kind decides whether the owner is marked as needed (ALERT_KINDS). */
@@ -402,13 +415,12 @@ export class Supervisor {
   private rootEntries?: Set<string>;
 
   /**
-   * Before each command: the plan again (it reads the disk), pushed to the running session when it
-   * changed; and a backstop alert for anything new at the top of the main checkout, which the
-   * sandbox keeps read-only for agents.
+   * Before each command of any session: its plan again (SessionLife.refresh); and a backstop alert for
+   * anything new at the top of the main checkout, which the sandbox keeps read-only for agents.
    */
-  private async refreshSandbox(): Promise<void> {
-    const session = this.session;
-    if (this.sandboxPlan?.mode !== "sandboxed") return;
+  /** Returns why a command may not run now: the session's sandbox may still allow what was taken away. */
+  private async refreshSandbox(life: SessionLife): Promise<string | undefined> {
+    if (life.plan.mode !== "sandboxed") return undefined;
     const root = this.options.project.paths.root;
     const now = new Set(readdirSync(root));
     const added = [...now].filter((e) => this.rootEntries && !this.rootEntries.has(e));
@@ -417,22 +429,14 @@ export class Supervisor {
       this.ledger.logEvent("sandbox.new_top_level", { paths: added }, "supervisor");
       this.alert("mainCheckoutChanged", `Something made ${added.join(", ")} at the top of the main checkout while agents ran. Agents cannot write there; check it with git status in ${root}.`);
     }
-    let next: SandboxPlan;
     try {
-      next = planSandbox(root, this.options.config, { supported: true, missing: [] }, this.ledger, this.ownEnv());
+      await life.refresh();
     } catch (err) {
       this.alertOnce("sandbox-update", "sandboxUpdateFailed", `Orchid could not update the running session's sandbox: ${(err as Error).message}`);
-      return;
+      if (err instanceof SandboxStillWider) return "Orchid could not update this session's sandbox just now, so the command did not run. Run it again.";
     }
-    if (!session?.updateSandbox || JSON.stringify(next.settings) === JSON.stringify(this.sandboxPlan.settings)) return;
-    this.sandboxPlan = next;
-    try {
-      if (next.settings) await session.updateSandbox(next.settings);
-    } catch (err) {
-      this.alertOnce("sandbox-update", "sandboxUpdateFailed", `Orchid could not update the running session's sandbox: ${(err as Error).message}`);
-    }
+    return undefined;
   }
-
 
   /** The account database shared by the machine's projects, if Orchid runs with one: every account.db call goes through it (#216). */
   private account: Account | undefined;
@@ -461,7 +465,9 @@ export class Supervisor {
       env,
       ownEnv: this.ownEnv(),
       serve: options.serveWorker,
-      hooks: (identity, plan) => this.sessionHooks(identity, () => plan),
+      hooks: (life) => this.sessionHooks(life),
+      up: (life, event) => this.sessionUp(life, event),
+      startProblem: () => this.claudeProblem(),
       turnEnded: (session, event) => this.workerTurnEnded(session, event),
       rateLimit: (limit) => {
         this.noteUsage(limit);
@@ -679,7 +685,9 @@ export class Supervisor {
       // Holds are kept whole after the answers healStreams acts on (#500).
       pending.push(
         this.healStreams().then(() => {
-          if (this.ledger.isOpen) this.envTick();
+          if (!this.ledger.isOpen) return;
+          this.relayDecisions();
+          this.envTick();
         }),
         this.reloadPluginIfChanged(),
       );
@@ -701,6 +709,7 @@ export class Supervisor {
       const row = this.ledger.db.prepare("SELECT MAX(id) AS id FROM events").get() as { id: number | null };
       this.ledger.setSetting("heal.lastEvent", String(row.id ?? 0));
     }
+    if (this.ledger.getSetting(DELIVERED_KEY) === undefined) this.ledger.setSetting(DELIVERED_KEY, this.ledger.getSetting("heal.lastEvent"));
     const stale = this.ledger.openSessions();
     for (const s of stale) this.endRecordedSession(s.id, "crash");
     if (stale.length) {
@@ -773,19 +782,15 @@ export class Supervisor {
     }
 
     // Claude Code CLI rules: a running session keeps its CLI, so check before each new one.
-    if (config.claudeCode?.minVersion || config.claudeCode?.pinVersion) {
-      const version = (this.options.claudeVersion ?? (() => readClaudeVersion(this.options.claudeExecutable)))();
-      const problem = claudeVersionProblem(version, config.claudeCode);
-      if (problem) {
-        this.halt(`Not starting the orchestrator: ${problem} Then ${this.resumeHow}.`);
-        return;
-      }
+    const problem = this.claudeProblem();
+    if (problem) {
+      this.halt(`Not starting the orchestrator: ${problem} Then ${this.resumeHow}.`);
+      return;
     }
     // The OS sandbox (#80): set up for it, or refuse to start agents without it (fail closed).
     // It makes the secrets file first (planSandbox); a failure there stops the start, as any other here does.
     const plan = prepareSandbox(project.paths.root, config, runner.sandboxSupport?.() ?? { supported: true, missing: [] }, this.ledger, this.ownEnv());
     this.ledger.setSetting(MODE_SETTING, plan.mode);
-    this.sandboxPlan = plan;
     this.rootEntries = new Set(readdirSync(project.paths.root));
     if (plan.mode === "refused") {
       this.halt(`Not starting agents: ${plan.reason}\n${plan.fix.join("\n")}\nThen ${this.resumeHow}.`);
@@ -801,34 +806,41 @@ export class Supervisor {
     const id = randomUUID();
     // Who this session is, as the supervisor records it: what its own processes (hooks) are named from.
     const key = recordSession(this.ledger, { session: id, role: "orchestrator" });
+    // What the owner decided meanwhile is part of the first message, and delivered with it (#540).
+    this.decisionsRead = undefined;
+    this.unheard = undefined;
+    this.unsent = this.unsent.filter((t) => t !== this.begun && t !== this.idleNotice);
+    this.resent = 0;
+    const decisions = this.takeDecisions();
+    const begin =
+      firstMessage ??
+      (source === "startup"
+        ? "Orchid started you. Your current state is in the system prompt. Continue from the last checkpoint's next steps, or from the roadmap if there is none."
+        : `Orchid reloaded you after a ${source}. Your state is in the system prompt; continue from the last checkpoint's next steps.`);
+    this.begun = this.sent = begin;
     const prompt = buildOrchestratorPrompt(project, config, { workers: "sessions", discord: !this.options.terminal });
-    const session = runner.start(
+    const life = new SessionLife({ role: "orchestrator" }, plan, (plugins) => planSandbox(project.paths.root, config, { supported: true, missing: [] }, this.ledger, this.ownEnv(), undefined, plugins));
+    const session = (life.session = runner.start(
       sessionStartOptions({
         config,
         // Sandboxed, the orchestrator works from its own place, so the main checkout is not the
         // session's (always writable) cwd (src/git/admin.ts).
-        cwd: this.orchestratorCwd(),
+        cwd: this.orchestratorCwd(plan),
         sessionId: id,
         systemPromptAppend: prompt,
-        firstMessage:
-          firstMessage ??
-          (source === "startup"
-            ? "Orchid started you. Your current state is in the system prompt. Continue from the last checkpoint's next steps, or from the roadmap if there is none."
-            : `Orchid reloaded you after a ${source}. Your state is in the system prompt; continue from the last checkpoint's next steps.`),
-        plan,
+        firstMessage: [begin, ...(decisions ? [decisions] : [])].join("\n\n"),
+        life,
         env: { root: project.paths.root, orchidDir: project.paths.dir, extra: this.options.env, identity: { role: "orchestrator", session: id, socket: this.options.env?.[SOCKET_VAR], key } },
         pluginDir,
         claudeExecutable: this.options.claudeExecutable,
-        // The orchestrator's plan is refreshed before its commands (refreshSandbox): judged against the current one.
-        hooks: this.sessionHooks({ role: "orchestrator" }, () => this.sandboxPlan),
+        hooks: this.sessionHooks(life),
         // The model for the orchestrator's role, recorded with why (src/models/, #256); unset, config.model as before.
         model: sessionModel(project, config, { session: id, role: "orchestrator" }),
       }),
-    );
+    ));
     this.session = session;
+    this.life = life;
     this.sessionId = id;
-    // Skills belong to the session that started them.
-    this.activeSkills.clear();
     // The fresh prompt already says whether Orchid is idle.
     this.idleTold = idleState(this.ledger)?.by ?? null;
     this.compactions = 0;
@@ -845,20 +857,45 @@ export class Supervisor {
     void this.consume(session);
   }
 
+  /** Why no session may start now: the Claude Code version this machine has (config `claudeCode`). */
+  private claudeProblem(): string | undefined {
+    const c = this.options.config.claudeCode;
+    if (!c?.minVersion && !c?.pinVersion) return undefined;
+    return claudeVersionProblem((this.options.claudeVersion ?? (() => readClaudeVersion(this.options.claudeExecutable)))(), c);
+  }
+
+  /** A session is up, the orchestrator's or a worker's: its Claude Code version, and what it loaded (its own sandbox shows those plugins' folders). */
+  private sessionUp(life: SessionLife, event: Extract<SessionEvent, { type: "init" }>): void {
+    if (event.claudeVersion) this.noteClaudeVersion(event.claudeVersion);
+    const session = life.identity.role === "worker" ? life.identity.session : this.sessionId;
+    if (!event.loaded || !session) return;
+    life.loaded = { session, at: new Date(this.now()).toISOString(), ...event.loaded };
+    // `orchid skills` and doctor show the orchestrator's: workers load the same settings.
+    if (life.identity.role === "orchestrator") this.noteLoaded(life.loaded);
+  }
+
+  /** The sandbox refused a command a host: tell its agent the one way to ask for it (#596). */
+  private hostRefused(plan: SandboxPlan, output: string): string | undefined {
+    const host = plan.mode === "sandboxed" ? refusedHosts(output)[0] : undefined;
+    if (!host) return undefined;
+    return `Orchid: the sandbox refused ${host}. If it is your package registry, put the manifest (package.json, pyproject.toml, Cargo.toml, go.mod) at the top of your worktree and run the command again. Otherwise, if the work needs it, ask the owner with a button that opens it: ${askForHost(this.options.config.hookCommand, host)}. Once they press it, run the command again: no restart is needed. Any other kind of question changes nothing.`;
+  }
+
   /**
    * How a session is answered and watched, the orchestrator's and each worker's alike (#317): its
    * permission requests, the skills it starts and its Bash output, all keyed on the same agent
    * (agentOf) and judged against that session's own sandbox plan.
    */
-  private sessionHooks(identity: SessionIdentity, plan: () => SandboxPlan | undefined): SessionHooks {
+  private sessionHooks(life: SessionLife): SessionHooks {
+    const { identity } = life;
     return {
-      canUseTool: this.sessionPermissions(identity, plan),
-      onSkill: (name, ctx) => this.skillStarted(agentOf(identity, ctx), name),
+      canUseTool: this.sessionPermissions(life),
+      onSkill: (name, ctx) => this.skillStarted(life, agentOf(identity, ctx), name),
       afterBash: (command, output, ctx) => {
         // A worker's command ran in its sandbox: a re-check it was the probe for has passed (#500).
         // A command that ran: it succeeded, or it failed with its own exit code. A refusal or any other tool error is no verdict.
         if (identity.role === "worker" && (!ctx.failed || /^\s*Exit code \d+/.test(output)) && !isSandboxFailure(output)) this.envProbeRan(identity.agent);
-        return this.sandboxHid(plan(), command, output, { agent: agentOf(identity, ctx), failed: ctx.failed });
+        return this.sandboxHid(life.plan, command, output, { agent: agentOf(identity, ctx), failed: ctx.failed }) ?? this.hostRefused(life.plan, output);
       },
     };
   }
@@ -869,8 +906,9 @@ export class Supervisor {
    * session's own: the orchestrator, or a worker in a session of its own (#106). The orchestrator's
    * subagents (Explore, Plan, or a worker without a supervisor) are told apart by the SDK's agentId.
    */
-  private sessionPermissions(identity: SessionIdentity, plan: () => SandboxPlan | undefined): NonNullable<StartOptions["canUseTool"]> {
+  private sessionPermissions(life: SessionLife): NonNullable<StartOptions["canUseTool"]> {
     const { project, config } = this.options;
+    const { identity } = life;
     const worker = identity.role === "worker" ? identity : undefined;
     return async (tool, input, ctx) => {
       const who = agentOf(identity, ctx);
@@ -886,8 +924,8 @@ export class Supervisor {
       }
       // Which skill a session is using comes from its Skill PreToolUse hook (onSkill): Claude Code does
       // not ask canUseTool about the Skill tool today. Kept here too, in case a release starts asking.
-      if (tool === "Skill") this.skillStarted(who, skillNameOf(input) || "?");
-      const active = this.activeSkills.get(who);
+      if (tool === "Skill") this.skillStarted(life, who, skillNameOf(input) || "?");
+      const active = life.skills.get(who);
       const current = active && this.now() - active.at < SKILL_WINDOW_MS ? active : undefined;
       const skill = current?.name;
       // skillBash only for a skill that bundles code, and only such a skill is named in a refusal (#495).
@@ -899,18 +937,17 @@ export class Supervisor {
       const ids = ctx.agentId && !worker ? { session: ctx.agentId, agent: agent?.id } : undefined;
       const asked = tool === "Bash" && ids ? { ...input, command: untagWorkerCommand(String(input.command ?? ""), ids) } : input;
       const cwd = (worker || ctx.agentId ? agent?.worktree_path : undefined) ?? this.orchestratorCwd();
-      if (tool === "Bash" && !worker) await this.refreshSandbox();
+      const stale = tool === "Bash" ? await this.refreshSandbox(life) : undefined;
+      if (stale) return { allow: false, message: stale };
       // Before every agent command, a snapshot of its place (src/backup), taken here in the daemon.
       const watched = WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, this.ledger, (text) => this.alert("backupFailed", text)) : undefined;
       // The policy tells a worker by its agentId: a worker session's is its own session.
-      const d = decidePermission(tool, asked, { ...ctx, agentId: worker?.session ?? ctx.agentId, worktree: agent?.worktree_path ?? undefined, cwd, root: project.paths.root, state: watched?.state, restricted: plan()?.mode === "restricted", env: this.ownEnv(), skill: codeSkill }, config);
+      const d = decidePermission(tool, asked, { ...ctx, agentId: worker?.session ?? ctx.agentId, worktree: agent?.worktree_path ?? undefined, cwd, root: project.paths.root, state: watched?.state, restricted: life.plan.mode === "restricted", env: this.ownEnv(), skill: codeSkill }, config);
       const allowed = (): ToolPermission => (tool === "Bash" && ids ? { allow: true, updatedInput: { ...input, command: tagWorkerCommand(String(input.command ?? ""), ids) } } : { allow: true });
       if (d.allow) return allowed();
       if (d.ask) {
-        if (!worker) await this.refreshSandbox();
-        const r = await approve(this.ledger, project.paths.root, { ...d.ask, agent: agent?.id ?? identity.role, stream: agent?.stream_id ?? undefined, cwd, snapshot: watched?.snapshot }, { waitMs: this.options.approvalWaitMs, pollMs: this.options.approvalPollMs });
-        if (r.allow) return allowed();
-        return { allow: false, message: r.message };
+        const r = await approve(this.ledger, project.paths.root, { ...d.ask, agent: agent?.id ?? identity.role, stream: agent?.stream_id ?? undefined, cwd, snapshot: watched?.snapshot }, { waitMs: this.options.approvalWaitMs, pollMs: this.options.approvalPollMs, kept: life.approved, ready: () => this.refreshSandbox(life) }); // again: the owner may have taken a host back during the wait
+        return r.allow ? allowed() : { allow: false, message: r.message };
       }
       this.ledger.logEvent("permission.denied", { tool, input: summarizeInput(input), agent: who, reason: d.reason, ...(skill ? { skill } : {}) }, "supervisor");
       const key = `${worker || ctx.agentId ? "worker" : identity.role}:${skill ?? ""}:${tool}:${String(input.command ?? "").trim().split(/\s+/)[0] ?? ""}`;
@@ -940,15 +977,14 @@ export class Supervisor {
    * event: \`orchid doctor\` lists them, and the ledger records each change, keyed on names, statuses
    * and error types only. No #alerts post (#285).
    */
-  private noteLoaded(loaded: NonNullable<Extract<SessionEvent, { type: "init" }>["loaded"]>): void {
-    if (!this.sessionId) return;
-    saveLoaded(this.ledger, { session: this.sessionId, at: new Date(this.now()).toISOString(), ...loaded });
+  private noteLoaded(loaded: SessionLoaded): void {
+    saveLoaded(this.ledger, loaded);
     const problems = loadProblems(loaded);
     const key = JSON.stringify(problems);
     const was = this.ledger.getSetting(LOAD_PROBLEMS_KEY);
     if (was === key || (was === undefined && !problems.mcp.length && !problems.plugins.length)) return;
     this.ledger.setSetting(LOAD_PROBLEMS_KEY, key);
-    this.ledger.logEvent("session.load_problems", { session: this.sessionId, ...problems }, "supervisor");
+    this.ledger.logEvent("session.load_problems", { session: loaded.session, ...problems }, "supervisor");
   }
 
   /**
@@ -983,15 +1019,15 @@ export class Supervisor {
   }
 
   /** A session (or one of its subagents) started a skill: its commands get skillBash, and a refusal names the skill. */
-  private skillStarted(who: string, name: string): void {
+  private skillStarted(life: SessionLife, who: string, name: string): void {
     // A skill whose folder Orchid cannot find keeps skillBash, as before (src/skills/skills.ts skillRunsCode).
     let code: boolean | undefined;
     try {
-      code = skillRunsCode(name, { root: this.options.project.paths.root, orchidPlugin: this.pluginDir(), loaded: readLoaded(this.ledger), env: this.ownEnv() });
+      code = skillRunsCode(name, { root: this.options.project.paths.root, orchidPlugin: this.pluginDir(), loaded: life.loaded ?? readLoaded(this.ledger), env: this.ownEnv() });
     } catch {
       code = undefined;
     }
-    this.activeSkills.set(who, { name, at: this.now(), code: code ?? true });
+    life.skills.set(who, { name, at: this.now(), code: code ?? true });
   }
 
   private async consume(session: OrchestratorSession): Promise<void> {
@@ -1011,8 +1047,7 @@ export class Supervisor {
   private handle(session: OrchestratorSession, event: SessionEvent): void {
     switch (event.type) {
       case "init":
-        if (event.claudeVersion) this.noteClaudeVersion(event.claudeVersion);
-        if (event.loaded) this.noteLoaded(event.loaded);
+        if (this.life) this.sessionUp(this.life, event);
         break;
       case "text":
         this.lastText = event.text;
@@ -1041,8 +1076,8 @@ export class Supervisor {
         break;
       case "turn_end":
         this.turnActive = false;
-        // The orchestrator's skill was for this turn; its workers' skills run out with the window.
-        this.activeSkills.delete("orchestrator");
+        // The orchestrator's skill was for this turn; a worker's ends with its session.
+        this.life?.skills.delete("orchestrator");
         this.turnEnded(event);
         break;
       case "sandbox_failed": {
@@ -1117,6 +1152,7 @@ export class Supervisor {
 
   /** A turn ended: record its spend, answer the owner, then stop for a limit or the budget, or go on. */
   private turnEnded(event: Extract<SessionEvent, { type: "turn_end" }>): void {
+    const retryFailed = this.sentTurnEnded(event);
     this.recordTurn(this.sessionId, event);
     const reply = this.replying && this.replyText.trim() ? this.replyText.trim() : undefined;
     if (reply) this.emit("reply", reply);
@@ -1142,7 +1178,7 @@ export class Supervisor {
     }
     if (event.ok) this.lastLimitAttempts = 0;
     // A turn Orchid interrupted itself (to get a message through, pause or clear) ends with an error; that is expected.
-    if (!event.ok && !this.interrupting) this.alert("turnFailed", `Orchestrator turn failed: ${event.error ?? "unknown error"}`);
+    if (!event.ok && !this.interrupting && !retryFailed) this.alert("turnFailed", `Orchestrator turn failed: ${event.error ?? "unknown error"}`);
     this.interrupting = false;
     const waiters = this.turnWaiters.splice(0);
     for (const w of waiters) w(event.ok);
@@ -1227,6 +1263,7 @@ export class Supervisor {
         await this.clear(reason);
         return;
       }
+      if (this.relayDecisions()) return;
       const next = this.outbox.shift();
       if (next !== undefined) this.deliver(next);
     } finally {
@@ -1327,6 +1364,7 @@ export class Supervisor {
     this.replying = msg.owner;
     this.replyText = "";
     this.current = msg;
+    this.sent = msg.owner ? undefined : msg.text;
     msg.started();
     this.session.send(msg.owner ? `${OWNER_PREFIX}\n\n${msg.text}` : msg.text);
   }
@@ -1497,6 +1535,11 @@ export class Supervisor {
       done: new Promise<TurnResult>((r) => (done = r)),
     };
     const msg: Pending = { text, owner, started, done };
+    if (owner && this.ledger.isOpen) {
+      // The owner is here: what earlier turns failed on is tried again after this.
+      this.unheard = undefined;
+      this.ledger.setSetting(UNHEARD_TOLD_KEY, undefined);
+    }
     const now = this._state === "running" && !this.turnActive && !!this.session;
     if (now) this.deliver(msg);
     else this.outbox.push(msg);
@@ -1506,6 +1549,114 @@ export class Supervisor {
       return true;
     };
     return { queued: !now, ...ticket, edit };
+  }
+
+  /**
+   * Tell an idle orchestrator what the owner decided since it was last told, and what Orchid sent in
+   * turns that failed, which wakes it. Called by
+   * the daemon every few seconds, at each turn's end, and by the idle timer. Returns whether it sent.
+   */
+  relayDecisions(): boolean {
+    if (this._state !== "running" || this.turnActive || !this.session || !actorRuns(this.ledger, this.options.config, "supervisorTimer")) return false;
+    // A notice of Idle that failed may be out of date by now: a newer one goes instead.
+    if (this.unsent.length) this.noticeIdle();
+    if (this.turnActive) return true;
+    const decisions = this.takeDecisions();
+    const again = this.resendWaits() ? [] : this.unsent;
+    if (decisions === undefined && !again.length) return false;
+    const text = [...again, ...(again.length ? ["(Sent again, because the turn failed. If you already acted on any of it, do not repeat it.)"] : []), ...(decisions ? [decisions] : [])].join("\n\n");
+    this.sendFromHuman(text);
+    this.sent = undefined;
+    this.resent = again.length;
+    if (!this.turnActive) {
+      // The API budget stopped it: it goes in a later session, and not from the outbox too.
+      this.resent = 0;
+      this.outbox = this.outbox.filter((m) => m.text !== text);
+      this.decisionsRead = undefined;
+    }
+    return true;
+  }
+
+  /** A turn failed, and it is too early to send again what it carried, or Idle is on (the owner's or working hours'). */
+  private resendWaits(): boolean {
+    const idle = idleState(this.ledger)?.by;
+    return !!this.unheard && (this.now() < this.unheard.at || (idle !== undefined && idle !== ROADMAP_DONE));
+  }
+
+  /** The message for what the owner decided and the orchestrator has not read, now being sent. */
+  private takeDecisions(): string | undefined {
+    const { ledger } = this;
+    const since = Number(ledger.getSetting(DELIVERED_KEY) ?? "0");
+    const look = (from = since) => ownerDecisions(ledger, this.options.config.hookCommand, from, this.now());
+    if (this.decisionsRead) return undefined;
+    if (this.unheard) {
+      // Their turn failed: again when due, or at once with something new.
+      if (look(this.unheard.last).text) this.unheard = undefined;
+      else if (this.resendWaits()) return undefined;
+    }
+    let found = look();
+    if (found.text && this.options.checkOwner) {
+      // The watch puts back what the owner did not decide first, so nothing forged is relayed.
+      try {
+        this.options.checkOwner();
+      } catch (err) {
+        this.timerFailed("owner watch", err);
+        return undefined;
+      }
+      found = look();
+    }
+    if (!found.text) {
+      if (found.last > since) ledger.setSetting(DELIVERED_KEY, String(found.last));
+      return undefined;
+    }
+    this.decisionsRead = { last: found.last, draft: found.draft };
+    for (const q of found.answered) {
+      if (tellingActs(q)) consumeAnswer(ledger, q);
+      trace(ledger, "supervisorTimer", `passed your answer to #${q.id} to the orchestrator`, { to: "ledger" });
+    }
+    return found.text;
+  }
+
+  /** Whether the orchestrator has read, or is reading, the owner's answer to this question. */
+  heardAnswer(id: number): boolean {
+    const told = this.ledger.eventsSince(0, "question.answered").filter((e) => e.payload.id === id).at(-1);
+    return !!told && told.id <= Math.max(Number(this.ledger.getSetting(DELIVERED_KEY) ?? "0"), this.decisionsRead?.last ?? 0);
+  }
+
+  /**
+   * A turn ended. What Orchid started it with (the owner's decisions, a worker's result) was heard,
+   * or is sent again: a few times with longer waits, then the owner is told once. Decisions an
+   * interrupt or a usage limit cut off go again at once. A checkpoint's turn carries nothing, so it
+   * never counts. Returns whether the failure needs no alert of its own: it follows one already told.
+   */
+  private sentTurnEnded(end: Extract<SessionEvent, { type: "turn_end" }>): boolean {
+    const { ledger, decisionsRead: read, sent, resent } = this;
+    if (end.ok && !end.rateLimited) {
+      if (read) ledger.setSetting(DELIVERED_KEY, String(read.last));
+      if (read?.draft) ledger.setSetting(DRAFT_NOTICE_KEY, new Date(this.now()).toISOString());
+      this.unsent.splice(0, resent);
+      if (read || resent) this.unheard = undefined;
+      // Turns work again, so what still waits is due. `tries` and the owner's alert stay: failing again neither loops nor repeats it.
+      if (this.unheard) this.unheard.at = this.now();
+      else if (ledger.getSetting(UNHEARD_TOLD_KEY) !== undefined) ledger.setSetting(UNHEARD_TOLD_KEY, undefined);
+    }
+    this.decisionsRead = this.sent = undefined;
+    this.resent = 0;
+    if (end.ok || end.rateLimited || this.interrupting || !(read || sent || resent)) return false;
+    if (sent) this.unsent.push(sent);
+    // Something else failed while a resend waits: it joins that one.
+    if (this.unheard && !read && !resent) return true;
+    const tries = this.unheard?.tries ?? 0;
+    const wait = RESEND_MS[tries];
+    const cursor = ledger.getSetting(DELIVERED_KEY) ?? "0";
+    this.unheard = { last: read?.last ?? Number(cursor), tries: tries + 1, at: this.now() + (wait ?? Infinity) };
+    // Once, over restarts too (a restart tries again).
+    if (wait === undefined && ledger.getSetting(UNHEARD_TOLD_KEY) !== cursor) {
+      ledger.setSetting(UNHEARD_TOLD_KEY, cursor);
+      const how = this.options.terminal ? "stop Orchid and start it again" : "write to the orchestrator";
+      this.alert("turnsKeepFailing", `The orchestrator's turn failed ${tries + 1} times (${(end.error ?? "unknown error").slice(0, 300)}), so it has not read what it needs to carry on${read ? ", your decision included. The decision is kept" : ""}. To try again, ${how}.`);
+    }
+    return tries > 0;
   }
 
   /**
@@ -1519,15 +1670,20 @@ export class Supervisor {
     if (this.idleTold === undefined || this.idleTold === variant || !this.session) return;
     this.idleTold = variant;
     const cmd = this.options.config.hookCommand;
+    const tell = (t: string) => {
+      this.unsent = this.unsent.filter((x) => x !== this.idleNotice);
+      this.idleNotice = t;
+      this.sendFromHuman(t);
+    };
     const hold = "Start no development: Orchid refuses new streams, workers and task starts, and holds landing, releases, sweeps and scheduled development jobs. Running work finishes.";
     const file = `When the owner asks for work, file it with \`${cmd} task add\` (it goes to the inbox) and say it waits for resume.`;
-    if (idle?.by === ROADMAP_DONE) return void this.sendFromHuman(`Orchid: Maintenance is on. ${roadmapDoneBrief(cmd)}`);
+    if (idle?.by === ROADMAP_DONE) return void tell(`Orchid: Maintenance is on. ${roadmapDoneBrief(cmd)}`);
     if (idle?.by === HOURS) {
       const st = idleStatus(this.ledger, this.options.config);
       const landing = this.options.config.idle?.hours?.landing ? " Already-approved work still lands through Orchid's auto-land." : "";
-      return void this.sendFromHuman(`Orchid: Idle is on outside working hours, until working hours start${st.untilText ? ` at ${st.untilText}` : ""}, or the owner resumes. Keep answering the owner, with the context you have. ${hold}${landing} ${file}`);
+      return void tell(`Orchid: Idle is on outside working hours, until working hours start${st.untilText ? ` at ${st.untilText}` : ""}, or the owner resumes. Keep answering the owner, with the context you have. ${hold}${landing} ${file}`);
     }
-    this.sendFromHuman(
+    tell(
       idle
         ? `Orchid: Idle is on (turned on by ${idle.by}). Keep answering the owner, with the context you have. ${hold} ${file}`
         : `Orchid: Idle is off; development continues. Check \`${cmd} status\` and the inbox items filed while idle, then carry on.`,
@@ -2033,6 +2189,8 @@ export class Supervisor {
       this.alert("workerRetry", `Worker ${agent.id} ${status} on ${outcome.taskId}; a fresh agent takes over (attempt ${outcome.attempt + 1} of ${outcome.budget + 1}).`);
       return status === "stalled";
     }
+    // Nothing to restart (a reviewer with no task, or a task already done): the orchestrator may be waiting for it.
+    if (outcome.action === "none" && !endedByEnvironment(ledger, agent)) messages.push(`Orchid: worker ${agent.id} ${status}${agent.task_id ? ` on ${agent.task_id}` : ""}, and Orchid starts no fresh agent for it. ${agent.last_summary ?? ""} Check what it left, then carry on.`);
     if (outcome.action === "escalate") {
       // The owner's one notice is the question's card in #inbox (#285 F6); no alert repeats it.
       messages.push(`Orchid: ${outcome.taskId} is paused after ${outcome.attempts} failed attempts; the owner is asked (question #${outcome.questionId}). Work on something else.`);
@@ -2066,7 +2224,6 @@ export class Supervisor {
     const cursor = Number(ledger.getSetting("heal.lastEvent") ?? "0");
     const events = ledger.eventsSince(cursor);
     const messages: string[] = [];
-    const applied: string[] = [];
     let interrupt = false;
     for (const e of events) {
       if (e.kind === "agent.updated") {
@@ -2090,7 +2247,7 @@ export class Supervisor {
         }
         interrupt = this.healOne(agent, to.status, messages) || interrupt;
       } else if (e.kind === "question.answered") {
-        // Answers reach the orchestrator whether they came from Discord, the CLI or the dashboard.
+        // What the owner decides reaches the orchestrator through relayDecisions.
         const q = ledger.getQuestion(Number(e.payload.id));
         // The owner's answer to a cause's question is Orchid's to act on (#500), not the orchestrator's.
         if (q && ENV_CAUSES.some((c) => q.agent_id === envTag(c)) && q.status === "answered" && !q.acted_at) {
@@ -2100,50 +2257,13 @@ export class Supervisor {
             if (first) messages.push(first);
           }
           // Any other answer leaves the work held: envTick asks again, so the hold always has an open question.
-          continue;
         }
-        if (q?.status === "answered" && q.agent_id !== "supervisor" && !q.acted_at) {
-          // The current answer (the owner may have changed it since), with their notes. From now
-          // on a change goes to the orchestrator as a new decision instead of replacing this.
-          const notes = q.notes.length ? ` Their note${q.notes.length === 1 ? "" : "s"}: ${q.notes.join(" / ")}` : "";
-          messages.push(`The human answered question #${q.id} ("${q.text}"): ${q.answer}.${notes}`);
-          consumeAnswer(ledger, q);
-          trace(ledger, "supervisorTimer", `passed your answer to #${q.id} to the orchestrator`, { to: "ledger" });
-        }
-      } else if (e.kind === "stream.merge_approved") {
-        const stream = ledger.getStream(String(e.payload.stream));
-        messages.push(
-          `The owner approved merging stream ${String(e.payload.stream)}${stream?.branch ? ` (branch ${stream.branch})` : ""}. Merge it into the main branch, ` +
-            `then \`${config.hookCommand} stream update ${String(e.payload.stream)} --status merged\`.`,
-        );
-      } else if (e.kind === "stream.not_now") {
-        // Not now (#86): the stream is dropped and its tasks are back in the inbox. Not an interrupt:
-        // that would end every stream's worker in the turn, not just this one.
-        const moved = (e.payload.moved ?? []) as string[];
-        messages.push(
-          `The owner pressed Not now on stream ${String(e.payload.stream)}. Stop its worker and send it no more work; its worktree and branch keep what it did. ` +
-            `${moved.length ? `Its tasks ${moved.join(", ")} are back in the inbox under Next release; ` : ""}do not work on them or reopen the stream until the owner promotes them. ` +
-            `Its branch ${String(e.payload.branch ?? "")} is kept${e.payload.archive ? ` (archived as ${String(e.payload.archive)})` : ""}. Ask \`${config.hookCommand} next\`.`,
-        );
-      } else if (e.kind === "task.retry_requested") {
-        messages.push(`The owner asked to retry ${String(e.payload.task)}; it is ready again. Ask \`${config.hookCommand} next\`.`);
-      } else if (e.kind === "intent.applied") {
-        applied.push(`${String(e.payload.kind)} (#${String(e.payload.question)}): ${String(e.payload.text)}`);
       } else if (e.kind === "handoff.requested") {
         messages.push(
           `Orchid: worker ${String(e.payload.agent)} in stream ${String(e.payload.stream ?? "?")} has compacted ${String(e.payload.compactions)} times, past its allowance. ` +
             "When it returns, do not send it more work: start a fresh agent for the stream's next step, pointed at HANDOFF.md.",
         );
       }
-    }
-    // The owner's intent answers, once Orchid applied them (#495): one short notice with the drafting commands, so the
-    // orchestrator acts on them now instead of rereading help. Each intent applies on its own, so it goes only once the
-    // prompt stops saying wait (no release answer still awaited), once, and only before any piece or goal of the plan exists.
-    if (applied.length && !firstPlanWaiting(ledger) && !ledger.getSetting(DRAFT_NOTICE_KEY) && !listGoals(ledger).length && !listPieces(ledger).length) {
-      ledger.setSetting(DRAFT_NOTICE_KEY, new Date(now).toISOString());
-      messages.push(
-        `Orchid applied the owner's answers: ${applied.join("; ")}. Draft the first plan now, each release goal first, then its tasks:\n${draftCommands(config.hookCommand).join("\n")}`,
-      );
     }
     if (events.length) ledger.setSetting("heal.lastEvent", String(events.at(-1)!.id));
     if (!messages.length) return;

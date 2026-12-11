@@ -81,13 +81,13 @@ export function watching(ledger: string, on: boolean): void {
 
 /**
  * Ledger settings only the owner changes: Idle, the owner's Resume outside working hours (#415),
- * the pause, spending freely (#232), the purpose, the release goals, and the owner's applied
+ * the pause, spending freely (#232), the hosts agents may reach (#596), the purpose, the release goals, and the owner's applied
  * answers about the intent (`intent:<kind>`, src/direction/intent.ts). The daemon's watch puts
  * back any write to them it did not make itself. The intent keys are here with the purpose they
  * record (#495): a forged `intent:purpose` left in place would mark the owner's answer as applied
  * for good, so the daemon's pass would never apply the real one after the watch put the purpose back.
  */
-export const OWNER_SETTINGS = ["idle", "idle.hours.override", "paused", "usage.free", "purpose"] as const;
+export const OWNER_SETTINGS = ["idle", "idle.hours.override", "paused", "usage.free", "purpose", "network.hosts"] as const;
 
 export function isOwnerSetting(key: string): boolean {
   return (OWNER_SETTINGS as readonly string[]).includes(key) || key.startsWith("goal:") || key.startsWith("intent:");

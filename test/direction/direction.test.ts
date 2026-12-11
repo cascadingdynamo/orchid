@@ -650,7 +650,7 @@ describe("why this, why now, and Not now (#86)", () => {
     const supervisor = supervised ? testSupervisor({ project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500, idleCheckMs: 10 }) : undefined;
     const b = new ControlBot(client, { ownerId: OWNER, project, supervisor, notifier: new MemoryNotifier(), pollMs: 0 });
     await b.start();
-    return { project, client, bot: b, ledger: project.ledger };
+    return { project, client, runner, bot: b, ledger: project.ledger };
   }
 
   it("opens every stream's post and first #orchestrator line with what it serves; Not now moves its tasks and keeps its branch", async () => {
@@ -718,14 +718,8 @@ describe("why this, why now, and Not now (#86)", () => {
     t.ledger.addTask({ id: "W1", title: "Web", status: "running", stream_id: "web" });
     expect((await orchid(repo, ["stream", "not-now", "web"], AGENT)).err).toMatch(/Only the owner/);
     expect((await orchid(repo, ["stream", "not-now", "web"])).out).toMatch(/^⏸️ Not now: 1 task moved to Next release; branch feat\/web kept \(feat\/web does not exist here\)\.$/);
-    const sent: string[] = [];
-    const send = sup.sendFromHuman.bind(sup);
-    sup.sendFromHuman = (text: string, owner?: boolean) => {
-      sent.push(text);
-      return send(text, owner);
-    };
-    await (sup as unknown as { healStreams(): Promise<void> }).healStreams();
-    expect(sent.find((m) => m.includes("Not now on stream web"))).toMatch(/Stop its worker and send it no more work/);
+    sup.relayDecisions();
+    await vi.waitFor(() => expect(t.runner.current!.received.find((m) => m.includes("Not now on stream web"))).toMatch(/Stop its worker and send it no more work/));
     // The weekly report reaches #activity as one message.
     t.ledger.logEvent("maintenance.report", { text: "Weekly health report: 0 note(s), not tasks." }, "orchid");
     await t.bot.sync();

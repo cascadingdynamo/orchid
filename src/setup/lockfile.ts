@@ -18,6 +18,8 @@ export interface Lockfile {
 
 const NPM = ["registry.npmjs.org"];
 const PYPI = ["pypi.org", "files.pythonhosted.org"];
+const CRATES = ["crates.io", "index.crates.io", "static.crates.io"];
+const GO = ["proxy.golang.org", "sum.golang.org"];
 
 export const LOCKFILES: readonly Lockfile[] = [
   { file: "package-lock.json", install: "npm ci", testScript: "npm test", hosts: NPM },
@@ -31,9 +33,27 @@ export const LOCKFILES: readonly Lockfile[] = [
   { file: "poetry.lock", hosts: PYPI },
   { file: "uv.lock", hosts: PYPI },
   { file: "Pipfile.lock", hosts: PYPI },
-  { file: "Cargo.lock", hosts: ["crates.io", "index.crates.io", "static.crates.io"] },
-  { file: "go.sum", hosts: ["proxy.golang.org", "sum.golang.org"] },
+  { file: "Cargo.lock", hosts: CRATES },
+  { file: "go.sum", hosts: GO },
 ];
+
+/** The manifests a new project has before its first install writes a lockfile, and their registry (#597). */
+const MANIFESTS: readonly Pick<Lockfile, "file" | "hosts">[] = [
+  { file: "package.json", hosts: NPM },
+  { file: "pyproject.toml", hosts: PYPI },
+  { file: "setup.py", hosts: PYPI },
+  { file: "Pipfile", hosts: PYPI },
+  { file: "Cargo.toml", hosts: CRATES },
+  { file: "go.mod", hosts: GO },
+];
+
+/**
+ * The registries the lockfiles and manifests at the top of `root` select. By name alone, never what
+ * is in them: an agent writes these files, so they may only pick from the fixed lists above.
+ */
+export function registriesIn(root: string, exists: (p: string) => boolean = existsSync): string[] {
+  return [...new Set([...LOCKFILES, ...MANIFESTS].filter((l) => exists(path.join(root, l.file))).flatMap((l) => l.hosts))];
+}
 
 /** The known lockfiles present in `root`, in the list's order. */
 export function lockfilesIn(root: string, exists: (p: string) => boolean = existsSync): Lockfile[] {

@@ -24,6 +24,7 @@ export class FakeSession {
     constructor(options, script) {
         this.options = options;
         this.script = script;
+        this.sandbox = options.sandbox;
         this.queue.push({ type: "init", sessionId: options.sessionId, ...(FakeSession.claudeVersion ? { claudeVersion: FakeSession.claudeVersion } : {}), ...(FakeSession.loaded ? { loaded: FakeSession.loaded } : {}) });
         // As Claude Code does at init: the model it runs on, the one asked for or its default.
         options.onModel?.({ type: "running", model: options.model ?? FakeSession.defaultModel });
@@ -38,6 +39,11 @@ export class FakeSession {
         if (this.reloadResult === "busy")
             throw Object.assign(new Error("session busy"), { errorCode: "reload_plugins_busy" });
         return { held: this.reloadResult === "held" };
+    }
+    /** The sandbox the session runs in now: its start's, or the last update's. */
+    sandbox;
+    async updateSandbox(settings) {
+        this.sandbox = settings;
     }
     emit(event) {
         this.queue.push(event);

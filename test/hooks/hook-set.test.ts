@@ -60,9 +60,27 @@ describe("one definition of the hooks Orchid needs (guard)", () => {
       // The plugin's group for this call does not stand down; a call another group serves does.
       const tool = g.matcher === "Read" ? "Read" : g.matcher === "*" ? "Bash" : g.matcher ? "Edit" : undefined;
       expect(pluginHookDuplicate(g.name, repo, {}, "/p", tool)).toBe(false);
-      expect(missingHooksNote(repo, {})).toContain(groupLabel(g));
+      expect(missingHooksNote(repo, {}, orchidRoot())).toContain(groupLabel(g));
     });
   }
+
+  it("`orchid update` tells a project what its settings lack, never Orchid's own install (#604)", async () => {
+    const repo = tempRepo();
+    await orchid(repo, ["init", "--template", "node", "--no-plugin"]);
+    const file = path.join(repo, ".claude", "settings.json");
+    const settings = JSON.parse(readFileSync(file, "utf8"));
+    delete settings.hooks.PostToolUse;
+    writeFileSync(file, JSON.stringify(settings, null, 2));
+    const update = async (install: string) => {
+      const out: string[] = [];
+      await runCli(["update", "--check"], { cwd: repo, env: {}, out: (t) => out.push(t), err: (t) => out.push(t), shell: { run: () => ({ code: 0, stdout: "", stderr: "" }) }, orchidRoot: install });
+      return out.join("\n");
+    };
+    expect(await update(tempRepo())).toContain(`Run \`orchid init\` in ${repo}`);
+    const own = await update(repo);
+    expect(own).toContain("Orchid is up to date");
+    expect(own).not.toContain("orchid init");
+  });
 
   it("stands the plugin down only for a group the settings carry", async () => {
     const repo = tempRepo();
@@ -71,7 +89,7 @@ describe("one definition of the hooks Orchid needs (guard)", () => {
       const tool = g.matcher === "Read" ? "Read" : g.matcher === "*" ? "Bash" : g.matcher ? "Write" : undefined;
       expect(pluginHookDuplicate(g.name, repo, {}, "/p", tool), groupLabel(g)).toBe(true);
     }
-    expect(missingHooksNote(repo, {})).toBeUndefined();
+    expect(missingHooksNote(repo, {}, orchidRoot())).toBeUndefined();
   });
 
   it("a plugin-only install passes doctor", async () => {
