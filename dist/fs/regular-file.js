@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 /**
  * Read a small file an agent could have written (a place's `.git` file or HEAD) without ever
  * waiting on it (#375): it is opened with O_NONBLOCK, so a named pipe (FIFO) put where git keeps a
@@ -33,6 +33,46 @@ export function readRegularBytes(file, max = 1 << 20, o = {}) {
             got += n;
         }
         return buf.subarray(0, got);
+    }
+    finally {
+        closeSync(fd);
+    }
+}
+/**
+ * Copy the regular file `file` to `to` as readRegularBytes reads it (O_NONBLOCK, O_NOFOLLOW, fstat on
+ * the descriptor, at most `max` bytes), in pieces, so a large pack file is never held whole. Written
+ * beside `to` and renamed over it. Anything but a regular file throws.
+ */
+export function copyRegularFile(file, to, max) {
+    const fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
+    const part = `${to}.orchid-part`;
+    try {
+        const st = fstatSync(fd);
+        if (!st.isFile())
+            throw new Error(`${file} is not a regular file (it is ${kindOf(st)})`);
+        if (st.size > max)
+            throw new Error(`${file} is larger than Orchid copies here (${max} bytes)`);
+        const out = openSync(part, "w");
+        try {
+            const buf = Buffer.alloc(1 << 20);
+            for (let at = 0;;) {
+                const n = readSync(fd, buf, 0, buf.length, at);
+                if (n === 0)
+                    break;
+                writeSync(out, buf, 0, n);
+                at += n;
+                if (at > max)
+                    throw new Error(`${file} grew past what Orchid copies here (${max} bytes)`);
+            }
+        }
+        finally {
+            closeSync(out);
+        }
+        renameSync(part, to);
+    }
+    catch (err) {
+        rmSync(part, { force: true });
+        throw err;
     }
     finally {
         closeSync(fd);

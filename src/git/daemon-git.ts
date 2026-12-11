@@ -1,11 +1,12 @@
 import type { ExecFileSyncOptions, SpawnSyncOptions, SpawnSyncReturns } from "node:child_process";
-import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { ALTERNATE_REFS_NONE, IN_PLACE, INTO_SUBMODULES, NO_PROGRAMS, safeGitConfig, safeGitEnv, type OwnerConfig } from "./safe.js";
 import { adminOf, dropScratchRepo, scratchPin, scratchRepo } from "./scratch.js";
 import { fromGit } from "./reported-path.js";
 import { gitFolderProblem, REDIRECT_VARS } from "./alternates.js";
+import { copyGitFolder, type Jail, type JailDirs, jailWords, NO_JAIL, placeJail, readPlaceFile } from "../authority/place-jail.js";
 import { OWNER_EXCLUDE_LINES } from "./owner-files.js";
 import { inodeText } from "../fs/identity.js";
 import { StampCache } from "../fs/stamp-cache.js";
@@ -155,13 +156,23 @@ const shq = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 const TRANSPORT_CONFIG = ["uploadpack.allowAnySHA1InWant=true", "receive.denyCurrentBranch=ignore", "receive.fsckObjects=true"];
 /** git for the shell that starts the other side: its absolute path, with `/` on Windows, where git's own sh reads it. */
 const shellGit = () => shq(process.platform === "win32" ? gitProgram().replace(/\\/g, "/") : gitProgram());
-const otherSide = (cmd: string, extra: readonly string[] = TRANSPORT_CONFIG) =>
-  `${Object.entries(AGENT_REPO_ENV).map(([k, v]) => `${k}=${shq(v)}`).join(" ")} ${shellGit()} ${[...agentRepoConfig(), ...extra].map((c) => `-c ${shq(c)}`).join(" ")} ${cmd}`;
+/**
+ * The other side's command line. With `jail`, git there runs confined to the agent's own place
+ * (place-jail.ts, #537 review): what it reads through a redirect planted after Orchid's check is only
+ * what the agent can read already.
+ */
+const otherSide = (cmd: string, extra: readonly string[] = TRANSPORT_CONFIG, jail?: { jail: Jail; dirs: JailDirs }) =>
+  `${repoEnvWords()} ${jailed(jail)}${shellGit()} ${[...agentRepoConfig(), ...extra].map((c) => `-c ${shq(c)}`).join(" ")} ${cmd}`;
+/** AGENT_REPO_ENV as the shell's assignments. */
+const repoEnvWords = () => Object.entries(AGENT_REPO_ENV).map(([k, v]) => `${k}=${shq(v)}`).join(" ");
+/** The jail's words in front of git, or none. */
+const jailed = (jail?: { jail: Jail; dirs: JailDirs }) => (jail ? `${jailWords(jail.jail, jail.dirs, gitProgram()).map(shq).join(" ")} ` : "");
+type Confined = { jail: Jail; places: string[] } | undefined;
 /** Only for a fetch from a repository of Orchid's or the owner's that needs a commit by name (makePlace). */
-const UPLOAD_PACK = () => `--upload-pack=${otherSide("upload-pack")}`;
-const RECEIVE_PACK = () => `--receive-pack=${otherSide("receive-pack")}`;
+const UPLOAD_PACK = (c?: Confined) => `--upload-pack=${otherSide("upload-pack", TRANSPORT_CONFIG, c && { jail: c.jail, dirs: { ro: c.places } })}`;
+const RECEIVE_PACK = (c?: Confined) => `--receive-pack=${otherSide("receive-pack", TRANSPORT_CONFIG, c && { jail: c.jail, dirs: { ro: [], rw: c.places } })}`;
 const NO_LAZY_FETCH = { GIT_NO_LAZY_FETCH: AGENT_REPO_ENV.GIT_NO_LAZY_FETCH } as const;
-const TRANSPORT: Record<string, () => string> = { fetch: UPLOAD_PACK, pull: UPLOAD_PACK, clone: UPLOAD_PACK, "ls-remote": UPLOAD_PACK, push: RECEIVE_PACK };
+const TRANSPORT: Record<string, (c?: Confined) => string> = { fetch: UPLOAD_PACK, pull: UPLOAD_PACK, clone: UPLOAD_PACK, "ls-remote": UPLOAD_PACK, push: RECEIVE_PACK };
 /**
  * The same other side for git's local transports started any other way (execGit, spawnGit): a
  * repository of Orchid's or the owner's, so git's own receive rules stay (no denyCurrentBranch=ignore).
@@ -169,28 +180,42 @@ const TRANSPORT: Record<string, () => string> = { fetch: UPLOAD_PACK, pull: UPLO
 const PLAIN_UPLOAD_PACK = () => `--upload-pack=${otherSide("upload-pack", [])}`;
 const PLAIN_TRANSPORT: Record<string, () => string> = { fetch: PLAIN_UPLOAD_PACK, pull: PLAIN_UPLOAD_PACK, clone: PLAIN_UPLOAD_PACK, "ls-remote": PLAIN_UPLOAD_PACK, push: () => `--receive-pack=${otherSide("receive-pack", ["receive.fsckObjects=true"])}` };
 
+/** agentRepoGit's own option: confine the other side of a transport to this repository's folder (historyCopy's source). */
+export interface AgentRepoOptions {
+  confine?: string;
+}
+
 /**
  * Git on, from or into a repository an agent could have written: the one hardened entry point
  * (see above). A fetch, pull, clone or ls-remote gets the hardened upload-pack, a push the hardened
  * receive-pack. Otherwise as execGit.
  */
-export function agentRepoGit(args: string[], options: ExecFileSyncOptions & GitOptions & { encoding: BufferEncoding }): string;
-export function agentRepoGit(args: string[], options: ExecFileSyncOptions & GitOptions): string | Buffer;
-export function agentRepoGit(args: string[], { exact, ...options }: ExecFileSyncOptions & GitOptions): string | Buffer {
+export function agentRepoGit(args: string[], options: ExecFileSyncOptions & GitOptions & AgentRepoOptions & { encoding: BufferEncoding }): string;
+export function agentRepoGit(args: string[], options: ExecFileSyncOptions & GitOptions & AgentRepoOptions): string | Buffer;
+export function agentRepoGit(args: string[], { exact, confine, ...options }: ExecFileSyncOptions & GitOptions & AgentRepoOptions): string | Buffer {
   const at = subcommandAt(args);
   if (at < 0) throw new Error("agentRepoGit runs a git subcommand.");
   refuseUnusedTransport(args, at);
   const pack = TRANSPORT[args[at]!];
   if (pack) refuseOwnPack(args, at);
+  // A transport into or out of a place's own git folder: that folder judged as every place's is
+  // (#537 review), and its other side confined to the place (place-jail.ts), so a redirect planted
+  // after the judging leads nowhere the agent can't read. No jail on this machine: refused, never run
+  // plain (syncMirror and historyCopy fetch from a checked copy there instead).
+  const places = [...refuseUnjudgedPlace(args, placedCwd(options.cwd)), ...(confine ? [confine] : [])];
+  let confined: Confined;
+  if (pack && places.length) {
+    const jail = placeJail();
+    if (!jail) throw new Error(`Orchid runs no git ${args[at]} with ${places.join(", ")}: ${NO_JAIL}.`);
+    confined = { jail, places };
+  }
   // safe.bareRepository=explicit: git finds no bare repository on its way up from where it runs (a
   // folder of plain files an agent wrote, whose config git would read); one named explicitly opens.
-  const full = [...[...agentRepoConfig(), "safe.bareRepository=explicit"].flatMap((c) => ["-c", c]), ...args.slice(0, at + 1), ...(pack ? [pack()] : []), ...args.slice(at + 1)];
+  const full = [...[...agentRepoConfig(), "safe.bareRepository=explicit"].flatMap((c) => ["-c", c]), ...args.slice(0, at + 1), ...(pack ? [pack(confined)] : []), ...args.slice(at + 1)];
   // No variable points this git at other objects (#537 review): only a place's pin sets GIT_COMMON_DIR.
   const env: NodeJS.ProcessEnv = { ...(options.env ?? ownEnv()), ...AGENT_REPO_ENV };
   for (const k of REDIRECT_VARS) delete env[k];
   const inv = invocation(full, placedCwd(options.cwd), env, { exact }, true);
-  // A transport into or out of a place's own git folder: that folder judged as every place's is (#537 review).
-  refuseUnjudgedPlace(full, options.cwd as string);
   return gitProcessOut(inv.args, { stdio: "pipe", ...options, cwd: options.cwd as string, env: inv.env });
 }
 
@@ -693,15 +718,33 @@ function fingerprint(gitdir: string): string {
 const REF = /^ref: (refs\/heads\/[A-Za-z0-9._\/-]{1,200})\n?$/;
 const SHA = /^([0-9a-f]{40}|[0-9a-f]{64})\n?$/;
 
-/** Read a small regular file of the clone's, never through a link. */
-function cloneFile(p: string, max = 4096): string | undefined {
+/** Read a small regular file of Orchid's own (a mirror's, the main repository's HEAD), never through a link. */
+function ownFile(p: string, max = 4096): string | undefined {
   try {
-    const s = lstatSync(p);
-    if (!s.isFile() || s.size > max) return undefined;
-    return readRegularFile(p, PROJECT_FILE_MAX);
+    return readRegularFile(p, max, { noFollow: true });
   } catch {
     return undefined;
   }
+}
+
+/** The most of a clone's index Orchid reads into its mirror. */
+const INDEX_MAX = 512 * 1024 * 1024;
+
+/**
+ * The checked copy of a clone's git folder that syncMirror fetches from where the machine has no
+ * jail (place-jail.ts): kept inside the mirror's folder, Orchid's, which no agent reaches, and
+ * removed with it.
+ */
+function cloneCopy(p: AgentPlace, mirror: string): string {
+  const copy = path.join(mirror, "orchid-clone-copy.git");
+  if (!existsSync(path.join(copy, "HEAD"))) {
+    rmSync(copy, { recursive: true, force: true });
+    plain(["init", "-q", "--bare", copy], p.root);
+  }
+  copyGitFolder(path.join(p.place, ".git"), copy);
+  const problem = gitFolderProblem(copy);
+  if (problem) throw new Error(`Orchid runs no git in ${p.place}: its copy ${problem}.`);
+  return copy;
 }
 
 /** Why the clone's git folder is not one Orchid will read from, or undefined. */
@@ -737,40 +780,41 @@ export function syncMirror(p: AgentPlace, force = false): string {
   // reads (#537). Written from Orchid's list, never copied from the clone an agent writes.
   const exclude = path.join(mirror, "info", "exclude");
   const excluded = `${OWNER_EXCLUDE_LINES.join("\n")}\n`;
-  if (cloneFile(exclude) !== excluded) {
+  if (ownFile(exclude) !== excluded) {
     mkdirSync(path.dirname(exclude), { recursive: true });
     writeFileSync(exclude, excluded);
   }
   const print = fingerprint(gitdir);
   const stampFile = path.join(mirror, "orchid-synced");
-  if (!force && cloneFile(stampFile, 1 << 20) === print) return mirror;
+  if (!force && ownFile(stampFile, 1 << 20) === print) return mirror;
+  // The clone is read only inside the jail (agentRepoGit confines a fetch from a place's own folder),
+  // or, with none on this machine, through a checked copy of Orchid's (#537 review, place-jail.ts).
+  const source = placeJail() ? gitdir : cloneCopy(p, mirror);
   const fromClone = (args: string[]) => agentRepoGit(["--git-dir", mirror, ...HARDENED_FETCH, "fetch", "-q", "--update-head-ok", "--no-tags", "--no-write-fetch-head", ...args], { cwd: p.root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-  fromClone(["--prune", gitdir, "+refs/heads/*:refs/heads/*"]);
+  fromClone(["--prune", source, "+refs/heads/*:refs/heads/*"]);
   plain(["--git-dir", mirror, ...HARDENED_FETCH, "fetch", "-q", "--update-head-ok", "--no-tags", "--prune", "--no-write-fetch-head", path.join(p.root, ".git"), "+refs/remotes/*:refs/remotes/*", "+refs/tags/*:refs/tags/*"], p.root);
   // The main line's local branches come from the main repository too: an agent's own copy of the
   // base branch in its clone does not stand in for the project's. The base is the one the daemon
   // resolved at its start, else the kept one (#497), never a guessed main or master.
-  const mainHead = REF.exec(cloneFile(path.join(p.root, ".git", "HEAD")) ?? "")?.[1];
+  const mainHead = REF.exec(ownFile(path.join(p.root, ".git", "HEAD")) ?? "")?.[1];
   const base = heldBase(p.root) ?? readKept(p.root)?.branch ?? passedBase(p.root);
   const wanted = [...(base ? [`refs/heads/${base}`] : []), ...(mainHead ? [mainHead] : [])];
   // for-each-ref with no pattern lists every ref: nothing named, nothing to fetch.
   const lines = wanted.length ? plain(["--git-dir", path.join(p.root, ".git"), "for-each-ref", "--format=%(refname)", ...wanted], p.root) : "";
   const mainLine = [...new Set(lines.split(GIT_OUTPUT).filter(Boolean))];
   if (mainLine.length) plain(["--git-dir", mirror, ...HARDENED_FETCH, "fetch", "-q", "--update-head-ok", "--no-tags", "--no-write-fetch-head", path.join(p.root, ".git"), ...mainLine.map((r) => `+${r}:${r}`)], p.root);
-  const head = cloneFile(path.join(gitdir, "HEAD")) ?? "";
+  // HEAD and the index are read as data, inside the jail too (readPlaceFile).
+  const head = readPlaceFile(p.place, path.join(gitdir, "HEAD"), 4096)?.toString("utf8") ?? "";
   const ref = REF.exec(head);
   const sha = SHA.exec(head);
   if (ref) plain(["--git-dir", mirror, "symbolic-ref", "HEAD", ref[1]!], p.root);
   else if (sha) {
-    fromClone([gitdir, sha[1]!]);
+    fromClone([source, sha[1]!]);
     plain(["--git-dir", mirror, "update-ref", "--no-deref", "HEAD", sha[1]!], p.root);
   }
-  const index = path.join(gitdir, "index");
-  try {
-    if (lstatSync(index).isFile()) copyFileSync(index, path.join(mirror, "index"));
-  } catch {
-    rmSync(path.join(mirror, "index"), { force: true });
-  }
+  const index = readPlaceFile(p.place, path.join(gitdir, "index"), INDEX_MAX);
+  if (index) writeFileSync(path.join(mirror, "index"), index);
+  else rmSync(path.join(mirror, "index"), { force: true });
   writeFileSync(stampFile, print);
   return mirror;
 }
@@ -980,14 +1024,17 @@ function agentRemote(args: string[], cwd: string): string | undefined {
 /**
  * Refuse a transport subcommand of agentRepoGit whose words name an agent's place's own repository
  * (its `.git`, as syncMirror fetches from) unless cloneProblem finds nothing there: git's other side
- * would read that git folder's alternates, commondir and links as they are (#537 review). Git aimed
+ * would read that git folder's alternates, commondir and links as they are (#537 review). The
+ * places it judged are returned: agentRepoGit confines the other side to them, since the agent can
+ * change its folder after this look. Git aimed
  * at a place itself is pinned to its mirror (placeEnv, which judges the clone first); this covers
  * the other way in. A word in an area that is no place Orchid made, or one Orchid can't place, is
  * refused too (fails closed).
  */
-function refuseUnjudgedPlace(args: string[], cwd: string): void {
+function refuseUnjudgedPlace(args: string[], cwd: string): string[] {
   const at = subcommandAt(args);
-  if (at < 0 || !REACHES.has(args[at]!)) return;
+  const judged: string[] = [];
+  if (at < 0 || !REACHES.has(args[at]!)) return judged;
   let dir = cwd;
   for (let i = 0; i < at; i++) if (args[i] === "-C" && args[i + 1] !== undefined) dir = join(dir, args[++i]!);
   for (const word of args.slice(at + 1)) {
@@ -1007,7 +1054,9 @@ function refuseUnjudgedPlace(args: string[], cwd: string): void {
     const own = place !== undefined && full !== undefined && [place.place, path.join(place.place, ".git")].includes(tryReal(full) ?? "");
     const problem = !place ? `${word} is in the agents' area but not a place Orchid made` : !own ? `${word} is not the place's own repository` : cloneProblem(place.place);
     if (problem) throw new Error(`Orchid runs no git ${args[at]} with ${word}: ${problem}.`);
+    judged.push(place!.place);
   }
+  return [...new Set(judged)];
 }
 
 /**
@@ -1440,7 +1489,18 @@ export function historyCopy(source: string, refs: [string, string][]): { dir: st
     const problem = own && !isRealDir(dotGit) ? `${dotGit} is not a folder (a link, or a file pointing elsewhere)` : gitFolderProblem(own ? dotGit : source);
     if (problem) throw new Error(`Orchid reads no history from ${source}: ${problem}.`);
     execGit(["init", "-q", "--bare", gitdir], { cwd: dir, stdio: "ignore" });
-    agentRepoGit([...HARDENED_FETCH, "fetch", "-q", "--no-tags", "--no-write-fetch-head", path.resolve(source), ...refs.map(([from, to]) => `+${from}:${to}`)], { cwd: dir, stdio: "ignore", timeout: HISTORY_COPY_TIMEOUT_MS, killSignal: "SIGKILL" });
+    // The source is read inside the jail, confined to its own folder; with none on this machine,
+    // through a checked copy of its git folder (#537 review, place-jail.ts).
+    const from = realpathSync.native(source);
+    let fetchFrom = from;
+    if (!placeJail()) {
+      fetchFrom = path.join(dir, "source.git");
+      execGit(["init", "-q", "--bare", fetchFrom], { cwd: dir, stdio: "ignore" });
+      copyGitFolder(own ? path.join(from, ".git") : from, fetchFrom);
+      const copied = gitFolderProblem(fetchFrom);
+      if (copied) throw new Error(`Orchid reads no history from ${source}: its copy ${copied}.`);
+    }
+    agentRepoGit([...HARDENED_FETCH, "fetch", "-q", "--no-tags", "--no-write-fetch-head", fetchFrom, ...refs.map(([from, to]) => `+${from}:${to}`)], { cwd: dir, stdio: "ignore", timeout: HISTORY_COPY_TIMEOUT_MS, killSignal: "SIGKILL", ...(fetchFrom === from ? { confine: from } : {}) });
   } catch (err) {
     dropScratchRepo(dir);
     throw err;

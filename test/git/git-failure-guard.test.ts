@@ -185,6 +185,7 @@ const RAW_OK: Record<string, { names: string[]; why: string }> = {
 
 /** `<file>` -> the programs it starts with node:child_process; never git, which goes through the git layer. */
 const CHILD_OK: Record<string, string> = {
+  "src/authority/place-jail.ts": "the jail (bwrap or sandbox-exec) around cat reading a clone's HEAD or index as data; git itself it never starts (#537 review)",
   "src/cli/app.ts": "Orchid itself (process.execPath), for the supervised child",
   "src/dashboard-link.ts": "the system's opener for the dashboard link",
   "src/forge/cli.ts": "the forge's CLI",

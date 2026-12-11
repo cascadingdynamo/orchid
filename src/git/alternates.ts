@@ -72,7 +72,8 @@ function linkProblem(p: string): string | undefined {
 
 /** The first entry under the store folder `dir` that is neither a plain file nor a folder (a link, a FIFO, a device), or undefined. */
 function storeProblem(dir: string, depth = 0): string | undefined {
-  if (depth > STORE_DEPTH) return `${dir} is nested deeper than git keeps objects or refs`;
+  // A branch named with more than STORE_DEPTH parts (a/b/c/...) is refused too: Orchid walks no deeper.
+  if (depth > STORE_DEPTH) return `${dir} is nested more than ${STORE_DEPTH} folders deep (a branch or tag name with more than ${STORE_DEPTH} slash-separated parts), deeper than Orchid checks a git folder, so it reads none of it`;
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });

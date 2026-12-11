@@ -75,6 +75,8 @@ describe("one way to run git", () => {
       "cli/app.ts": ["process.execPath"],
       // The share check's worker: Orchid's own scan script, forked with node (#288).
       "ledger/artifact-scan.ts": ["file"],
+      // The jail (bwrap or sandbox-exec, by absolute path) around cat reading a clone's HEAD or index (#537 review).
+      "authority/place-jail.ts": ["words[0]!"],
     };
     // A child_process function passed on as a value, with its reason: the forge CLI's runner (gh, glab).
     const VALUE_USES: Record<string, string[]> = { "forge/cli.ts": ["const exec = promisify(execFile);"] };
@@ -332,7 +334,10 @@ describe("no git reaches an agent's place without its git folder judged (#537 re
   });
 
   it("keeps the checks the list relies on", () => {
-    expect(body("agentRepoGit")).toMatch(/refuseUnjudgedPlace\(full,/);
+    expect(body("agentRepoGit")).toMatch(/refuseUnjudgedPlace\(args,/);
+    // Every place a transport names, and every folder a caller confines to, has its other side in the jail, or the run is refused (#537 review).
+    expect(body("agentRepoGit")).toMatch(/if \(pack && places\.length\) \{\n\s*const jail = placeJail\(\);\n\s*if \(!jail\) throw/);
+    expect(body("agentRepoGit")).toMatch(/pack\(confined\)/);
     expect(body("agentRepoGit")).toMatch(/for \(const k of REDIRECT_VARS\) delete env\[k\]/);
     expect(body("plain")).toMatch(/^\s*ownReposOnly\(args, cwd\);/m);
     expect(body("existingTip")).toMatch(/ownReposOnly\(/);
