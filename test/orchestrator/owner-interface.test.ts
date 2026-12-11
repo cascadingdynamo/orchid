@@ -5,6 +5,7 @@ import { DEFAULT_CONFIG, loadConfig, type OrchidConfig } from "../../src/config.
 import { applyIntent, askIntent } from "../../src/direction/intent.js";
 import { proposeGoal } from "../../src/direction/plan-pieces.js";
 import { plainWord } from "../../src/ledger/answer-how.js";
+import { ownerAction } from "../../src/ledger/owner-actions.js";
 import { OWNER_VISIBLE } from "../../src/ledger/questions.js";
 import { buildOrchestratorPrompt, draftCommands, firstPlanSection } from "../../src/orchestrator/prompt.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
@@ -64,8 +65,14 @@ describe("the orchestrator prompt follows the owner's interface (#495)", () => {
     expect(checked.map((f) => CHECKED_FLAG[f] ?? `(${f} has no line in CHECKED_FLAG)`).sort()).toEqual([...named].sort());
     // The --run rule as answer-how.ts prints it: plain words only (plainWord).
     expect(text).toContain("each word starts with a letter, or is a number or a flag, and\n  has no space inside");
-    expect(["release", "minor", "--force"].every(plainWord)).toBe(true);
-    expect(["stream", "note", "web", "--text", "a sentence"].every(plainWord)).toBe(false);
+    // Every example the prompt gives goes through the real path (ownerAction, as `question ask --run`
+    // does, then plainWord, as answer-how.ts does), and must have the outcome the prompt states.
+    const examples = [...text.matchAll(/`([^`]+)` (is printed|never is)/g)].map((m) => ({ line: m[1]!, printed: m[2] === "is printed" }));
+    expect(examples.map((e) => e.printed).sort()).toEqual([false, true]);
+    for (const { line, printed } of examples) {
+      const { argv } = ownerAction(line);
+      expect(argv.every(plainWord), line).toBe(printed);
+    }
     const ledger = testLedger(path.join(tempDir(), "orchid.db"));
     const ask = (fields: Record<string, unknown>) => () => ledger.askQuestion({ text: "Which way?", kind: "choose", options: ["ship", "wait"], recommend: "wait", why: "it is ready", ...fields } as never);
     const command = "run orchid release minor";
