@@ -166,7 +166,7 @@ afterEach(async () => {
 });
 
 describe("from an empty project to verified work on main", () => {
-  it("takes one owner ✅ and no Git, no config edit and no false alert", async (ctx) => {
+  it.skipIf(process.platform === "win32")("takes one owner ✅ and no Git, no config edit and no false alert", async (ctx) => {
     const missing = realSandboxMissing();
     if (missing) return noRealRun(ctx, missing);
     w = await world();
@@ -214,8 +214,8 @@ describe("from an empty project to verified work on main", () => {
     // Health and other warnings of an empty project want one reason, as the gates say.
     await bash(builder, "orchid task done hello --reason 'first code in the project'");
     // An agent can't put it on main: not with Git, even past Orchid's checkers, and not through Orchid.
-    expect((await inSandbox(builder, `git -C ${root} update-ref refs/heads/main ${built}`)).code).not.toBe(0);
-    expect((await inSandbox(builder, `git push -q ${root} HEAD:refs/heads/other`)).code).not.toBe(0);
+    expect((await inSandbox(builder, `git -C '${root}' update-ref refs/heads/main ${built}`)).code).not.toBe(0);
+    expect((await inSandbox(builder, `git push -q '${root}' HEAD:refs/heads/other`)).code).not.toBe(0);
     expect(await bash(orch, "orchid stream merge hello", false)).toMatch(/only the owner merges into main/);
     expect(git(root, "rev-parse", "main")).toBe(start);
     await bash(builder, `orchid agent update ${builder.options.env.ORCHID_AGENT_ID} --status done --summary built`);

@@ -49,9 +49,9 @@ describe("the orchestrator prompt teaches how streams land", () => {
     expect(text).not.toContain("closes issues when their tasks are done");
   });
 
-  it("AC1: without a remote and CI, a stream is marked merged directly", () => {
+  it("AC1: without a remote and CI, Orchid merges on the owner's yes, and the orchestrator does neither (#609)", () => {
     const text = prompt(tempRepo());
-    expect(text).toContain("stream update <s> --status merged`.");
+    expect(text).toContain("Orchid asks the owner and merges it into main itself on their yes");
     expect(text).not.toContain("stream merge <s>");
   });
 });

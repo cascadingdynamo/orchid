@@ -55,6 +55,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   { file: "authority/watch.ts", holds: 'rel.startsWith("..")', why: "a resolved relative path (the roadmap file the watch puts back, #495)" },
   { file: "authority/place-jail.ts", holds: 'rel.startsWith("..")', why: "a resolved relative path (whether git's folder is inside a system folder the jail binds)" },
   { file: "authority/place-jail.ts", holds: "r.startsWith(s + path.sep)", why: "a resolved absolute path against a scratch folder Orchid made (jailScratchOf)" },
+  { file: "authority/watch.ts", holds: 'if (key.startsWith("land.approved:")) return', why: "a ledger setting key, named for the owner's alert (#609), not a command word" },
   { file: "authority/watch.ts", holds: 'if (key.startsWith("goal:")) return', why: "a ledger setting key, named for the owner's alert, not a command word" },
   { file: "authority/watch.ts", holds: "if (key.startsWith(`${PIECE_PREFIX}goal/`)) return", why: "a plan piece's ledger key, named for the owner's alert (#507), not a command word" },
   { file: "authority/watch.ts", holds: "if (key.startsWith(`${PIECE_PREFIX}task/`)) return", why: "a plan piece's ledger key, named for the owner's alert (#507), not a command word" },
