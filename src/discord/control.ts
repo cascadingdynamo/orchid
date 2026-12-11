@@ -1276,7 +1276,6 @@ export class ControlBot {
       const sha = builtCommit(this.ledger, this.options.project.paths.root, stream.id);
       const offered = `merge.offered:${stream.id}`;
       if (this.ledger.getSetting(offered) === (sha ?? "none")) continue;
-      this.ledger.setSetting(offered, sha ?? "none");
       const pr = JSON.parse(this.ledger.getSetting(`pr:${stream.id}`) ?? "null") as { number: number; url: string } | null;
       const thread = this.ledger.getSetting(`forum:stream:${stream.id}`);
       const head = `Stream ${thread ? this.links.thread(stream.display_name, thread) : stream.display_name} has finished all its tasks and waits to be merged (branch ${stream.branch ?? "?"}${pr ? `, ${this.links.pr(pr.number)}` : ""}). Its slot is free.`;
@@ -1284,6 +1283,8 @@ export class ControlBot {
       if (this.landsItself()) await this.post("orchestrator", `${head} Orchid merges its PR once the checks are green.`);
       else if (sha) await this.postWithShortcut(`${head} React ✅ and Orchid merges commit ${sha.slice(0, 7)} into main.`, "✅", { action: "merge", stream: stream.id, sha });
       else await this.post("orchestrator", `${head} Orchid can't merge it yet: it has no record of a commit whose checks passed, so a task in it has to be finished again.`);
+      // After the post: one Discord did not take is offered again.
+      this.ledger.setSetting(offered, sha ?? "none");
     }
   }
 
