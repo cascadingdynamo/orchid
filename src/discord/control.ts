@@ -43,6 +43,7 @@ import { recordingClient, recordingNotifier } from "./record.js";
 import { archiveOldAttachments, attachmentLines, saveAttachments, tooBigReply, withAttachments, type SavedAttachment } from "./attachments.js";
 import { OUTSIDE_REPLY, ProjectScope, scopedClient, type DiscordProjects } from "./projects.js";
 import { prRequired } from "../streams/merge.js";
+import { approveLanding, builtCommit } from "../streams/local-land.js";
 import { notNow, notNowText, type NotNowResult } from "../direction/not-now.js";
 import { precision, precisionBadge } from "../direction/record.js";
 import { markPromoted, whyLine } from "../direction/serves.js";
@@ -323,6 +324,8 @@ export interface ControlBotOptions {
    * says the command cannot run from Discord.
    */
   runOwnerCommand?: (argv: string[]) => Promise<{ code: number; output: string }>;
+  /** Merge what the owner's ✅ just approved, now; the daemon's landing pass retries it either way. */
+  onMergeApproved?: () => void;
   /** How often to renew "typing…" while the orchestrator works on the owner's message. */
   typingMs?: number;
   /**
@@ -932,6 +935,7 @@ export class ControlBot {
         await this.handleEvent(event);
         this.ledger.setSetting("discord.lastEvent", String(event.id));
       }
+      await this.offerMerges();
       await this.postInboxCards();
       await this.postUnsentQuestions();
       await this.closeDuePolls();
@@ -1008,6 +1012,15 @@ export class ControlBot {
       case "stream.pr_merged":
         await this.streamLine(String(p.stream), `Merged PR #${String(p.pr)}${p.base ? ` into ${String(p.base)}` : ""}.`);
         break;
+      case "stream.merged_locally":
+        await this.post("orchestrator", `Merged stream ${this.streamName(String(p.stream))} into ${String(p.base)}.`);
+        break;
+      case "stream.merge_held": {
+        const line = `Stream ${this.streamName(String(p.stream))} is not merged yet. ${String(p.why)}`;
+        if (p.who === "owner") await this.post("alerts", line);
+        else await this.streamLine(String(p.stream), p.who === "stream" ? `${line} The orchestrator has it fixed, then Orchid asks you again.` : line);
+        break;
+      }
       case "stream.land_waiting": {
         const why = (p.why ?? []) as string[];
         await this.streamLine(String(p.stream), `${p.pr ? `PR #${String(p.pr)}` : "The PR"} waits to merge: ${why.join(" ")}`);
@@ -1213,6 +1226,10 @@ export class ControlBot {
 
   // ---- #orchestrator: the feed and the board --------------------------------------------
 
+  private streamName(id: string): string {
+    return this.ledger.getStream(id)?.display_name || id;
+  }
+
   /** A task by name, for people: "**Add sum.js** (M1)". */
   private taskName(t: Pick<Task, "id" | "title"> & { issue?: number | null }): string {
     return `**${t.title}** (${t.issue ? this.links.issue(t.issue, t.id) : t.id})`;
@@ -1245,25 +1262,37 @@ export class ControlBot {
     const text = firstMention ? `${whyLine(this.ledger, task.stream_id!)}\n${said}` : said;
     if (status === "blocked" || status === "paused") await this.postWithShortcut(`${text} React 🔁 to retry it.`, "🔁", { action: "retry", task: task.id });
     else await this.post("orchestrator", text);
-    if (status === "done" && task.stream_id) {
-      const stream = this.ledger.getStream(task.stream_id);
-      if (stream && awaitingMerge(this.ledger, stream)) {
-        const pr = JSON.parse(this.ledger.getSetting(`pr:${stream.id}`) ?? "null") as { number: number; url: string } | null;
-        const thread = this.ledger.getSetting(`forum:stream:${stream.id}`);
-        const head = `Stream ${thread ? this.links.thread(stream.display_name, thread) : stream.display_name} has finished all its tasks and waits to be merged (branch ${stream.branch ?? "?"}${pr ? `, ${this.links.pr(pr.number)}` : ""}). Its slot is free.`;
-        // Where streams land through PRs, Orchid merges them itself (src/streams/land.ts): nothing to ask.
-        if (this.landsItself()) await this.post("orchestrator", `${head} Orchid merges its PR once the checks are green.`);
-        else await this.postWithShortcut(`${head} React ✅ to have the orchestrator merge it.`, "✅", { action: "merge", stream: stream.id });
-      }
+  }
+
+  /**
+   * Each finished stream's one post in #orchestrator: Orchid merges its PR, or asks the owner. Read
+   * from the ledger as it stands, not from the event that finished it: the worker's turn may
+   * outlast its last task, and the stream waits for a merge only once its editor is gone (#609).
+   * The owner's ✅ says yes to the commit named, which its checks passed on, and to no later one.
+   */
+  private async offerMerges(): Promise<void> {
+    for (const stream of this.ledger.listStreams()) {
+      if (!awaitingMerge(this.ledger, stream) || isSpikeStream(this.ledger, stream) || !this.ledger.streamTasks(stream.id).some((t) => t.status === "done")) continue;
+      const sha = builtCommit(this.ledger, this.options.project.paths.root, stream.id);
+      const offered = `merge.offered:${stream.id}`;
+      if (this.ledger.getSetting(offered) === (sha ?? "none")) continue;
+      this.ledger.setSetting(offered, sha ?? "none");
+      const pr = JSON.parse(this.ledger.getSetting(`pr:${stream.id}`) ?? "null") as { number: number; url: string } | null;
+      const thread = this.ledger.getSetting(`forum:stream:${stream.id}`);
+      const head = `Stream ${thread ? this.links.thread(stream.display_name, thread) : stream.display_name} has finished all its tasks and waits to be merged (branch ${stream.branch ?? "?"}${pr ? `, ${this.links.pr(pr.number)}` : ""}). Its slot is free.`;
+      // Where streams land through PRs, Orchid merges them itself (src/streams/land.ts): nothing to ask.
+      if (this.landsItself()) await this.post("orchestrator", `${head} Orchid merges its PR once the checks are green.`);
+      else if (sha) await this.postWithShortcut(`${head} React ✅ and Orchid merges commit ${sha.slice(0, 7)} into main.`, "✅", { action: "merge", stream: stream.id, sha });
+      else await this.post("orchestrator", `${head} Orchid can't merge it yet: it has no record of a commit whose checks passed, so a task in it has to be finished again.`);
     }
   }
 
   /**
    * Reactions are never a way to answer questions; they are two fixed shortcuts on Orchid's own
-   * posts: ✅ on "waits to be merged" asks the orchestrator to merge, 🔁 on "Blocked"/"Paused"
+   * posts: ✅ on "waits to be merged" has Orchid merge it into main, 🔁 on "Blocked"/"Paused"
    * puts the task back to ready. Orchid adds the emoji itself, so it is one tap.
    */
-  private async postWithShortcut(text: string, emoji: string, shortcut: { action: "merge"; stream: string } | { action: "retry"; task: string }): Promise<void> {
+  private async postWithShortcut(text: string, emoji: string, shortcut: { action: "merge"; stream: string; sha: string } | { action: "retry"; task: string }): Promise<void> {
     try {
       const msg = await this.client.send(this.ids.orchestrator, text);
       this.ledger.setSetting(`react:${msg.id}`, JSON.stringify({ ...shortcut, emoji, text }));
@@ -1278,15 +1307,22 @@ export class ControlBot {
     if (r.userId !== this.options.ownerId || r.channelId !== this.ids.orchestrator) return;
     const raw = this.ledger.getSetting(`react:${r.messageId}`);
     if (!raw) return;
-    const shortcut = JSON.parse(raw) as ({ action: "merge"; stream: string } | { action: "retry"; task: string }) & { emoji: string; text?: string };
+    const shortcut = JSON.parse(raw) as ({ action: "merge"; stream: string; sha?: string } | { action: "retry"; task: string }) & { emoji: string; text?: string };
     if (r.emoji !== shortcut.emoji) return;
     this.ledger.setSetting(`react:${r.messageId}`, undefined); // one use
     // The post's own edit is the confirmation; nothing new is posted.
     let badge: string;
     if (shortcut.action === "merge") {
-      this.ledger.logEvent("stream.merge_approved", { stream: shortcut.stream, via: "discord" }, "owner");
       this.ledger.setSetting(SETTING_MERGE_POST(shortcut.stream), undefined);
-      badge = "✅ Merge approved. The orchestrator merges it next.";
+      const stream = this.ledger.getStream(shortcut.stream);
+      if (!stream || stream.status === "merged" || stream.status === "dropped") return;
+      // The stream went on since this post, or the post is from before posts named a commit: the newer post asks.
+      if (!shortcut.sha || builtCommit(this.ledger, this.options.project.paths.root, stream.id) !== shortcut.sha) {
+        if (shortcut.text) await this.client.editMessage(this.ids.orchestrator, r.messageId, `${shortcut.text}\n\nNot merged: the stream has newer work. React on its newer post instead.`).catch(() => {});
+        return;
+      }
+      approveLanding(this.ledger, stream.id, shortcut.sha);
+      badge = "✅ Approved. Orchid merges it into main.";
     } else {
       const task = this.ledger.getTask(shortcut.task);
       if (!task || (task.status !== "blocked" && task.status !== "paused")) return;
@@ -1302,6 +1338,7 @@ export class ControlBot {
       badge = "🔁 Ready again.";
     }
     if (shortcut.text) await this.client.editMessage(this.ids.orchestrator, r.messageId, `${shortcut.text}\n\n${badge}`).catch(() => {});
+    if (shortcut.action === "merge") this.options.onMergeApproved?.();
     await this.sync();
   }
 

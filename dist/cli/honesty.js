@@ -8,7 +8,9 @@ import { gitState } from "../git/git-state.js";
 import { taskWorktree } from "../ledger/gates.js";
 import { changedPromiseDocs, parseSelfCheck, recordSelfCheck, selfCheckProblemsAt, selfCheckTemplate, taskDoneWhen } from "../ledger/selfcheck.js";
 import { blindBrief, finishBlindReview, reviewedFiles, pendingBlindReviews, recordFinding, reviewCaller } from "../streams/blind-review.js";
-import { baseHead, baseOf } from "../streams/landed.js";
+import { baseOf, landedRef } from "../streams/landed.js";
+import { prRequired } from "../streams/merge.js";
+import { commitAt } from "../git/gate-read.js";
 import { awaitingVerification, CANT_REPRODUCE_LABEL, checkRecorderProblem, recordVerification, ownerFiled, parseVerification, recordCantReproduce, recordReproduction, reproduction, taskChecklist, uncheckedPoints } from "../streams/verify.js";
 import { statusLabel } from "../streams/work-state.js";
 import { readText } from "../text/lines.js";
@@ -24,7 +26,7 @@ export function freshAgentWork(p, cmd) {
     const out = [];
     const toVerify = awaitingVerification(p.ledger);
     if (toVerify.length) {
-        out.push(`Also: ${toVerify.length} landed task(s) wait for a verifier before their issues close: ${toVerify.slice(0, 3).map((t) => `${t.id} (issue #${t.issue})`).join(", ")}. Register it with \`${cmd} agent register --role worker --kind reviewer --verify <id>\` (Orchid makes its worktree on the default branch) and start an orchid:verifier worker there with \`${cmd} task checklist <id>\`; it records \`${cmd} task verify <id> --file <report>\`.`);
+        out.push(`Also: ${toVerify.length} landed task(s) wait for a verifier: ${toVerify.slice(0, 3).map((t) => (t.issue ? `${t.id} (issue #${t.issue}, open until then)` : t.id)).join(", ")}. Register it with \`${cmd} agent register --role worker --kind reviewer --verify <id>\` (Orchid makes its worktree on the default branch) and start an orchid:verifier worker there with \`${cmd} task checklist <id>\`; it records \`${cmd} task verify <id> --file -\`, the report on stdin.`);
     }
     const pending = pendingBlindReviews(p.ledger);
     const spawn = `Register it with \`${cmd} agent register --role worker --kind reviewer --review <stream>\` (Orchid makes its worktree at the commit under review) and start a fresh orchid:blind-reviewer worker there with only the output of \`${cmd} review brief <stream>\`, nothing else.`;
@@ -44,12 +46,14 @@ export function registerHonestyCommands(program, task, ctx) {
             throw new Error(`No task with id ${id}`);
         return t;
     };
+    /** The text a --file names; `-` is what was piped in. */
+    const fileText = async (p, file) => (file === "-" ? ctx.stdin() : readText(agentPath(deps.env, p.paths.root, deps.cwd, file)));
     task
         .command("selfcheck <id>")
         .description("Record the done self-check: each Done when line with the test that proves it, the likely ways the change fails, in proportion to it, with their tests, and each changed doc's promises with theirs.")
-        .option("--file <path>", "the self-check, as markdown (see --template)")
+        .option("--file <path>", "the self-check, as markdown (see --template); - reads it from stdin, so nothing is left in the worktree")
         .option("--template", "print a self-check to fill in, with the task's Done when lines and changed docs")
-        .action((id, opts) => {
+        .action(async (id, opts) => {
         const p = ctx.open();
         const config = loadConfig(p.paths.root);
         const t = taskOf(p, id);
@@ -59,7 +63,7 @@ export function registerHonestyCommands(program, task, ctx) {
         const doneWhen = taskDoneWhen(p.ledger, t);
         if (opts.template || !opts.file)
             return deps.out(selfCheckTemplate(doneWhen, changed.docs));
-        const check = { ...parseSelfCheck(readText(agentPath(deps.env, p.paths.root, deps.cwd, opts.file))), commit: gitState(cwd).commit ?? undefined };
+        const check = { ...parseSelfCheck(await fileText(p, opts.file)), commit: gitState(cwd).commit ?? undefined };
         recordSelfCheck(p.ledger, id, check, actorOf(deps));
         const problems = selfCheckProblemsAt(check, doneWhen, changed);
         ctx.refresh();
@@ -100,7 +104,7 @@ export function registerHonestyCommands(program, task, ctx) {
     });
     task
         .command("checklist <id>")
-        .description("What the verifier checks before the task's issue closes: each point of the issue and the plan's Done when lines, and the proof to re-run.")
+        .description("What the verifier checks once the task has landed (its issue closes only after): each point of the issue and the plan's Done when lines, and the proof to re-run.")
         .action((id) => {
         const p = ctx.open();
         const t = taskOf(p, id);
@@ -118,9 +122,9 @@ export function registerHonestyCommands(program, task, ctx) {
     task
         .command("verify <id>")
         .description("Record the verifier's check of landed work on the default branch: the proof it re-ran and each checklist point. The issue closes only when every point is checked.")
-        .requiredOption("--file <path>", "the report, in the shape orchid task checklist prints")
+        .requiredOption("--file <path>", "the report, in the shape orchid task checklist prints; - reads it from stdin")
         .option("--commit <sha>", "the default-branch commit checked (default: the default branch's head here)")
-        .action((id, opts) => {
+        .action(async (id, opts) => {
         const p = ctx.open();
         const config = loadConfig(p.paths.root);
         const t = taskOf(p, id);
@@ -128,16 +132,17 @@ export function registerHonestyCommands(program, task, ctx) {
         const problem = checkRecorderProblem(p.ledger, t, callerHere(deps, p), "verify");
         if (problem)
             throw new Error(problem);
-        const report = parseVerification(readText(agentPath(deps.env, p.paths.root, deps.cwd, opts.file)));
+        const report = parseVerification(await fileText(p, opts.file));
         if (!report.proof)
             throw new Error("The report has no ## Proof line: say what you re-ran on the default branch and what it printed.");
-        const commit = opts.commit ?? baseHead(p.paths.root, config);
+        const head = commitAt(p.paths.root, landedRef(p.paths.root, config, prRequired(p.paths.root, config).on));
+        const commit = opts.commit ?? (head.ok ? head.out : undefined);
         if (!commit)
             throw new Error("Could not read the default branch's head here; pass --commit <sha>.");
         recordVerification(p.ledger, t, { commit, proof: report.proof, points: report.points, actor: actorOf(deps, p) }, callerHere(deps, p));
         const left = uncheckedPoints(p.ledger, t, taskChecklist(p.ledger, t));
         ctx.refresh();
-        deps.out(left.length ? `${id}: checked on ${commit.slice(0, 10)}; ${left.length} point(s) left, so the issue stays open: ${left.map((x) => `"${x}"`).join(", ")}.` : `${id}: every point checked on ${commit.slice(0, 10)}.`);
+        deps.out(left.length ? `${id}: checked on ${commit.slice(0, 10)}; ${left.length} point(s) left${t.issue ? ", so the issue stays open" : ""}: ${left.map((x) => `"${x}"`).join(", ")}.` : `${id}: every point checked on ${commit.slice(0, 10)}.`);
         if (left.length)
             ctx.fail();
     });

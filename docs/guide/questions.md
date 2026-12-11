@@ -139,9 +139,9 @@ and replies in a thread on the card add a note that reaches the orchestrator wit
 later, what you write there goes to the orchestrator as a new message.
 
 Reactions never answer questions. They are two fixed shortcuts on Orchid's own posts in
-#orchestrator, where Orchid adds the emoji for you: ✅ on "waits to be merged" tells the
-orchestrator to merge that stream (only where streams don't land through PRs; there Orchid
-merges them itself, see [Landing streams on main](merging.md)), and 🔁 on "Blocked" or "Paused" puts the task back to
+#orchestrator, where Orchid adds the emoji for you: ✅ on "waits to be merged" has Orchid
+merge that stream into main ([how](merging.md#without-prs-your-yes-and-orchid-merges); where streams
+land through PRs Orchid merges them without asking), and 🔁 on "Blocked" or "Paused" puts the task back to
 ready; the post is edited to say so. Each week, with the bug report, Orchid creates a "weekly
 review" server event with the week's reports in it.
 

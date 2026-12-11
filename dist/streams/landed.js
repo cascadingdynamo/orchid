@@ -80,6 +80,22 @@ export function baseHead(root, config) {
     }
     return undefined;
 }
+/**
+ * The ref finished work stands on: the remote's copy of the base where the forge decides what is on
+ * it (`prs`: streams land through PRs), else local main once it holds everything the remote's copy
+ * does. Without PRs Orchid lands on local main, so the remote's copy may be behind, or not exist.
+ */
+export function landedRef(root, config, prs) {
+    const remote = `refs/remotes/${remoteOf(config)}/${baseOf(config)}`;
+    const local = `refs/heads/${baseOf(config)}`;
+    const there = commitAt(root, remote);
+    if (there.ok && !there.out)
+        return local;
+    if (prs || !there.ok)
+        return remote;
+    const on = gateIsAncestor(root, there.out, local);
+    return on.ok && on.out ? local : remote;
+}
 const runBaseKey = (runId) => `run.onbase:${runId}`;
 /**
  * Note, when a run is recorded, whether its commit was on the default branch already (the last

@@ -2,6 +2,7 @@ import { forgeNamingProblem } from "../forge/forge.js";
 import { spawnGit } from "../git/daemon-git.js";
 import { commitAt, commits, isAncestor } from "../git/gate-read.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
+import { prRequired } from "../streams/merge.js";
 import { LINE_BREAK } from "../text/lines.js";
 export const baseNames = (config) => ({ base: baseOf(config), remote: remoteOf(config) });
 const VERIFIED = "base.verified";
@@ -91,7 +92,7 @@ export function baseProblem(root, names, real, o = {}) {
     // Without PRs streams land on local main, so main ahead of the forge is landed work: it goes up,
     // never back (a reset would throw it away).
     if (o.localLanding)
-        return `${out.join(". ")}. Streams land on local ${names.base} here (merge.requirePr is off), so this is landed work the forge doesn't have yet. Orchid won't sync, release or start streams until it is on the forge: push ${names.base} to the forge (git push ${names.remote} ${names.base}). Orchid never moves local ${names.base} or your work back itself`;
+        return `${out.join(". ")}. Streams land on local ${names.base} here without PRs, so this is landed work the forge doesn't have yet. Orchid won't sync, release or start streams until it is on the forge: push ${names.base} to the forge (git push ${names.remote} ${names.base}). Orchid never moves local ${names.base} or your work back itself`;
     return `${out.join(". ")}. Orchid won't land, merge, sync, release or start streams until this is resolved: reset it to the forge's ${names.base} (git fetch ${names.remote} ${names.base}, then move the ref to ${real.slice(0, 7)}), or land that work through a PR. Orchid never moves local main or your work back itself`;
 }
 /**
@@ -109,7 +110,7 @@ export async function verifiedBase(root, config, pulls, ledger) {
         problem = real.problem;
     else {
         const missing = haveCommit(root, names, real.sha);
-        problem = missing ? `Orchid can't check ${names.base}: ${missing}` : baseProblem(root, names, real.sha, { localLanding: config.merge?.requirePr === false });
+        problem = missing ? `Orchid can't check ${names.base}: ${missing}` : baseProblem(root, names, real.sha, { localLanding: !prRequired(root, config).on });
         kind = missing ? "unknown" : `ahead:${[...(problem ?? "").matchAll(/(refs\/\S+) is at/g)].map((m) => m[1]).join(",")}`;
     }
     if (problem) {

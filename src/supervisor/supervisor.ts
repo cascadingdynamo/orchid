@@ -1,5 +1,6 @@
 import { own, questionTaskId, reminderPings, type QuestionPart } from "../ledger/questions.js";
-import { isCheckerFor } from "../streams/verify.js";
+import { checking } from "../streams/blind-review.js";
+import { treeFiles } from "../git/gate-read.js";
 import { everyTick, isClosedDbError, type Tick } from "../db/ticks.js";
 import { sessionModel } from "../models/session.js";
 import { orchestratorPlace } from "../git/admin.js";
@@ -411,8 +412,15 @@ export class Supervisor {
     if (this.sandboxPlan?.mode !== "sandboxed") return;
     const root = this.options.project.paths.root;
     const now = new Set(readdirSync(root));
-    const added = [...now].filter((e) => this.rootEntries && !this.rootEntries.has(e));
+    let added = [...now].filter((e) => this.rootEntries && !this.rootEntries.has(e));
     this.rootEntries = now;
+    // What main's own commit holds came with a merge; only Orchid and the owner move main (#609).
+    if (added.length) {
+      added = added.filter((e) => {
+        const tracked = treeFiles(root, "HEAD", e);
+        return !tracked.ok || !tracked.out.length;
+      });
+    }
     if (added.length) {
       this.ledger.logEvent("sandbox.new_top_level", { paths: added }, "supervisor");
       this.alert("mainCheckoutChanged", `Something made ${added.join(", ")} at the top of the main checkout while agents ran. Agents cannot write there; check it with git status in ${root}.`);
@@ -2076,7 +2084,7 @@ export class Supervisor {
         if (!agent || agent.role !== "worker") continue;
         // A fresh agent is new development: in Idle the task waits, and resuming picks it up.
         // When the roadmap is done, a fix task still gets one.
-        if (workerStartHeld(ledger, agent.task_id, isCheckerFor(ledger, agent.id, agent.task_id))) {
+        if (workerStartHeld(ledger, agent.task_id, checking(ledger, agent.id, agent.task_id))) {
           trace(ledger, "supervisorTimer", `${agent.id} ${to.status}${agent.task_id ? ` on ${agent.task_id}` : ""}; no fresh agent while Orchid is idle`);
           continue;
         }
@@ -2110,11 +2118,12 @@ export class Supervisor {
           consumeAnswer(ledger, q);
           trace(ledger, "supervisorTimer", `passed your answer to #${q.id} to the orchestrator`, { to: "ledger" });
         }
-      } else if (e.kind === "stream.merge_approved") {
-        const stream = ledger.getStream(String(e.payload.stream));
+      } else if (e.kind === "stream.merged_locally") {
+        messages.push(`Orchid merged stream ${String(e.payload.stream)} into ${String(e.payload.base)}, with the owner's yes. Ask \`${config.hookCommand} next\`.`);
+      } else if (e.kind === "stream.merge_held" && e.payload.who === "stream") {
         messages.push(
-          `The owner approved merging stream ${String(e.payload.stream)}${stream?.branch ? ` (branch ${stream.branch})` : ""}. Merge it into the main branch, ` +
-            `then \`${config.hookCommand} stream update ${String(e.payload.stream)} --status merged\`.`,
+          `The owner said yes to merging stream ${String(e.payload.stream)}, but Orchid can't merge it: ${String(e.payload.why)} Add a task to that stream for a worker to fix it ` +
+            `(for a conflict: fetch main from origin in its worktree and merge it in). Once it is done Orchid asks the owner again.`,
         );
       } else if (e.kind === "stream.not_now") {
         // Not now (#86): the stream is dropped and its tasks are back in the inbox. Not an interrupt:

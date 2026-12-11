@@ -1,4 +1,5 @@
 import { workerStartRefusal } from "../actors/index.js";
+import { checking } from "../streams/blind-review.js";
 import { isCheckerFor } from "../streams/verify.js";
 import { gateMode, type OrchidConfig } from "../config.js";
 import { checkMove, enforce } from "../ledger/gates.js";
@@ -27,7 +28,7 @@ export function spawnProblem(ctx: { project: Project; config: OrchidConfig }, ag
   const { ledger } = ctx.project;
   const config = ctx.config;
   const agent = ledger.getAgent(agentId);
-  const idle = workerStartRefusal(ledger, agent?.task_id, config, isCheckerFor(ledger, agent?.id, agent?.task_id));
+  const idle = workerStartRefusal(ledger, agent?.task_id, config, checking(ledger, agent?.id, agent?.task_id));
   if (idle) {
     ledger.logEvent("idle.refused", { tool, agent: agentId, via: actor }, actor);
     return idle;

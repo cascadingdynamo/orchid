@@ -600,6 +600,11 @@ export function emptyTree(root) {
  * with exit 129: the caller can't tell clean from conflicting then.
  */
 export function mergeConflicts(root, a, b, empty) {
+    const merged = mergedTree(root, a, b, empty);
+    return merged.ok ? ok(merged.out.conflicts) : pass(merged);
+}
+/** mergeConflicts' merge, with the merged tree's id too: a local landing commits it when nothing conflicts. */
+export function mergedTree(root, a, b, empty) {
     // Read right before the merge, by the merge itself: no caller can merge without the overrides.
     const drivers = mergeDrivers(root);
     if (!drivers.ok)
@@ -615,7 +620,27 @@ export function mergeConflicts(root, a, b, empty) {
     const [tree = "", ...paths] = r.out.split("\0");
     if (!FULL_SHA.test(tree) || (r.status === 1) !== paths.some(Boolean))
         return failed(`git's merge of ${short(a)} with ${short(b)} said something Orchid can't read`, REFETCH);
-    return ok([...new Set(paths.filter(Boolean))]);
+    return ok({ tree, conflicts: [...new Set(paths.filter(Boolean))] });
+}
+/**
+ * The files `from..to` changes that git would hand to a filter program its config defines
+ * (`filter.<name>.smudge` or `.process`) when it checks `to` out, as `<file> (<filter>)`. The branch's
+ * own .gitattributes picks the filter, so checking agents' work out could run the owner's program.
+ */
+export function filteredFiles(root, from, to) {
+    const r = run(root, ["config", "-z", "--name-only", "--get-regexp", String.raw `^filter\..*\.(smudge|process)$`], [1]);
+    if (!r.ok)
+        return fail(r, "git could not list the filters its config names");
+    const defined = new Set(r.out.split("\0").filter(Boolean).map((k) => k.slice("filter.".length, k.lastIndexOf("."))));
+    if (!defined.size)
+        return ok([]);
+    const files = changedFiles(root, from, to);
+    if (!files.ok)
+        return pass(files);
+    const picked = attrOf(root, ["check-attr", `--source=${to}`], files.out, "filter", `${short(to)} changes`);
+    if (!picked.ok)
+        return pass(picked);
+    return ok(files.out.flatMap((f, i) => (defined.has(picked.out[i]) ? [`${f} (${picked.out[i]})`] : [])));
 }
 /** What every configured merge driver runs in a merge Orchid makes: a shell builtin that exits 1 and touches nothing. */
 export const NO_DRIVER = "exit 1";
@@ -707,16 +732,16 @@ function moved(paths, folders) {
                 out.push(to === "" ? p.slice(from.length + 1) : `${to}${p.slice(from.length)}`);
     return out;
 }
-/** The `merge` attribute of each of `paths`, read with `source` (`--attr-source=<tree>` or `--source=<head>`). */
-function mergeAttr(root, source, paths, what) {
-    const r = run(root, [...source, "-z", "--stdin", "merge"], [], true, undefined, paths.map((p) => `${p}\0`).join(""));
+/** The attribute `attr` of each of `paths`, read with `source` (`--attr-source=<tree>` or `--source=<head>`). */
+function attrOf(root, source, paths, attr, what) {
+    const r = run(root, [...source, "-z", "--stdin", attr], [], true, undefined, paths.map((p) => `${p}\0`).join(""));
     if (!r.ok)
-        return fail(r, `git could not read the merge attribute of the files ${what}`);
-    // `-z`: `<path>\0merge\0<value>\0` for each path asked, in order.
+        return fail(r, `git could not read the ${attr} attribute of the files ${what}`);
+    // `-z`: `<path>\0<attr>\0<value>\0` for each path asked, in order.
     const fields = r.out.split("\0");
-    const readable = fields.length === paths.length * 3 + 1 && fields[fields.length - 1] === "" && paths.every((p, i) => fields[i * 3] === p && fields[i * 3 + 1] === "merge");
+    const readable = fields.length === paths.length * 3 + 1 && fields[fields.length - 1] === "" && paths.every((p, i) => fields[i * 3] === p && fields[i * 3 + 1] === attr);
     if (!readable)
-        return failed(`git's merge attributes of the files ${what} said something Orchid can't read`, REFETCH);
+        return failed(`git's ${attr} attributes of the files ${what} said something Orchid can't read`, REFETCH);
     return ok(paths.map((_, i) => fields[i * 3 + 2]));
 }
 /**
@@ -774,7 +799,7 @@ export function mergeInputs(root, a, b, empty, config) {
     const picked = new Set();
     const paths = [...every].sort();
     if (configured.size && paths.length) {
-        const values = mergeAttr(root, [`--attr-source=${empty}`, "check-attr"], paths, what);
+        const values = attrOf(root, [`--attr-source=${empty}`, "check-attr"], paths, "merge", what);
         if (!values.ok)
             return pass(values);
         for (const value of values.out)
@@ -786,7 +811,7 @@ export function mergeInputs(root, a, b, empty, config) {
     const shared = [...both].sort();
     if (shared.length) {
         for (const head of [a, b]) {
-            const values = mergeAttr(root, ["check-attr", `--source=${head}`], shared, what);
+            const values = attrOf(root, ["check-attr", `--source=${head}`], shared, "merge", what);
             if (!values.ok)
                 return pass(values);
             values.out.forEach((v, i) => {

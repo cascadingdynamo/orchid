@@ -5,6 +5,8 @@ import type { OrchidConfig } from "../config.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { roadmapRefs } from "../ledger/context.js";
+import { pendingBlindReviews } from "./blind-review.js";
+import { awaitingVerification } from "./verify.js";
 import { nextWork, ROADMAP_MAY_BE_DONE } from "./next.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 import { roadmapPath } from "../authority/owner-files.js";
@@ -12,13 +14,13 @@ import { roadmapPath } from "../authority/owner-files.js";
 /**
  * When the roadmap is done, Orchid stops by itself (#130). No new mechanism: it enters Idle as
  * the `roadmap done` variant (src/actors/idle.ts), which lets fixes through. Nothing runs on a
- * timer for it: this check runs where Orchid already looks, `orchid next` and the end of each
- * issue sync pass, so entering and resuming are noticed on the next event. (The daemon's start
- * only prints the state; it does not check.)
+ * timer of its own: the daemon checks at the end of each issue sync pass, and on its minute tick
+ * where no sync runs (no forge, #608). Never `orchid next`: agents run that, and only Orchid itself
+ * turns Idle on or off.
  *
  * Enters when the project has a ROADMAP file and at least one ROADMAP task (no roadmap means
  * nothing was planned, not that it is done), `nextWork` reaches "the roadmap may be done", no
- * stream or task is open, and the forge confirms every ROADMAP task's issue is closed. A forge it
+ * stream or task is open, what landed is reviewed and verified, and the forge confirms every ROADMAP task's issue is closed. A forge it
  * can't reach means it doesn't enter, and says so once. Leaves when other work is queued (a new
  * ROADMAP task, or any task out of the inbox that is not a fix) or a roadmap section has no task;
  * the owner's resume is the ordinary `orchid idle off` or Discord's Resume.
@@ -82,6 +84,8 @@ export async function checkRoadmapDone(ledger: Ledger, config: OrchidConfig, orc
   if (next.action !== "wait" || next.reason !== ROADMAP_MAY_BE_DONE) return {};
   if (ledger.listStreams().some((s) => s.status === "open" || s.status === "review")) return {};
   if (ledger.listTasks().some((t) => t.status !== "done" && t.status !== "dropped")) return {};
+  // Work that landed is not done until it is checked: in Idle nobody would be started to check it (#608).
+  if (awaitingVerification(ledger).length || pendingBlindReviews(ledger).length) return {};
   const signature = tasks
     .map((t) => t.id)
     .sort()

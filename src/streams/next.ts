@@ -15,6 +15,10 @@ import { taskOrder } from "../ledger/rank.js";
 import { blockedBy, floorReason, integrationPressure, pressureLines, type Pressure } from "./pressure.js";
 import { savedPr } from "./work-state.js";
 import { finishOffer } from "./finish.js";
+import { pendingBlindReviews } from "./blind-review.js";
+import { awaitingVerification } from "./verify.js";
+import { prRequired } from "./merge.js";
+import { tasksWithOpenQuestion } from "../ledger/questions.js";
 import { roadmapPath } from "../authority/owner-files.js";
 
 /**
@@ -238,7 +242,7 @@ export function suggestName(ledger: Ledger, task: Pick<Task, "title" | "roadmap_
 }
 
 /** The wait reason when nothing is left: where src/streams/roadmap-done.ts checks whether the roadmap is done. */
-export const ROADMAP_MAY_BE_DONE = "Nothing is ready. The roadmap may be done.";
+export const ROADMAP_MAY_BE_DONE = "Every task is done. The roadmap may be done.";
 
 /**
  * `throughHours`: judge as if a working-hours Idle were not on. Only checkRoadmapDone asks this, to
@@ -364,7 +368,29 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
   if (planned) parts.push(`${planned} planned task(s) wait for the tasks they depend on`);
   for (const line of pressureLines(pressure)) parts.push(line.replace(/\.$/, ""));
   if (inbox) parts.push(`${inbox} inbox item(s) wait for the owner to promote them`);
-  return { action: "wait", reason: parts.length ? parts.join(". ") + "." : ROADMAP_MAY_BE_DONE };
+  // What is under way, with what each waits for: never "done" while something is (#490).
+  const asked = tasksWithOpenQuestion(ledger.listQuestions("open"), (a) => ledger.getAgent(a)?.task_id);
+  for (const t of tasks) {
+    if (taskHold(ledger, t.id) || (t.stream_id && busy.includes(t.stream_id) && t.status !== "blocked" && t.status !== "verifying")) continue;
+    if (t.status === "verifying") parts.push(`${t.id} is built and being checked: record its self-check, then \`${config.hookCommand} task done ${t.id}\``);
+    else if (t.status === "blocked") parts.push(`${t.id} is blocked${asked.has(t.id) ? " until the owner answers its question" : ""}`);
+    else if (t.status === "running" || t.status === "paused") parts.push(`${t.id} is ${t.status}`);
+    else if (t.status === "ready" && !ready.includes(t)) parts.push(`${t.id} is ready${depsDone(ledger, t) ? "" : " and waits for the tasks it depends on"}`);
+  }
+  const local = !!root && !prRequired(root, config).on;
+  for (const s of ledger.listStreams()) {
+    if (!awaitingMerge(ledger, s) || !ledger.streamTasks(s.id).some((t) => t.status === "done") || isSpikeStream(ledger, s)) continue;
+    parts.push(`stream ${s.id} is finished and waits to be merged${local ? ": the owner says yes with ✅ in Discord or `orchid stream merge " + s.id + "` in their terminal, and Orchid merges it" : ""}`);
+  }
+  for (const t of awaitingVerification(ledger)) parts.push(`${t.id} landed and waits for its verifier`);
+  for (const r of pendingBlindReviews(ledger)) parts.push(`stream ${r.stream} waits for its blind review`);
+  if (parts.length) return { action: "wait", reason: parts.join(". ") + "." };
+  if (tasks.some((t) => t.status === "done")) return { action: "wait", reason: ROADMAP_MAY_BE_DONE };
+  const questions = ledger.listQuestions("open").map((q) => `#${q.id}`);
+  return {
+    action: "wait",
+    reason: questions.length ? `No work is planned yet. It waits for the owner's answer to question${questions.length === 1 ? "" : "s"} ${questions.join(", ")}.` : "No work is planned yet, and no question is open. Ask the owner what they want built.",
+  };
 }
 
 /** Does `file` (relative, forward slashes) fall in one of the stream's owned path globs? */

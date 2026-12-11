@@ -163,6 +163,8 @@ export function protectedHold(ledger, root, config, stream, pr) {
         return { hold: `Orchid can't tell whether it changes protected files, because ${found.problem}, so it waits. ${found.fix ?? REFETCH}`, kind: "setup" };
     if (!found.files.length)
         return {};
+    // Without a PR (a local landing) it is the stream's own.
+    const prNumber = pr.number ?? 0;
     let saved;
     try {
         saved = JSON.parse(ledger.getSetting(protectedKey(stream)) ?? "null") ?? undefined;
@@ -171,18 +173,18 @@ export function protectedHold(ledger, root, config, stream, pr) {
         saved = undefined;
     }
     const list = found.files.map((f) => f.path).join(", ");
-    if (!saved || saved.pr !== pr.number || saved.digest !== found.digest) {
+    if (!saved || saved.pr !== prNumber || saved.digest !== found.digest) {
         const q = ledger.askQuestion({
             agent_id: `land:${stream}`,
             kind: "confirm",
-            subject: `protected:${stream}:${pr.number}`,
+            subject: `protected:${stream}:${prNumber}`,
             unblocks: `merging stream ${stream}`,
-            text: `PR #${pr.number} for stream ${stream} changes protected files: ${found.files.map((f) => `${f.path} (${f.why})`).join("; ")}.\n${found.stat.slice(0, 1500)}\nLand it with these changes?`,
+            text: `${pr.number ? `PR #${pr.number} for stream` : "Stream"} ${stream} changes protected files: ${found.files.map((f) => `${f.path} (${f.why})`).join("; ")}.\n${found.stat.slice(0, 1500)}\nLand it with these changes?`,
             recommend: "reject",
             why: "These files hold Claude Code's permissions, Orchid's gates or your purpose: an agent changing them can give itself more power. Approve only if you asked for this change.",
         });
-        ledger.setSetting(protectedKey(stream), JSON.stringify({ question: q.id, pr: pr.number, digest: found.digest }));
-        ledger.logEvent("stream.protected_held", { stream, pr: pr.number, files: found.files.map((f) => f.path), question: q.id }, "supervisor");
+        ledger.setSetting(protectedKey(stream), JSON.stringify({ question: q.id, pr: prNumber, digest: found.digest }));
+        ledger.logEvent("stream.protected_held", { stream, pr: pr.number ?? null, files: found.files.map((f) => f.path), question: q.id }, "supervisor");
         return { hold: `It changes protected files (${list}), so it waits for the owner's yes (question #${q.id}).`, question: q.id, kind: "owner" };
     }
     const q = consumeAnswer(ledger, saved.question);
@@ -194,12 +196,20 @@ export function protectedHold(ledger, root, config, stream, pr) {
 }
 /** Mark the stream merged and do what follows: free waiters, fetch main, clean up its branch. */
 export async function finishMerge(env, stream) {
-    const { ledger, root, config } = env;
-    const s = ledger.getStream(stream);
-    ledger.updateStream(stream, { status: "merged" });
+    markMerged(env, stream);
+    return [await syncBase(env.root, env.config, env.pulls, env.ledger), ...cleanUpMerged(env, stream)];
+}
+/** Mark the stream merged and free what waited on it. */
+export function markMerged({ ledger, root }, stream) {
+    if (ledger.getStream(stream).status !== "merged")
+        ledger.updateStream(stream, { status: "merged" });
     afterMerged(ledger, stream, root);
     clearStage(ledger, stream);
-    const after = [await syncBase(root, config, env.pulls, ledger)];
+}
+/** Clean up a merged stream's branch and worktree, where `branches.cleanup` is on: what was done and left. */
+export function cleanUpMerged({ ledger, root, config }, stream) {
+    const s = ledger.getStream(stream);
+    const after = [];
     if (config.branches.cleanup && actorRuns(ledger, config, "branchCleanup") && s.branch) {
         const r = cleanupMerged({ root, remote: remoteOf(config), base: baseOf(config) }, s.branch, ledgerRecorder(ledger, "branchCleanup"));
         if (r.done.length)

@@ -234,7 +234,7 @@ export function selfCheckGate(ledger, task, cwd, base) {
     const problems = selfCheckProblemsAt(selfCheck(ledger, task.id), taskDoneWhen(ledger, task), changedPromiseDocs(cwd, base));
     if (!problems.length)
         return undefined;
-    return { ok: false, gate: "selfcheck", reason: `${task.id}'s self-check is not complete: ${problems.join("; ")}. Write it and record it: orchid task selfcheck ${task.id} --file <file> (orchid task selfcheck ${task.id} --template prints one to fill in).` };
+    return { ok: false, gate: "selfcheck", reason: `${task.id}'s self-check is not complete: ${problems.join("; ")}. Write it and record it: orchid task selfcheck ${task.id} --file - (the self-check on stdin; orchid task selfcheck ${task.id} --template prints one to fill in).` };
 }
 /** A self-check to fill in, with the task's "Done when" lines and changed docs already listed. */
 export function selfCheckTemplate(doneWhen, docs) {

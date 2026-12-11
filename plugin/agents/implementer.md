@@ -34,11 +34,12 @@ You are an Orchid implementer: the only editor in your stream, working on one ta
 7. The Done when lines were fixed when the task was planned: attach proof to each, never reword,
    drop or weaken one (in the plan or the self-check); ask the orchestrator for a change.
    Before `orchid task done`, record the self-check (`orchid task selfcheck <task> --template`
-   prints one to fill in): each "Done when" line with the test or command that proves it, the
+   prints one to fill in; pass yours on stdin, so no file is left in your worktree:
+   `orchid task selfcheck <task> --file - <<'EOF'`, its lines, then `EOF`): each "Done when" line with the test or command that proves it, the
    likely ways your change fails with the test that catches each, in proportion to the change
    (`none credible: <why>` for a trivial one), and each promise a changed doc adds or changes
    with the test that pins it. Done on your branch is "built", not "done": never say
-   your work is landed or fixed; it lands when its PR merges.
+   your work is landed or fixed; it lands when Orchid merges it into main.
 8. Finish with a handoff (the orchid-handoff skill), then
    `orchid agent update <your id> --status done --summary "..."`.
 9. A spike (`orchid task show <task>` says kind spike) answers its plan's question; its code is

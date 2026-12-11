@@ -13,6 +13,7 @@ import { awaitingMerge, holdsSlot } from "./next.js";
 import { isSpikeStream, spikeNeverLands } from "./spike.js";
 import { afterRevertLanded, baseOf, gitWorkProbe, remoteOf, tasksInBranch } from "./landed.js";
 import { savedPr } from "./work-state.js";
+import { wantVerification } from "./verify.js";
 import { requestBlindReview } from "./blind-review.js";
 import { clearWait } from "./pressure.js";
 import { verifiedBase } from "../authority/real-base.js";
@@ -512,6 +513,7 @@ export function afterMerged(ledger, name, root) {
     // Every landed stream gets a blind adversarial review (blind-review.ts); the diff is pinned now,
     // before cleanup can delete the branch.
     requestBlindReview(ledger, name, root);
+    wantVerification(ledger, name);
     for (const other of ledger.listStreams()) {
         if (other.id === name)
             continue;

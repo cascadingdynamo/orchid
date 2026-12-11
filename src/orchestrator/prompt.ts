@@ -49,7 +49,7 @@ export function mechanismRules(cmd = "orchid"): string[] {
 }
 
 function landing(cmd: string, viaPr: boolean): string {
-  if (!viaPr) return `Mark a stream merged with \`${cmd} stream update <s> --status merged\`.`;
+  if (!viaPr) return `When a stream's tasks are done, Orchid asks the owner and merges it into main itself on their yes: never merge to main yourself, and don't ask the owner to.`;
   return (
     `Streams reach main only as a PR with green CI: \`${cmd} stream pr <s>\` pushes the branch and opens its PR. Orchid merges a finished ` +
     `stream's PR itself once CI is green and the review is clean; \`${cmd} stream merge <s>\` does it now. Don't ask the owner to merge: ` +

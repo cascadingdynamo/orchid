@@ -136,9 +136,16 @@ export function maintenanceWork(ledger: Ledger, task: Task): boolean {
  * fact Orchid set, never the agent's own --kind: the agent was registered with --reproduce or
  * --verify for this task (isCheckerFor, src/streams/verify.ts).
  */
-export function maintenanceCheck(task: { lane: string; severity?: string }, checker: boolean): boolean {
-  return checker && maintenanceKeeps(task);
+export function maintenanceCheck(task: { lane: string; severity?: string }, checker: Checking): boolean {
+  return checker === true && maintenanceKeeps(task);
 }
+
+/**
+ * Whether Orchid itself registered the agent to check work, never the agent's word: `true`, for
+ * its task (isCheckerFor); "landed", for work already on main (checks, src/streams/blind-review.ts).
+ * Maintenance starts no new feature, but it finishes checking the ones that landed (#608).
+ */
+export type Checking = boolean | "landed";
 
 /**
  * Whether Idle holds a development move. `fix` says the move serves fix work (a fix task, or a
@@ -154,7 +161,8 @@ export function idleHolds(ledger: Ledger, fix = false): boolean {
  * Whether a worker for `taskId` serves fix work: its task is in the fix lane or critical. A worker
  * with no task, or a task the ledger does not have, does not. Private: workerStartHeld is the rule.
  */
-function workerIsFixWork(ledger: Ledger, taskId: string | null | undefined, checker: boolean): boolean {
+function workerIsFixWork(ledger: Ledger, taskId: string | null | undefined, checker: Checking): boolean {
+  if (checker === "landed") return true;
   const task = taskId ? ledger.getTask(taskId) : undefined;
   return !!task && (maintenanceWork(ledger, task) || maintenanceCheck(task, checker));
 }
@@ -166,15 +174,15 @@ function workerIsFixWork(ledger: Ledger, taskId: string | null | undefined, chec
  * workerStartRefusal or directly; none restates it (a test keeps it so). In Maintenance (the
  * roadmap-done variant) an implementer starts only for reproduced fix work (maintenanceWork), and a
  * checking agent Orchid registered for the task (`checker`: isCheckerFor, never the agent's
- * --kind) for any fix work (maintenanceCheck); in any other Idle, none starts. Every caller
- * passes `checker` (a test keeps it so).
+ * --kind) for any fix work (maintenanceCheck) or any landed work; in any other Idle, none starts.
+ * Every caller passes `checker` (a test keeps it so).
  */
-export function workerStartHeld(ledger: Ledger, taskId: string | null | undefined, checker: boolean): boolean {
+export function workerStartHeld(ledger: Ledger, taskId: string | null | undefined, checker: Checking): boolean {
   return idleHolds(ledger, workerIsFixWork(ledger, taskId, checker));
 }
 
 /** Why Idle holds starting a worker for `taskId`, or undefined when it may start (workerStartHeld). */
-export function workerStartRefusal(ledger: Ledger, taskId: string | null | undefined, config: RefusalSource, checker: boolean): string | undefined {
+export function workerStartRefusal(ledger: Ledger, taskId: string | null | undefined, config: RefusalSource, checker: Checking): string | undefined {
   return workerStartHeld(ledger, taskId, checker) ? idleRefusalNow(ledger, WORKER_START, config) : undefined;
 }
 

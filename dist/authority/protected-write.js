@@ -19,6 +19,13 @@ const key = (file) => path.resolve(file);
 const shown = (root, p) => path.relative(root, p).split(path.sep).join("/");
 /** A refusal that names the folder and the file under `root`, and what Orchid did not do to it. */
 const refusalFor = (file, root, didNot) => (folder, found) => `${shown(root, folder)} is ${found === "link" ? "a link" : "a file where a folder belongs"}, so Orchid ${didNot(shown(root, file))}; check that folder`;
+/** Note `text` as this process's own write to `file`: what the owner let a merge put there (src/streams/local-land.ts). */
+export function noteProtectedWrite(file, text) {
+    const k = key(file);
+    const mine = notes.get(k) ?? new Set();
+    mine.add(text);
+    notes.set(k, mine);
+}
 /**
  * Write a guarded file under `root` (the project root), noting the write for the watch. The owner
  * started it (init, adopt, the wizard, attribution, a skill or plugin turned off), but agents may
@@ -26,10 +33,7 @@ const refusalFor = (file, root, didNot) => (folder, found) => `${shown(root, fol
  * When it was a link, the owner is told once, here; the link's target is not touched.
  */
 export function writeProtected(file, text, root) {
-    const k = key(file);
-    const mine = notes.get(k) ?? new Set();
-    mine.add(text);
-    notes.set(k, mine);
+    noteProtectedWrite(file, text);
     const replaced = replaceUnder(file, text, root, { refusal: refusalFor(file, root, (f) => `did not write ${f} through it`) });
     if (replaced)
         console.warn(`orchid: ${replacedLinkNotice(shown(root, file), replaced)}`);

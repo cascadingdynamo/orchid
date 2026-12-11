@@ -1,12 +1,13 @@
 # Landing streams on main
 
-<!-- orchid:description How a stream reaches main: orchid stream pr, Orchid merging its own PRs, orchid stream merge and revert, required CI checks and the release CI gate. -->
+<!-- orchid:description How a stream reaches main: orchid stream pr, Orchid merging its own PRs, the owner's ✅ merging into local main, orchid stream merge and revert, required CI checks and the release CI gate. -->
 
 Where a repository has an `origin` remote, a forge (`github.repo`) and CI files (GitHub
 Actions workflows, GitLab CI, Forgejo or Gitea Actions, or Woodpecker),
 a stream reaches main only as a pull request with green CI. Nothing is merged or pushed to main
 locally, and nothing is released unless CI is green on the forge (issue #45, ADRs #46 and #47).
 Agents still never run `gh`, `glab` or `tea`; Orchid does, through its forge interface.
+Anywhere else, your yes lands it: [Without PRs](#without-prs-your-yes-and-orchid-merges).
 
 ## The flow
 
@@ -250,9 +251,31 @@ after a push could otherwise keep the light plan, because the run that survives 
 concurrency group can carry the push's older event. A PR the API can't give counts as a landing
 candidate, so every job runs. Your own CI should do the same if it reads the label.
 
-## Turning it off
+## Without PRs: your yes, and Orchid merges
 
-`"merge": {"requirePr": false}` lets streams merge locally again, for a repository whose CI
-you don't want to wait on. With no remote, no forge or no CI files it is off by itself.
+With no remote, no forge or no CI files, and with `"merge": {"requirePr": false}` (for a repository
+whose CI you don't want to wait on), streams land on local main without a PR (#609).
+
+1. When a stream's last task is done, Orchid asks you in #orchestrator. Your **✅** is a yes to one
+   commit, the one its checks passed on. Commits an agent adds later are not merged by it: when the
+   next task in the stream is done, Orchid asks again. Without Discord the terminal prints what to
+   do: stop Orchid, run `orchid stream merge <stream>`, start it again.
+2. Orchid merges that commit into main itself. Neither you nor an agent runs Git, and an agent's
+   `orchid stream merge` is refused. It runs no Git hook, merge driver or filter program from your
+   Git config (Git LFS excepted), and where main has moved it merges both without touching a file first.
+3. The stream is marked merged, its branch is cleaned up, its blind review is asked for, and each of
+   its tasks is verified on main, against its issue or, with none, its plan's Done when lines.
+
+Orchid holds the merge, says why once, and tries again every 5 minutes without another ✅:
+
+- **You have uncommitted work in a file it changes.** #alerts names the files. Commit or move them.
+  Other uncommitted files, such as what `orchid init` left, don't matter.
+- **It conflicts with main**, or a review warning has no reason yet. The orchestrator has a worker
+  fix it in the stream, and you are asked again for the new commit.
+- **It changes protected files**, or a critical area with no blind review yet: the same holds as for
+  a PR. High-risk work needs no second question: the ✅ is your yes.
+
+If you merge the branch yourself, ✅ records it. With a remote, Orchid pushes nothing: that is yours.
+
 `merge.base` names the branch streams land on when it isn't `release.branch` (by default the
 base branch found as above).

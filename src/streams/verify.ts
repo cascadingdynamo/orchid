@@ -1,6 +1,8 @@
 import type { CiFailure } from "../github/ci.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { servesOf } from "../direction/record.js";
+import { isGeneratedId } from "../ledger/task-ids.js";
+import { isSpikeTask } from "./spike.js";
 import { uncovered } from "./checklist.js";
 import { verification, verifiedKey, workState, type Verification } from "./work-state.js";
 import { LINE_BREAK } from "../text/lines.js";
@@ -217,9 +219,16 @@ export function uncheckedPoints(ledger: Ledger, task: Task, checklist: string[])
   return uncovered(checklist, verification(ledger, task.id)?.points ?? []);
 }
 
-/** Landed tasks with an issue whose verification is missing or incomplete: work for the verifier. */
+const wantedKey = (task: string) => `verify.wanted:${task}`;
+
+/** The stream's work landed: its tasks without an issue are verified too, against their plan (#609). Set as it lands, so work from before the rule is not asked for again. */
+export function wantVerification(ledger: Ledger, stream: string): void {
+  for (const t of ledger.streamTasks(stream)) if (t.status === "done" && !t.issue && !isGeneratedId(ledger, t.id) && !isSpikeTask(ledger, t.id)) ledger.setSetting(wantedKey(t.id), "1");
+}
+
+/** Landed tasks whose verification is missing or incomplete: work for the verifier. */
 export function awaitingVerification(ledger: Ledger): Task[] {
-  return ledger.listTasks().filter((t) => t.issue && workState(ledger, t) === "landed" && !ledger.getSetting(`github.closed:${t.id}`));
+  return ledger.listTasks().filter((t) => (t.issue || ledger.getSetting(wantedKey(t.id))) && workState(ledger, t) === "landed" && !ledger.getSetting(`github.closed:${t.id}`));
 }
 
 /** Whether a CI failure is in the task's reproducing test. */

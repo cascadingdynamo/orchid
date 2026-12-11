@@ -2,8 +2,8 @@ import { changedFiles, commitAt } from "../git/gate-read.js";
 import { runsIn } from "../authority/actor.js";
 import { requireOwner } from "../authority/owner-only.js";
 import { streamStart } from "./landed.js";
-import { savedPr } from "./work-state.js";
-import { taskChecklist } from "./verify.js";
+import { savedPr, workState } from "./work-state.js";
+import { isCheckerFor, taskChecklist } from "./verify.js";
 import { isSpikeStream } from "./spike.js";
 const key = (stream) => `review.blind:${stream}`;
 const preKey = (stream) => `review.premerge:${stream}`;
@@ -54,6 +54,16 @@ export function bindReviewer(ledger, agent, stream) {
 }
 /** Whether `agent` is a bound reviewer (its identity is frozen). */
 export const isBoundReviewer = (ledger, agent) => !!binding(ledger, agent);
+/** What Orchid registered `agent` to check, for the rule on starting a worker in Idle (src/actors/idle.ts). */
+export function checking(ledger, agent, taskId) {
+    const review = agent ? binding(ledger, agent) : undefined;
+    if (review && blindReview(ledger, review.stream)?.status === "pending")
+        return "landed";
+    if (!isCheckerFor(ledger, agent, taskId))
+        return false;
+    const task = ledger.getTask(taskId);
+    return task && workState(ledger, task) === "landed" ? "landed" : true;
+}
 /**
  * The reviewer's session, taken once from Claude Code's SubagentStart for the spawn of it
  * (src/hooks/handlers.ts), when it was registered without one. Never replaced after. Hook

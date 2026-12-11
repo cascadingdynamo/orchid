@@ -110,11 +110,12 @@ the same Idle. Everywhere you see the state it is called **Maintenance**: the ro
 Orchid keeps fixing reproduced bugs and security issues and starts no feature work nobody asked
 for. The stored state and its settings keep their names (`idle.roadmapDone.fired`). It enters when the project has a ROADMAP file with at least one ROADMAP task (no
 roadmap means nothing was planned, not that it is done), `orchid next` finds nothing left ("the
-roadmap may be done"), no stream or task is open, and the forge confirms every ROADMAP task's issue is closed (a task of a
+roadmap may be done"), no stream or task is open, everything that landed has its blind review and
+its verification, and the forge confirms every ROADMAP task's issue is closed (a task of a
 roadmap phase or section; fix-lane tasks are not roadmap work). If the forge can't be reached, or
 no forge is set up while a ROADMAP task has an issue, it does not enter and says so once. The
-check runs where Orchid already looks, never on a timer of its own: `orchid next` and each issue
-sync pass. You get one Maintenance notice in #alerts, with the **Resume work** button, and the
+check runs in Orchid itself, at the end of each issue sync pass, or every minute where no issues
+sync. `orchid next` only reads: agents run it, and no agent turns Idle on or off (#608). You get one Maintenance notice in #alerts, with the **Resume work** button, and the
 terminal says it when it enters and at each start while it lasts.
 
 Following [what Orchid takes on after the roadmap](../decisions/2026-12-07-after-the-roadmap.md),
@@ -132,6 +133,8 @@ this variant still lets fixes through:
   when its `--task` is one. The same rule holds where the worker starts: `orchid agent start`
   starts one only when its task is fix work, and the hook lets an Agent spawn through only when the
   worker its `[orchid:<id>]` tag names has a fix task.
+- Work that landed is still checked: a verifier or blind reviewer Orchid registered for it starts,
+  a feature's too.
 - Open PRs still land and finished releases go out (auto-land and releases run).
 - The orchestrator keeps answering you.
 - New features, planning from roadmap gaps and upkeep for its own sake (the health sweep,
@@ -141,7 +144,7 @@ It ends when work that is not a fix is queued: a new ROADMAP task, any task you 
 of the inbox, or a roadmap section with no task. A section that any task ever covered, a long-finished one
 included, is not a section with no task. A ROADMAP issue filed on the forge arrives through
 the sync in the inbox, like any synced issue, and ends it once you queue it. The change is noticed
-at the next `orchid next` or sync pass; you can also resume. After you resume, the same roadmap does not put it back;
+at Orchid's next check (a sync pass, or within a minute where no issues sync); you can also resume. After you resume, the same roadmap does not put it back;
 it can enter again once new ROADMAP tasks exist and are done.
 
 ## Paused
