@@ -192,6 +192,43 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     expect(backupNow(rootLedger(repo), repo, wt, { now: new Date(Date.now() + 8000) })!.stored).toBe(false);
   });
 
+  // Git trusts an index entry whose stat matches the file, except a racily clean one: an entry whose
+  // mtime is not older than the index file's own is checked by content. A copy of the snapshot index
+  // made later (the scratch git folder of #537) must keep that, or a same-size edit made in the second
+  // the index was written is never seen and never backed up.
+  it("sees a same-size edit made in the second the snapshot index was written (racy git)", () => {
+    const sec = (ms: number) => Math.floor(ms / 1000);
+    const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    for (let attempt = 0; ; attempt++) {
+      const repo = tempRepo();
+      const wt = addWorktree(repo, `racy${attempt}`);
+      const file = path.join(wt, "a.txt");
+      const index = path.join(backupDir(repo), "orchid-index", `racy${attempt}`);
+      backupNow(rootLedger(repo), repo, wt);
+      // Just past the top of a second (the file system's clock runs a tick behind Date.now()), so the
+      // write, the snapshot and the edit share it.
+      pause(1050 - (Date.now() % 1000));
+      writeFileSync(file, "one\n");
+      const one = statSync(file);
+      const first = backupNow(rootLedger(repo), repo, wt)!;
+      writeFileSync(file, "two\n");
+      const s = statSync(file);
+      const stamps = [one.ctimeMs, one.mtimeMs, s.ctimeMs, s.mtimeMs, statSync(index).mtimeMs].map(sec);
+      const sameSecond = new Set(stamps).size === 1 && first.stored;
+      if (!sameSecond) {
+        // A slow machine took more than a second: try again (the edit was not racy, so proves nothing).
+        if (attempt < 8) continue;
+        throw new Error("could not make a write, a snapshot and an edit in one second");
+      }
+      // The next snapshot runs a second later: the index's entry for a.txt matches the edited file's stat.
+      pause(1100 - (Date.now() % 1000));
+      const edited = backupNow(rootLedger(repo), repo, wt)!;
+      expect(edited.stored).toBe(true);
+      expect(git(repo, "--git-dir", backupDir(repo), "show", `${edited.commit}:a.txt`)).toBe("two");
+      return;
+    }
+  });
+
   it("takes the next name for a second snapshot in the same second, and finds it as the latest", () => {
     const repo = tempRepo();
     const wt = addWorktree(repo, "w8");
