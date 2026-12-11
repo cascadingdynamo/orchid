@@ -44,7 +44,7 @@ async function world(worker: Script, config: OrchidConfig = DEFAULT_CONFIG) {
     const id = `w${++n}`;
     ledger.registerAgent({ id, role: "worker", task_id: next.task.id, stream_id: "s1", worktree_path: place, status: "queued" });
     expect(spawnProblem({ project, config }, id, "test", "agent start", "orchid:implementer")).toBeUndefined();
-    await supervisor.startWorker({ agent: id, type: "orchid:implementer", prompt: "Do it." });
+    await current.startWorker({ agent: id, type: "orchid:implementer", prompt: "Do it." });
   };
   const runner = new FakeSessionRunner((m, s) => {
     const agent = s.options.env.ORCHID_AGENT_ID ?? ledger.listAgents().find((a) => a.session_id === s.options.sessionId)?.id;
@@ -52,6 +52,17 @@ async function world(worker: Script, config: OrchidConfig = DEFAULT_CONFIG) {
     if (m.includes("start a new one with `orchid next`")) return startNext();
   });
   const supervisor = testSupervisor({ project, config, runner, idleCheckMs: 10, pluginDir: path.resolve("plugin") });
+  // The supervisor the orchestrator's `orchid next` reaches: the one running now, after a restart too.
+  let current = supervisor;
+  /** The owner stops Orchid (the bot, then the supervisor) and starts it again: the new supervisor, idle. */
+  const restart = async (whileStopped?: () => void) => {
+    await bot.stop();
+    await current.stop();
+    whileStopped?.();
+    current = testSupervisor({ project, config, runner, idleCheckMs: 10, pluginDir: path.resolve("plugin") });
+    await current.start();
+    return current;
+  };
   const client = new FakeChatClient({ inbox: "c-inbox", orchestrator: "c-orch", alerts: "c-alerts", activity: "c-activity" }, ["tasks"]);
   const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, notifier: new MemoryNotifier(), pollMs: 0 });
   await bot.start();
@@ -63,7 +74,7 @@ async function world(worker: Script, config: OrchidConfig = DEFAULT_CONFIG) {
     expect(boards()).toHaveLength(1);
     return boards()[0]!.content;
   };
-  return { repo, project, ledger, runner, supervisor, client, bot, board, startNext, config, place };
+  return { repo, project, ledger, runner, supervisor, client, bot, board, startNext, restart, config, place };
 }
 
 const forever = () => new Promise<void>(() => {});
@@ -171,10 +182,7 @@ describe("a worker that stops to wait for the owner (#615)", () => {
       return forever();
     });
     await t.startNext();
-    await t.bot.stop();
-    await t.supervisor.stop();
-    const again = testSupervisor({ project: t.project, config: t.config, runner: t.runner, idleCheckMs: 10, pluginDir: path.resolve("plugin") });
-    await again.start();
+    const again = await t.restart();
     expect(t.ledger.getAgent("w1")!.status).toBe("abandoned");
     expect(failedAttempts(t.ledger, "T1")).toEqual([]);
     expect(nextWork(t.ledger, t.config, t.project.paths.dir, t.repo)).toMatchObject({ action: "wait", reason: expect.stringContaining("T1 waits for the owner's answer to question #1") });
@@ -186,10 +194,7 @@ describe("a worker that stops to wait for the owner (#615)", () => {
   it("a restart with no question open: the task is offered at once", async () => {
     const t = await world(forever);
     await t.startNext();
-    await t.bot.stop();
-    await t.supervisor.stop();
-    const again = testSupervisor({ project: t.project, config: t.config, runner: t.runner, idleCheckMs: 10, pluginDir: path.resolve("plugin") });
-    await again.start();
+    const again = await t.restart();
     expect(nextWork(t.ledger, t.config, t.project.paths.dir, t.repo)).toMatchObject({ action: "continue", task: { id: "T1" } });
     expect(failedAttempts(t.ledger, "T1")).toEqual([]);
     await again.stop();
@@ -234,19 +239,12 @@ describe("a worker that stops to wait for the owner (#615)", () => {
     const command = "git restore -- package-lock.json && git status --short";
     const ask = (agent: string, line = command): ApprovalAsk => ({ kind: "destructive", command: line, cwd: t.place, agent, stream: "s1", what: "git restore package-lock.json: throws away uncommitted changes there", risk: "throws away uncommitted work", lost: ["package-lock.json (uncommitted changes)"], recommend: ALLOW, why: "Test reason." });
     const q = requestApproval(t.ledger, ask("w1")).question;
-    // The owner stops Orchid, answers in the terminal and starts it again.
-    await t.bot.stop();
-    await t.supervisor.stop();
-    t.ledger.answerQuestion(q.id, ALLOW, OWNER_ACTOR);
-    const again = testSupervisor({ project: t.project, config: t.config, runner: t.runner, idleCheckMs: 10, pluginDir: path.resolve("plugin") });
-    await again.start();
-    const start = async (id: string) => {
-      t.ledger.updateTask("T1", { status: "running" });
-      t.ledger.registerAgent({ id, role: "worker", task_id: "T1", stream_id: "s1", worktree_path: t.place, status: "queued" });
-      await again.startWorker({ agent: id, type: "orchid:implementer", prompt: "x" });
-      return t.runner.sessions.at(-1)!.options.systemPromptAppend ?? "";
-    };
-    const told = await start("w2");
+    // The owner stops Orchid, answers in the terminal and starts it again; the orchestrator is told to
+    // start the task's replacement, as in the smoke run, and does.
+    const again = await t.restart(() => t.ledger.answerQuestion(q.id, ALLOW, OWNER_ACTOR));
+    const worker = (id: string) => t.runner.sessions.find((s) => s.options.env.ORCHID_AGENT_ID === id);
+    await waitFor(() => worker("w2") !== undefined, "the replacement starts");
+    const told = worker("w2")!.options.systemPromptAppend ?? "";
     expect(told).toContain(`The owner allowed this command for your task before you started`);
     expect(told).toContain(`\n${command}\n`);
     // Its own line asks again; the exact line runs, once.
@@ -256,7 +254,9 @@ describe("a worker that stops to wait for the owner (#615)", () => {
     // Used, it is told to no later worker.
     await again.workers.stop("w2");
     t.ledger.updateAgent("w2", { status: "done" });
-    expect(await start("w3")).not.toContain("The owner allowed this command");
+    t.ledger.updateTask("T1", { status: "ready" });
+    await t.startNext();
+    expect(worker("w3")!.options.systemPromptAppend).not.toContain("The owner allowed this command");
     await again.stop();
   });
 
