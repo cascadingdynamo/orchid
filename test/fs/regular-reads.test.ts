@@ -52,22 +52,35 @@ async function timed<T>(f: () => T | Promise<T>): Promise<{ ms: number; value?: 
   }
 }
 
-/** Windows has no named pipes in the file system: only the folder cases run there. */
-const KINDS = [...(process.platform === "win32" ? [] : ([["a named pipe", mkfifo]] as const)), ["a folder", folder]] as const;
+/**
+ * Windows has no named pipes in the file system: only the folder cases run there.
+ * `canBlock`: only a named pipe can make a read wait, so only it gets the time check. A folder
+ * fails at once by nature, and a wall-clock limit on it would measure the machine, not Orchid
+ * (a busy Windows runner took 4.5 s to start three projects).
+ */
+const KINDS = [
+  ...(process.platform === "win32" ? [] : ([["a named pipe", mkfifo, true]] as const)),
+  ["a folder", folder, false],
+] as const;
+
+/** For a kind that can block: the read did not wait for the pipe's writer. */
+function noWait(ms: number, canBlock: boolean): void {
+  if (canBlock) expect(ms).toBeLessThan(QUICK_MS);
+}
 
 const fifoOnly = it.skipIf(process.platform === "win32");
 
 describe("reads of replaceable files take regular files only (#514)", () => {
-  for (const [kind, make] of KINDS) {
+  for (const [kind, make, canBlock] of KINDS) {
     it(`readText and rewriteText refuse ${kind} at once`, async () => {
       const file = path.join(tempRepo(), "NOTES.md");
       make(file);
       const read = await timed(() => readText(file));
-      expect(read.ms).toBeLessThan(QUICK_MS);
+      noWait(read.ms, canBlock);
       expect(read.error).toBeDefined();
       if (process.platform !== "win32") expect(String(read.error)).toContain("not a regular file");
       const rewrite = await timed(() => rewriteText(file, (t) => t + "x"));
-      expect(rewrite.ms).toBeLessThan(QUICK_MS);
+      noWait(rewrite.ms, canBlock);
       expect(rewrite.error).toBeDefined();
     });
 
@@ -77,10 +90,10 @@ describe("reads of replaceable files take regular files only (#514)", () => {
       make(path.join(root, CONFIG_FILE));
       make(path.join(root, BASE_PIN));
       const kept = await timed(() => readKept(root));
-      expect(kept.ms).toBeLessThan(QUICK_MS);
+      noWait(kept.ms, canBlock);
       expect(kept.value).toBeUndefined();
       const base = await timed(() => projectBase(root));
-      expect(base.ms).toBeLessThan(QUICK_MS);
+      noWait(base.ms, canBlock);
       expect(base.error).toBeUndefined();
     });
 
@@ -88,7 +101,7 @@ describe("reads of replaceable files take regular files only (#514)", () => {
       const root = tempRepo();
       make(path.join(root, CONFIG_FILE));
       const r = await timed(() => loadConfig(root));
-      expect(r.ms).toBeLessThan(QUICK_MS);
+      noWait(r.ms, canBlock);
       expect(r.error).toBeInstanceOf(ConfigError);
       expect(String((r.error as Error).message)).toContain(`${CONFIG_FILE} is ${kind}`);
     });
@@ -98,7 +111,7 @@ describe("reads of replaceable files take regular files only (#514)", () => {
       make(path.join(root, "ROADMAP.md"));
       const r = await timed(() => startDaemon({ projects: [{ name: "app", root }], runner: new FakeSessionRunner(), pollMs: 0, watchMs: 0, log: () => {} }));
       if (r.value) await r.value.stop();
-      expect(r.ms).toBeLessThan(QUICK_MS);
+      noWait(r.ms, canBlock);
       expect(r.error).toBeInstanceOf(SetupProblem);
       expect((r.error as Error).message).toContain(`ROADMAP.md is ${kind}`);
     });
@@ -108,7 +121,7 @@ describe("reads of replaceable files take regular files only (#514)", () => {
       make(path.join(root, CONFIG_FILE));
       const r = await timed(() => startDaemon({ projects: [{ name: "app", root }], runner: new FakeSessionRunner(), pollMs: 0, watchMs: 0, log: () => {} }));
       if (r.value) await r.value.stop();
-      expect(r.ms).toBeLessThan(QUICK_MS);
+      noWait(r.ms, canBlock);
       expect(r.error).toBeInstanceOf(ConfigError);
       expect((r.error as Error).message).toContain(`${CONFIG_FILE} is ${kind}`);
     });
@@ -118,7 +131,7 @@ describe("reads of replaceable files take regular files only (#514)", () => {
       make(path.join(root, "ROADMAP.md"));
       writeFileSync(path.join(root, "TODO.md"), "# Todo\n\n## Open thing\n");
       const r = await timed(() => openSections(root));
-      expect(r.ms).toBeLessThan(QUICK_MS);
+      noWait(r.ms, canBlock);
       expect(r.error).toBeUndefined();
       expect(r.value).toEqual([{ file: "TODO.md", heading: "Open thing" }]);
     });
@@ -144,7 +157,7 @@ describe("reads of replaceable files take regular files only (#514)", () => {
         }),
       );
       try {
-        expect(r.ms).toBeLessThan(QUICK_MS);
+        noWait(r.ms, canBlock);
         expect(r.error).toBeUndefined();
         expect(r.value!.projects.map((p) => p.entry.name)).toEqual(["good"]);
         expect(lines.filter((l) => l.startsWith("[bad] Not started:") && l.includes(`ROADMAP.md is ${kind}`))).toHaveLength(1);
@@ -167,7 +180,7 @@ describe("reads of replaceable files take regular files only (#514)", () => {
         daemon.approvals();
         daemon.approvals();
       });
-      expect(r.ms).toBeLessThan(QUICK_MS);
+      noWait(r.ms, true);
       expect(r.error).toBeUndefined();
       const told = lines.filter((l) => l.includes(`${CONFIG_FILE} is a named pipe`));
       expect(told).toHaveLength(1);
