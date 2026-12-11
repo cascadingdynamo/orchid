@@ -1,5 +1,8 @@
 import type { CiFailure } from "../github/ci.js";
-import type { Ledger, Task } from "../ledger/ledger.js";
+import { ownerAnswered } from "../authority/index.js";
+import { consumeAnswer, isYes } from "../ledger/answers.js";
+import type { Ledger, Question, Task } from "../ledger/ledger.js";
+import { askOwnerOverride } from "../ledger/override.js";
 import { servesOf } from "../direction/record.js";
 import { isGeneratedId } from "../ledger/task-ids.js";
 import { isSpikeTask } from "./spike.js";
@@ -226,9 +229,9 @@ export function wantVerification(ledger: Ledger, stream: string): void {
   for (const t of ledger.streamTasks(stream)) if (t.status === "done" && !t.issue && !isGeneratedId(ledger, t.id) && !isSpikeTask(ledger, t.id)) ledger.setSetting(wantedKey(t.id), "1");
 }
 
-/** Landed tasks whose verification is missing or incomplete: work for the verifier. */
+/** Landed tasks whose verification is missing or incomplete: work for the verifier. Not one the owner is asked about, or said to close. */
 export function awaitingVerification(ledger: Ledger): Task[] {
-  return ledger.listTasks().filter((t) => (t.issue || ledger.getSetting(wantedKey(t.id))) && workState(ledger, t) === "landed" && !ledger.getSetting(`github.closed:${t.id}`));
+  return ledger.listTasks().filter((t) => (t.issue || ledger.getSetting(wantedKey(t.id))) && workState(ledger, t) === "landed" && !ledger.getSetting(`github.closed:${t.id}`) && !closeQuestion(ledger, t));
 }
 
 /** Whether a CI failure is in the task's reproducing test. */
@@ -273,21 +276,71 @@ export function parseVerification(text: string): { proof: string; points: { text
   return { proof, points };
 }
 
-/** What the last failed verification found wrong, for the plan of the fix. */
-export const verifyFailedKey = (task: string) => `task.verify_failed:${task}`;
+/** Failed checks of one task after which the owner decides, instead of the task being planned again. */
+const CHECKS_BEFORE_ASKING = 3;
+
+export const closecheckTag = (task: string) => `closecheck:${task}`;
+
+/** The task's failed checks, oldest first. One more event follows when the owner says to try again (`retry`). */
+const failedChecks = (ledger: Ledger, task: string) => ledger.listEvents({ kind: "task.verify_failed", limit: 100_000 }).filter((e) => e.payload.task === task);
 
 /**
- * The verifier found landed work that does not hold (a point it left unticked): the task is planned again, as after a CI regression or a revert, so the orchestrator
- * has it fixed without a question. A point the report only left out needs a verifier, not a fix.
+ * The question whether to close the task anyway, while its last failed check is the one that asked:
+ * unset once it is tried again, when the question was withdrawn (the next failed check asks anew), or
+ * once the work landed anew: that clears the report it was asked about, and a yes is to that landing only.
  */
-function reopenForFailedCheck(ledger: Ledger, task: Task, v: Verification): boolean {
-  const wrong = v.points.filter((p) => !p.ok && (p.evidence || p.unticked));
-  if (!wrong.length || workState(ledger, task) !== "landed") return false;
-  ledger.setSetting(verifyFailedKey(task.id), JSON.stringify({ commit: v.commit, wrong }));
-  ledger.updateTask(task.id, { status: "planned", stream_id: null });
+export function closeQuestion(ledger: Ledger, task: Task): Question | undefined {
+  if (task.status !== "done") return undefined;
+  const last = failedChecks(ledger, task.id).at(-1)?.payload;
+  if (!last || verification(ledger, task.id)?.commit !== last.commit) return undefined;
+  const id = last.question;
+  const q = id === undefined ? undefined : ledger.getQuestion(Number(id));
+  return q?.agent_id === closecheckTag(task.id) && (q.status === "open" || ownerAnswered(q)) ? q : undefined;
+}
+
+/**
+ * The verifier found landed work that does not hold (a point it left unticked): the task is planned
+ * again, as after a CI regression or a revert, so the orchestrator has it fixed without a question.
+ * A point the report only left out needs a verifier, not a fix. From the third failed check on it
+ * stays done and the owner is asked, so no task is tried forever.
+ */
+function failedCheck(ledger: Ledger, task: Task, v: Verification): void {
+  const wrong = v.points.filter((p) => !p.ok && (p.evidence || p.unticked)).map((p) => `${p.text}: ${p.evidence || "unticked, with no reason given"}`);
+  if (!wrong.length || workState(ledger, task) !== "landed") return;
+  // A yes to closing it ended the count: what landed since starts its own.
+  const all = failedChecks(ledger, task.id);
+  const closed = all.map((e) => e.payload.question !== undefined && isYes(ledger.getQuestion(Number(e.payload.question)))).lastIndexOf(true);
+  const n = all.slice(closed + 1).filter((e) => !e.payload.retry).length + 1;
+  let question: number | undefined;
+  if (n >= CHECKS_BEFORE_ASKING) {
+    question = askOwnerOverride(
+      ledger,
+      closecheckTag(task.id),
+      `check ${n} on ${v.commit.slice(0, 10)}`,
+      `Close ${task.id} (${task.title}) anyway? Its check on main failed ${n} times. What is still wrong: ${wrong.join("; ")}. Approve closes it as it is. Reject has it fixed again: add a note to say how.`,
+      "reject",
+      "Keep it open until the work does all of it.",
+    ).id;
+  } else {
+    ledger.updateTask(task.id, { status: "planned", stream_id: null });
+  }
   // The landing and this report go when it is done again (`orchid task done`).
-  ledger.logEvent("task.verify_failed", { task: task.id, commit: v.commit, wrong: wrong.map((p) => `${p.text}: ${p.evidence || "unticked, with no reason given"}`) }, v.actor);
-  return true;
+  ledger.logEvent("task.verify_failed", { task: task.id, commit: v.commit, wrong, ...(question === undefined ? {} : { question }) }, v.actor);
+}
+
+/** Plan again each task the owner said not to close, with their words for the orchestrator. Their yes needs no write: awaitingVerification reads it. */
+export function retryUnclosed(ledger: Ledger): { task: string; question: number }[] {
+  const out: { task: string; question: number }[] = [];
+  for (const id of new Set(ledger.listEvents({ kind: "task.verify_failed", limit: 100_000 }).map((e) => String(e.payload.task)))) {
+    const task = ledger.getTask(id);
+    const q = task && closeQuestion(ledger, task);
+    if (q?.status !== "answered" || isYes(consumeAnswer(ledger, q))) continue;
+    const last = failedChecks(ledger, id).at(-1)!;
+    ledger.updateTask(id, { status: "planned", stream_id: null });
+    ledger.logEvent("task.verify_failed", { task: id, commit: last.payload.commit, wrong: last.payload.wrong, retry: q.id, words: [...(/^(reject|rejected|no|n)$/i.test(q.answer?.trim() ?? "") ? [] : [q.answer]), ...q.notes] }, "supervisor");
+    out.push({ task: id, question: q.id });
+  }
+  return out;
 }
 
 /** Record the verifier's check of landed work: only through checkRecorderProblem's rule (#433). */
@@ -295,6 +348,6 @@ export function recordVerification(ledger: Ledger, task: Task, v: Omit<Verificat
   const full = { ...v, at: new Date().toISOString() };
   writeCheckRecord(ledger, task, who, "verify", verifiedKey(task.id), JSON.stringify(full));
   ledger.logEvent("task.verified", { task: task.id, commit: v.commit, ok: v.points.every((p) => p.ok), unchecked: v.points.filter((p) => !p.ok).map((p) => p.text) }, v.actor);
-  reopenForFailedCheck(ledger, ledger.getTask(task.id)!, full);
+  failedCheck(ledger, ledger.getTask(task.id)!, full);
   return full;
 }

@@ -15,7 +15,7 @@ import { questionRefs, taskWaitsFor } from "./worker-status.js";
 import { savedPr } from "./work-state.js";
 import { finishOffer } from "./finish.js";
 import { pendingBlindReviews } from "./blind-review.js";
-import { awaitingVerification } from "./verify.js";
+import { awaitingVerification, closeQuestion } from "./verify.js";
 import { landsLocally } from "./merge.js";
 import { tasksWithOpenQuestion } from "../ledger/questions.js";
 import { roadmapPath } from "../authority/owner-files.js";
@@ -379,6 +379,11 @@ export function nextWork(ledger, config, orchidDir, root, options = {}) {
             continue;
         parts.push(`stream ${s.id} is finished and waits to be merged${local ? ": the owner says yes with ✅ in Discord or `orchid stream merge " + s.id + "` in their terminal, and Orchid merges it" : ""}`);
     }
+    for (const t of tasks) {
+        const q = closeQuestion(ledger, t);
+        if (q?.status === "open")
+            parts.push(`${t.id} failed its check and waits for the owner's answer to question #${q.id}`);
+    }
     for (const t of awaitingVerification(ledger))
         parts.push(`${t.id} landed and waits for its verifier`);
     for (const r of pendingBlindReviews(ledger))
@@ -402,7 +407,12 @@ export function idleWork(ledger, config, orchidDir) {
 }
 /** Does `file` (relative, forward slashes) fall in one of the stream's owned path globs? */
 export function ownsPath(patterns, file) {
-    return patterns.some((p) => globToRegExp(p).test(file));
+    return pathMatcher(patterns)(file);
+}
+/** ownsPath for many files: the globs are compiled once. */
+export function pathMatcher(patterns) {
+    const compiled = patterns.map(globToRegExp);
+    return (file) => compiled.some((re) => re.test(file));
 }
 function globToRegExp(glob) {
     let re = "";

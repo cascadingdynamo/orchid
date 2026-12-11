@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { protectedHold, protectedFilesChanged, cleanUpMerged, markMerged, type LandEnv } from "./land.js";
 import { baseOf, landsLocally, streamTasks } from "./merge.js";
@@ -7,10 +7,11 @@ import { preMergeHold } from "./pre-merge.js";
 import { spikeNeverLands } from "./spike.js";
 import { noteProtectedWrite } from "../authority/protected-write.js";
 import { runGit, spawnGit } from "../git/daemon-git.js";
+import { fromGit } from "../git/reported-path.js";
 import { blobAt, changedFiles, changes, commitAt, currentBranch, emptyTree, filteredFiles, isAncestor, mergedTree, mergeDrivers, mergeInputs, symbolicTarget, WORKTREE, type Checked } from "../git/gate-read.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { openWarnings } from "../ledger/warnings.js";
-import { LINE_BREAK } from "../text/lines.js";
+import { GIT_OUTPUT, readText } from "../text/lines.js";
 
 /**
  * Landing on local main, where streams don't land through PRs (#609). The owner's ✅ on a finished
@@ -167,7 +168,7 @@ export function landLocally(env: LocalEnv, stream: string, sha: string): LocalLa
     const m = spawnGit(["-C", root, "merge", "-q", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", commit], { cwd: root, encoding: "utf8" });
     if (m.status !== 0) {
       // git names what it would write over (staged, hidden or ignored work) one to a line, after a tab.
-      const lines = String(m.stderr ?? "").split(LINE_BREAK);
+      const lines = String(m.stderr ?? "").split(GIT_OUTPUT);
       const named = lines.filter((l) => l.startsWith("\t")).map((l) => l.trim());
       if (named.length) return held("owner", inTheWay(named));
       return held("orchid", `git merge failed: ${m.error?.message ?? lines.find((l) => l.trim() && !l.startsWith("hint:")) ?? `exit ${m.status}`}.`);
@@ -264,7 +265,7 @@ function ownersWork(root: string, commit: string, files: string[]): Checked<{ cl
 function gitUnderWay(root: string, base: string): Checked<string | undefined> {
   const r = runGit(["-C", root, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], { cwd: root, what: "git rev-parse" });
   if (!r.ok) return r;
-  const [own, common] = r.out.split(LINE_BREAK) as [string, string];
+  const [own, common] = r.out.split(GIT_OUTPUT).map((p) => fromGit(p)) as [string, string];
   const marks: [string, string][] = [["rebase-merge", "rebase"], ["rebase-apply", "rebase"], ["MERGE_HEAD", "merge"], ["CHERRY_PICK_HEAD", "cherry-pick"], ["REVERT_HEAD", "revert"], ["sequencer", "cherry-pick or revert"], ["BISECT_LOG", "bisect"]];
   const here = marks.find(([f]) => existsSync(path.join(own, f)));
   if (here) return { ok: true, out: here[1] };
@@ -272,7 +273,7 @@ function gitUnderWay(root: string, base: string): Checked<string | undefined> {
   for (const dir of [common, ...(existsSync(linked) ? readdirSync(linked).map((n) => path.join(linked, n)) : [])]) {
     for (const [f, what, name] of [["rebase-merge/head-name", "rebase", `refs/heads/${base}`], ["rebase-apply/head-name", "rebase", `refs/heads/${base}`], ["BISECT_START", "bisect", base]] as const) {
       const file = path.join(dir, f);
-      if (existsSync(file) && readFileSync(file, "utf8").trim() === name) return { ok: true, out: `${what} of ${base} in another worktree` };
+      if (existsSync(file) && readText(file).trim() === name) return { ok: true, out: `${what} of ${base} in another worktree` };
     }
   }
   return { ok: true, out: undefined };
@@ -283,7 +284,7 @@ function checkedOutAt(root: string, ref: string): Checked<string | undefined> {
   const r = runGit(["-C", root, "worktree", "list", "--porcelain"], { cwd: root, what: "git worktree list" });
   if (!r.ok) return r;
   let place = "";
-  for (const line of r.out.split(LINE_BREAK)) {
+  for (const line of r.out.split(GIT_OUTPUT)) {
     if (line.startsWith("worktree ")) place = line.slice("worktree ".length);
     else if (line === `branch ${ref}`) return { ok: true, out: place };
   }

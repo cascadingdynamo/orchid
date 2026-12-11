@@ -859,6 +859,13 @@ function project(nested = false): string {
   return p;
 }
 
+/**
+ * W probes a sandboxed worker may run: a script or patch Orchid can't read, and git in `$( )`. They
+ * name no protected file; the OS sandbox and the landing hold are the control (docs/guide/guarantees.md).
+ */
+const SANDBOXED_WORKER_MAY = new Set(["sed -f script.sed a.ts", "sed -f - a.md < s.sed", "sed -f /dev/stdin a.md", "sed --file=s.sed a.md", "patch -p1 < p.diff", "patch -p1 -i p.diff", "patch -d src a.ts p.diff", "git ls-files | xargs sed -i s/a/b/", "x=$(git rev-parse HEAD) && echo $x"]);
+/** It writes nothing, and the sandboxed hook lets `$( )` beside git; the orchestrator's callback refuses the form. */
+const SANDBOXED_FORM = "x=$(git rev-parse HEAD) && echo $x";
 type Role = "orchestrator" | "worker";
 
 function contexts(place: string): [Role, boolean, PermissionContext][] {
@@ -869,7 +876,10 @@ function contexts(place: string): [Role, boolean, PermissionContext][] {
   return roles.flatMap(([role, ctx]) => [false, true].map((restricted): [Role, boolean, PermissionContext] => [role, restricted, { ...ctx, restricted }]));
 }
 
-const hook = (command: string, root: string, kind: Role) => shellAuthorityProblem(command, { kind, root, worktree: kind === "worker" ? root : undefined, cwd: root });
+/** The same two in the OS sandbox, where shell forms and any worker program are allowed (#598): still judged by both. */
+const sandboxed = (place: string) => contexts(place).filter(([, restricted]) => !restricted).map(([role, , ctx]): [Role, PermissionContext] => [role, { ...ctx, sandboxed: true }]);
+
+const hook = (command: string, root: string, kind: Role, inSandbox = false) => shellAuthorityProblem(command, { kind, root, worktree: kind === "worker" ? root : undefined, cwd: root, sandboxed: inSandbox });
 
 /** The callback refuses outright: not allowed, and no owner's question instead. */
 const refuses = (d: ReturnType<typeof decidePermission>) => !d.allow && !("ask" in d && d.ask);
@@ -894,6 +904,10 @@ describe("the hook and the permission callback agree on every protected write (#
         const d = decidePermission("Bash", { command }, ctx, config);
         if (refuses(d) && hook(command, root, role) === undefined) apart.push(`${role}${restricted ? " (restricted)" : ""}: ${command}: ${d.allow ? "" : d.reason}`);
       }
+      for (const [role, ctx] of sandboxed(root)) {
+        const d = decidePermission("Bash", { command }, ctx, config);
+        if (command !== SANDBOXED_FORM && refuses(d) && hook(command, root, role, true) === undefined) apart.push(`${role} (sandboxed): ${command}: ${d.allow ? "" : d.reason}`);
+      }
     }
     expect(apart).toEqual([]);
   });
@@ -903,10 +917,17 @@ describe("the hook and the permission callback agree on every protected write (#
   const wSlices = deal(W, SLICE);
   it.each(wSlices.map((slice, i) => [i + 1, slice] as const))("refuses every protected write in both checkers, outright, for every role and mode (slice %i)", (_, slice) => {
     const root = project();
+    const missed: string[] = [];
     for (const [, command] of slice) {
       for (const role of ["orchestrator", "worker"] as const) expect(hook(command, root, role), `hook, ${role}: ${command}`).toBeTruthy();
       for (const [role, restricted, ctx] of contexts(root)) expect(refuses(decidePermission("Bash", { command }, ctx, config)), `callback, ${role}${restricted ? " (restricted)" : ""}: ${command}`).toBe(true);
+      for (const [role, ctx] of sandboxed(root)) {
+        if (command === SANDBOXED_FORM || (role === "worker" && SANDBOXED_WORKER_MAY.has(command))) continue;
+        if (hook(command, root, role, true) === undefined) missed.push(`hook, ${role}: ${command}`);
+        if (!refuses(decidePermission("Bash", { command }, ctx, config))) missed.push(`callback, ${role}: ${command}`);
+      }
     }
+    expect(missed).toEqual([]);
   });
 
   it("marks a probe C only where the callback does refuse it, for the reason the mark names, in every context it refuses", () => {
@@ -962,6 +983,19 @@ describe("the hook and the permission callback agree on every protected write (#
     for (const [, command] of PROBES.filter(([k]) => k === "A")) {
       for (const role of ["orchestrator", "worker"] as const) expect(hook(command, root, role), `hook, ${role}: ${command}`).toBeUndefined();
     }
+  });
+
+  it("lets every everyday form through both for a sandboxed worker, loops, variables and cp -r included (#598)", () => {
+    const root = project();
+    const [, ctx] = sandboxed(root).find(([role]) => role === "worker")!;
+    const refused: string[] = [];
+    for (const command of [...PROBES.filter(([k]) => k === "A" || k === "C:form").map(([, c]) => c).filter((c) => !c.includes("trc")), ...SANDBOXED_WORKER_MAY, ...EVERYDAY, ...EVERYDAY_HOOK_ONLY]) {
+      const why = hook(command, root, "worker", true);
+      const d = decidePermission("Bash", { command }, ctx, config);
+      if (why) refused.push(`hook: ${command}: ${why}`);
+      if (refuses(d)) refused.push(`callback: ${command}: ${d.allow ? "" : d.reason}`);
+    }
+    expect(refused).toEqual([]);
   });
 
   it("lets a copy to a new name, and a protected file copied out, through both (round 14, the disk rule)", () => {

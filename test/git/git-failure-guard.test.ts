@@ -489,6 +489,7 @@ const PROCESS = "src/git/process.ts";
 
 /** `<file>` -> why it may hand a checked git result on as an empty answer when the read failed. */
 const CHECKED_EMPTY_OK: Record<string, string> = {
+  "src/docs/docs.ts": "staleDocs(): advice on which docs fell behind their code; a log git can't read counts no commits and holds nothing",
   "src/docs/hits.ts": "checkHits(): a tracked list git can't give inside a checkout throws first; outside a checkout there is nothing tracked, and the doc map is checked against the folder",
 };
 

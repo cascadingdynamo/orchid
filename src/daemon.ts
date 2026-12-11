@@ -5,6 +5,7 @@ import { verifiedBase } from "./authority/real-base.js";
 import type { PullRequests } from "./forge/pulls.js";
 import type { CiSource } from "./github/ci.js";
 import { baseOf, landsLocally, releaseGates, remoteOf } from "./streams/merge.js";
+import { retryUnclosed } from "./streams/verify.js";
 import { awaitingMerge } from "./streams/next.js";
 import { builtCommit, landApproved, LAND_APPROVED_PREFIX, waitsForOwner } from "./streams/local-land.js";
 import { landReady } from "./streams/land.js";
@@ -962,6 +963,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             }
             for (const p of applyProposals(ledger, root, now, by)) act(r, "approvals", `Skill ${p.extends ?? p.name} ${p.extends ? "updated" : "added"}`, { yes: yesTo(ledger, p.question) });
             for (const m of applyMerges(ledger, root, cfg.docs, now, by)) act(r, "approvals", `Decisions ${m.supersedes.join(", ")} merged into ${m.file}`, { yes: yesTo(ledger, m.question) });
+            for (const t of retryUnclosed(ledger)) act(r, "approvals", `Planned ${t.task} again, after your answer to #${t.question}`);
             // The owner's intent and the plan's pieces (#97): one answer applies to one piece. This
             // pass, in the daemon's own process, is where the owner's answers become owner decisions:
             // its writes are noted for the watch (applied.ts), so it carries the owner's authority (#495).

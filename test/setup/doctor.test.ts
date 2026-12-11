@@ -33,6 +33,19 @@ function repoWithConfig(config: object) {
 
 const env = () => ({ ORCHID_ENV_FILE: path.join(tempDir(), ".env") });
 
+describe("orchid doctor and the strict command checks (#598)", () => {
+  it.skipIf(process.platform === "win32")("says in one line why sandboxed workers are still held to workerBash", () => {
+    const home = tempDir();
+    const at = (config: object) => runDoctor({ root: repoWithConfig(config), env: env(), shell: fakeShell(), home, platform: "linux" }).filter((c) => c.name === "Worker commands");
+    // v0.6.2's list, as an older `orchid init` wrote it.
+    const listed = ["git", "npm", "npx", "node", "pnpm", "yarn", "pytest", "python", "python3", "make"];
+    expect(at({ workerBash: listed })).toEqual([]);
+    mkdirSync(path.join(home, ".claude"));
+    for (const f of ["settings.json", "remote-settings.json"]) writeFileSync(path.join(home, ".claude", f), JSON.stringify({ sandbox: { excludedCommands: ["docker *"] } }));
+    expect(at({ workerBash: listed.slice(1) })).toMatchObject([{ level: "warn", detail: expect.stringMatching(/[/]settings\.json sets sandbox\.excludedCommands.*remote-settings\.json.*workerBash lacks git/) }]);
+  });
+});
+
 describe("orchid doctor and git's version", () => {
   it("warns, never blocks, on a git older than 2.45.1, which fetches missing objects despite GIT_NO_LAZY_FETCH", () => {
     const at = (v: string) => machineChecks({ root: repoWithConfig({}), env: env(), shell: fakeShell({ "git --version": { code: 0, stdout: `git version ${v}\n` } }) }).find((c) => c.name === "git");
