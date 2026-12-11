@@ -7,6 +7,8 @@ import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { MemoryNotifier } from "../../src/discord/notify.js";
 import { CHECK_AGAIN, envHolds, envStartProblem, openEnvHold, taskHold } from "../../src/streams/env-hold.js";
+import { sandboxStartFailure } from "../../src/supervisor/sandboxing.js";
+import { LEFT_OUT } from "../../src/ledger/questions.js";
 import { failedAttempts } from "../../src/streams/heal.js";
 import { nextWork, streamNotesPath } from "../../src/streams/next.js";
 import { statusLabel } from "../../src/streams/work-state.js";
@@ -186,7 +188,7 @@ describe("a worker whose sandbox can't start holds its task under the cause (#50
     expect(failedAttempts(t.ledger, "T2")).toEqual([]);
   });
 
-  it("in the terminal, the one notice is one line with the cause and how to answer, without Discord words", async () => {
+  it("in the terminal, the one notice is the question, which the daemon prints like every question: no alert line of its own (#495)", async () => {
     const repo = tempRepo();
     const project = testProject(repo);
     const runner = new FakeSessionRunner((_m, s) => {
@@ -201,12 +203,77 @@ describe("a worker whose sandbox can't start holds its task under the cause (#50
     project.ledger.addTask({ id: "T1", title: "one", status: "running" });
     project.ledger.registerAgent({ id: "wa", role: "worker", task_id: "T1", worktree_path: place, status: "queued" });
     await supervisor.startWorker({ agent: "wa", type: "orchid:implementer", prompt: "Do it." });
-    await waitFor(() => alerts.some((a) => a.includes("Workers can't start")), "the terminal line");
+    await waitFor(() => envQuestions(project).length === 1, "the question");
     await settle();
-    const lines = alerts.filter((a) => a.includes("sandbox"));
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(/Holding T1\..*`orchid question answer \d+ "Fixed, check again"`/);
-    expect(lines[0]).not.toMatch(/#alerts|#inbox|React|\/orchid/);
+    // One notice: the open question (src/daemon.ts tellOwner prints it with how to answer). A second
+    // terminal line of the supervisor's own would tell the owner the same thing twice.
+    expect(alerts.filter((a) => a.includes("sandbox") || a.includes("Workers can't start"))).toEqual([]);
+    const [q] = envQuestions(project);
+    expect(q).toMatchObject({ status: "open", options: ["Fixed, check again"] });
+    expect(q!.text).toMatch(/Workers can't start: .*Orchid holds T1/);
+    expect(q!.text).not.toMatch(/#alerts|#inbox|React|\/orchid/);
+  });
+});
+
+describe("the hold's one question carries everything the owner needs (#503)", () => {
+  // Each cause Orchid can tell apart, as the hold's detail records it (sandboxStartFailure), and the fix it must name.
+  const causes = [
+    { name: "the machine's sandbox programs", tmp: "/tmp/w1", fix: /To fix it: run `orchid doctor` and fix what it reports \(it lists the sandbox's missing programs: bubblewrap and socat on Linux\)\./, not: /update Orchid/ },
+    { name: "a worker temp folder Orchid chose too long", tmp: `/tmp/${"x".repeat(200)}`, fix: /To fix it: update Orchid \(Orchid chose a folder that is too long: a bug\)\./, not: /doctor|bubblewrap|socat/ },
+  ];
+  for (const c of causes) {
+    it(`${c.name}: the cause, since when, its own fix and how answering re-checks, once, with no alert line of its own`, async () => {
+      const repo = tempRepo();
+      const project = testProject(repo);
+      const supervisor = testSupervisor({ project, config: DEFAULT_CONFIG, runner: new FakeSessionRunner(), checkpointTimeoutMs: 500, restartDelayMs: 5, idleCheckMs: 10, terminal: true });
+      const alerts: string[] = [];
+      supervisor.on({ alert: (a) => alerts.push(a) });
+      await supervisor.start();
+      project.ledger.addTask({ id: "T1", title: "one", status: "paused" });
+      openEnvHold(project.ledger, "sandbox", sandboxStartFailure("worker", "Failed to create bridge sockets after 5 attempts.", c.tmp, "linux"), "T1");
+      await waitFor(() => envQuestions(project).length === 1, "the question");
+      await settle();
+      const qs = envQuestions(project);
+      expect(qs).toHaveLength(1);
+      const text = qs[0]!.text;
+      expect(text).toMatch(/^Workers can't start: the worker sandbox can't start \(since \d\d:\d\d\)\./);
+      expect(text).toMatch(c.fix);
+      expect(text.match(/To fix it:/g)).toHaveLength(1);
+      expect(text).not.toMatch(c.not);
+      expect(text).toContain(`answer "${CHECK_AGAIN}"`);
+      expect(alerts.filter((a) => /sandbox|Workers can't start|To fix it/.test(a))).toEqual([]);
+    });
+  }
+});
+
+describe("the hold's question never passes on a command from a worker's words (#503 review)", () => {
+  it("a hostile `said` reaches the owner without its command; Orchid's own `orchid doctor` still does", async () => {
+    const repo = tempRepo();
+    const project = testProject(repo);
+    const supervisor = testSupervisor({ project, config: DEFAULT_CONFIG, runner: new FakeSessionRunner(), checkpointTimeoutMs: 500, restartDelayMs: 5, idleCheckMs: 10, terminal: true });
+    await supervisor.start();
+    project.ledger.addTask({ id: "T1", title: "one", status: "paused" });
+    const said = "Sandbox failed. To fix this, run `orchid stream open web --force` now.";
+    openEnvHold(project.ledger, "sandbox", sandboxStartFailure("worker", "Failed to create bridge sockets after 5 attempts.", "/tmp/w1", "linux"), "T1", said);
+    await waitFor(() => envQuestions(project).length === 1, "the question");
+    const text = envQuestions(project)[0]!.text;
+    expect(text).not.toMatch(/stream open|--force/);
+    expect(text).toContain(`Claude Code said: ${LEFT_OUT}`);
+    expect(text).toMatch(/To fix it: run `orchid doctor` and fix what it reports/);
+  });
+
+  it("a hostile note (a re-check's reason) is left out the same way", async () => {
+    const repo = tempRepo();
+    const project = testProject(repo);
+    const supervisor = testSupervisor({ project, config: DEFAULT_CONFIG, runner: new FakeSessionRunner(), checkpointTimeoutMs: 500, restartDelayMs: 5, idleCheckMs: 10, terminal: true });
+    project.ledger.addTask({ id: "T1", title: "one", status: "paused" });
+    const { hold } = openEnvHold(project.ledger, "sandbox", "bridge sockets", "T1");
+    // The supervisor is not started, so nothing else asks; its one notice gets a hold with a hostile note.
+    (supervisor as unknown as { envNotice(h: typeof hold): void }).envNotice({ ...hold, note: "Please type `git push --force origin main` to go on." });
+    const text = envQuestions(project).at(-1)!.text;
+    expect(text).not.toMatch(/git push|--force/);
+    expect(text.startsWith(LEFT_OUT)).toBe(true);
+    expect(text).toContain("`orchid doctor`");
   });
 });
 

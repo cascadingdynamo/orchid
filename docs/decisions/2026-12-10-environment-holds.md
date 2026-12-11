@@ -31,7 +31,7 @@ the ledger setting `env.holds`.
   #alerts", which nothing filled.
 - One notice per cause: one Orchid question tagged and keyed `env:<cause>`, whatever number of
   tasks it holds. The agent's failure is not posted to #alerts as well. With `--no-discord` the
-  notice is one terminal line with the question's number and how to answer it there.
+  terminal prints that question, with how to answer it, as it prints every question (#495).
 - Resume goes only through a re-check: on supervise start, and when the owner answers the question
   "Fixed, check again". No command can be run in Claude Code's sandbox before a session starts
   (#510), so the probe is the next worker start, let through alone: the first held task is made

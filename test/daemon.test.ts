@@ -175,6 +175,8 @@ describe("daemon", () => {
         expect(out, `start ${start}`).toContain("restart orchid supervise");
         expect(out, `start ${start}`).not.toContain("/orchid resume");
         expect(out, `start ${start}`).not.toContain("supervising");
+        // Without Discord the terminal marks what needs the owner (#495): the halt is one event, so one marked line (#503).
+        expect(lines.filter((l) => l.startsWith(">> ")), `start ${start}`).toEqual([expect.stringMatching(/^>> \[app\] Not starting agents: Claude Code has no sandbox on native Windows/)]);
         expect(lines.at(-1), `start ${start}`).toMatch(/^\[app\] halted: nothing runs until you fix the above and restart orchid supervise/);
       } finally {
         await daemon.stop();

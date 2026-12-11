@@ -137,12 +137,18 @@ describe("a first run in a repository with no commits (#489)", () => {
     // The owner answers the purpose question before the first run.
     const open = () => new Project(projectPaths(repo, testEnv({ HOME: home })), new PidSessionProbe(), { actor: "adopt" });
     let p = open();
-    const asked = askIntent(p.ledger, "orchid-full", foundInRepo(repo));
-    expect(asked.asked.length).toBe(3);
-    const purpose = p.ledger.listQuestions().find((q) => q.agent_id === intentTag("purpose"))!;
-    p.ledger.answerQuestion(purpose.id, "Make widgets scriptable.", OWNER);
-    const before = { questions: p.ledger.listQuestions(), tasks: p.ledger.listTasks() };
-    p.close();
+    let purpose: ReturnType<typeof p.ledger.listQuestions>[number];
+    let before: { questions: ReturnType<typeof p.ledger.listQuestions>; tasks: ReturnType<typeof p.ledger.listTasks> };
+    try {
+      // init asked the three intent questions itself (#495): asking again adds none.
+      expect(p.ledger.listQuestions("open").filter((q) => q.agent_id?.startsWith("intent:"))).toHaveLength(3);
+      expect(askIntent(p.ledger, "orchid-full", foundInRepo(repo)).asked).toEqual([]);
+      purpose = p.ledger.listQuestions().find((q) => q.agent_id === intentTag("purpose"))!;
+      p.ledger.answerQuestion(purpose.id, "Make widgets scriptable.", OWNER);
+      before = { questions: p.ledger.listQuestions(), tasks: p.ledger.listTasks() };
+    } finally {
+      p.close();
+    }
 
     // Stopped twice: no identity and no commits, then (identity set) no commits. --no-discord: no word of Discord.
     for (const fix of [() => {}, () => setIdentity(repo)]) {

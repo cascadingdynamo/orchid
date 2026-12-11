@@ -1,8 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { confirmTarget } from "./answer-how.js";
 import { openLedgerDb } from "./open.js";
 import { branchKey, holderConflict, placeClaimProblem, readPlace } from "./stream-place.js";
 import { hostname } from "node:os";
-import { changeable, normalizeQuestion, noteable, planAsk, planAskInput, RepeatRefused, withFinding, tookRecommendation } from "./questions.js";
+import { changeable, normalizeQuestion, noteable, planAsk, planAskInput, RepeatRefused, renderQuestionText, withFinding, tookRecommendation } from "./questions.js";
 import { isReservedTag, RESERVED_NAMES, requireOwner, ROLE_IDS } from "../authority/index.js";
 import { isOwnerEvent, isOwnerPiece, isOwnerSetting, noteOwnerWrite, PIECE_PREFIX } from "../authority/applied.js";
 import { existsSync, mkdirSync } from "node:fs";
@@ -340,15 +341,16 @@ export class Ledger {
      */
     ask(input) {
         const q = normalizeQuestion(input, Date.parse(this.ts()));
+        const asked = typeof input.text === "string" ? input.text : renderQuestionText(input.text);
         let refused;
         const planned = () => {
             try {
-                const existing = planAskInput(input.text, q.subject, {
+                const existing = planAskInput(asked, q.subject, {
                     openQuestions: () => this.listQuestions("open"),
                     question: (id) => this.getQuestion(id),
                     answeredWithSubject: (subject) => this.answeredQuestionsWithSubject(subject),
                 });
-                return planAsk(q, existing, input.text, (a) => this.getAgent(a)?.task_id);
+                return planAsk(q, existing, asked, (a) => this.getAgent(a)?.task_id);
             }
             catch (err) {
                 if (!(err instanceof RepeatRefused))
@@ -379,6 +381,14 @@ export class Ledger {
                     .run(text, JSON.stringify(q.options), q.kind, q.expires_at, q.multi ? 1 : 0, q.subject, action, q.unblocks, q.recommended, q.recommend_why, plan.id);
                 const question = this.getQuestion(plan.id);
                 this.event("question.updated", { id: plan.id, from: before.text, why: plan.why, by: q.agent_id ?? "orchestrator" });
+                // A pending terminal confirm for this question named a choice as it stood: it is stale now
+                // (its Run would be refused for the new revision), so it is cancelled, not left saying the old option (#503).
+                for (const card of this.listQuestions("open")) {
+                    if (confirmTarget(card) !== plan.id)
+                        continue;
+                    this.db.prepare("UPDATE questions SET status = 'cancelled', answered_at = ? WHERE id = ?").run(this.ts(), card.id);
+                    this.event("question.cancelled", { id: card.id, why: `question #${plan.id} was asked again` });
+                }
                 return { question, outcome: "updated", why: plan.why };
             }
             const info = this.db
@@ -456,6 +466,21 @@ export class Ledger {
             this.event("question.noted", { id, note: note.trim() });
             return this.getQuestion(id);
         })();
+    }
+    /**
+     * A question's revision: the id of its last question.asked or question.updated event. Every
+     * re-ask moves it, whatever changed, and no agent picks it; a printed `--choice` is bound to it
+     * (src/ledger/answer-how.ts choiceStamp). 0 for a question with no such event.
+     */
+    questionRevision(id) {
+        const row = this.db
+            .prepare("SELECT MAX(id) AS id FROM events WHERE (kind = 'question.asked' AND json_valid(payload) AND json_extract(payload, '$.question.id') = ?) OR (kind = 'question.updated' AND json_valid(payload) AND json_extract(payload, '$.id') = ?)")
+            .get(id, id);
+        return row.id ?? 0;
+    }
+    /** A question with its revision, as the terminal renders it (src/ledger/answer-how.ts). */
+    withRevision(q) {
+        return { ...q, revision: this.questionRevision(q.id) };
     }
     getQuestion(id) {
         const row = this.db.prepare("SELECT * FROM questions WHERE id = ?").get(id);

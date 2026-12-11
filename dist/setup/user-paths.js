@@ -358,7 +358,8 @@ export const SQLITE_SIDE_FILES = ["-wal", "-shm", "-journal"];
  * the update in flight, the keeper's pid, the last update check, and the folder of stale update
  * records moved aside (src/update/record.ts, #488). They name versions, project roots and a pid.
  */
-export const BESIDE_JOBS_DB = { update: "update.json", daemon: "daemon.json", updateCheck: "update-check.json", staleUpdates: "update-stale" };
+// supervise.log (and its rotated copy) holds the full text of what the terminal shortens, which can name paths and commands (#495).
+export const BESIDE_JOBS_DB = { update: "update.json", daemon: "daemon.json", updateCheck: "update-check.json", staleUpdates: "update-stale", superviseLog: "supervise.log", superviseLogRotated: "supervise.log.1" };
 /**
  * The machine-state files, for the deny side: the account database and the job queue wherever
  * their variables put them, each with its SQLite side files, and the files kept beside the job
