@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readdirSync, realpathSync, rmSync } from "node:f
 import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { ORCHESTRATOR_DIR, worktreesRoot } from "./admin.js";
-import { agentPlaceOf, mirrorDir, spawnGit } from "./daemon-git.js";
+import { agentPlaceOf, mirrorDir, runGit, spawnGit } from "./daemon-git.js";
 import { GitWorktreeSource, placeKey } from "./worktrees.js";
 import { gitState } from "./git-state.js";
 import { commitAt, ignoredSecrets, hasObject, isAncestor, remoteUrl } from "./gate-read.js";
@@ -282,10 +282,10 @@ function notInRoot(root, commits) {
     if (!unique.length)
         return new Set();
     const run = (args, input) => {
-        const r = spawnGit(["-C", root, ...args], { cwd: root, encoding: "utf8", timeout: 120_000, input, maxBuffer: 64 * 1024 * 1024 });
-        if (r.status !== 0)
-            throw new BranchReadError(`git ${args[0]} failed in ${root}`);
-        return String(r.stdout ?? "");
+        const r = runGit(["-C", root, ...args], { cwd: root, timeout: 120_000, input, maxBuffer: 64 * 1024 * 1024 });
+        if (!r.ok)
+            throw new BranchReadError(r.why);
+        return r.out;
     };
     const missing = new Set(run(["cat-file", "--batch-check=%(objectname) %(objecttype)"], `${unique.join("\n")}\n`).split(GIT_OUTPUT).filter((l) => l.endsWith(" missing")).map((l) => l.split(" ")[0]));
     const present = unique.filter((c) => !missing.has(c));
