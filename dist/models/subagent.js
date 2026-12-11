@@ -76,6 +76,47 @@ function settingsFiles(dirs, env, home, platform) {
         ...dropIns,
     ];
 }
+/** What `sandbox` in a settings file may say without letting a command out of Orchid's sandbox. */
+const SANDBOX_KEPT = {
+    enabled: (v) => v === true,
+    failIfUnavailable: (v) => v === true,
+    autoAllowBashIfSandboxed: () => true,
+    allowUnsandboxedCommands: (v) => v === false,
+    excludedCommands: (v) => Array.isArray(v) && v.length === 0,
+    // Which hosts a command in the sandbox reaches.
+    network: (v) => !!v && typeof v === "object" && Object.keys(v).every((k) => k === "allowedDomains" || k === "deniedDomains"),
+};
+/**
+ * Each settings file that may run a session's commands outside the sandbox Orchid starts, or
+ * widen it (`sandbox.excludedCommands: ["docker *"]`, merged over Orchid's own), and why; empty when none does. Claude
+ * Code reads the files while a session runs, so this is asked before each command. A file that
+ * can't be read, or a key not known to be harmless, counts.
+ */
+export function sandboxLoosened(dirs, env = process.env, home = env.HOME || env.USERPROFILE || os.homedir(), platform = process.platform) {
+    const why = [];
+    const remote = path.join(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "remote-settings.json");
+    for (const file of [...settingsFiles(dirs, env, home, platform).filter((f) => path.basename(f) !== ".claude.json"), remote]) {
+        try {
+            const sandbox = JSON.parse(readRegularFile(file, PROJECT_FILE_MAX).replace(/^\uFEFF/, ""))?.sandbox;
+            if (sandbox === undefined)
+                continue;
+            if (!sandbox || typeof sandbox !== "object") {
+                why.push(`${file} sets sandbox`);
+                continue;
+            }
+            // Orchid's own `enabled: true` is above the user's, the project's and the local file, and below managed settings (SDK 0.3.336, applyFlagSettings).
+            const managed = file === remote || file.startsWith(managedDir(platform));
+            const key = Object.entries(sandbox).find(([k, v]) => !(k === "enabled" && !managed) && !(Object.hasOwn(SANDBOX_KEPT, k) && SANDBOX_KEPT[k](v)))?.[0];
+            if (key)
+                why.push(`${file} sets sandbox.${key}`);
+        }
+        catch (err) {
+            if (!["ENOENT", "ENOTDIR"].includes(err.code ?? ""))
+                why.push(`${file} can't be read`);
+        }
+    }
+    return why;
+}
 /**
  * The first settings file whose `env` would move a subagent off the session's model, and the
  * variable. `dirs` are the folders the session's project settings come from (its cwd, the project

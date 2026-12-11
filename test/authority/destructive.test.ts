@@ -1,4 +1,4 @@
-import { symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -22,6 +22,51 @@ describe("destructive commands: permanent deletion", () => {
   it("lets an ignored build output go without asking", () => {
     expect(worker("rm -rf dist")).toBeUndefined();
     expect(worker("rm -rf /tmp/scratch")).toBeUndefined();
+  });
+  it("asks before a .env goes, at any depth, and not before an ordinary file or a tracked template", () => {
+    const repo = tempRepo();
+    const place = addWorktree(repo, "w9");
+    for (const f of [".env", "a/b/.env.local", "a/x.txt", "t/.env.example", "dist/o.js", "dist/node_modules/p/.env", "c/.env"]) {
+      mkdirSync(path.dirname(path.join(place, f)), { recursive: true });
+      writeFileSync(path.join(place, f), "x\n");
+    }
+    const s = state({ tracked: (r) => (r === "t/.env.example" ? [r] : []) });
+    const judge = (command: string) => destructiveCommand(command, { root: repo, worktree: place, cwd: place, base: "main", state: s, tmp: "/tmp" })?.class;
+    for (const command of ["rm .env", "rm -f ./.env", "rm a/b/.env.local", "rm -rf a", "rm -rf ./a/b", "git clean -fdx", "git clean -fdX a", "find a -delete", "unlink .env", "truncate -s 0 .env", "> .env", "cp a/x.txt .env", "mv -f a/x.txt .env", "cp c/.env a/b/../../", "rsync -a --delete dist/ a/", "cd a && rm -rf b"])
+      expect(judge(command), command).toBe("ask");
+    for (const command of ["rm a/x.txt", "rm -rf dist", "rm -rf t", "rm t/.env.example", "mv .env .env.bak", "echo x > a/new.txt", "cp .env .env.copy", "git clean -fd"]) expect(judge(command), command).toBeUndefined();
+  });
+  it("refuses a sandboxed worker what it can't see the loss of, as main refuses the program, and doesn't ask the owner", () => {
+    const repo = tempRepo();
+    const place = addWorktree(repo, "w8");
+    for (const f of ["out/a.txt", "work/new.txt", "keys/.env"]) {
+      mkdirSync(path.dirname(path.join(place, f)), { recursive: true });
+      writeFileSync(path.join(place, f), "x\n");
+    }
+    const s = state({ changed: [{ path: "work/new.txt", status: "A" }] });
+    mkdirSync(path.join(place, "sub"));
+    const scope = { root: repo, worktree: place, cwd: place, base: "main", state: s, tmp: "/tmp" };
+    const judge = (command: string, unlisted: ((p: string) => boolean) | undefined = () => true) => destructiveCommand(command, { ...scope, unlisted });
+    for (const command of ['rm "$f"', "rm *.log", "rm ./*.log", "ls | xargs rm", "find . -name '*.orig' -delete", 'mv "$f" out/', 'cp "$f" work/', 'cp "$f" keys/', 'cp "$f" .', 'cp out/a.txt "$d"'])
+      expect(judge(command), command).toMatchObject({ class: "never", problem: expect.stringContaining("name them: `rm a.log b.log`") });
+    // Moved first, so the check can't see what goes; programs it can't read; names known only when the line runs.
+    for (const command of ["mv sub other && rm -rf other", "mv work/new.txt out/ && rm -rf out", "ln -s work l && rm -rf l/", "mv work/new.txt t; mv out/a.txt t", "mv work/new.txt out/ && echo x > out/new.txt",
+      "busybox rm x", "dd if=/dev/null of=x", "install x y", "ln -sf x out/a.txt", "unzip x.zip", "patch -p1 -i p", "truncate -s 0 x", "shred x", "tee out/a.txt", 'tee "$f"', 'f=a.ts; > "$f"', "sed -i s/a/b/ .env*", "mv -t out x"])
+      expect(judge(command), command).toMatchObject({ class: "never" });
+    expect(judge("mv sub other && rm -rf other")).toMatchObject({ problem: expect.stringContaining("Run it as its own command") });
+    expect(judge("rm -rf out/*")).toMatchObject({ problem: expect.stringContaining("`rm -rf out`") });
+    // A .env written over or edited, and uncommitted work in a folder copied over.
+    for (const command of ["sed -i s/a/b/ keys/.env", "tee keys/.env", "cp -r other/keys .", "cp other/new.txt work/"]) {
+      for (const d of ["other/keys", "other"]) mkdirSync(path.join(place, d), { recursive: true });
+      expect(judge(command), command).toMatchObject({ class: "ask" });
+    }
+    for (const command of ["mv out/a.txt sub/ && cp out/b sub/", "rm -rf out && mv sub out", "ln -s out l", "tee new.txt", "tee -a out/a.txt", "sed -i s/a/b/ out/a.txt", 'echo x > "$TMPDIR/a"', "cp -r out sub", "unzip -l x.zip"]) expect(judge(command), command).toBeUndefined();
+    // Where the owner listed the program, and in restricted mode: as on main.
+    expect(judge("rm -f ./*.log", () => false)).toMatchObject({ class: "ask" });
+    expect(destructiveCommand("rm -f ./*.log", scope)).toMatchObject({ class: "ask" });
+    expect(destructiveCommand("mv a b && rm b; dd of=x; patch -i p", scope)).toBeUndefined();
+    for (const command of ['cp "$f" out/', "cp *.txt out/", "rm out/a.txt"]) expect(judge(command), command).toBeUndefined();
+    expect(judge("rm work/new.txt")).toMatchObject({ class: "ask" });
   });
   it("never deletes the project, the worktree itself, git's files or anything outside", () => {
     expect(worker(`rm -rf ${bashPath(root)}`)).toMatchObject({ class: "never" });

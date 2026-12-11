@@ -40,6 +40,12 @@ behaviour: `orchid docs find <topic>` returns only the matching sections.
   Check the current docs before relying on them, and note what you checked in
   the decision.
 
+## Testing
+
+- A test of a refusal sits beside a legitimate counterpart, both through every checker; an unjustified refusal is a bug.
+- A test ends at what the owner, the agent or the repository sees, and never sets state another part owns.
+- Mocks don't show that a real integration works.
+
 ## Layout
 
 - `src/discord/` chat interface, discord.js adapter, in-memory fake, hello bot (phase 1),

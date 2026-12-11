@@ -34,6 +34,8 @@ export interface Word {
    * glob only at its `*`, and `e/\*star` names the file `*star`.
    */
   source: string;
+  /** Every expansion in it is double-quoted, so bash never splits it: one word, whatever it expands to (but `"$@"`). */
+  single?: boolean;
   /** Commands substituted in it (`$(...)`, backticks, `<(...)`, an expanding heredoc body), parsed. */
   substitutions: List[];
   /** Holds backticks whose content Orchid cannot read as shell: what runs there is unknown. */
@@ -392,6 +394,7 @@ class Parser {
     const start = this.pos;
     // Where the first unquoted `[` is in the word's source: a glob if any `]` follows it in the word.
     let bracket = -1;
+    let bareExpansion = false;
     while (!this.done()) {
       const c = this.peek()!;
       if (isBreak(c)) break;
@@ -410,8 +413,8 @@ class Parser {
         w.quoted = true;
         this.pos++;
         this.readDouble(w, false);
-      } else if (c === "`") this.readBacktick(w);
-      else if (c === "$") this.readDollar(w, false);
+      } else if (c === "`") (bareExpansion = true), this.readBacktick(w);
+      else if (c === "$") (bareExpansion = true), this.readDollar(w, false);
       else {
         if (c === "{" && /^\{[^\s{}]*(,|\.\.)[^\s{}]*\}/.test(this.s.slice(this.pos))) w.braces = true;
         // A glob, and `~` where bash expands it: at the start, or after an unquoted `=` or `:`. An
@@ -427,6 +430,7 @@ class Parser {
       }
     }
     if (bracket >= 0 && w.source.indexOf("]", bracket) >= 0) w.pattern = true;
+    if (w.expands && !bareExpansion && !w.braces && !w.pattern && !/\$(?:[@]|\{[^}]*@)/.test(w.text)) w.single = true;
     return w;
   }
 

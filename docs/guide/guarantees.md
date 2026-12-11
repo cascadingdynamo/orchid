@@ -192,7 +192,8 @@ shows #388 as a known gap: the PreToolUse hook lets a Read of a decoy `~/.netrc`
 ## A. Writes in restricted mode
 
 In sandboxed mode, writes don't ask: the kernel keeps them in the agent's place, its cache, the
-temp folder and `extraWrite` (rows P and S). In restricted mode, with the default config, for a
+temp folder and `extraWrite` (rows P and S), and a worker may run any program
+([why](../decisions/2026-12-11-sandboxed-workers-run-any-program.md)). In restricted mode, with the default config, for a
 worker (the shell policy lets only a worker redirect, and only into its own place):
 
 | What the agent does | What happens | Enforced by |

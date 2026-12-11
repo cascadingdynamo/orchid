@@ -1,4 +1,5 @@
 import { commitAt, commits, remoteBranchesWith, treeFiles } from "../git/gate-read.js";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { worktreesRoot } from "../git/admin.js";
 import os from "node:os";
 import path from "node:path";
@@ -31,7 +32,8 @@ const positional = (args) => args.filter((a) => !a.startsWith("-"));
  */
 function resolvePath(dir, word) {
     const q = windowsPath(word.replace(/^~(?=\/|$)/, os.homedir()));
-    if (q.includes("$") || /[*?[\]{}]/.test(q) || driveRelative(q))
+    // `<stdin>` stands for what xargs reads.
+    if (/[$`]/.test(q) || q === "<stdin>" || /[*?[\]{}]/.test(q) || driveRelative(q))
         return undefined;
     const abs = path.isAbsolute(q) ? q : dir === UNKNOWN ? undefined : dir + path.sep + q;
     return abs === undefined ? undefined : (tryReal(abs) ?? LOOP);
@@ -50,13 +52,57 @@ function mergeArchive(vs) {
     const paths = vs.flatMap((v) => (v.class === "archive" ? v.paths : []));
     return paths.length ? { class: "archive", paths: [...new Set(paths)] } : undefined;
 }
+/** A file of settings and keys: usually ignored, so neither git nor a snapshot holds it. */
+const SECRETS = /^\.env(\..+)?$/i;
+const TEMPLATE = /\.(example|sample|template|dist)$/i;
+/** The `.env` files at or under `file`, links not followed; node_modules and .git are not searched, and a tracked template (`.env.example`) is not one. */
+function secretsAt(file, scope) {
+    const boundary = place(scope.worktree ?? scope.root) ?? "";
+    const out = [];
+    const visit = (at) => {
+        const name = path.basename(at);
+        if (name === "node_modules" || name === ".git")
+            return;
+        try {
+            if (lstatSync(at).isDirectory())
+                for (const e of readdirSync(at))
+                    visit(path.join(at, e));
+            else if (SECRETS.test(name)) {
+                const rel = path.relative(boundary, at).split(path.sep).join("/");
+                if (!(TEMPLATE.test(name) && scope.state.tracked(rel).length))
+                    out.push(rel);
+            }
+        }
+        catch {
+            // Not there, or not readable.
+        }
+    };
+    visit(file);
+    return out;
+}
+const secretsAsk = (how, secrets) => ({ class: "ask", kind: "delete", what: `${how}: ${secrets.join(", ")} may hold keys, and no snapshot keeps an ignored file`, lost: secrets, ownWork: false });
+/** A worker can write the names out, so a delete Orchid can't place is refused with that advice; the owner isn't asked. */
+const nameThem = (shown) => {
+    const folder = /^rm\b.* ([\w.-][\w./-]*)\/\*$/.exec(shown)?.[1];
+    return refuse(`Orchid can't tell which files \`${shown.slice(0, 80)}\` deletes or writes over. ${folder && !/^\.+$/.test(folder) ? `Delete the folder instead: \`rm -rf ${folder}\`.` : "List the files, then name them: `rm a.log b.log`."}${shown.includes("$") ? " Leave a file mktemp made: it isn't part of your work." : ""}`);
+};
+const refuse = (problem) => ({ class: "never", kind: "delete", problem });
+const runAlone = (shown) => refuse(`\`${shown.slice(0, 80)}\` runs after a command that moves files, so Orchid can't tell what it loses. Run it as its own command.`);
+/** Programs that overwrite or delete files in ways nothing here reads: a worker runs them only where the owner listed them. */
+const BLIND = new Set(["busybox", "dd", "install", "patch", "shred", "truncate", "unzip"]);
+/** Whether a command takes files away from where they are. */
+const deletes = (name, args) => ["rm", "rmdir", "unlink"].includes(name) || (name === "find" && findDeletes(args)) || (name === "rsync" && args.some((a) => a.startsWith("--delete"))) || (name === "git" && ["clean", "rm"].includes(gitSubcommand(args[parseGitArgs(args).end]) ?? ""));
+const findDeletes = (args) => args.includes("-delete") || args.some((a, i) => (a === "-exec" || a === "-execdir" || a === "-ok") && ["rm", "unlink", "shred"].includes(commandName(args[i + 1] ?? "")));
+/** Whether a command moves files, so what a later delete on its line loses isn't where Orchid last saw it. */
+const moves = (name, args) => ["mv", "ln", "rename"].includes(name) || (name === "git" && ["mv", "stash"].includes(gitSubcommand(args[parseGitArgs(args).end]) ?? ""));
+const isFolder = (p) => lstatSync(p, { throwIfNoEntry: false })?.isDirectory() ?? false;
 /**
  * What deleting (or overwriting) `file` loses. The boundary is the agent's worktree, or the main
  * checkout for the orchestrator: outside it, or the boundary itself, is never allowed.
  */
 function deleteVerdict(file, word, scope, how) {
     if (file === undefined) {
-        return { class: "ask", kind: "delete", what: `${how} ${word}: a path Orchid can't resolve before it runs`, lost: [`whatever ${word} names`], ownWork: false };
+        return { class: "ask", kind: "delete", what: word === "<stdin>" ? `${how}: files named by what is piped into it` : `${how} ${word}: a path Orchid can't resolve before it runs`, lost: [word === "<stdin>" ? "whatever the piped list names" : `whatever ${word} names`], ownWork: false };
     }
     const boundary = place(scope.worktree ?? scope.root);
     const root = place(scope.root);
@@ -77,6 +123,10 @@ function deleteVerdict(file, word, scope, how) {
     const rel = path.relative(boundary, file).split(path.sep).join("/");
     if (rel === ".git" || rel.startsWith(".git/"))
         return { class: "never", kind: "delete", problem: `\`${how} ${word}\` deletes git's own files, which holds the history.` };
+    const secrets = secretsAt(file, scope);
+    // `.env` may itself be a link to a file of another name.
+    if (!secrets.length && SECRETS.test(path.basename(word)) && !TEMPLATE.test(word) && existsSync(file))
+        secrets.push(rel);
     // "*": the state is unknown (no snapshot), so anything may hold work.
     const under = (p) => p === "*" || p === rel || p.startsWith(`${rel}/`);
     const lost = scope.state.changed.filter((c) => c.status !== "D" && under(c.path));
@@ -87,8 +137,8 @@ function deleteVerdict(file, word, scope, how) {
             class: "ask",
             kind: "delete",
             what: `${how} ${rel}: ${[untracked.length && `${untracked.length} file(s) never committed`, modified.length && `${modified.length} file(s) with uncommitted changes`].filter(Boolean).join(" and ")}`,
-            lost: lost.map((c) => `${c.path}${c.status === "A" ? " (never committed)" : " (uncommitted changes)"}`),
-            ownWork: Boolean(scope.worktree),
+            lost: lost.map((c) => `${c.path}${c.status === "A" ? " (never committed)" : " (uncommitted changes)"}`).concat(secrets),
+            ownWork: Boolean(scope.worktree) && !secrets.length,
         };
     }
     // Committed files in a worktree come back from git; in the main checkout they go through the archive.
@@ -97,7 +147,7 @@ function deleteVerdict(file, word, scope, how) {
         if (tracked.length)
             return { class: "archive", paths: tracked };
     }
-    return undefined;
+    return secrets.length ? secretsAsk(`${how} ${rel}`, secrets) : undefined;
 }
 /** The programs commandVerdicts reads the options of to tell what they delete. */
 const DELETERS = new Set(["rm", "rmdir", "unlink", "shred", "truncate", "find", "rsync", "mv", "cp"]);
@@ -107,10 +157,15 @@ function commandVerdicts(words, dir, scope, sources = []) {
     const args = words.slice(1);
     const out = [];
     // A word bash may turn into an option (`find . ?delete` with a file named -delete there, round 12):
-    // what the program deletes is unknown, so it is asked about. The checks below read words as written.
+    // what the program deletes is unknown, so a worker is told to name the files and anyone else asks. The checks below read words as written.
     const hidden = DELETERS.has(name) ? args.findIndex((a, k) => mayExpand(sources[k + 1] ?? a) && mayStartWith(sources[k + 1] ?? a, "-")) : -1;
-    if (hidden >= 0) {
+    // A cp only receives, so it is judged by what its target holds, below.
+    const unlisted = scope.unlisted?.(name) ?? false;
+    const copies = hidden >= 0 && name === "cp" && unlisted;
+    if (hidden >= 0 && !copies) {
         const word = args[hidden];
+        if (unlisted)
+            return [nameThem(words.join(" "))];
         return [{ class: "ask", kind: "delete", what: `${name} ${word}: \`${word}\` may become an option once bash expands it, so Orchid can't tell what ${name} deletes`, lost: [`whatever \`${words.join(" ").slice(0, 80)}\` deletes`], ownWork: false }];
     }
     // A word on another host (`rsync --delete src/ host:x`) deletes there, not here (#317).
@@ -118,24 +173,48 @@ function commandVerdicts(words, dir, scope, sources = []) {
     const del = (w, how = name) => {
         if (!local(w))
             return;
-        const v = deleteVerdict(resolvePath(dir, w), w, scope, how);
+        const file = resolvePath(dir, w);
+        // A glob alone still asks where the owner listed the program, as everywhere else.
+        if (file === undefined && (unlisted || (scope.unlisted && /[$`]|^<stdin>$/.test(w)))) {
+            out.push(nameThem(w === "<stdin>" ? `${how} (names piped in)` : name === "rm" ? words.join(" ") : `${how} ${w}`));
+            return;
+        }
+        const v = deleteVerdict(file, w, scope, how);
         if (v)
             out.push(v);
     };
+    if (unlisted && ((BLIND.has(name) && !args.includes("--dry-run") && !(name === "unzip" && args[0] === "-l")) || (name === "ln" && args.some((a) => /^-[a-zA-Z]*f|^--force/.test(a) || resolvePath(dir, a) === undefined))))
+        return [refuse(`\`${name}\` may write over or delete files Orchid can't see. Use cp, mv, rm or the Edit tool, and name each file.`)];
+    if (name === "tee" || (name === "sed" && args.some((a) => /^-[a-zA-Z]*i|^--in-place/.test(a))))
+        for (const w of positional(args)) {
+            const file = resolvePath(dir, w);
+            const secrets = file && file !== LOOP && isFolder(file) === false ? secretsAt(file, scope) : [];
+            if (secrets.length)
+                out.push(secretsAsk(`${name} ${w}`, secrets));
+            else if (unlisted && name === "tee" && !args.includes("-a") && !/^\/dev\//.test(w) && (file === undefined || (file !== LOOP && existsSync(file) && within(place(scope.worktree ?? scope.root) ?? "", file))))
+                out.push(refuse(`\`tee ${w}\` may write over a file. Use the Edit tool, or \`tee -a\` to add to it.`));
+            else if (scope.unlisted && file === undefined && /\.env/.test(w))
+                out.push(nameThem(`${name} ${w}`));
+        }
     if (["rm", "rmdir", "unlink", "shred"].includes(name))
         for (const w of positional(args))
             del(w);
     else if (name === "truncate")
         for (const w of positional(args).filter((_, i, a) => a[i - 1] !== "-s"))
             del(w);
-    else if (name === "find" && (args.includes("-delete") || args.some((a, i) => (a === "-exec" || a === "-execdir" || a === "-ok") && ["rm", "unlink", "shred"].includes(commandName(args[i + 1] ?? ""))))) {
-        for (const w of args.slice(0, Math.max(1, args.findIndex((a) => a.startsWith("-")))).filter((a) => !a.startsWith("-")))
-            del(w, "find -delete in");
+    else if (name === "find" && findDeletes(args)) {
+        for (const w of args.slice(0, Math.max(1, args.findIndex((a) => a.startsWith("-")))).filter((a) => !a.startsWith("-"))) {
+            // `find . -name '*.orig' -delete` takes files of that name, not the folder.
+            if (unlisted && (args.includes("-name") || args.includes("-iname")) && local(w) && resolvePath(dir, w) === place(scope.worktree ?? scope.root))
+                out.push(nameThem(words.join(" ")));
+            else
+                del(w, "find -delete in");
+        }
     }
-    else if (name === "rsync" && args.some((a) => a.startsWith("--delete") || a === "--remove-source-files")) {
+    else if (name === "rsync" && (unlisted || args.some((a) => a.startsWith("--delete") || a === "--remove-source-files"))) {
         const p = positional(args);
         if (p.length)
-            del(p.at(-1), "rsync --delete into");
+            del(p.at(-1), args.some((a) => a.startsWith("--delete")) ? "rsync --delete into" : "rsync into");
     }
     else if ((name === "mv" || name === "cp") && !args.includes("-n") && !args.includes("--no-clobber")) {
         const p = positional(args);
@@ -146,11 +225,35 @@ function commandVerdicts(words, dir, scope, sources = []) {
             const tmp = place(scope.tmp ?? os.tmpdir());
             // Overwriting a file that holds uncommitted work loses it; a folder target only receives.
             const holdsWork = (f) => scope.state.changed.some((c) => c.status !== "D" && boundary !== undefined && place(path.join(boundary, c.path)) === f);
-            if (file === undefined || file === LOOP || boundary === undefined || holdsWork(file))
+            // Which names land there is unknown: any file there may be written over.
+            if (unlisted && args.some((a) => /^-[a-zA-Z]*t|^--target-directory/.test(a)))
+                return [refuse(`Write \`${name}\` with the folder last, not with -t, so Orchid can tell what it writes over.`)];
+            if (unlisted && p.slice(0, -1).some((w) => resolvePath(dir, w) === undefined) && deleteVerdict(file, target, scope, "cp over"))
+                return [nameThem(words.join(" "))];
+            if (file === undefined || file === LOOP || boundary === undefined || holdsWork(file) || (existsSync(file) && !lstatSync(file).isDirectory() && secretsAt(file, scope).length))
                 del(target, `${name} over`);
             else if (!within(boundary, file) && !(tmp !== undefined && within(tmp, file)))
                 del(target, `${name} over`);
         }
+        // Into a folder: what has the same name there is written over, or merged into.
+        const folder = p.length >= 2 && target ? resolvePath(dir, target) : undefined;
+        const top = place(scope.worktree ?? scope.root);
+        if (folder && top && isFolder(folder))
+            for (const w of p.slice(0, -1)) {
+                const into = args.includes("-T") || args.includes("--no-target-directory") ? folder : resolvePath(folder, path.basename(w));
+                const from = resolvePath(dir, w);
+                if (!into || into === LOOP || !existsSync(into))
+                    continue;
+                const secrets = from && !isFolder(from) && isFolder(into) ? [] : secretsAt(into, scope);
+                const work = !scope.unlisted ? [] : scope.state.changed.filter((c) => {
+                    const at = place(path.join(top, c.path));
+                    return c.status !== "D" && (c.path === "*" || at === into || (at !== undefined && from !== undefined && from !== LOOP && within(into, at) && existsSync(path.join(from, path.relative(into, at)))));
+                });
+                if (secrets.length)
+                    out.push(secretsAsk(`${name} over ${path.basename(into)}`, secrets));
+                else if (work.length)
+                    out.push({ class: "ask", kind: "delete", what: `${name} over ${path.basename(into)}: uncommitted work`, lost: work.map((c) => c.path), ownWork: Boolean(scope.worktree) });
+            }
         if (name === "mv")
             for (const w of p.slice(0, -1)) {
                 const file = resolvePath(dir, w);
@@ -201,7 +304,9 @@ function gitVerdicts(all, dir0, scope) {
                 return [];
             const paths = positional(args).map(rel);
             const lost = st.changed.filter((c) => c.status === "A" && (!paths.length || paths.some((p) => p === "." || c.path === p || c.path.startsWith(`${p}/`)))).map((c) => `${c.path} (never committed)`);
-            return discard("git clean: deletes files that were never committed", lost);
+            // -x and -X delete ignored files too.
+            const ignored = short(/[xX]/) ? (paths.length ? paths : ["."]).flatMap((p) => secretsAt(path.join(place(scope.worktree ?? scope.root) ?? "", p), scope)) : [];
+            return ignored.length ? [secretsAsk("git clean", ignored)] : discard("git clean: deletes files that were never committed", lost);
         }
         case "reset": {
             const target = positional(args)[0];
@@ -291,8 +396,22 @@ function gitVerdicts(all, dir0, scope) {
 export function destructiveCommand(command, scope) {
     const start = scope.cwd ?? scope.worktree ?? scope.root;
     const found = [];
+    let moved = false;
+    let now = scope;
     walkCommands(command, start, (words, at, _depth, _dynamic, _patterns, sources) => {
-        found.push(...commandVerdicts(words, at.dir, scope, sources));
+        const name = commandName(words[0] ?? "");
+        const args = words.slice(1);
+        const verdicts = commandVerdicts(words, at.dir, now, sources);
+        found.push(...(moved && (deletes(name, args) || verdicts.some((v) => v.class === "ask" && v.kind === "delete")) ? [runAlone(words.join(" "))] : verdicts));
+        if (!scope.unlisted || !moves(name, args))
+            return undefined;
+        moved = true;
+        // What moved holds whatever it held before: writing over it counts as work lost.
+        const boundary = place(scope.worktree ?? scope.root) ?? "";
+        const p = positional(args);
+        const to = p.length ? resolvePath(at.dir, p.at(-1)) : undefined;
+        if (to && to !== LOOP)
+            now = { ...now, state: { ...now.state, changed: [...now.state.changed, ...(isFolder(to) ? p.slice(0, -1).map((w) => path.join(to, path.basename(w))) : [to]).map((f) => ({ path: path.relative(boundary, f).split(path.sep).join("/"), status: "A" }))] } };
         return undefined;
     }, () => undefined, 0, (r, at) => {
         // `> file` empties a file: a loss only when it held uncommitted work.
@@ -301,11 +420,20 @@ export function destructiveCommand(command, scope) {
         if (/^\/dev\//.test(r.target.text))
             return undefined;
         const file = resolvePath(at.dir, r.target.text);
+        // The session's own temp folder holds no work.
+        const temp = /^\$\{?TMPDIR\}?\/[\w.-]+$/.test(r.target.text) && !/\bTMPDIR=/.test(command);
+        if (file === undefined && scope.unlisted && !temp)
+            found.push(refuse(`Orchid can't tell which file \`> ${r.target.text}\` empties. Write its name in plain text.`));
         const boundary = place(scope.worktree ?? scope.root);
         if (file && file !== LOOP && boundary !== undefined && within(boundary, file)) {
             const relp = path.relative(boundary, file).split(path.sep).join("/");
-            const hit = scope.state.changed.find((c) => c.status !== "D" && c.path === relp);
-            if (hit)
+            const secrets = secretsAt(file, scope);
+            if (secrets.length)
+                found.push(secretsAsk(`> ${relp}`, secrets));
+            const hit = now.state.changed.find((c) => c.status !== "D" && c.path === relp);
+            if (hit && moved)
+                found.push(runAlone(`> ${relp}`));
+            else if (hit)
                 found.push({ class: "ask", kind: "delete", what: `> ${relp}: empties a file with ${hit.status === "A" ? "work never committed" : "uncommitted changes"}`, lost: [relp], ownWork: Boolean(scope.worktree) });
         }
         return undefined;
