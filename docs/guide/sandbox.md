@@ -217,7 +217,7 @@ Orchid makes every clone:
 Agents commit in their clone. They can fetch from the main repository, which they can read.
 
 Claude Code's sandbox keeps shell commands from making some files in a session's folder
-(`.bashrc`, `.gitmodules`, `.mcp.json`, `.vscode`, `.claude/skills` and others) by putting a placeholder at each one that
+(shell startup files, `.gitmodules`, editor settings and some Claude Code files) by putting a placeholder at each one that
 isn't there. Orchid tells git in the clone to ignore exactly those, so `git status` lists only the
 agent's own changes. One the agent really makes, with the Write tool, is listed and committed as usual (an
 empty file isn't: it looks the same as a placeholder).
