@@ -49,6 +49,18 @@ describe("the orchestrator prompt follows the owner's interface (#495)", () => {
     expect(text).toContain("the owner stops Orchid (Ctrl+C), runs the command, and starts it again with `orchid supervise --no-discord`");
   });
 
+  it("with Discord off, says a question that holds a command is refused, as the ledger refuses it (#503)", () => {
+    const text = build(false);
+    expect(text).toContain("Put no command in a question's text, options,\n  --recommend, --why or --unblocks: Orchid refuses that question");
+    const ledger = testLedger(path.join(tempDir(), "orchid.db"));
+    const ask = (fields: Record<string, unknown>) => () => ledger.askQuestion({ text: "Ship the parser?", kind: "confirm", recommend: "approve", why: "it is ready", ...fields } as never);
+    for (const fields of [{ text: "Run `orchid release minor` to ship?" }, { why: "then type orchid release minor" }, { unblocks: "run git push --force" }]) {
+      expect(ask(fields)).toThrow(/^Refused: .* asks the owner to run a command/);
+    }
+    expect(() => ledger.askQuestion({ text: "Which way?", kind: "choose", options: ["run orchid release minor", "wait"], recommend: "wait", why: "safer" })).toThrow(/^Refused: an option asks the owner to run a command/);
+    expect(ask({})).not.toThrow();
+  });
+
   it("with Discord on, keeps the owner lines exactly as they were, and has none of the terminal guidance", () => {
     const text = build(true);
     expect(text).toContain(DISCORD_OWNER_LINES);
