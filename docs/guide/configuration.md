@@ -10,7 +10,7 @@ Settings for the scheduling features live in `orchid.config.json`: `enforcement`
 [old readings](operations.md#readings-that-are-old-or-left-over); `usage.mode` and
 `usage.hardLimit` are in [Usage pacing](operations.md#usage-pacing)),
 `compactionsAllowed`, `pools`, `jobKinds`, `worktreeSetup`, `retryBudget`, `stallMinutes`,
-`followUpCap`, `spikes` (`budget`: the minutes and tool calls of a cheap spike; see [Spikes](building-well.md#spikes)), `github` and `forge` (see the GitHub guide for other hosts), `merge` (how streams land on main: `requirePr`, `requiredChecks`, `base`; see [Landing streams on main](merging.md)), `branches` (`cleanup`, on by default, and `archiveAfterDays`, 14: see [Branch upkeep](branches.md)), `bugs`, `reuse`, `checks` and `gates` (per-gate modes).
+`followUpCap`, `spikes` (`budget`: the minutes and tool calls of a cheap spike; see [Spikes](building-well.md#spikes)), `github` and `forge` (see the GitHub guide for other hosts), `merge` (how streams land on main: `requirePr`, `requiredChecks`, `base`, the branch work lands on, which Orchid otherwise resolves from the remote's default branch or the repository's own branch, never assuming `main`; see [Landing streams on main](merging.md)), `branches` (`cleanup`, on by default, and `archiveAfterDays`, 14: see [Branch upkeep](branches.md)), `bugs`, `reuse`, `checks` and `gates` (per-gate modes).
 
 `actors` switches off the parts that act on their own, by name: `githubSync`, `autoLand`,
 `branchCleanup`, `branchTidy`, `releases`, `updateOffer`, `updateRestart`, `approvals`,

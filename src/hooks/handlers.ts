@@ -27,7 +27,7 @@ import { checkoutRoot, relPath, searchBeforeCreate } from "../reuse/guard.js";
 import { areasFor, docAreas } from "../docs/docs.js";
 import { checkEdit } from "../checks/checks.js";
 import { agentEnded, rowKind, rowKindsFor, supervisedSpawnProblem } from "../supervisor/workers.js";
-import { spawnProblem } from "../supervisor/spawn.js";
+import { IMPLEMENTER_TYPE, spawnProblem } from "../supervisor/spawn.js";
 import { claimReviewerSession, isBoundReviewer } from "../streams/blind-review.js";
 import { landsOnBase, runsStreamMerge, TOO_DEEP, UNKNOWN_VALUE, UNREADABLE, UNRESOLVED } from "../streams/landing.js";
 import { baseOf, prRequired, remoteOf } from "../streams/merge.js";
@@ -305,7 +305,8 @@ export function subagentStop(payload: HookPayload, ctx: HookContext): HookResult
     ledger.logEvent("subagent.stopped_untracked", { agent_id: subId }, "hook");
     return OK;
   }
-  agentEnded(ctx.project, agent, { summary: payload.last_assistant_message }, "hook");
+  // An implementer subagent goes to be checked only once it reported done, as a worker session does (#500).
+  agentEnded(ctx.project, agent, { summary: payload.last_assistant_message, implementer: payload.agent_type === IMPLEMENTER_TYPE }, "hook");
   return OK;
 }
 

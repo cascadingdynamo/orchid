@@ -1,11 +1,15 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
+import type { Actor } from "../authority/actor.js";
+import { requireOwnerDecision } from "../authority/owner-only.js";
 import { ownerAnswered } from "../authority/tags.js";
 import { consumeAnswer } from "../ledger/answers.js";
 import type { Ledger, Question } from "../ledger/ledger.js";
 import { roadmapLeaves } from "../ledger/plans.js";
+import { own, type QuestionPart } from "../ledger/questions.js";
 import { listGoals, type Who } from "./goals.js";
-import { findPurpose, getPurpose, PURPOSE_END, setPurpose, withMarkedSection } from "./purpose.js";
+import { lstatSync } from "node:fs";
+import { fileProblemOf, findPurpose, getPurpose, hasOutOfScopeSection, hasPurposeSection, rulesNothingOut, setPurpose, withOutOfScope, withPurposeSection } from "./purpose.js";
 import { readText, rewriteText } from "../text/lines.js";
 
 /**
@@ -23,6 +27,14 @@ import { readText, rewriteText } from "../text/lines.js";
  */
 
 export type IntentKind = "purpose" | "release" | "out-of-scope";
+
+/** An answer applied; `fileProblem` when its section could not be written into the roadmap file. */
+export interface IntentApplied {
+  kind: IntentKind;
+  text: string;
+  question: number;
+  fileProblem?: string;
+}
 export const INTENT_KINDS: readonly IntentKind[] = ["purpose", "release", "out-of-scope"];
 export const intentTag = (kind: IntentKind) => `intent:${kind}`;
 
@@ -34,7 +46,6 @@ export interface IntentAnswer {
 }
 
 const KEY = (kind: IntentKind) => `intent:${kind}`;
-const NOTHING = /^(none|nothing|no|n\/a|-|nothing (yet|for now)\.?|nothing is (ruled )?out( of scope)?( yet)?\.?)$/i;
 const NOTHING_YET = "Nothing yet";
 
 /** What the repo already says, offered as input to the questions. */
@@ -64,22 +75,28 @@ export function foundInRepo(root: string, input: { roadmap?: string; description
   return { purpose: findPurpose(root), description: input.description, milestones: input.milestones ?? [], headings: openSections(root, input.roadmap) };
 }
 
-const quoteList = (xs: string[], max = 4) => xs.slice(0, max).map((x) => `"${x}"`).join(", ") + (xs.length > max ? `, and ${xs.length - max} more` : "");
+/** quoteList in parts: each quoted item is its own checked part (#503). */
+const quoteParts = (xs: string[], max = 4): QuestionPart[] => [
+  ...xs.slice(0, max).flatMap((x, i) => (i ? [own`, `, `"${x}"`] : [`"${x}"`])),
+  ...(xs.length > max ? [own`, and `, own`${xs.length - max} more`] : []),
+];
 const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
 
 /** The question for each kind, with its recommended answer when the repo suggests one. */
-export function intentQuestions(name: string, found: FoundInRepo): Record<IntentKind, { text: string; recommend?: string; why?: string; unblocks: string }> {
+export function intentQuestions(name: string, found: FoundInRepo): Record<IntentKind, { text: QuestionPart[]; recommend?: string; why?: string; unblocks: string }> {
   const firstSentence = found.description ? /^(.+?[.!?])(\s|$)/.exec(found.description)?.[1] ?? found.description : undefined;
   const purpose = found.purpose
     ? { recommend: found.purpose.sentence, why: `${found.purpose.file} already says so; take it if it still holds.` }
     : firstSentence
       ? { recommend: firstSentence, why: "The first sentence of the README; take it if it says what the project is for." }
       : {};
-  const inputs: string[] = [];
-  if (found.milestones.length) inputs.push(`open milestones ${quoteList(found.milestones)}`);
+  // The repo's milestones and headings are not Orchid's words: each is its own checked part, so one
+  // that reads as a command for the owner is left out on its own and the question is still asked (#503).
+  const inputs: QuestionPart[][] = [];
+  if (found.milestones.length) inputs.push([own`open milestones `, ...quoteParts(found.milestones)]);
   const byFile = new Map<string, string[]>();
   for (const h of found.headings) byFile.set(h.file, [...(byFile.get(h.file) ?? []), h.heading]);
-  for (const [file, hs] of byFile) inputs.push(`${file} sections ${quoteList(hs)}`);
+  for (const [file, hs] of byFile) inputs.push([file, own` sections `, ...quoteParts(hs)]);
   const release = found.milestones.length
     ? { recommend: found.milestones[0]!, why: "It is the first open milestone." }
     : found.headings.length
@@ -87,17 +104,22 @@ export function intentQuestions(name: string, found: FoundInRepo): Record<Intent
       : {};
   return {
     purpose: {
-      text: `What is ${name} for, in one sentence? It becomes the project's purpose: every release goal says how it serves it.`,
+      text: [own`What is `, name, own` for, in one sentence? It becomes the project's purpose: every release goal says how it serves it.`],
       ...purpose,
       unblocks: "the purpose the plan serves",
     },
     release: {
-      text: `What should the next release of ${name} do? Orchid drafts release goals and tasks from your answer, and asks you to accept, change or drop each one.${inputs.length ? ` Found in the repo: ${inputs.join("; ")}.` : ""}`,
+      text: [
+        own`What should the next release of `,
+        name,
+        own` do? Orchid drafts release goals and tasks from your answer, and asks you to accept, change or drop each one.`,
+        ...(inputs.length ? [own` Found in the repo: `, ...inputs.flatMap((parts, i) => (i ? [own`; `, ...parts] : parts)), own`.`] : []),
+      ],
       ...release,
       unblocks: "the first plan",
     },
     "out-of-scope": {
-      text: `What is out of scope for ${name} for now? Orchid keeps your answer at the top of ROADMAP.md and plans no work for it.`,
+      text: [own`What is out of scope for `, name, own` for now? Orchid keeps your answer at the top of ROADMAP.md and plans no work for it.`],
       recommend: NOTHING_YET,
       why: "Nothing in the repo rules anything out; you can add to it later.",
       unblocks: "the first plan",
@@ -133,8 +155,6 @@ export function askIntent(ledger: Ledger, name: string, found: FoundInRepo): Int
       subject: intentTag(kind),
       text: q.text,
       unblocks: q.unblocks,
-      // The release question quotes the repo's headings, which may name a command; the owner is asked to run none.
-      quotesCommand: kind === "release",
       ...(q.recommend ? { recommend: cut(q.recommend, 300), why: q.why } : {}),
     });
     ledger.logEvent("intent.asked", { kind, question: ask.id });
@@ -162,25 +182,20 @@ export function getIntent(ledger: Ledger, kind: IntentKind): IntentAnswer | unde
   return raw ? (JSON.parse(raw) as IntentAnswer) : undefined;
 }
 
-/** Whether an out-of-scope answer rules nothing out. */
-export const rulesNothingOut = (text: string) => NOTHING.test(text.trim());
-
-const OUT_START = "<!-- orchid:out-of-scope (from your answer; Orchid keeps this section) -->";
-const OUT_END = "<!-- /orchid:out-of-scope -->";
-
-/** ROADMAP.md with the out-of-scope section, right after the purpose's. */
-export function withOutOfScope(roadmap: string, text: string): string {
-  return withMarkedSection(roadmap, OUT_START, OUT_END, [OUT_START, `**Out of scope:** ${text}`, OUT_END].join("\n"), PURPOSE_END);
-}
+// The out-of-scope section lives beside the purpose's (purpose.ts), where the watch can put it back.
+export { rulesNothingOut, withOutOfScope };
 
 /**
  * Apply the owner's answers to the intent questions. The purpose answer sets the purpose (the
  * ledger and ROADMAP.md); the next release is kept for the orchestrator; out of scope is kept and
- * written under the purpose in ROADMAP.md. Only the owner's answer counts (consumeAnswer). `by`
- * carries it out, as the archive's approvals do. Returns what was applied.
+ * written under the purpose in ROADMAP.md. Only the owner's answer counts (consumeAnswer), and
+ * only a caller with the owner's authority applies it (requireOwnerDecision): the daemon's
+ * approvals pass or the owner's own terminal. `by` carries it out, as the archive's approvals do.
+ * Returns what was applied.
  */
-export function applyIntent(ledger: Ledger, roadmapFile: string, by: string, now = new Date()): { kind: IntentKind; text: string; question: number }[] {
-  const done: { kind: IntentKind; text: string; question: number }[] = [];
+export function applyIntent(ledger: Ledger, roadmapFile: string, caller: Actor, by: string, now = new Date()): IntentApplied[] {
+  requireOwnerDecision(caller);
+  const done: IntentApplied[] = [];
   for (const kind of INTENT_KINDS) {
     if (getIntent(ledger, kind)) continue;
     const asked = latest(ledger, kind);
@@ -188,15 +203,96 @@ export function applyIntent(ledger: Ledger, roadmapFile: string, by: string, now
     const q = consumeAnswer(ledger, asked);
     if (!q || q.status !== "answered" || !q.answer?.trim()) continue;
     const text = q.answer.trim();
-    const who: Who = { owner: true, actor: by };
-    if (kind === "purpose") setPurpose(ledger, roadmapFile, text, undefined, who);
-    if (kind === "out-of-scope" && !rulesNothingOut(text)) {
-      rewriteText(roadmapFile, (before) => withOutOfScope(before, text), { missing: "# Roadmap\n" });
-    }
-    const answer: IntentAnswer = { text, question: q.id, at: now.toISOString() };
-    ledger.setSetting(KEY(kind), JSON.stringify(answer));
-    ledger.logEvent("intent.applied", { kind, text, question: q.id }, by);
-    done.push({ kind, text, question: q.id });
+    // One answer applies whole or not at all: Orchid stopped part-way (a crash, a kill) leaves it
+    // unapplied, and the next pass applies it once, never twice (#506 lifecycle).
+    const applied = ledger.transaction((): IntentApplied => {
+      // The caller's own authority, checked above: never asserted here for whoever called (#495).
+      const who: Who = { owner: caller.kind === "owner", actor: by };
+      // The answer is applied in the ledger whatever happens to the file, and reported once
+      // (`fileProblem`), so the next pass does not apply it again (#506 review).
+      let fileProblem: string | undefined;
+      if (kind === "purpose") {
+        const r = setPurpose(ledger, roadmapFile, text, undefined, who);
+        if (r.set) fileProblem = r.fileProblem;
+      }
+      if (kind === "out-of-scope" && !rulesNothingOut(text)) {
+        try {
+          rewriteText(roadmapFile, (before) => withOutOfScope(before, text), { missing: "# Roadmap\n" });
+        } catch (err) {
+          fileProblem = fileProblemOf(err);
+        }
+      }
+      if (fileProblem) markSectionPending(ledger, kind);
+      const answer: IntentAnswer = { text, question: q.id, at: now.toISOString() };
+      ledger.setSetting(KEY(kind), JSON.stringify(answer));
+      ledger.logEvent("intent.applied", { kind, text, question: q.id }, by);
+      return { kind, text, question: q.id, ...(fileProblem ? { fileProblem } : {}) };
+    });
+    done.push(applied);
   }
   return done;
+}
+
+/** The answers whose section could not be written into the roadmap file, to write once it can be. */
+const PENDING = "intent.sections.pending";
+
+function pendingSections(ledger: Ledger): IntentKind[] {
+  try {
+    const raw = JSON.parse(ledger.getSetting(PENDING) ?? "[]") as unknown;
+    return Array.isArray(raw) ? raw.filter((k): k is IntentKind => k === "purpose" || k === "out-of-scope") : [];
+  } catch {
+    return [];
+  }
+}
+
+function markSectionPending(ledger: Ledger, kind: IntentKind): void {
+  const now = pendingSections(ledger);
+  if (!now.includes(kind)) ledger.setSetting(PENDING, JSON.stringify([...now, kind]));
+}
+
+/**
+ * Write the sections an earlier pass could not (the roadmap file was not a plain file then), once
+ * it is a plain file again: each from the ledger, and only when the file has no such section, so
+ * nothing the owner wrote there is replaced. Returns the kinds written. All stay pending while the
+ * file can't be read and written; once it can, none do. Runs in the daemon's approvals pass (#506 review).
+ */
+export function writePendingSections(ledger: Ledger, roadmapFile: string): IntentKind[] {
+  const pending = pendingSections(ledger);
+  if (!pending.length) return [];
+  try {
+    if (!lstatSync(roadmapFile).isFile()) return [];
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") return [];
+  }
+  const written: IntentKind[] = [];
+  try {
+    rewriteText(
+      roadmapFile,
+      (before) => {
+        let text = before;
+        for (const kind of pending) {
+          if (kind === "purpose") {
+            const p = getPurpose(ledger);
+            if (p && !hasPurposeSection(text)) {
+              text = withPurposeSection(text, p);
+              written.push(kind);
+            }
+          } else {
+            const a = getIntent(ledger, "out-of-scope");
+            if (a && !rulesNothingOut(a.text) && !hasOutOfScopeSection(text)) {
+              text = withOutOfScope(text, a.text);
+              written.push(kind);
+            }
+          }
+        }
+        return text;
+      },
+      { missing: "# Roadmap\n" },
+    );
+  } catch {
+    // Still not a file Orchid can write: tried again on the next pass.
+    return [];
+  }
+  ledger.setSetting(PENDING, undefined);
+  return written;
 }

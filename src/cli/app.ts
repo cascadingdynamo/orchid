@@ -31,13 +31,15 @@ import { fileURLToPath } from "node:url";
 import { Command, CommanderError, Option } from "commander";
 import { normalizePath, repoRelative, type WorktreeSource } from "../git/worktrees.js";
 import { gitState } from "../git/git-state.js";
-import type { AgentPatch, Ledger, Run, Task } from "../ledger/ledger.js";
+import type { AgentPatch, Ledger, Question, Run, Task } from "../ledger/ledger.js";
 import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe, type ReconcileResult, type SessionProbe } from "../ledger/reconcile.js";
 import { AGENT_ROLES, AGENT_STATUSES, TASK_STATUSES, type AgentRole, type AgentStatus, type TaskStatus } from "../ledger/schema.js";
 import { renderStateMarkdown } from "../ledger/state.js";
 import { ConfigError, gateMode, loadConfig, type OrchidConfig } from "../config.js";
-import { EXIT_CONFIG, SetupProblem } from "../setup/setup-problem.js";
+import { EXIT_CONFIG, EXIT_START, SetupProblem, StartProblem } from "../setup/setup-problem.js";
+import { isUnborn } from "../git/process.js";
+import { firstRunProblem } from "../git/first-run.js";
 import { describeFailedSetup, describeSetupTimeout, EXIT_SETUP_FAILED, prepareWorktree, streamWorktreeFor, type PrepareOutcome } from "../streams/prepare.js";
 import { HANDLERS, type HookName } from "../hooks/handlers.js";
 import { initProject } from "../init.js";
@@ -73,6 +75,7 @@ import { noteFoundationChange } from "../streams/foundations.js";
 import { askOwnerOverride } from "../ledger/override.js";
 import { actor, agentPath, askerTag, sessionRecord, type Actor, type BoundCaller, type Where, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireIdentityEdit, requireOwner, requireReviewRegistrar, sessionHolder, supervision, UNCONFIRMED_VAR, withOwnerActionLog, type ProcessVerdict, type Supervision } from "../authority/index.js";
 import { confirmInDiscord } from "./owner-confirm.js";
+import { oneLine, pickChoices, questionList, shellArg, START_NO_DISCORD } from "../ledger/answer-how.js";
 import { bindChecker, isCheckerFor, needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
 import { registerRegenerateCommand } from "./regenerate.js";
@@ -82,7 +85,7 @@ import { integrationPressure, pressureLines, waitLabel } from "../streams/pressu
 import { revertStream } from "../streams/revert.js";
 import type { PullRequests } from "../forge/pulls.js";
 import { EXIT_WAIT_TIMEOUT, joinCommand, runJob } from "../jobs/run.js";
-import { ciVerdict, type CiSource } from "../github/ci.js";
+import { ciVerdict, latestRuns, type CiSource } from "../github/ci.js";
 import { forgeRunsOn, isForgeRun, markForgeRun, recordedUnder } from "../direction/evidence.js";
 import { formatGatesReport, gatesReport, streamPromotions } from "../ledger/gates-report.js";
 import { publishPromoted, QUEUED_LABEL, type IssueSource } from "../github/issues.js";
@@ -99,7 +102,7 @@ import { admittedLock, assignStream, streamLock } from "../direction/record.js";
 import { markPromoted } from "../direction/serves.js";
 import { fileTask } from "../direction/admit.js";
 import { registerDocsCommands } from "./docs.js";
-import { registerSetupCommands } from "./setup.js";
+import { askOwnerIntent, registerSetupCommands } from "./setup.js";
 import { registerReleaseCommands } from "./release.js";
 import type { ReleasePublisher } from "../release/publisher.js";
 import { withOrchidEnv } from "../setup/env.js";
@@ -629,7 +632,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const config = loadConfig(p.paths.root);
       const row = p.ledger.getAgent(id);
       const taskBefore = row?.task_id ? p.ledger.getTask(row.task_id) : undefined;
-      const problem = spawnProblem({ project: p, config }, id, caller.kind === "owner" ? "cli" : "agent");
+      const problem = spawnProblem({ project: p, config }, id, caller.kind === "owner" ? "cli" : "agent", "agent start", opts.type);
       if (problem) {
         refuseWorker(p.ledger, { agent: id, type: opts.type }, problem);
         deps.err(`Refused: ${problem}`);
@@ -1445,7 +1448,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   stream
     .command("open <name>")
-    .description("Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode, or with a --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place, or an existing place with another branch checked out. A refused open makes nothing on disk. With --worktree, its place starts from main's head on the forge, and opening is refused while main here is past it.")
+    .description("Open a stream (a short slug such as parser or web-auth). Refused over the stream cap in block mode, or with a --worktree that is, lies inside or holds the main checkout, the orchestrator's place or another live stream's place, or an existing place with another branch checked out. A refused open makes nothing on disk. With --worktree, its place starts from the base branch's head on the forge, and opening is refused while the base branch here is past it.")
     .option("--lane <lane>", "fix or feature; with --task, the tasks' own lane (a different one is refused); else feature")
     .option("--display <name>", "name shown in Discord and the board")
     .option("--branch <branch>")
@@ -1621,7 +1624,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   stream
     .command("update <name>")
-    .description("Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream. A --worktree that is or lies inside the main checkout, the orchestrator's place or another live stream's place is refused, and so is a --branch or --worktree that leaves the stream recording a branch its place does not have checked out.")
+    .description("Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream. A --worktree that is, lies inside or holds the main checkout, the orchestrator's place or another live stream's place is refused, and so is bringing a merged or dropped stream back while another live stream has its branch or such a place, and a --branch or --worktree that leaves the stream recording a branch its place does not have checked out.")
     .addOption(new Option("--status <status>").choices(STREAM_STATUSES))
     .option("--owns <paths>", "comma-separated path globs", list)
     .option("--depends <streams>", "comma-separated streams that must merge before it opens (replaces the list)", list)
@@ -1967,6 +1970,19 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   const question = program.command("question").description("Questions waiting on you.");
 
   question
+    .command("list", { isDefault: true })
+    .description("The open questions, each with the exact command that answers it. Read-only: agents may run it too; only the owner answers.")
+    .option("--json", "print JSON")
+    .action((opts: { json?: boolean }) => {
+      const ledger = open().ledger;
+      const waiting = ledger.listQuestions("open");
+      if (opts.json) return json(waiting);
+      deps.out(questionList(waiting.map((q) => ledger.withRevision(q)), { running: sup.running && !sup.discord }));
+      // With Discord, the inbox is where an answer counts while agents run; a terminal answer asks there first.
+      if (waiting.length && sup.running && sup.discord) deps.out("Orchid is running with Discord: answer in #inbox. A command typed here asks you to confirm it there.");
+    });
+
+  question
     .command("ask <text>")
     .description("Ask the owner. Say what kind of answer you need; Orchid picks how it looks in Discord (see the README). One question per decision: restating an open one, or reusing its --about, updates it.")
     .option("--agent <agentId>", "the owner only: who the question is from; an agent's question carries its own identity, and Orchid's tags (selfcheck:, plan:, landing: ...) are refused")
@@ -2003,12 +2019,20 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     });
 
   question
-    .command("answer <id> <answer>")
+    .command("answer <id> [answer]")
     .description("Owner only: answer a question from your own terminal (agents are refused; the owner answers in #inbox too).")
-    .action((id: string, answer: string) => {
-      open().ledger.answerQuestion(parseIntStrict(id), answer, who());
+    .option("--choice <n>", "pick a choice by its number in orchid question list; repeat it for a poll that takes more than one", collect, [])
+    .option("--of <stamp>", "the choices' stamp printed with the command; refused if the question's choices changed since")
+    .action((id: string, typed: string | undefined, opts: { choice: string[]; of?: string }) => {
+      const ledger = open().ledger;
+      // A choice is answered by number, so an option's text (an agent's words) is never part of a command the owner runs (#495).
+      const asked = ledger.getQuestion(parseIntStrict(id));
+      const answer = opts.choice.length ? choiceAnswer(asked && ledger.withRevision(asked), opts.choice, typed, opts.of) : typed;
+      if (answer === undefined) throw new Error(`Give the answer, or --choice <n> for a choice: orchid question list shows both for #${id}.`);
+      ledger.answerQuestion(parseIntStrict(id), answer, who());
       refresh();
-      deps.out(`#${id} answered`);
+      // Which option a number recorded, said back (one line, no control characters).
+      deps.out(opts.choice.length ? `#${id} answered: ${oneLine(answer).slice(0, 200)}` : `#${id} answered`);
     });
 
   program
@@ -2055,6 +2079,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   let hookExit = 0;
   /** Set when `orchid supervise` runs its daemon here: a setup problem then exits EXIT_CONFIG, which nothing restarts. */
   let supervising = false;
+  /** The daemon `orchid supervise` started here: a failure after its start stops it, so its hold lets the process end (#515). */
+  let startedDaemon: import("../daemon.js").Daemon | undefined;
+  /** Takes `orchid supervise`'s stop listeners away when the run ends, so none outlives it. */
+  let dropStopListeners: (() => void) | undefined;
 
   program
     .command("run [kind] [command...]")
@@ -2175,8 +2203,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (report.created.length) deps.out(`Created: ${report.created.join(", ")}`);
       if (report.updated.length) deps.out(`Updated: ${report.updated.join(", ")}`);
       if (report.unchanged.length) deps.out(`Left as is: ${report.unchanged.join(", ")}`);
-      for (const n of report.notes) deps.out(n);
+      for (const n of [...report.base, ...report.notes]) deps.out(n);
       deps.out("Orchid is set up. Start Claude Code in this folder; the orchestrator gets its state on startup and after every /clear.");
+      // init leaves the first commit to the owner (docs/decisions/2026-12-10-init-leaves-the-first-commit-to-the-owner.md): said here, once (#489).
+      const first = firstRunProblem(root);
+      if (first) deps.out(first);
+      // The same intent questions setup and adopt ask, unless already open or answered: the first plan starts from the owner (#97, #495).
+      const asked = askOwnerIntent(root, deps, { name: path.basename(root) });
+      if (asked) deps.out(asked);
     });
 
   program
@@ -2211,7 +2245,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .description("Check what this branch adds: project pattern rules, module boundaries, and code copied from elsewhere. Records a \"check\" run as evidence.")
     .option("--task <id>", "the task (default: the task you work on); runs in its worktree from the main checkout")
     .option("--stream <id>", "run in this stream's worktree")
-    .option("--base <ref>", "compare with this ref (default: main or master)")
+    .option("--base <ref>", "compare with this ref (default: the base branch)")
     .option("--presets", "list the ready-made pattern rules")
     .option("--json", "print JSON")
     .action((opts: { task?: string; stream?: string; base?: string; presets?: boolean; json?: boolean }) => {
@@ -2259,7 +2293,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       } else if (failedRead) {
         deps.err(`Orchid can't check what this branch adds: ${failedRead.why}. ${failedRead.fix}`);
       } else {
-        if (!result.base) deps.err("No main or master branch to compare with; pass --base <ref>.");
+        if (!result.base) deps.err(`No ${opts.base ?? baseOf(config)} branch to compare with; pass --base <ref>.`);
         if (result.findings.length) {
           deps.out(formatFindings(result.findings));
           const byGate = [...new Set(result.findings.map((f) => f.gate))].map((g) => `${g} (${modes[g] ?? "warn"})`);
@@ -2414,7 +2448,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const sha = fullCommit([p.paths.root, where.cwd], asked);
       if (!sha) throw new Error(`"${asked}" is not a commit Orchid can find here; give the full commit id, or a branch as refs/heads/<name> or refs/remotes/<remote>/<name>.`);
       const source = deps.ci ?? requireForge(p.paths.root, config).ci();
-      const checks = await source.checkRuns(sha);
+      const checks = await latestRuns(source, sha);
       const short = sha.slice(0, 10);
       const elsewhere = checks.find((c) => c.sha && c.sha.toLowerCase() !== sha);
       if (elsewhere) throw new Error(`The forge reported checks on ${elsewhere.sha!.slice(0, 10)}, not ${short}; nothing recorded.`);
@@ -2657,7 +2691,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .command("dashboard")
     .description("Orchid's status page. `on` and `off` turn it on and off, `key` makes the access key other devices sign in with; `--open` opens it in your browser, signed in so its state button works (the one-time link it uses is never printed). With no option it says who can see it. Owner only.")
     .option("--open", "open the dashboard in your browser, signed in (asks the running dashboard for a new one-time link if needed)")
-    .option("--link", "write a new one-time link to the dashboard's link file (~/.config/orchid/dashboard-link)")
+    .option("--link", "write a new one-time link to the dashboard's link file (dashboard-link in Orchid's private folder)")
     .option("--install-launcher", "add Orchid dashboard to your app menu (Linux)")
     .action(async (opts: { open?: boolean; link?: boolean; installLauncher?: boolean }) => {
       if (opts.installLauncher) {
@@ -2767,33 +2801,100 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--no-keeper", "run the daemon in this process, without the keeper that applies updates and rolls them back")
     .addOption(new Option("--child", "run as the keeper's daemon process").hideHelp())
     .action(async (opts: { projects?: string; discord: boolean; dashboard?: number; dashboardHost?: string; watchOnly?: boolean; keeper: boolean; child?: boolean }) => {
+      // A first run stops here, before the keeper starts anything, when a project has no commits
+      // yet or git has no name and email to commit with: one plain sentence naming what to run,
+      // never git's own error (#489). A setup problem: the keeper does not restart it.
+      supervising = true;
+      if (!opts.watchOnly) {
+        const roots = opts.projects ? (await import("../daemon.js")).loadProjects(path.resolve(deps.cwd, opts.projects)).filter((p) => p.supervise !== false) : [{ name: "", root: projectPaths(deps.cwd, deps.env).root }];
+        const problems = roots.flatMap((p) => {
+          const problem = firstRunProblem(p.root);
+          return problem ? [opts.projects ? `${p.name}: ${problem}` : problem] : [];
+        });
+        if (problems.length) throw new SetupProblem(problems.join("\n"));
+      }
       // The keeper: run the daemon as a child, restart it onto a new version when an update is ready.
       if (opts.keeper && !opts.child) {
         const { spawn } = await import("node:child_process");
-        const { runKeeper } = await import("../update/keeper.js");
+        const { childExit, runKeeper } = await import("../update/keeper.js");
         const { writeKeeperPid, realShell, orchidRoot } = await import("../update/update.js");
         writeKeeperPid(process.pid, deps.env);
         let child: import("node:child_process").ChildProcess | undefined;
-        const forward = (sig: NodeJS.Signals) => () => child?.kill(sig);
+        // A stop asked of the keeper reaches the child, and ends a wait before a restart with no new child (#489 review).
+        // The child takes repeats of it in its stride (src/process/stop-signals.ts). On Windows it is
+        // never sent on: kill() there ends the child at once, and the child gets the console's Ctrl+C itself.
+        const { forwardsStopSignals } = await import("../process/stop-signals.js");
+        const stopping = new AbortController();
+        const forward = (sig: NodeJS.Signals) => () => {
+          stopping.abort();
+          if (forwardsStopSignals() && child && child.exitCode === null && child.signalCode === null) child.kill(sig);
+        };
         process.on("SIGINT", forward("SIGINT"));
         process.on("SIGTERM", forward("SIGTERM"));
         hookExit = await runKeeper({
           spawnChild: () =>
             new Promise((resolve) => {
               child = spawn(process.execPath, [process.argv[1]!, ...argv, "--child"], { stdio: "inherit", env: deps.env });
-              child.on("exit", (code) => resolve(code));
+              child.on("exit", (code, signal) => resolve(childExit(code, signal)));
             }),
           shell: deps.shell ?? realShell,
           root: deps.orchidRoot ?? orchidRoot(),
           env: deps.env,
           log: deps.out,
+          // The daemon's projects, whose ledgers a rollback must not move below (#488); best effort, the child reports a bad projects file itself.
+          projects: await (async () => {
+            try {
+              if (!opts.projects) return [projectPaths(deps.cwd, deps.env).root];
+              const { loadProjects } = await import("../daemon.js");
+              return loadProjects(path.resolve(deps.cwd, opts.projects)).map((p) => p.root);
+            } catch {
+              return [];
+            }
+          })(),
+          stop: stopping.signal,
         });
         return;
       }
-      supervising = true;
       const { startDaemon, loadProjects } = await import("../daemon.js");
       // The private folder this Orchid uses and its sandbox denies, for the owner's commands to use too (#188).
       const { clearRunningUserDir, recordRunningUserDir } = await import("../setup/env.js");
+      // How this run ends: a stop (Ctrl+C, SIGTERM, the dashboard's Stop) or a restart for an update.
+      // The stop signals are listened for from here, before the running-dir record is written and
+      // the daemon starts and writes its lock, until the run ends (`finally` takes them away): a
+      // signal during the start, the dashboard's included, stops it once the start is done, never
+      // mid-way. One Ctrl+C can arrive more than once (the terminal sends it to this child and its
+      // keeper, which sends it on): the handlers stay installed and only the first acts, so a copy
+      // can't kill this process in the middle of the stop below. A later press says the stop is
+      // still running; the one after forces the exit, so a start or stop that hangs stays stoppable,
+      // and takes the record away first, so the doctor finds no stale one (#517, #495,
+      // src/process/stop-signals.ts).
+      const { onStopSignals } = await import("../process/stop-signals.js");
+      let started = false;
+      let end!: (restarting: boolean) => void;
+      const ended = new Promise<boolean>((resolve) => (end = resolve));
+      const signals = onStopSignals(
+        () => {
+          if (!started) deps.out("Stopping once the start finishes...");
+          end(false);
+        },
+        {
+          say: deps.out,
+          exit: (code) => {
+            clearRunningUserDir(deps.home, deps.env);
+            process.exit(code);
+          },
+        },
+      );
+      dropStopListeners = () => signals.dispose();
+      // A stop begun from the dashboard or for an update: a signal after it is a no-op too.
+      const stop = () => {
+        signals.begin();
+        end(false);
+      };
+      const restart = () => {
+        signals.begin();
+        end(true);
+      };
       recordRunningUserDir(deps.env, process.platform, deps.home);
       // One Claude login is shared by every project on the machine: pace and cap across them all.
       // Sessions inherit this, so `orchid stream open` in any project sees the same account.
@@ -2828,35 +2929,41 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const claude = findClaude();
       const supervised = projects.filter((p) => p.supervise !== false);
       if (supervised.length) {
-        if (!claude) throw new Error("The `claude` CLI is not on PATH. Install Claude Code and log in first.");
+        if (!claude) throw new StartProblem("The `claude` CLI is not on PATH. Install Claude Code and log in first.");
         const status = readAuthStatus(claude);
         for (const p of supervised) {
           // The environment sessions start with: with allowApiBilling, an API key there stands in for a login.
           const problem = authProblem(status, loadConfig(p.root).allowApiBilling, process.env);
-          if (problem) throw new Error(`${p.name}: ${problem}`);
+          if (problem) throw new StartProblem(`${p.name}: ${problem}`);
         }
         login = loginKind(status);
         deps.out(status.loggedIn ? `Using ${claude} (logged in with ${status.authMethod ?? "unknown method"}). API key variables are removed from the orchestrator's environment.` : `Using ${claude} with the API key in the environment (not logged in; allowApiBilling is on).`);
       }
 
-      let restart: (() => void) | undefined;
+      // Without Discord, routine lines are one line in the terminal and in full in Orchid's log (#495).
+      const { orchidHome } = await import("../update/update.js");
+      const { appendLog } = await import("./pipes.js");
+      const { BESIDE_JOBS_DB } = await import("../setup/user-paths.js");
+      const logFile = path.join(orchidHome(deps.env), BESIDE_JOBS_DB.superviseLog);
       const daemon = await startDaemon({
         projects,
         runner: new SdkSessionRunner(),
         chat,
         notifier,
         log: deps.out,
+        startCommand: `${START_NO_DISCORD}${opts.projects ? ` --projects ${shellArg(opts.projects)}` : ""}${opts.watchOnly ? " --watch-only" : ""}`,
+        detail: chat ? undefined : { write: (t) => appendLog(logFile, `${new Date().toISOString()} ${t}`), where: logFile },
         claudeExecutable: claude,
         // With each project's allowApiBilling and the API key variables present, this decides its billing (#142).
         login,
         env: deps.env,
-        onRestart: opts.child ? () => restart?.() : undefined,
+        onRestart: opts.child ? restart : undefined,
         checkUpdates: true,
       });
+      startedDaemon = daemon;
       let server: import("node:http").Server | undefined;
       let follower: import("../dashboard-host.js").Follower | undefined;
       // The dashboard's Stop ends the run as Ctrl+C does: the one stop sequence below.
-      let stop: (() => void) | undefined;
       let jobQueue: JobQueue | undefined;
       // Loaded only when a dashboard starts: off, none of its code runs.
       // Its one-time link goes to a file only the owner can read, never here: this output may
@@ -2867,7 +2974,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         return startDashboard(daemon.projects, port, host, (jobQueue ??= new JobQueue(defaultJobsDbPath(deps.env))), {
           onStop: () => {
             deps.out("Stop asked from the dashboard.");
-            stop?.();
+            stop();
           },
           log: deps.out,
           linkFile: dashboardLinkFile(deps.env),
@@ -2887,22 +2994,23 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         follower = followDashboardSetting({ settingsFile: dashboardSettingsFile(deps.env), log: deps.out, start: (plan) => serve(plan.port, plan.host, { allowHosts: plan.allowHosts, accessKey: plan.accessKey }) });
         await follower.check();
       }
-      const restarting = await new Promise<boolean>((resolve) => {
-        process.once("SIGINT", () => resolve(false));
-        process.once("SIGTERM", () => resolve(false));
-        stop = () => resolve(false);
-        restart = () => resolve(true);
-      });
+      started = true;
+      const restarting = await ended;
       deps.out(restarting ? "Stopping for the update..." : "Stopping...");
       if (restarting) hookExit = RESTART_CODE;
       // The page first, every connection with it, so nothing on it acts while the rest stops (the same close `orchid dashboard off` uses).
       if (server) await (await import("../dashboard-host.js")).closeNow(server);
       await follower?.stop();
       await daemon.stop();
-      // A clean stop takes its record away, so no later command trusts a folder no Orchid uses (#303).
-      clearRunningUserDir(deps.home);
     });
 
+  // `list` is question's default, so a mistyped subcommand would land there and read "too many
+  // arguments for 'list'": name the mistake and the commands instead.
+  const sub = argv[0] === "question" ? argv[1] : undefined;
+  if (sub && !sub.startsWith("-") && sub !== "help" && !question.commands.some((c) => c.name() === sub)) {
+    deps.err(`orchid: orchid question has no command "${oneLine(sub).slice(0, 40)}". Its commands: ${question.commands.map((c) => c.name()).join(", ")} (orchid question answer <id> <answer>).`);
+    return 1;
+  }
   try {
     // Every owner-only action let through is recorded before it acts, for the daemon's watch (src/authority/watch.ts).
     await withOwnerActionLog((action) => open().ledger.logEvent(OWNER_ACTION_EVENT, { action, argv }, ownerLabel("owner")), () => program.parseAsync(argv, { from: "user" }));
@@ -2919,14 +3027,29 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     deps.err(`orchid: ${(err as Error).message}`);
     // A setup problem (a bad secrets file, a bad config, missing Discord values) stops Orchid for
     // good: a restart would only repeat it (src/setup/setup-problem.ts).
-    if (supervising && (err instanceof SetupProblem || err instanceof ConfigError)) {
-      (await import("../setup/env.js")).clearRunningUserDir(deps.home);
+    // An unborn HEAD found later than the first-run check (a project's history reset under it) is the same setup problem.
+    if (supervising && (err instanceof SetupProblem || err instanceof ConfigError || isUnborn(err))) {
+      (await import("../setup/env.js")).clearRunningUserDir(deps.home, deps.env);
       deps.err(`Orchid stopped (exit ${EXIT_CONFIG}, a setup problem): fix the above, then start Orchid again.`);
       return EXIT_CONFIG;
     }
+    // A start that can't work on this machine as it is (the agent CLI missing, no Claude login)
+    // ends this process and its keeper with EXIT_START. Any other failure is a crash the keeper
+    // restarts, waiting longer each time (#489).
+    if (supervising && err instanceof StartProblem) {
+      (await import("../setup/env.js")).clearRunningUserDir(deps.home, deps.env);
+      deps.err(`Orchid could not start (exit ${EXIT_START}): fix the above, then start Orchid again.`);
+      return EXIT_START;
+    }
     return 1;
   } finally {
+    // Every stop of supervise (a clean one, a failed start, a signal) takes its record away while it is still its own, so no later command trusts a folder no Orchid uses (#303, #495).
+    dropStopListeners?.();
+    if (supervising) (await import("../setup/env.js")).clearRunningUserDir(deps.home, deps.env);
     project?.close();
+    // A failure after the daemon started (a dashboard port in use, say) stops it too: its hold
+    // would otherwise keep this process up with nothing running. A clean stop has let it go already.
+    if (startedDaemon?.held()) await startedDaemon.stop().catch((err: unknown) => deps.err(`orchid: stopping after the failure: ${(err as Error).message}`));
   }
 }
 
@@ -2946,4 +3069,13 @@ export function orchidVersion(): string {
     // Installed from a package, not a checkout.
   }
   return version;
+}
+
+/** The option(s) `--choice` picks, by 1-based number in `orchid question list` (pickChoices), checked against the --of stamp. */
+export function choiceAnswer(q: (Question & { revision: number }) | undefined, choice: string[], typed: string | undefined, stamp?: string): string {
+  if (!q) throw new Error("No such question.");
+  if (typed !== undefined) throw new Error("Give either the answer or --choice, not both.");
+  const r = pickChoices(q, choice, stamp);
+  if ("problem" in r) throw new Error(r.problem);
+  return r.answer;
 }

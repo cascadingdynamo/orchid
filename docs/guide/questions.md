@@ -111,8 +111,11 @@ refused with your earlier answer. An answer counts again only in the same scope,
 file, commit, version, package or other identifier must match exactly: a yes to "$20" does not
 cover "$200". If its question differs in scope, the agent asks again starting with "Changed since
 #12: ..."; if not, it acts on #12's answer. Orchid's own approvals for one command, terminal run,
-landing commit or ratchet exception, and every action question, are never reused. Questions never ask you to run a command;
-owner-only commands (`--force` over the stream cap or a gate, promote, setting a release goal, release) come
+landing commit or ratchet exception, and every action question, are never reused. Questions never ask you to run a command.
+Only Orchid's own fixed words may name one (the doctor check for a held sandbox); words it quotes from a worker,
+a tool's error or the repo are left out of the question when they ask you to run something. That holds for
+every part you see: the text, options, recommendation, its reason and what it unblocks.
+Owner-only commands (`--force` over the stream cap or a gate, promote, setting a release goal, release) come
 as an action question, and pressing its button runs the command as you (only `DISCORD_OWNER_ID`
 can), then shows the result on the card. If it fails, the card says why and stays open. It runs
 once: a second press while it runs, or after it ran, is refused; changing a done action's answer
@@ -141,6 +144,52 @@ orchestrator to merge that stream (only where streams don't land through PRs; th
 merges them itself, see [Landing streams on main](merging.md)), and 🔁 on "Blocked" or "Paused" puts the task back to
 ready; the post is edited to say so. Each week, with the bug report, Orchid creates a "weekly
 review" server event with the week's reports in it.
+
+## In the terminal
+
+Without Discord (`orchid supervise --no-discord`) the supervise window is where Orchid tells you
+what it needs. Each new question is printed once, in a block set apart by blank lines whose every
+line starts with `>>`: the question, the kind of answer (yes/no, a choice, a typed answer, a poll,
+or a command to run), the recommendation and why, and the exact command for each answer:
+
+```
+>> [linkcheck] Orchid needs you: question #4, yes/no
+>>   | Ship the site?
+>>   Why: The checks pass.
+>>   Answer with one of:
+>>     orchid question answer 4 Approved   (recommended)
+>>     orchid question answer 4 Rejected
+>>   Orchid is running, so it cannot tell your command from an agent's. Stop Orchid (Ctrl-C in its window; its agents stop with it), run the command, then start it again: orchid supervise --no-discord
+```
+
+While Orchid runs agents, a command typed in a terminal cannot prove it is yours
+([Who may do what](authority.md#while-orchid-runs-agents)), so for now an answer waits until
+Orchid is stopped: stop it, answer, start it again. Questions, answers and tasks are in the
+ledger, so the restart loses none of them. Each start prints the questions still open, once, in one block.
+
+Other lines that need you (a halt, a pause from an earlier run) start with `>>` too. Routine lines
+stay one line each: a refused agent command and the context-window note print a short line that
+names Orchid's log (`supervise.log` in Orchid's folder), where the full text goes; the ledger keeps
+each refusal with its reason. A refusal's line names the setting in `orchid.config.json` that
+would allow it, when there is one. No other line in the window starts with `>>`.
+
+The asker's words are quoted line by line with `| `, and the recommendation and its reason stay
+on their label's line, so nothing an agent writes can look like one of Orchid's own lines. No
+command you copy ever contains an agent's words, since no quoting is safe in every shell (bash,
+zsh, fish, PowerShell): a choice is listed as `Choice 2: <its text>` and answered by number,
+`orchid question answer 7 --choice 2 --of r812` (repeat `--choice` for a poll that takes
+several), a typed answer gets a placeholder, and an owner action's command is printed only when
+every word of it is plain. `--of` names the question's revision when it was printed (its last
+ask or update in the ledger, which no agent chooses): if the question is asked again before you
+run it, whatever changed, nothing is recorded and Orchid says what the choices are now. The answer says back which option it recorded ("#7 answered:
+beta"). With Discord, a `--choice` typed in a terminal becomes a confirm card that names the
+option the number means, and Run refuses if the choices changed in between. A question with a control character (an
+escape sequence, a carriage return, a zero-width or direction mark, a Unicode line separator) is
+refused when it is asked; the question's text may break lines with plain newlines only. A question asked again
+with new text or choices is printed again, marked "(changed)".
+
+`orchid question list` (or just `orchid question`) prints the open questions with the same
+commands, from any terminal. It only reads, so agents may run it too; only you answer.
 
 ## Links and tags
 

@@ -15,6 +15,7 @@ import { askIntent, foundInRepo } from "../direction/intent.js";
 import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe } from "../ledger/reconcile.js";
 import { fromGit } from "../git/reported-path.js";
+import { answerLines } from "../ledger/answer-how.js";
 /** A terminal prompt; `secret` answers are not echoed. */
 export const terminalAsk = (question, options) => new Promise((resolve) => {
     let muted = false;
@@ -40,7 +41,7 @@ const INTENT_ASKED = { purpose: "the purpose", release: "what the next release s
  * out of scope, with what the repo already says as recommendations or listed input. Never set
  * anything on its own. A project with release goals is not asked.
  */
-function askOwnerIntent(root, deps, input) {
+export function askOwnerIntent(root, deps, input) {
     const p = new Project(projectPaths(root, deps.env), new PidSessionProbe(), { actor: "adopt" });
     try {
         const r = askIntent(p.ledger, input.name, foundInRepo(root, { roadmap: loadConfig(root).roadmap, description: input.description, milestones: input.milestones }));
@@ -48,7 +49,12 @@ function askOwnerIntent(root, deps, input) {
             return undefined;
         const what = r.asked.map((q) => INTENT_ASKED[q.agent_id.slice("intent:".length)]);
         const list = what.length > 1 ? `${what.slice(0, -1).join(", ")}, and ${what.at(-1)}` : what[0];
-        return `Asked you ${r.asked.length} question${r.asked.length === 1 ? "" : "s"} (${r.asked.map((q) => `#${q.id}`).join(", ")}): ${list}. Orchid drafts the plan from your answers, and you accept, change or drop each goal together with the tasks its question lists. Nothing is set until you answer.`;
+        // Each with the exact command that answers it (src/ledger/answer-how.ts), the same as the supervise window prints (#495).
+        return [
+            `Asked you ${r.asked.length} question${r.asked.length === 1 ? "" : "s"} (${r.asked.map((q) => `#${q.id}`).join(", ")}): ${list}. Orchid drafts the plan from your answers, and you accept, change or drop each goal together with the tasks its question lists. Nothing is set until you answer.`,
+            "Answer each here; orchid question list shows them in full:",
+            ...answerLines(r.asked.map((q) => p.ledger.withRevision(q))),
+        ].join("\n");
     }
     finally {
         p.close();
@@ -64,27 +70,42 @@ function gitRoot(cwd) {
 }
 /**
  * Make `dir` a git repository with a first commit of what is already there (respecting any
- * .gitignore). The branch is main. git's own identity settings are used, never changed: without a
- * user.name and user.email the commit is left for the user, with the commands to set them.
+ * .gitignore). The branch is the one git names (init.defaultBranch). git's own identity settings
+ * are used, never changed: without a name and email to commit with (checked first, #489) the
+ * commit is left for the user; setup's project step then says what to set and run (firstRunProblem).
  */
 export function initRepository(shell, dir) {
     const git = (...args) => shellGit(shell, args, dir);
     const version = git("--version");
     if (!version.ok)
         return { message: "", error: version.kind === "missing" || version.kind === "error" ? `git is not installed. ${GIT_INSTALL}` : `${version.why}. ${version.fix}` };
-    const init = git("init", "-q", "-b", "main");
+    // git names the branch (init.defaultBranch, else its own default); Orchid lands work on whichever it is (#497).
+    const init = git("init", "-q");
     if (!init.ok)
         return { message: "", error: init.why };
+    const head = git("symbolic-ref", "--short", "HEAD");
+    if (!head.ok)
+        return { message: "", error: head.why };
+    const branch = head.out.trim();
     const added = git("add", "-A");
     if (!added.ok)
-        return { message: "", error: `Made ${dir} a git repository (branch main), but ${added.why}` };
+        return { message: "", error: `Made ${dir} a git repository (branch ${branch}), but ${added.why}` };
+    // Checked before the commit (#489): without a name and email git can't commit, and says so in its own words.
+    const noIdentity = ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"].some((who) => {
+        const r = git("var", who);
+        return !r.ok && r.kind === "no-identity";
+    });
+    // What to set and run next is said once, by setup's project step (firstRunProblem), not here too.
+    const later = `Made ${dir} a git repository (branch ${branch}), with no first commit yet: git has no name and email to commit with. Setup says what to run when it ends.`;
+    if (noIdentity)
+        return { message: later };
     const commit = git("commit", "-q", "--allow-empty", "-m", "chore: start the repository");
     if (!commit.ok) {
-        return {
-            message: `Made ${dir} a git repository (branch main). The first commit needs your name and email in git: git config --global user.name "Your Name" and git config --global user.email you@example.com, then git commit -m "chore: start the repository".`,
-        };
+        if (commit.kind === "no-identity")
+            return { message: later };
+        return { message: `Made ${dir} a git repository (branch ${branch}), with no first commit yet: ${commit.why}. Setup says what to run when it ends.` };
     }
-    return { message: `Made ${dir} a git repository (branch main) with a first commit of what was here.` };
+    return { message: `Made ${dir} a git repository (branch ${branch}) with a first commit of what was here.` };
 }
 export function registerSetupCommands(program, deps, setExit) {
     /**

@@ -2,6 +2,7 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import { programPath } from "../fs/program.js";
 import { sandboxSupport } from "../authority/sandbox.js";
 import { skillNameOf } from "../skills/skills.js";
+import { SANDBOX_FAILED } from "./sandboxing.js";
 import { AsyncQueue, } from "./session.js";
 /**
  * Runs the orchestrator through the Claude Agent SDK. Not covered by the offline
@@ -159,6 +160,34 @@ function bashOutput(response) {
         return [r.stdout, r.stderr].filter((x) => typeof x === "string").join("\n");
     return JSON.stringify(response ?? "");
 }
+/**
+ * Claude Code's own reason, when this message is a tool result saying the sandbox could not start
+ * (#498): every sandboxed command of the session then fails the same way, so the first one is enough.
+ * A subagent's result counts too: it runs in the same sandbox.
+ */
+export function sandboxFailureOf(message, bashCalls) {
+    if (message.type !== "user")
+        return undefined;
+    const content = message.message.content;
+    if (!Array.isArray(content))
+        return undefined;
+    for (const block of content) {
+        if (block?.type !== "tool_result" || block.is_error !== true)
+            continue;
+        // Given the session's Bash calls, only their results count: another tool's error is not the sandbox's.
+        if (bashCalls && !(typeof block.tool_use_id === "string" && bashCalls.has(block.tool_use_id)))
+            continue;
+        // Anchored at the result's first block, which must be text: a leading image or other block is not
+        // joined away to let a later block's text count as the start.
+        const first = typeof block.content === "string" ? block.content : Array.isArray(block.content) ? block.content[0] : undefined;
+        const text = typeof first === "string" ? first : first?.type === "text" && typeof first.text === "string" ? first.text : "";
+        const m = SANDBOX_FAILED.exec(text.trimStart());
+        // Its advice to restart and its refusal to run unsandboxed are Claude Code's, not the cause.
+        if (m)
+            return (m[1] ?? "").replace(/\s*Restart to retry\..*$/, "").trim() || "no reason given";
+    }
+    return undefined;
+}
 class SdkSession {
     input = new AsyncQueue();
     output = new AsyncQueue();
@@ -166,6 +195,10 @@ class SdkSession {
     onModel;
     closing = false;
     rateLimited = false;
+    /** The sandbox's start failure was told: once per session (#498). */
+    sandboxFailed = false;
+    /** The session's Bash tool calls by id: a sandbox failure is read only from their results. */
+    bashCalls = new Set();
     constructor(options) {
         const opts = sdkOptions(options);
         this.onModel = options.onModel;
@@ -223,6 +256,11 @@ class SdkSession {
             case "assistant": {
                 if (message.error === "rate_limit")
                     this.rateLimited = true;
+                // Bash calls, a subagent's too, for the sandbox failure check: only a Bash result counts (#500).
+                for (const b of message.message.content) {
+                    if (b?.type === "tool_use" && b.name === "Bash" && typeof b.id === "string")
+                        this.bashCalls.add(b.id);
+                }
                 if (message.parent_tool_use_id)
                     break; // a subagent's message
                 const text = message.message.content
@@ -232,6 +270,14 @@ class SdkSession {
                     .trim();
                 if (text)
                     this.output.push({ type: "text", text });
+                break;
+            }
+            case "user": {
+                const error = this.sandboxFailed ? undefined : sandboxFailureOf(message, this.bashCalls);
+                if (error) {
+                    this.sandboxFailed = true;
+                    this.output.push({ type: "sandbox_failed", error });
+                }
                 break;
             }
             case "result":

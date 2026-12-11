@@ -1,7 +1,9 @@
 import { afterAll, afterEach, beforeEach, vi } from "vitest";
 import { runningTicks } from "../src/db/ticks.js";
+import { useWorkerTmpRootForTests } from "../src/authority/worker-tmp-root.js";
 import { takeForceClosed } from "./open-databases.js";
-import { isProtected, prepare, PROTECTED_VAR } from "./global-setup.js";
+import { isProtected, prepare, PROTECTED_VAR, REAL_HOME_VAR, WORKER_TMP_VAR } from "./global-setup.js";
+import { installAutomountTripwire, LOOKUP_LIMIT, realFolders, takeAutomountLookups } from "./automount-paths.js";
 import { budgetProblem, guardAction, nominalBudget } from "./time-budget.js";
 
 /**
@@ -12,9 +14,22 @@ import { budgetProblem, guardAction, nominalBudget } from "./time-budget.js";
  * tracks every database a test opens, so the test's temp folder can be removed (test/open-databases.ts).
  */
 prepare(process.env);
+// Workers' temp folders go in the run's own root, never the machine's orchid-tmp-<uid> (#498).
+useWorkerTmpRootForTests(process.env[WORKER_TMP_VAR]);
 // No test bills an API account: the API key variables are removed (never read), so whether a
 // developer has one set cannot change what billingKind decides in a test (#142).
 for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]) delete process.env[k];
+
+// A test looks up only a few made-up paths under /home, /net or /Network: on macOS each asks the
+// automounter, and thousands per test ran a test file past the CI job's timeout (#482).
+installAutomountTripwire(realFolders(process.env[REAL_HOME_VAR]));
+beforeEach(() => {
+  takeAutomountLookups();
+});
+afterEach(() => {
+  const looked = takeAutomountLookups();
+  if (looked.count > LOOKUP_LIMIT) throw new Error(`The test looked up ${looked.count} made-up paths under an automounted folder, more than ${LOOKUP_LIMIT} (first: ${looked.first}): each is slow on macOS, so use FICTIONAL_HOME or a temp folder (test/automount-paths.ts).`);
+});
 
 vi.mock("../src/db/sqlite.js", async (importOriginal) => {
   const real = await importOriginal<typeof import("../src/db/sqlite.js")>();

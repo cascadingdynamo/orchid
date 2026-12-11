@@ -48,7 +48,7 @@ describe("orchid pause and orchid resume (#120)", () => {
     // While it runs agents without Discord, a terminal cannot prove it is the owner (docs/guide/authority.md).
     const refused = await orchid(repo, ["resume"]);
     expect(refused.code).toBe(1);
-    expect(refused.err).toMatch(/Stop Orchid and run it again/);
+    expect(refused.err).toMatch(/Stop Orchid \(Ctrl-C.*run `orchid resume` again, then start it again: orchid supervise --no-discord/);
     expect(pausedIn(repo)).toBe(true);
     await daemon.stop();
 

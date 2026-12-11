@@ -1,4 +1,4 @@
-import { questionTaskId, reminderPings } from "../ledger/questions.js";
+import { own, questionTaskId, reminderPings } from "../ledger/questions.js";
 import { isCheckerFor } from "../streams/verify.js";
 import { everyTick, isClosedDbError } from "../db/ticks.js";
 import { sessionModel } from "../models/session.js";
@@ -31,8 +31,10 @@ import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
 import { actorRuns, HOURS, idleState, idleStatus, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, workerStartHeld } from "../actors/index.js";
 import { loadProblems, readLoaded, saveLoaded, skillNameOf, skillRunsCode } from "../skills/skills.js";
-import { approve, backupTick, before, planSandbox, prepareSandbox, WRITING_TOOLS } from "./sandboxing.js";
+import { CHECK_AGAIN, clearEnvHold, ENV_CAUSES, envCauseText, envResolvedText, envHolds, envFixParts, envTag, isCheckAgain, probePassed, probeUnresolved, setHoldQuestion, deferHeal, takeDeferredHeal, sinceText, startEnvCheck } from "../streams/env-hold.js";
+import { approve, backupTick, before, isSandboxFailure, planSandbox, prepareSandbox, sandboxStartFailure, WRITING_TOOLS } from "./sandboxing.js";
 import { MODE_SETTING } from "../authority/sandbox.js";
+import { oneLine } from "../ledger/answer-how.js";
 /** When the supervisor told the orchestrator to draft the first plan (#495): set once, so the notice goes once. */
 const DRAFT_NOTICE_KEY = "intent.draftNoticed";
 /**
@@ -43,6 +45,43 @@ const DRAFT_NOTICE_KEY = "intent.draftNoticed";
 export function agentOf(identity, ctx) {
     return identity.role === "worker" ? identity.agent : (ctx.agentId ?? identity.role);
 }
+/**
+ * Every kind of alert the supervisor raises, and whether the owner has to act on it (#495, #503).
+ * The kind alone decides the terminal's NEEDS_YOU mark: no call site sets it, and every alert goes
+ * through Supervisor.alert with a kind, so a new alert cannot reach the owner unclassified
+ * (test/supervisor/alert-kinds.test.ts).
+ */
+export const ALERT_KINDS = {
+    // The owner has to act: nothing, or no API work, runs until they do, or something needs their check.
+    halt: "needs-you",
+    paused: "needs-you",
+    budgetStop: "needs-you",
+    limitOverButPaused: "needs-you",
+    orchestratorSandboxFailed: "needs-you",
+    mainCheckoutChanged: "needs-you",
+    // Information: Orchid carries on by itself.
+    crashedSessions: "information",
+    waitingForReset: "information",
+    usageLimitReached: "information",
+    usageWarning: "information",
+    pauseLifted: "information",
+    resumed: "information",
+    backupFailed: "information",
+    permissionDenied: "information",
+    credentialHidden: "information",
+    turnFailed: "information",
+    orchestratorCrashed: "information",
+    contextWindow: "information",
+    checkpointMissing: "information",
+    claudeCodeUpdated: "information",
+    holdResolved: "information",
+    workerRetry: "information",
+    sandboxUpdateFailed: "information",
+    accountUnavailable: "information",
+    accountSpendPending: "information",
+    eventFailed: "information",
+    timerFailed: "information",
+};
 export function checkpointInstruction(cmd) {
     return [
         "Orchid supervisor: checkpoint now. Your context is about to be cleared and a fresh orchestrator",
@@ -177,7 +216,7 @@ export class Supervisor {
                 this.ledger.setSetting(HALT_KEY, text);
         };
         if (!repeat && !this.answering)
-            this.emit("alert", text, { told, delivered });
+            this.alert("halt", text, { told, delivered });
     }
     /** Run as the answer to the owner's resume: a halt goes in the reply, not #alerts. */
     answer(run) {
@@ -193,11 +232,15 @@ export class Supervisor {
         const root = this.options.project.paths.root;
         return this.sandboxPlan?.mode === "sandboxed" && existsSync(orchestratorPlace(root)) ? orchestratorPlace(root) : root;
     }
-    alertOnce(key, text) {
+    /** The one way an alert leaves the supervisor: its kind decides whether the owner is marked as needed (ALERT_KINDS). */
+    alert(kind, text, o = {}) {
+        this.emit("alert", text, { ...o, kind, ...(ALERT_KINDS[kind] === "needs-you" ? { needsYou: true } : {}) });
+    }
+    alertOnce(key, kind, text) {
         if (this.alerted.has(key))
             return;
         this.alerted.add(key);
-        this.emit("alert", text);
+        this.alert(kind, text);
     }
     /** The main checkout's top-level entries when the session started (the backstop below). */
     rootEntries;
@@ -216,14 +259,14 @@ export class Supervisor {
         this.rootEntries = now;
         if (added.length) {
             this.ledger.logEvent("sandbox.new_top_level", { paths: added }, "supervisor");
-            this.emit("alert", `Something made ${added.join(", ")} at the top of the main checkout while agents ran. Agents cannot write there; check it with git status in ${root}.`);
+            this.alert("mainCheckoutChanged", `Something made ${added.join(", ")} at the top of the main checkout while agents ran. Agents cannot write there; check it with git status in ${root}.`);
         }
         let next;
         try {
             next = planSandbox(root, this.options.config, { supported: true, missing: [] }, this.ledger, this.ownEnv());
         }
         catch (err) {
-            this.alertOnce("sandbox-update", `Orchid could not update the running session's sandbox: ${err.message}`);
+            this.alertOnce("sandbox-update", "sandboxUpdateFailed", `Orchid could not update the running session's sandbox: ${err.message}`);
             return;
         }
         if (!session?.updateSandbox || JSON.stringify(next.settings) === JSON.stringify(this.sandboxPlan.settings))
@@ -234,7 +277,7 @@ export class Supervisor {
                 await session.updateSandbox(next.settings);
         }
         catch (err) {
-            this.alertOnce("sandbox-update", `Orchid could not update the running session's sandbox: ${err.message}`);
+            this.alertOnce("sandbox-update", "sandboxUpdateFailed", `Orchid could not update the running session's sandbox: ${err.message}`);
         }
     }
     /** The account database shared by the machine's projects, if Orchid runs with one: every account.db call goes through it (#216). */
@@ -296,8 +339,23 @@ export class Supervisor {
             throw refuseWorker(this.options.project.ledger, req, `Orchid is ${this._state}, so no worker starts now.`);
         return this.workers.start(req);
     }
-    /** A worker's session ended by itself. Its result goes to the orchestrator; a failure reaches it through healStreams. */
+    /**
+     * A worker's session ended by itself. Its result goes to the orchestrator; a failure reaches it
+     * through healStreams, except one for a cause in the machine, which gets no fresh agent and is told here (#498).
+     */
     workerEnded(end) {
+        if (!end.ok && end.cause) {
+            const hold = envHolds(this.ledger).find((h) => h.cause === end.cause);
+            const held = hold?.tasks.length ? ` Orchid holds ${hold.tasks.join(", ")} until it is fixed and refuses every worker start meanwhile; the owner is asked once. Work on what needs no worker.` : "";
+            this.sendFromHuman(`Orchid: worker ${end.agent.id} stopped: ${end.error ?? "its sandbox did not start"}${held}`);
+            if (hold)
+                this.envNotice(hold);
+            this.options.project.snapshot();
+            return;
+        }
+        // A probe that ended without running a command shows nothing either way: its task is held again (#500).
+        if (envHolds(this.ledger).some((h) => h.checking?.agent === end.agent.id))
+            this.envUnresolved(end.agent.id, `${end.agent.id} ${end.ok ? "ended" : "failed"} before any command ran in its sandbox`);
         if (!end.ok)
             return;
         const what = [end.type, end.agent.task_id ? `task ${end.agent.task_id}` : undefined].filter(Boolean).join(", ");
@@ -457,7 +515,7 @@ export class Supervisor {
         this.ledger.setSetting(BILLING_KEY, this.options.billing ?? "subscription");
         // API billing stops on it at launch (overBudget); otherwise Orchid goes on without the account, and says so once.
         if (this.accountProblem && this.options.billing !== "api")
-            this.alertOnce("account-open", `${this.accountProblem[0].toUpperCase()}${this.accountProblem.slice(1)}, so until Orchid restarts, usage pacing and stream slots see only this project.`);
+            this.alertOnce("account-open", "accountUnavailable", `${this.accountProblem[0].toUpperCase()}${this.accountProblem.slice(1)}, so until Orchid restarts, usage pacing and stream slots see only this project.`);
         // A second start replaces the timers, never leaves the first ones running.
         this.stopTimers();
         // Every timer stops itself once the ledger is closed, whoever closed it (src/db/ticks.ts, #178).
@@ -468,7 +526,11 @@ export class Supervisor {
             if (!actorRuns(this.ledger, this.options.config, "supervisorTimer"))
                 return pending;
             this.remindOpenQuestions();
-            pending.push(this.healStreams(), this.reloadPluginIfChanged());
+            // Holds are kept whole after the answers healStreams acts on (#500).
+            pending.push(this.healStreams().then(() => {
+                if (this.ledger.isOpen)
+                    this.envTick();
+            }), this.reloadPluginIfChanged());
             return pending;
         }, this.options.idleCheckMs ?? 60_000, { live, onError: (err) => this.timerFailed("idle", err) });
         // Timed snapshots of agents' worktrees, between the ones taken before each command (src/backup).
@@ -482,7 +544,7 @@ export class Supervisor {
             catch (err) {
                 if (isClosedDbError(err))
                     throw err;
-                this.alertOnce("backup-timer", `Orchid's timed snapshot failed: ${err.message}`);
+                this.alertOnce("backup-timer", "timerFailed", `Orchid's timed snapshot failed: ${err.message}`);
             }
         }, this.options.config.backups.intervalMinutes * 60_000, { live, onError: (err) => this.timerFailed("backup", err) });
         // Healing and answer relays look only at events from now on, not at an old ledger's history.
@@ -494,7 +556,7 @@ export class Supervisor {
         for (const s of stale)
             this.endRecordedSession(s.id, "crash");
         if (stale.length) {
-            this.emit("alert", `Found ${stale.length} orchestrator session(s) that never ended cleanly; marked them crashed.`);
+            this.alert("crashedSessions", `Found ${stale.length} orchestrator session(s) that never ended cleanly; marked them crashed.`);
         }
         // A saved usage limit is loaded first, so a pause on top of it keeps it (its timer stays off while paused).
         const saved = this.ledger.getSetting(LIMIT_KEY);
@@ -503,7 +565,7 @@ export class Supervisor {
         if (isPaused(this.ledger)) {
             this.setState("paused");
             // A restart keeps the pause; the owner lifts it from Discord or, with Orchid stopped, the terminal.
-            this.emit("alert", this.options.terminal ? "Orchid is paused from a previous run: nothing runs until you resume. Stop Orchid, run `orchid resume`, and start it again." : "Orchid is paused from a previous run. Send /orchid resume to start the orchestrator.");
+            this.alert("paused", this.options.terminal ? "Orchid is paused from a previous run: nothing runs until you resume. Stop Orchid, run `orchid resume`, and start it again." : "Orchid is paused from a previous run. Send /orchid resume to start the orchestrator.");
             return;
         }
         if (this.limit?.kind === "budget") {
@@ -517,13 +579,13 @@ export class Supervisor {
             this.setBudgetOver(over);
             this.saveLimit(false);
             // Chat has it from the run that stopped; the terminal prints it again.
-            this.emit("alert", this.budgetText(this.limit), { told: true });
+            this.alert("budgetStop", this.budgetText(this.limit), { told: true });
             this.startLimitTimer();
             return;
         }
         if (this.limit) {
             this.setState("limited");
-            this.emit("alert", `Orchid is waiting for the usage limit to reset. Resuming at ${formatResetTime(this.limit.resumeAt)}.${this.tryNow("try now")}`);
+            this.alert("waitingForReset", `Orchid is waiting for the usage limit to reset. Resuming at ${formatResetTime(this.limit.resumeAt)}.${this.tryNow("try now")}`);
             this.startLimitTimer();
             return;
         }
@@ -533,7 +595,8 @@ export class Supervisor {
             this.resumeAfterPause(work);
             return;
         }
-        this.launch("startup");
+        // A cause in the machine held work when Orchid last ran (#500): check it again, with one worker.
+        this.launch("startup", this.startEnvCheck("start"));
     }
     launch(source, firstMessage) {
         const { project, config, runner } = this.options;
@@ -637,7 +700,13 @@ export class Supervisor {
         return {
             canUseTool: this.sessionPermissions(identity, plan),
             onSkill: (name, ctx) => this.skillStarted(agentOf(identity, ctx), name),
-            afterBash: (command, output, ctx) => this.sandboxHid(plan(), command, output, { agent: agentOf(identity, ctx), failed: ctx.failed }),
+            afterBash: (command, output, ctx) => {
+                // A worker's command ran in its sandbox: a re-check it was the probe for has passed (#500).
+                // A command that ran: it succeeded, or it failed with its own exit code. A refusal or any other tool error is no verdict.
+                if (identity.role === "worker" && (!ctx.failed || /^\s*Exit code \d+/.test(output)) && !isSandboxFailure(output))
+                    this.envProbeRan(identity.agent);
+                return this.sandboxHid(plan(), command, output, { agent: agentOf(identity, ctx), failed: ctx.failed });
+            },
         };
     }
     /**
@@ -680,7 +749,7 @@ export class Supervisor {
             if (tool === "Bash" && !worker)
                 await this.refreshSandbox();
             // Before every agent command, a snapshot of its place (src/backup), taken here in the daemon.
-            const watched = WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, this.ledger, (text) => this.emit("alert", text)) : undefined;
+            const watched = WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, this.ledger, (text) => this.alert("backupFailed", text)) : undefined;
             // The policy tells a worker by its agentId: a worker session's is its own session.
             const d = decidePermission(tool, asked, { ...ctx, agentId: worker?.session ?? ctx.agentId, worktree: agent?.worktree_path ?? undefined, cwd, root: project.paths.root, state: watched?.state, restricted: plan()?.mode === "restricted", env: this.ownEnv(), skill: codeSkill }, config);
             const allowed = () => (tool === "Bash" && ids ? { allow: true, updatedInput: { ...input, command: tagWorkerCommand(String(input.command ?? ""), ids) } } : { allow: true });
@@ -694,14 +763,22 @@ export class Supervisor {
                     return allowed();
                 return { allow: false, message: r.message };
             }
-            this.ledger.logEvent("permission.denied", { tool, input: summarizeInput(input), agent: who, ...(skill ? { skill } : {}) }, "supervisor");
+            this.ledger.logEvent("permission.denied", { tool, input: summarizeInput(input), agent: who, reason: d.reason, ...(skill ? { skill } : {}) }, "supervisor");
             const key = `${worker || ctx.agentId ? "worker" : identity.role}:${skill ?? ""}:${tool}:${String(input.command ?? "").trim().split(/\s+/)[0] ?? ""}`;
             if (!this.deniedKeys.has(key)) {
                 this.deniedKeys.add(key);
-                // The owner gets the short line; a skill is named only when it bundles code, the one case skillBash applies to (#495).
+                // An agent wrote the command: its first word, flattened and without control characters (answer-how.ts).
+                const program = tool === "Bash" ? oneLine(String(input.command ?? "")).split(/\s+/)[0].slice(0, 40) : "";
+                // The settings the full text names, so the owner knows a change of theirs would allow it.
+                const settings = [...new Set(d.reason.match(/\b(?:allowedTools|workerBash|orchestratorBash|skillBash)\b/g) ?? [])];
+                // The terminal gets one line; a skill is named only when it bundles code, the one case skillBash applies to (#495).
+                const brief = `Refused ${who === identity.role ? `the ${who}'s` : `${oneLine(who)}'s`} ${tool}${program ? ` (${program})` : ""}${codeSkill ? ` in the ${oneLine(codeSkill)} skill` : ""}; the agent was told why.` +
+                    (settings.length || codeSkill ? ` You can allow it with ${[...new Set([...(codeSkill ? ["skillBash"] : []), ...settings])].join(" or ")} in orchid.config.json.` : "");
+                // Discord and the daemon's log get the short owner line where there is one (PermissionDecision.alert);
+                // the reason, in full, is kept in the ledger's permission.denied event.
                 const shown = d.alert ?? d.reason;
                 // A Bash refusal's short line already gives the config hint when a list fixes it (a program that isn't allowed).
-                this.emit("alert", codeSkill ? `While running the ${codeSkill} skill: ${shown}${d.alert ? "" : " If the skill needs it, add the program to skillBash in orchid.config.json."}` : shown);
+                this.alert("permissionDenied", codeSkill ? `While running the ${codeSkill} skill: ${shown}${d.alert ? "" : " If the skill needs it, add the program to skillBash in orchid.config.json."}` : shown, { brief });
             }
             return { allow: false, message: codeSkill ? `While running the ${codeSkill} skill: ${d.reason}` : d.reason };
         };
@@ -748,7 +825,7 @@ export class Supervisor {
             if (confirmed && !this.ledger.getSetting(key)) {
                 this.ledger.setSetting(key, new Date(this.now()).toISOString());
                 const done = hit.access === "write" ? "written" : "read";
-                this.emit("alert", `An agent's command tried to ${hit.access} ${hit.path}. The sandbox hides ${credential} from agents, so nothing was ${done}.`);
+                this.alert("credentialHidden", `An agent's command tried to ${hit.access} ${hit.path}. The sandbox hides ${credential} from agents, so nothing was ${done}.`);
             }
             return undefined;
         }
@@ -815,7 +892,7 @@ export class Supervisor {
                     if (budget && (budget.level === "soft" || budget.level === "hard")) {
                         this.warnedLimitWindow = event.limit.window;
                         const reset = event.limit.resetsAt ? ` Resets ${formatResetTime(event.limit.resetsAt)}.` : "";
-                        this.emit("alert", `Usage is close to the ${windowName(event.limit.window)} limit: ${budget.reason}.${reset}`);
+                        this.alert("usageWarning", `Usage is close to the ${windowName(event.limit.window)} limit: ${budget.reason}.${reset}`);
                     }
                 }
                 if (event.limit.status === "rejected" && !this.turnActive)
@@ -827,6 +904,13 @@ export class Supervisor {
                 this.activeSkills.delete("orchestrator");
                 this.turnEnded(event);
                 break;
+            case "sandbox_failed": {
+                // Told once per session (the adapter sends it once): none of the orchestrator's commands can run (#498).
+                const why = sandboxStartFailure("orchestrator", event.error, os.tmpdir());
+                this.ledger.logEvent("orchestrator.sandbox_failed", { session: this.sessionId ?? null, error: event.error }, "supervisor");
+                this.alert("orchestratorSandboxFailed", why);
+                break;
+            }
             case "exit":
                 this.turnActive = false;
                 this.current?.done({ ok: false });
@@ -873,7 +957,7 @@ export class Supervisor {
                 // Without one, only that total is late; the ledger, which this project's budget reads, has the spend.
                 if (this.apiBudget.accountMonthlyUsd !== undefined)
                     throw new Error(`the account total could not be updated: ${r.accountError.message}`);
-                this.alertOnce("account-spend", `The account total couldn't be updated (${r.accountError.message}); Orchid will add this spend once it can. This project's budget still applies.`);
+                this.alertOnce("account-spend", "accountSpendPending", `The account total couldn't be updated (${r.accountError.message}); Orchid will add this spend once it can. This project's budget still applies.`);
             }
         }
     }
@@ -890,7 +974,7 @@ export class Supervisor {
             if (this.options.billing === "api")
                 this.stopForBudget({ scope: "project", spent: Number.NaN, budget: this.apiBudget.monthlyUsd, period: monthOf(this.now()), cause: `ending a worker's turn failed (${message})` });
             else
-                this.alertOnce(`event-worker-turn_end:${message.replace(/\d+/g, "#").slice(0, 200)}`, `Orchid failed while recording a worker's turn: ${message}`);
+                this.alertOnce(`event-worker-turn_end:${message.replace(/\d+/g, "#").slice(0, 200)}`, "eventFailed", `Orchid failed while recording a worker's turn: ${message}`);
             return;
         }
         const over = this.overBudget();
@@ -931,7 +1015,7 @@ export class Supervisor {
             this.lastLimitAttempts = 0;
         // A turn Orchid interrupted itself (to get a message through, pause or clear) ends with an error; that is expected.
         if (!event.ok && !this.interrupting)
-            this.emit("alert", `Orchestrator turn failed: ${event.error ?? "unknown error"}`);
+            this.alert("turnFailed", `Orchestrator turn failed: ${event.error ?? "unknown error"}`);
         this.interrupting = false;
         const waiters = this.turnWaiters.splice(0);
         for (const w of waiters)
@@ -957,7 +1041,7 @@ export class Supervisor {
             return;
         }
         // Keyed by the kind of failure, not its numbers, so the keys stay few.
-        this.alertOnce(`event-${type}:${err.message.replace(/\d+/g, "#").slice(0, 200)}`, `Orchid failed while handling the orchestrator's ${type} event: ${err.message}`);
+        this.alertOnce(`event-${type}:${err.message.replace(/\d+/g, "#").slice(0, 200)}`, "eventFailed", `Orchid failed while handling the orchestrator's ${type} event: ${err.message}`);
         if (type !== "turn_end")
             return;
         settle();
@@ -999,7 +1083,7 @@ export class Supervisor {
         }
         const delay = (this.options.restartDelayMs ?? 5000) * 2 ** (this.crashTimes.length - 1);
         trace(this.ledger, "crashRestart", `restarting the orchestrator in ${Math.round(delay / 1000)}s after a crash`);
-        this.emit("alert", `Orchestrator crashed (${error ?? "no error"}). Restarting in ${Math.round(delay / 1000)}s.`);
+        this.alert("orchestratorCrashed", `Orchestrator crashed (${error ?? "no error"}). Restarting in ${Math.round(delay / 1000)}s.`);
         this.setState("clearing");
         await sleep(delay);
         if (this._state === "clearing")
@@ -1050,7 +1134,7 @@ export class Supervisor {
             if (this.turnsThisSession <= 1) {
                 if (!this.warnedFreshOverThreshold) {
                     this.warnedFreshOverThreshold = true;
-                    this.emit("alert", `A fresh orchestrator already uses ${Math.round(fraction * 100)}% of its context, above the ${Math.round(threshold * 100)}% clear threshold. Not clearing on context for this session; raise contextThreshold or trim the rules files.`);
+                    this.alert("contextWindow", `A fresh orchestrator already uses ${Math.round(fraction * 100)}% of its context, above the ${Math.round(threshold * 100)}% clear threshold. Not clearing on context for this session; raise contextThreshold or trim the rules files.`);
                 }
                 return undefined;
             }
@@ -1081,7 +1165,7 @@ export class Supervisor {
         const main = allowed > 0
             ? `may compact ${allowed} time(s), then is checkpointed and cleared`
             : `clears at ${k(threshold)} tokens (${Math.round(threshold * 100)}%) and after any compaction`;
-        this.emit("alert", `Context window: ${k(1)} tokens. The orchestrator ${main}, and at a task boundary once it uses ${k(boundary)} (${Math.round(boundary * 100)}%). It now uses ${k(usage.fraction)}.`);
+        this.alert("contextWindow", `Context window: ${k(1)} tokens. The orchestrator ${main}, and at a task boundary once it uses ${k(boundary)} (${Math.round(boundary * 100)}%). It now uses ${k(usage.fraction)}.`, { brief: `Context window ${k(1)}: the orchestrator uses ${k(usage.fraction)}, clears at ${k(threshold)}.` });
     }
     /**
      * A delegation round has finished: some agent reached a final status during this
@@ -1182,7 +1266,7 @@ export class Supervisor {
             this.checkpointFailures++;
             const force = FORCED.has(reason) || this.checkpointFailures >= 2;
             if (!force) {
-                this.emit("alert", `The orchestrator did not write a checkpoint, so it was not cleared (trigger: ${reason}). Will try again after its next turn.`);
+                this.alert("checkpointMissing", `The orchestrator did not write a checkpoint, so it was not cleared (trigger: ${reason}). Will try again after its next turn.`);
                 this.setState("running");
                 return undefined;
             }
@@ -1192,7 +1276,7 @@ export class Supervisor {
                 session_id: this.sessionId,
                 note: `Automatic checkpoint: the orchestrator did not write one before a ${reason} clear.${this.lastText ? ` Its last message was:\n\n${this.lastText.slice(-2000)}` : ""}`,
             });
-            this.emit("alert", `The orchestrator did not write a checkpoint; cleared anyway (trigger: ${reason}) with an automatic one.`);
+            this.alert("checkpointMissing", `The orchestrator did not write a checkpoint; cleared anyway (trigger: ${reason}) with an automatic one.`);
         }
         return checkpoint;
     }
@@ -1211,7 +1295,7 @@ export class Supervisor {
         this.ledger.setSetting("claude.version", version);
         this.ledger.logEvent("claude.version", { from: last ?? null, to: version, session: this.sessionId ?? null }, "supervisor");
         if (last)
-            this.emit("alert", `Claude Code moved from ${last} to ${version}. New sessions use it; running workers keep the version they started with.`);
+            this.alert("claudeCodeUpdated", `Claude Code moved from ${last} to ${version}. New sessions use it; running workers keep the version they started with.`);
     }
     /**
      * The plugin changed on disk (an \`orchid update\` that touched only plugin/, say): reload it into
@@ -1412,7 +1496,7 @@ export class Supervisor {
                 this.setState("limited");
                 if (wasPaused) {
                     this.startLimitTimer();
-                    this.emit("alert", `Pause lifted. ${this.budgetReason}`);
+                    this.alert("pauseLifted", `Pause lifted. ${this.budgetReason}`);
                 }
                 return;
             }
@@ -1424,7 +1508,7 @@ export class Supervisor {
             if (wasPaused && this.limit.resumeAt > this.now()) {
                 this.setState("limited");
                 this.startLimitTimer();
-                this.emit("alert", `Pause lifted. The usage limit still holds, so Orchid waits for the reset: resuming at ${formatResetTime(this.limit.resumeAt)}.${this.tryNow("try sooner")}`);
+                this.alert("pauseLifted", `Pause lifted. The usage limit still holds, so Orchid waits for the reset: resuming at ${formatResetTime(this.limit.resumeAt)}.${this.tryNow("try sooner")}`);
                 return;
             }
             this.answer(() => this.resumeFromLimit("manual"));
@@ -1478,7 +1562,7 @@ export class Supervisor {
         this.saveLimit();
         const tasks = pausedTasks.length ? ` Paused ${pausedTasks.length} task(s): ${pausedTasks.join(", ")}.` : "";
         const when = info.resetsAt ? `Resuming at ${formatResetTime(resumeAt)}.` : `Claude Code gave no reset time; trying again at ${formatResetTime(resumeAt)}.`;
-        this.emit("alert", `Usage limit reached${info.window ? ` (${windowName(info.window)})` : ""}.${tasks} ${when}${this.tryNow("try sooner")}`);
+        this.alert("usageLimitReached", `Usage limit reached${info.window ? ` (${windowName(info.window)})` : ""}.${tasks} ${when}${this.tryNow("try sooner")}`);
         this.startLimitTimer();
     }
     /**
@@ -1514,9 +1598,107 @@ export class Supervisor {
         const told = over.cause ? `cause:${over.cause}` : !over.budget ? `${over.scope}:unset` : `${over.scope}:${over.period}:${over.budget}`;
         if (this.ledger.getSetting(BUDGET_KEY) !== told) {
             this.ledger.setSetting(BUDGET_KEY, told);
-            this.emit("alert", this.budgetText(this.limit));
+            this.alert("budgetStop", this.budgetText(this.limit));
         }
         this.startLimitTimer();
+    }
+    /**
+     * The owner's one notice for a cause in the machine (#500): one Orchid question per cause, keyed by
+     * its subject, so a second task it holds adds nothing. Asked again only when no question of it is
+     * open or waiting to be acted on: after a re-check that failed or ended without a verdict, or an
+     * answer other than "Fixed, check again", a dismissal or an expiry. The question is the notice on
+     * every surface: Discord shows its card, and without Discord the daemon prints it in the terminal
+     * with how to answer, as it does every question (src/daemon.ts tellOwner, #495).
+     */
+    envNotice(hold) {
+        if (hold.checking)
+            return;
+        const asked = hold.question !== undefined ? this.ledger.getQuestion(hold.question) : undefined;
+        if (asked?.status === "open" || (asked?.status === "answered" && !asked.acted_at))
+            return;
+        // Everything the owner needs is in the one question (#503): the cause, since when, its own fix
+        // (an update for Orchid's own bug, the doctor check for the machine), and what answering does.
+        // Only Orchid's own words (own`...`) may quote the doctor check; the note and Claude Code's error
+        // are plain parts, checked on their own and left out if they ask the owner to run a command.
+        const text = [
+            ...(hold.note ? [hold.note, own ` `] : asked ? [own `Still held. `] : []),
+            own `Workers can't start: the `,
+            envCauseText(hold.cause),
+            own ` (since `,
+            sinceText(hold.since),
+            own `).`,
+            ...(hold.said ? [own ` Claude Code said: `, hold.said] : []),
+            own ` Orchid holds `,
+            hold.tasks.join(", ") || "worker starts",
+            own ` with their worktrees and notes, and starts no worker until it is fixed. To fix it: `,
+            ...envFixParts(hold, this.options.config.hookCommand, true),
+            own `. Once fixed, answer "`,
+            CHECK_AGAIN,
+            own `": Orchid starts one worker to check, then the rest.`,
+        ];
+        const q = this.ledger.askQuestion({ agent_id: envTag(hold.cause), subject: envTag(hold.cause), text, options: [CHECK_AGAIN], recommend: CHECK_AGAIN, why: "Press it once it is fixed: a check that still fails holds the work again." });
+        setHoldQuestion(this.ledger, hold.cause, q.id);
+    }
+    /** A re-check's probe ended without a verdict (#500): its task is held again and the owner asked again, once. */
+    envUnresolved(agent, why) {
+        for (const hold of probeUnresolved(this.ledger, agent, why))
+            this.envNotice(hold);
+        this.options.project.snapshot();
+    }
+    /**
+     * Keep every hold whole on each tick (#500): a probe that is no longer running (lost in a restart,
+     * its start abandoned) has no verdict, and a hold that is not being checked always has its question open.
+     */
+    envTick() {
+        const running = new Set(this.workers.list().map((w) => w.agent));
+        for (const h of envHolds(this.ledger)) {
+            if (h.checking?.agent && !running.has(h.checking.agent))
+                this.envUnresolved(h.checking.agent, `${h.checking.agent} stopped before any command ran`);
+        }
+        for (const h of envHolds(this.ledger))
+            this.envNotice(h);
+    }
+    /**
+     * Re-check every open hold (#500): on supervise start, and when the owner answers "Fixed, check
+     * again". The probe is the next worker start, let through alone (envStartProblem): no command can be
+     * run in Claude Code's sandbox before a session starts. Returns what the orchestrator is told.
+     */
+    startEnvCheck(by) {
+        const checks = startEnvCheck(this.ledger, by);
+        if (!checks.length)
+            return undefined;
+        const lines = checks.map(({ hold, task }) => {
+            const who = by === "owner" ? "The owner says it is fixed" : "Orchid restarted";
+            const start = task ? `start one worker for ${task} now` : "start one worker for your next task";
+            return `Orchid: ${hold.tasks.join(", ")} wait because the ${envCauseText(hold.cause)}. ${who}, so Orchid checks: ${start}. It is the only worker let start until its first command runs; if that works, the rest come back ready.`;
+        });
+        return lines.join("\n");
+    }
+    /** A worker's command ran in its sandbox: if it was a re-check's probe, the hold is over (#500). */
+    envProbeRan(agent) {
+        for (const cause of probePassed(this.ledger, agent)) {
+            const hold = clearEnvHold(this.ledger, cause, `${agent}'s first command ran`);
+            if (!hold)
+                continue;
+            const back = hold.tasks.filter((t) => this.ledger.getTask(t)?.status === "paused");
+            // Back where they were: ready, in the same worktree and branch, nothing charged to the retry budget.
+            this.resumeWork({ pausedTasks: back, pausedAgents: [] }, "", () => undefined);
+            if (hold.question !== undefined && this.ledger.getQuestion(hold.question)?.status === "open")
+                this.ledger.cancelQuestion(hold.question);
+            this.alert("holdResolved", `Resolved: ${envResolvedText(cause)} (${agent}'s first command ran). ${hold.tasks.join(", ")} ${hold.tasks.length === 1 ? "is" : "are"} back in line.`);
+            this.options.project.snapshot();
+            // Heal steps that waited for the hold run now, as they would have (healOne).
+            const messages = [];
+            for (const d of takeDeferredHeal(this.ledger)) {
+                const a = this.ledger.getAgent(d.agent);
+                if (a && !this.healStale(a))
+                    this.healOne(a, d.status, messages);
+            }
+            for (const m of messages)
+                this.sendFromHuman(m);
+            if (back.length)
+                this.sendFromHuman(`Orchid: ${envResolvedText(cause)}. ${back.join(", ")} ${back.length === 1 ? "is" : "are"} ready again and come${back.length === 1 ? "s" : ""} first, in the same worktree; check it for uncommitted work and its NOTES.md before you dispatch.`);
+        }
     }
     /** The tasks and agents running now. */
     runningWork() {
@@ -1597,7 +1779,8 @@ export class Supervisor {
         const first = work.pausedTasks.length
             ? `Orchid resumed you after the owner's pause. These tasks were interrupted and come first: ${work.pausedTasks.join(", ")}. Their worktrees may hold uncommitted work; check them before you dispatch again. Your state is in the system prompt.`
             : undefined;
-        this.launch("startup", first);
+        // A cause in the machine still holds work after the pause (#500): check it again, with one worker.
+        this.launch("startup", [first, this.startEnvCheck("start")].filter(Boolean).join("\n\n") || undefined);
     }
     lastLimitAttempts;
     /** `account`: the subscription's limit is the account's; an API budget stop is this project's alone. */
@@ -1651,7 +1834,7 @@ export class Supervisor {
             this.holdWork({ pausedTasks: limit.pausedTasks, pausedAgents: limit.pausedAgents });
             this.pauseSeen = true;
             this.setState("paused");
-            this.emit("alert", `${budget ? "The API budget stop" : "The usage limit"} is over, but Orchid is paused: nothing runs until you resume, and the interrupted tasks come first then.`);
+            this.alert("limitOverButPaused", `${budget ? "The API budget stop" : "The usage limit"} is over, but Orchid is paused: nothing runs until you resume, and the interrupted tasks come first then.`);
             return;
         }
         this.stopLimitTimer();
@@ -1669,12 +1852,12 @@ export class Supervisor {
         const first = limit.pausedTasks.length
             ? `Orchid resumed you after ${after}. These tasks were interrupted and come first: ${limit.pausedTasks.join(", ")}. Their worktrees may hold uncommitted work; check them before you dispatch again. Your state is in the system prompt.`
             : `Orchid resumed you after ${after}. Your state is in the system prompt; continue from the last checkpoint's next steps.`;
-        this.launch("limit", first);
+        this.launch("limit", [first, this.startEnvCheck("start")].filter(Boolean).join("\n\n"));
         // A halt (claude version, no sandbox) or a new budget stop said why instead.
         if (this._state === "halted" || this.limit)
             return;
         const how = budget ? (why === "manual" ? " (budget raised)" : " (a new month)") : why === "manual" ? " (asked to resume now)" : "";
-        this.emit("alert", `Resumed after ${stop}${how}: ${limit.pausedTasks.length} paused task(s) first.`);
+        this.alert("resumed", `Resumed after ${stop}${how}: ${limit.pausedTasks.length} paused task(s) first.`);
     }
     /**
      * An orchestrator waiting on an answer goes quiet. Once a question has been open for
@@ -1699,6 +1882,46 @@ export class Supervisor {
                 continue;
             this.ledger.logEvent("question.reminded", { id: q.id, minutes }, "supervisor");
         }
+    }
+    /**
+     * Whether a heal step put off during a hold is stale by now (#500): its task has moved on to another
+     * agent (its owner, a live agent on it, or a later implementer), so a fresh agent would trample it.
+     */
+    healStale(agent) {
+        const task = agent.task_id ? this.ledger.getTask(agent.task_id) : undefined;
+        if (!task)
+            return false;
+        const live = new Set(this.workers.list().map((w) => w.agent));
+        const others = this.ledger.listAgents().filter((a) => a.id !== agent.id && a.task_id === task.id);
+        // Someone works the task now: never pause it under them.
+        if (others.some((a) => live.has(a.id) || a.status === "running"))
+            return true;
+        // Still its owner, and no one works it: the step runs, or the task would sit stuck under a failed agent.
+        if (task.owner_agent === agent.id || !task.owner_agent) {
+            // Only a later implementer that actually ran took it over; one registered and refused (queued, no session) did not.
+            return others.some((a) => a.kind === "implementer" && a.started_at > agent.started_at && (!!a.session_id || a.status !== "queued"));
+        }
+        return true;
+    }
+    /** One worker that stalled or failed: a fresh agent for its task (up to the budget) or the owner asked. Returns whether to interrupt the turn. */
+    healOne(agent, status, messages) {
+        const { ledger } = this;
+        const config = this.options.config;
+        const outcome = healAfterFailure(ledger, config, agent, status);
+        if (outcome.action === "respawn") {
+            if (agent.stream_id)
+                noteStream(this.options.project.paths.dir, agent.stream_id, `${agent.id} ${status} on ${outcome.taskId}; handed to a fresh agent (attempt ${outcome.attempt + 1} of ${outcome.budget + 1}).`, new Date(this.now()).toISOString());
+            messages.push(`Orchid: worker ${agent.id} ${status} on ${outcome.taskId}${agent.stream_id ? ` in stream ${agent.stream_id}` : ""}. ` +
+                `Start a fresh agent for it in the same worktree (attempt ${outcome.attempt + 1} of ${outcome.budget + 1}): ask \`${config.hookCommand} next\`. ` +
+                "Point it at the stream's NOTES.md and HANDOFF.md and the task's plan, and have it check the worktree for uncommitted work first.");
+            this.alert("workerRetry", `Worker ${agent.id} ${status} on ${outcome.taskId}; a fresh agent takes over (attempt ${outcome.attempt + 1} of ${outcome.budget + 1}).`);
+            return status === "stalled";
+        }
+        if (outcome.action === "escalate") {
+            // The owner's one notice is the question's card in #inbox (#285 F6); no alert repeats it.
+            messages.push(`Orchid: ${outcome.taskId} is paused after ${outcome.attempts} failed attempts; the owner is asked (question #${outcome.questionId}). Work on something else.`);
+        }
+        return false;
     }
     /**
      * Stream self-healing. Marks running workers with no tool call for `stallMinutes` as
@@ -1743,24 +1966,32 @@ export class Supervisor {
                     trace(ledger, "supervisorTimer", `${agent.id} ${to.status}${agent.task_id ? ` on ${agent.task_id}` : ""}; no fresh agent while Orchid is idle`);
                     continue;
                 }
-                const outcome = healAfterFailure(ledger, config, agent, to.status);
-                if (outcome.action === "respawn") {
-                    interrupt ||= to.status === "stalled";
-                    if (agent.stream_id)
-                        noteStream(this.options.project.paths.dir, agent.stream_id, `${agent.id} ${to.status} on ${outcome.taskId}; handed to a fresh agent (attempt ${outcome.attempt + 1} of ${outcome.budget + 1}).`, new Date(now).toISOString());
-                    messages.push(`Orchid: worker ${agent.id} ${to.status} on ${outcome.taskId}${agent.stream_id ? ` in stream ${agent.stream_id}` : ""}. ` +
-                        `Start a fresh agent for it in the same worktree (attempt ${outcome.attempt + 1} of ${outcome.budget + 1}): ask \`${config.hookCommand} next\`. ` +
-                        "Point it at the stream's NOTES.md and HANDOFF.md and the task's plan, and have it check the worktree for uncommitted work first.");
-                    this.emit("alert", `Worker ${agent.id} ${to.status} on ${outcome.taskId}; a fresh agent takes over (attempt ${outcome.attempt + 1} of ${outcome.budget + 1}).`);
+                // A cause in the machine holds every start (#500). A probe that stalled or failed has no verdict;
+                // any other agent's heal step waits for the hold to clear, and runs then (envProbeRan).
+                if (envHolds(ledger).length) {
+                    if (envHolds(ledger).some((h) => h.checking?.agent === agent.id))
+                        this.envUnresolved(agent.id, `${agent.id} ${to.status} before any command ran`);
+                    else
+                        deferHeal(ledger, agent.id, to.status);
+                    trace(ledger, "supervisorTimer", `${agent.id} ${to.status}${agent.task_id ? ` on ${agent.task_id}` : ""}; its heal step waits while a cause in the machine holds worker starts`);
+                    continue;
                 }
-                else if (outcome.action === "escalate") {
-                    // The owner's one notice is the question's card in #inbox (#285 F6); no alert repeats it.
-                    messages.push(`Orchid: ${outcome.taskId} is paused after ${outcome.attempts} failed attempts; the owner is asked (question #${outcome.questionId}). Work on something else.`);
-                }
+                interrupt = this.healOne(agent, to.status, messages) || interrupt;
             }
             else if (e.kind === "question.answered") {
                 // Answers reach the orchestrator whether they came from Discord, the CLI or the dashboard.
                 const q = ledger.getQuestion(Number(e.payload.id));
+                // The owner's answer to a cause's question is Orchid's to act on (#500), not the orchestrator's.
+                if (q && ENV_CAUSES.some((c) => q.agent_id === envTag(c)) && q.status === "answered" && !q.acted_at) {
+                    const used = consumeAnswer(ledger, q);
+                    if (used?.status === "answered" && isCheckAgain(used.answer)) {
+                        const first = this.startEnvCheck("owner");
+                        if (first)
+                            messages.push(first);
+                    }
+                    // Any other answer leaves the work held: envTick asks again, so the hold always has an open question.
+                    continue;
+                }
                 if (q?.status === "answered" && q.agent_id !== "supervisor" && !q.acted_at) {
                     // The current answer (the owner may have changed it since), with their notes. From now
                     // on a change goes to the orchestrator as a new decision instead of replacing this.
@@ -1813,7 +2044,7 @@ export class Supervisor {
     }
     /** A timer's failure that is not a closed ledger: alerted once per timer; the timer keeps running. */
     timerFailed(timer, err) {
-        this.alertOnce(`${timer}-timer`, `Orchid's ${timer} timer failed and keeps running: ${err instanceof Error ? err.message : String(err)}`);
+        this.alertOnce(`${timer}-timer`, "timerFailed", `Orchid's ${timer} timer failed and keeps running: ${err instanceof Error ? err.message : String(err)}`);
     }
     /** Clear every recurring timer; stop() calls it first, before anyone closes the ledger. */
     stopTimers() {

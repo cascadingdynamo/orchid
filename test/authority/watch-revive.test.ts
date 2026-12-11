@@ -105,6 +105,32 @@ describe("the owner watch revives a stream only by the place and branch rule (#3
     }
   });
 
+  // #410: the rule judges both directions, so a stream that took a place inside X's (or holding it) keeps it too.
+  for (const [what, yPlace, tail] of [
+    ["inside X's", (w: string) => path.join(w, "sub"), (w: string) => `, inside x's place ${w}`],
+    ["holding X's", (w: string) => path.dirname(w), (w: string) => `, which holds x's place ${w}`],
+  ] as const) {
+    it(`a stream that took a place ${what} keeps it, and the owner is told which place and how`, () => {
+      const repo = tempRepo();
+      const w = path.join(`${repo}-worktrees`, "deep", "w");
+      const { l, watch } = watched(repo);
+      l.addStream({ id: "x", worktree: w });
+      watch.start();
+      try {
+        forgeMerge(repo, "x", "dropped");
+        l.addStream({ id: "y", worktree: yPlace(w) });
+        const found = watch.check();
+        expect(l.getStream("x")!.status).toBe("dropped");
+        expect(found).toHaveLength(1);
+        expect(found[0]!.what).toContain(`x stays dropped because y now works in place ${yPlace(w)}${tail(w)}. To bring x back, finish or drop y, then run \`orchid stream update x --status open\`.`);
+        expect(watch.check()).toEqual([]);
+      } finally {
+        watch.stop();
+        l.close();
+      }
+    });
+  }
+
   /**
    * Only another live holder refuses a put-back. What X's own place has checked out is not a
    * reason: an agent could detach HEAD in its own place, forge a drop and make it stick, and a git

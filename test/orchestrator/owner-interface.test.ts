@@ -148,7 +148,7 @@ describe("the first plan while the owner's answers wait to be applied (#495)", (
     const q = (kind: string) => asked.find((x) => x.agent_id === `intent:${kind}`)!;
     const apply = (...kinds: string[]) => {
       for (const k of kinds) ledger.answerQuestion(q(k).id, k === "release" ? "Fix the crash on export" : `the ${k}`, OWNER);
-      applyIntent(ledger, path.join(repo, "ROADMAP.md"), "approvals");
+      applyIntent(ledger, path.join(repo, "ROADMAP.md"), OWNER, "approvals");
     };
     const settled = async () => {
       const last = ledger.listEvents({}).at(-1)!.id;

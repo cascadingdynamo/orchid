@@ -1,4 +1,5 @@
 import { baseRefs } from "../git/refs.js";
+import { baseOf } from "../streams/landed.js";
 import { addedLines, blobAt, changes, mergeBase } from "../git/gate-read.js";
 import { closeSync, openSync, readdirSync, readSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -157,9 +158,9 @@ export interface IdentityFindings {
 }
 
 /** What a branch adds to the project's identity, compared with where it left main. */
-export function identityFindings(ledger: Ledger, config: Pick<OrchidConfig, "reuse" | "identity">, cwd: string): IdentityFindings {
+export function identityFindings(ledger: Ledger, config: Pick<OrchidConfig, "reuse" | "identity">, cwd: string, baseBranch: string): IdentityFindings {
   const out: IdentityFindings = { newFiles: [], newTokens: [], ui: false };
-  const from = mergeBase(cwd, baseRefs());
+  const from = mergeBase(cwd, baseRefs(baseBranch));
   // A base git can't read is not "no main line" (#322): the gate fails closed on the problem.
   if (!from.ok) return { ...out, problem: from.why };
   const base = from.out;
@@ -212,13 +213,13 @@ function screenshots(ledger: Ledger, taskId: string): { before: boolean; after: 
  */
 export function identityGate(
   ledger: Ledger,
-  config: Pick<OrchidConfig, "reuse" | "identity" | "hookCommand">,
+  config: Pick<OrchidConfig, "reuse" | "identity" | "hookCommand" | "merge" | "release">,
   task: Task,
   cwd: string,
   commit: string,
   strict: boolean,
 ): { ok: false; reason: string; gate: "identity" } | undefined {
-  const f = identityFindings(ledger, config, cwd);
+  const f = identityFindings(ledger, config, cwd, baseOf(config));
   const cmd = config.hookCommand;
   const problems: string[] = [];
   if (f.problem) problems.push(`Orchid can't check ${task.id}'s new assets and tokens: ${f.problem}.`);

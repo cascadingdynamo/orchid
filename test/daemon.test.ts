@@ -1,5 +1,6 @@
 import { orchestratorPlace } from "../src/git/admin.js";
-import { writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { heldBase } from "../src/git/base-branch.js";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadProjects, prefixedChannels, startDaemon } from "../src/daemon.js";
@@ -23,6 +24,18 @@ function channelsFor(...names: string[]) {
 }
 
 describe("daemon", () => {
+  it("a throw while resolving bases in a multi-project start lets go of every base already held (#497)", async () => {
+    const a = tempRepo();
+    const b = tempRepo();
+    // b's .orchid is a file, so making its state folder throws after a's base is held.
+    rmSync(path.join(b, ".orchid"), { recursive: true, force: true });
+    writeFileSync(path.join(b, ".orchid"), "");
+    await expect(startDaemon({ projects: [{ name: "app", root: a }, { name: "site", root: b }], runner: new FakeSessionRunner(), pollMs: 0, watchMs: 0, log: () => {} })).rejects.toThrow();
+    expect(existsSync(path.join(a, ".orchid", "base-branch.json"))).toBe(true);
+    expect(heldBase(a)).toBeUndefined();
+    expect(heldBase(b)).toBeUndefined();
+  });
+
   it("runs two projects on one Discord client, each in its own channels", async () => {
     const a = tempRepo();
     const b = tempRepo();
@@ -91,6 +104,20 @@ describe("daemon", () => {
     await daemon.stop();
   });
 
+  it("a daemon whose projects are all watch-only holds itself open until stopped (#515)", async () => {
+    const a = tempRepo();
+    const daemon = await startDaemon({ projects: [{ name: "app", root: a, supervise: false }], runner: new FakeSessionRunner(), pollMs: 0, watchMs: 0, log: () => {} });
+    // No supervisor, no bot, no session: nothing but the daemon's own hold keeps the process up.
+    expect(daemon.projects[0]!.supervisor).toBeUndefined();
+    expect(daemon.held()).toBe(true);
+    let stopped = false;
+    void daemon.stopped.then(() => (stopped = true));
+    await daemon.stop();
+    await daemon.stopped;
+    expect(stopped).toBe(true);
+    expect(daemon.held()).toBe(false);
+  });
+
   it("creates missing Discord channels at startup, so no separate setup step is needed", async () => {
     const a = tempRepo();
     const client = new FakeChatClient({ inbox: "i" }, []);
@@ -148,6 +175,8 @@ describe("daemon", () => {
         expect(out, `start ${start}`).toContain("restart orchid supervise");
         expect(out, `start ${start}`).not.toContain("/orchid resume");
         expect(out, `start ${start}`).not.toContain("supervising");
+        // Without Discord the terminal marks what needs the owner (#495): the halt is one event, so one marked line (#503).
+        expect(lines.filter((l) => l.startsWith(">> ")), `start ${start}`).toEqual([expect.stringMatching(/^>> \[app\] Not starting agents: Claude Code has no sandbox on native Windows/)]);
         expect(lines.at(-1), `start ${start}`).toMatch(/^\[app\] halted: nothing runs until you fix the above and restart orchid supervise/);
       } finally {
         await daemon.stop();

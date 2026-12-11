@@ -18,6 +18,8 @@ const pr = (more: Partial<PlanInput> = {}): PlanInput => ({ event: "pull_request
 const notReady = (more: Partial<PlanInput> = {}) => pr({ labels: ["bug", policy.notReadyLabel], ...more });
 const costly = Object.entries(policy.platforms).filter(([, p]) => p.costly).map(([os]) => os);
 const requiredOn = (os: string) => policy.required.filter((r) => r.startsWith(`${os} `));
+/** The PR as `gh api repos/<repo>/pulls/<n>` returns it, cut to what the plan reads. */
+const prJson = (draft: boolean, labels: string[]) => JSON.stringify({ number: 467, state: "open", draft, labels: labels.map((name) => ({ id: 1, name })), head: { sha: "9d6e9046" } });
 
 describe("which checks run on a head", () => {
   it("a landing candidate reports every required check: a push to main, a manual run, a ready PR", () => {
@@ -79,15 +81,15 @@ describe("which checks run on a head", () => {
     expect(changedPaths("M\0src/a.ts\0R087\0src/fs/holder.ts\0src/proc/holder.ts\0D\0src/old.ts\0")).toEqual(["src/a.ts", "src/fs/holder.ts", "src/proc/holder.ts", "src/old.ts"]);
     // -z: a name with a tab, a newline or non-ASCII letters is one path, as git wrote it.
     expect(changedPaths("M\0docs/a\tb.md\0A\0src/fs/Grüße\nx.ts\0C75\0src/x.ts\0src/fs/y.ts\0")).toEqual(["docs/a\tb.md", "src/fs/Grüße\nx.ts", "src/x.ts", "src/fs/y.ts"]);
-    const files: Record<string, string> = { "changed.txt": "R100\0src/fs/holder.ts\0src/proc/holder.ts\0", "lines.txt": "" };
-    const input = planInput({ EVENT_NAME: "pull_request", PR_LABELS: JSON.stringify([policy.notReadyLabel]), CHANGED_FILES: "changed.txt", CHANGED_LINES: "lines.txt" }, (f) => files[f]);
+    const files: Record<string, string> = { "changed.txt": "R100\0src/fs/holder.ts\0src/proc/holder.ts\0", "lines.txt": "", "pr.json": prJson(false, [policy.notReadyLabel]) };
+    const input = planInput({ EVENT_NAME: "pull_request", PR_STATE: "pr.json", CHANGED_FILES: "changed.txt", CHANGED_LINES: "lines.txt" }, (f) => files[f]);
     expect(input.changed).toEqual(["src/fs/holder.ts", "src/proc/holder.ts"]);
     expect(planCi(policy, input).run["windows-latest"]).toContain("src/fs/holder.ts");
   });
 
   it("the plan job: a diff file that is missing means the change can't be read, so nothing waits", () => {
-    const repo = (f: string) => (f === ".github/ci-plan.json" ? JSON.stringify(policy) : undefined);
-    const env = { EVENT_NAME: "pull_request", PR_DRAFT: "false", PR_LABELS: JSON.stringify([policy.notReadyLabel]), CHANGED_FILES: "/nowhere/changed.txt", CHANGED_LINES: "/nowhere/lines.txt" };
+    const repo = (f: string) => (f === ".github/ci-plan.json" ? JSON.stringify(policy) : f === "pr.json" ? prJson(false, [policy.notReadyLabel]) : undefined);
+    const env = { EVENT_NAME: "pull_request", PR_STATE: "pr.json", CHANGED_FILES: "/nowhere/changed.txt", CHANGED_LINES: "/nowhere/lines.txt" };
     const r = runPlan(env, repo);
     expect(r.problem).toBeUndefined();
     const test = JSON.parse(r.outputs.find((o) => o.startsWith("test="))!.slice(5)) as { os: string }[];
@@ -96,7 +98,7 @@ describe("which checks run on a head", () => {
     const linesOnly = runPlan({ ...env, CHANGED_LINES: "l.txt" }, (f) => (f === "l.txt" ? "+const a = 1;\n" : repo(f)));
     expect(JSON.parse(linesOnly.outputs.find((o) => o.startsWith("parts="))!.slice(6))).not.toEqual([]);
     // With both files read and naming nothing, the costly platforms wait, and the summary says why.
-    const files: Record<string, string> = { ".github/ci-plan.json": JSON.stringify(policy), "c.txt": "M\0src/streams/next.ts\0", "l.txt": "+const a = 1;\n" };
+    const files: Record<string, string> = { ".github/ci-plan.json": JSON.stringify(policy), "pr.json": prJson(false, [policy.notReadyLabel]), "c.txt": "M\0src/streams/next.ts\0", "l.txt": "+const a = 1;\n" };
     const read = runPlan({ ...env, CHANGED_FILES: "c.txt", CHANGED_LINES: "l.txt" }, (f) => files[f]);
     expect(JSON.parse(read.outputs.find((o) => o.startsWith("parts="))!.slice(6))).toEqual([]);
     expect(read.summary.join("\n")).toMatch(/windows-latest: waits/);
@@ -125,7 +127,98 @@ describe("which checks run on a head", () => {
     expect(src).not.toMatch(/ubuntu|windows|macos|darwin|win32/i);
     // Another project's file, with other platforms, plans the same way.
     const other: Policy = { notReadyLabel: "wip", required: ["linux", "gpu"], everyPlatform: [], platforms: { linux: { costly: false }, gpu: { costly: "GPU runners are rented by the hour." } }, test: [{ os: "linux", node: "1", shards: 1, timeout: 5 }, { os: "gpu", node: "1", shards: 1, timeout: 5 }], probes: [], readme: [] };
-    expect(planCi(other, { event: "pull_request", labels: ["wip"], changed: ["a.ts"], lines: [] }).deferred).toEqual({ gpu: "GPU runners are rented by the hour. It runs once the head is a landing candidate." });
+    expect(planCi(other, { event: "pull_request", draft: false, labels: ["wip"], changed: ["a.ts"], lines: [] }).deferred).toEqual({ gpu: "GPU runners are rented by the hour. It runs once the head is a landing candidate." });
+  });
+});
+
+/**
+ * #476: the plan read the PR's draft state and labels from the event that started the run. A ready
+ * run and a push run share one concurrency group, so the survivor could be the push run whose event
+ * still said "draft": the head kept the light plan though the PR was ready. The class: a decision
+ * taken from a stale event snapshot instead of the current state. The plan now reads the PR as it
+ * is when the plan runs (the pulls API, written to a file by the workflow), and a state it can't
+ * read counts as a landing candidate: costly, never wrong.
+ */
+/** The workflow's reads of the event payload beyond the PR's number and head SHA (#476's guard). */
+function payloadReads(text: string): string[] {
+  const seg = (name: string) => `\\s*(?:\\.\\s*${name}|\\[\\s*['"]${name}['"]\\s*\\])`;
+  const allowed = new RegExp(`github\\.event${seg("pull_request")}(?:${seg("number")}|${seg("head")}${seg("sha")})(?![\\w.\\[])`, "g");
+  const rest = text.replace(allowed, "");
+  return [
+    ...(rest.match(/github\.event\s*(?:\.|\[)\s*['"]?(?:pull_request|label)\b[^\n]*/g) ?? []),
+    // The whole event, e.g. toJSON(github.event): `\b` keeps github.event_name out.
+    ...(rest.match(/github\.event\b(?!\s*[.[])[^\n]*/g) ?? []),
+  ];
+}
+
+describe("the PR's state is read when the plan runs, not from the event (#476)", () => {
+  const changedNothingCostly: Record<string, string | undefined> = { ".github/ci-plan.json": JSON.stringify(policy), "c.txt": "M\0src/streams/next.ts\0", "l.txt": "+const a = 1;\n" };
+  const base = { EVENT_NAME: "pull_request", CHANGED_FILES: "c.txt", CHANGED_LINES: "l.txt" };
+  const platformsRun = (r: ReturnType<typeof runPlan>) => [...new Set((JSON.parse(r.outputs.find((o) => o.startsWith("test="))!.slice(5)) as { os: string }[]).map((t) => t.os))].sort();
+  const every = Object.keys(policy.platforms).sort();
+  const light = every.filter((os) => !costly.includes(os));
+
+  it("a PR whose event said draft but which is ready now plans every job", () => {
+    // What the stale event of #467's surviving run carried, passed the way the old workflow passed it.
+    const stale = { PR_DRAFT: "true", PR_LABELS: JSON.stringify([policy.notReadyLabel]) };
+    const files: Record<string, string | undefined> = { ...changedNothingCostly, "pr.json": prJson(false, ["bug"]) };
+    const r = runPlan({ ...base, ...stale, PR_STATE: "pr.json" }, (f) => files[f]);
+    expect(r.problem).toBeUndefined();
+    expect(platformsRun(r)).toEqual(every);
+    expect(r.summary.join("\n")).toContain("This head is a landing candidate: every job runs.");
+  });
+
+  it("a PR that can't be read plans every job: no file, an empty or broken file, a response of another shape", () => {
+    for (const state of [undefined, "", "not json", "{}", JSON.stringify({ message: "Not Found" }), JSON.stringify({ draft: "false", labels: [] }), JSON.stringify({ draft: false, labels: "x" }), JSON.stringify({ draft: false, labels: [{ id: 1 }] })]) {
+      const files: Record<string, string | undefined> = { ...changedNothingCostly, "pr.json": state };
+      const r = runPlan({ ...base, PR_STATE: "pr.json" }, (f) => files[f]);
+      expect(platformsRun(r), String(state)).toEqual(every);
+      expect(r.summary.join("\n")).toMatch(/could not be read/);
+    }
+    // The workflow gave no file at all.
+    expect(platformsRun(runPlan(base, (f) => changedNothingCostly[f]))).toEqual(every);
+    // Unknown state is a candidate in the planner itself, whichever caller forgets to read it.
+    expect(planCi(policy, pr({ draft: undefined })).candidate).toBe(true);
+    expect(planCi(policy, pr({ labels: undefined })).candidate).toBe(true);
+  });
+
+  it("a PR that is still a draft, or still labelled not ready, keeps the light plan", () => {
+    for (const [draft, labels] of [[true, []], [false, [policy.notReadyLabel]], [true, ["bug", policy.notReadyLabel]]] as const) {
+      const files: Record<string, string | undefined> = { ...changedNothingCostly, "pr.json": prJson(draft, [...labels]) };
+      const r = runPlan({ ...base, PR_STATE: "pr.json" }, (f) => files[f]);
+      expect(platformsRun(r)).toEqual(light);
+      expect(r.summary.join("\n")).toMatch(/still being worked on/);
+    }
+  });
+
+  it("guard: nothing in the workflow or the planner takes the PR's draft state or labels from the event", () => {
+    // The event's PR fields that change after the event: a run that reads them can act on the past.
+    // Every use of the PR payload is banned except the two that can't go stale for the run: its
+    // number and the head it is about. Either access form counts: `.x` and `['x']`.
+    expect(payloadReads(workflow)).toEqual([]);
+    // Positive controls: the matcher catches each way around a name-based ban.
+    for (const bypass of [
+      "${{ github.event.pull_request.draft }}",
+      "${{ github.event['pull_request'].draft }}",
+      '${{ github.event["pull_request"]["labels"] }}',
+      "${{ github.event [ 'pull_request' ] .labels }}",
+      "${{ fromJSON(github.event.pull_request.labels) }}",
+      "${{ toJSON(github.event.pull_request) }}",
+      "${{ github.event.pull_request }}",
+      "${{ github.event.pull_request.number.foo }}",
+      "${{ github.event.label.name }}",
+      "${{ github.event['label'] }}",
+      "${{ toJSON(github.event) }}",
+    ])
+      expect(payloadReads(bypass), bypass).not.toEqual([]);
+    for (const allowed of ["${{ github.event.pull_request.number }}", "${{ github.event['pull_request']['head'][\"sha\"] }}", "${{ github.event_name }}"]) expect(payloadReads(allowed), allowed).toEqual([]);
+    const src = readFileSync(path.join(root, "scripts", "ci-plan.ts"), "utf8").replace(/\/\*\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+    expect(src).not.toMatch(/PR_DRAFT|PR_LABELS|GITHUB_EVENT_PATH/);
+    // The plan job reads the PR from the API, with the permission that takes, into the file the planner reads.
+    const plan = workflow.split(/^ {2}(?=[a-z-]+:\n)/m).find((j) => j.startsWith("plan:"))!;
+    expect(plan).toMatch(/^ {6}pull-requests: read$/m);
+    expect(plan).toContain('gh api "repos/${{ github.repository }}/pulls/$PR_NUMBER" > "$RUNNER_TEMP/pr.json"');
+    expect(plan).toContain("PR_STATE: ${{ runner.temp }}/pr.json");
   });
 });
 
@@ -158,7 +251,7 @@ describe("the policy and the workflow agree", () => {
     // The test job has no condition: when planned, it runs.
     expect(job("test")).not.toMatch(/^ {4}if:/m);
     // The parts check is not started at all when it has no parts (no matrix entry, so no required name).
-    expect(job("windows")).toMatch(/^ {4}if: always\(\) && needs\.plan\.result == 'success' && needs\.plan\.outputs\.parts != '\[\]'$/m);
+    expect(job("parts")).toMatch(/^ {4}if: always\(\) && needs\.plan\.result == 'success' && needs\.plan\.outputs\.parts != '\[\]'$/m);
     // No step of either one is skipped by platform or event, beyond what the old workflow did on Linux.
     expect(workflow).toMatch(/types: \[opened, synchronize, reopened, ready_for_review, unlabeled\]/);
     expect(workflow).toContain("git diff --name-status -z -M HEAD^1 HEAD");

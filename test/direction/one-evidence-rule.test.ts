@@ -53,7 +53,7 @@ describe("one rule decides what proves a failure (#317 class 5, #314)", () => {
     expect(calls).toHaveLength(1);
     // ...inside `orchid ci sync`, after it asked the forge.
     const ciSync = app.slice(app.indexOf('.command("sync")'), app.indexOf('.command("reuse")'));
-    expect(ciSync).toMatch(/checkRuns\(sha\)[\s\S]*markForgeRun\(/);
+    expect(ciSync).toMatch(/latestRuns\(source, sha\)[\s\S]*markForgeRun\(/);
   });
 });
 

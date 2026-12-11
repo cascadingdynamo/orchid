@@ -78,7 +78,8 @@ both say Orchid can't tell which docs changed, never that the self-check is comp
 `selfcheck` and `close_verify` block by default, in every project: the first self-run went past
 1,199 warn-mode warnings. An agent's `--reason` does not pass them. It goes to the owner as a
 question about that exact commit, with Orchid's recommendation (no), and only the owner's yes
-lets the task through. A project can set either gate to `warn` or `off` in `gates`.
+lets the task through. The commit is kept on the question as its own field and matched exactly, so
+a reason that names another commit does not stretch the yes to it. A project can set either gate to `warn` or `off` in `gates`.
 
 ## Rework ratio
 

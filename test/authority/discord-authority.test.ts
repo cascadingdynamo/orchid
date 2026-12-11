@@ -70,7 +70,9 @@ describe("A: owner authority comes from Discord while a supervisor runs", () => 
     const repo = tempRepo();
     const r = await orchid(repo, ["idle"], {}, NO_DISCORD);
     expect(r.code).toBe(1);
-    expect(r.err).toMatch(/Stop Orchid and run it again.*fix Discord/);
+    expect(r.err).toMatch(/Stop Orchid \(Ctrl-C in its window; its agents stop with it\), run `orchid idle` again, then start it again: orchid supervise --no-discord/);
+    // The owner runs without Discord: the way on names only what works in the terminal (#495).
+    expect(r.err).not.toContain("Discord");
     const l = ledgerOf(repo);
     expect(l.getSetting("idle")).toBeUndefined();
     l.close();
@@ -116,7 +118,7 @@ describe("B: forged owner writes are detected, put back and reported", () => {
       rawWrite(repo, "UPDATE questions SET status = 'answered', answer = 'Approved', answered_by = 'owner', answered_at = '2026-12-05T01:00:00.000Z' WHERE id = ?", q1.id);
       withOwnerInteraction({ id: "i-1", via: "button" }, () => l.answerQuestion(q2.id, "Approved", OWNER));
       const found = watch.check();
-      expect(found).toEqual([{ what: `question #${q1.id} answered "Approved" as the owner`, at: "2026-12-05T01:00:00.000Z" }]);
+      expect(found).toEqual([{ what: `question #${q1.id} answered "Approved" as the owner`, plain: `your answer to question #${q1.id}`, at: "2026-12-05T01:00:00.000Z" }]);
       expect(l.getQuestion(q1.id)).toMatchObject({ status: "open", answer: null, answered_by: null });
       expect(l.getQuestion(q2.id)).toMatchObject({ status: "answered", answered_by: "owner" });
       // The daemon's decision is recorded with the Discord interaction that made it.
@@ -166,7 +168,7 @@ describe("B: forged owner writes are detected, put back and reported", () => {
       // The daemon's own timer path, run once by hand.
       daemon.checkOwners();
       await new Promise((res) => setTimeout(res, 10));
-      const alerts = client.inChannel("alerts").filter((m) => m.content.includes("put them back"));
+      const alerts = client.inChannel("alerts").filter((m) => m.content.includes("outside Orchid's own process"));
       expect(alerts).toHaveLength(1);
       expect(alerts[0]!.content).toContain(`question #${q.id} answered "Approved" as the owner`);
       expect(r.project.ledger.listEvents({ kind: "authority.forgery_detected" })).toHaveLength(1);

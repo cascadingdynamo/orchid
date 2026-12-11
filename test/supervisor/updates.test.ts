@@ -8,8 +8,8 @@ import { decidePermission } from "../../src/supervisor/permissions.js";
 import { loadedFromInit, sdkOptions } from "../../src/supervisor/sdk.js";
 import { readLoaded } from "../../src/skills/skills.js";
 import { Supervisor } from "../../src/supervisor/supervisor.js";
-import { readUpdateState, writeUpdateState } from "../../src/update/update.js";
-import { tempDir, tempRepo, testProject } from "../helpers.js";
+import { readUpdateState, realShell, writeUpdateState } from "../../src/update/update.js";
+import { git, tempDir, tempRepo, testProject } from "../helpers.js";
 import { testSupervisor } from "../test-supervisor.js";
 
 async function waitFor(cond: () => boolean, what = "condition", ms = 3000): Promise<void> {
@@ -128,19 +128,34 @@ describe("live updates in the supervisor", () => {
   });
 });
 
+/** A temp Orchid install checkout with two commits: the record's `from` and `to` (#488 checks the install is where a record expects). */
+function install() {
+  const root = tempRepo();
+  for (const [k, v] of [["core.autocrlf", "false"], ["core.eol", "lf"]]) git(root, "config", k!, v!);
+  const from = git(root, "rev-parse", "HEAD");
+  writeFileSync(path.join(root, "next.txt"), "next\n");
+  git(root, "add", ".");
+  git(root, "commit", "-q", "-m", "next");
+  const to = git(root, "rev-parse", "HEAD");
+  git(root, "reset", "-q", "--keep", from);
+  return { root, from, to };
+}
+
 describe("the daemon and a requested update", () => {
   it("waits for the boundary, checkpoints, hands over to the keeper, and announces the result", async () => {
     const repo = tempRepo();
+    const orchid = install();
     const env = { ORCHID_JOBS_DB: path.join(tempDir(), "jobs.db") };
     const runner = new FakeSessionRunner();
     let restarted = 0;
     const logs: string[] = [];
-    const daemon = await startDaemon({ projects: [{ name: "app", root: repo }], runner, log: (t) => logs.push(t), env, onRestart: () => restarted++, updateCheckMs: 60_000 });
+    const where = { shell: realShell, orchidRoot: orchid.root };
+    const daemon = await startDaemon({ projects: [{ name: "app", root: repo }], runner, log: (t) => logs.push(t), env, onRestart: () => restarted++, updateCheckMs: 60_000, ...where });
     try {
       const ledger = daemon.projects[0]!.project.ledger;
       await waitFor(() => !daemon.projects[0]!.supervisor!.status().turnActive, "first turn");
       ledger.registerAgent({ id: "w1", role: "worker", status: "running" });
-      writeUpdateState({ status: "requested", from: "a".repeat(40), to: "b".repeat(40), allowMigration: false, pluginOnly: false, requestedAt: "" }, env);
+      writeUpdateState({ status: "requested", from: orchid.from, to: orchid.to, allowMigration: false, pluginOnly: false, requestedAt: "" }, env);
       await daemon.checkUpdate();
       expect(restarted).toBe(0);
       expect(logs.join("\n")).toContain("waiting for a task boundary");
@@ -152,15 +167,45 @@ describe("the daemon and a requested update", () => {
       await daemon.stop();
     }
     // The keeper applied it; the new daemon announces it once.
+    git(orchid.root, "merge", "-q", "--ff-only", orchid.to);
     writeUpdateState({ ...readUpdateState(env)!, status: "applied", announced: false }, env);
-    const next = await startDaemon({ projects: [{ name: "app", root: repo }], runner, log: (t) => logs.push(t), env, updateCheckMs: 60_000 });
+    const next = await startDaemon({ projects: [{ name: "app", root: repo }], runner, log: (t) => logs.push(t), env, updateCheckMs: 60_000, ...where });
     try {
-      await waitFor(() => logs.some((l) => l.includes("Orchid updated to bbbbbbb")), "announcement");
+      await waitFor(() => logs.some((l) => l.includes(`Orchid updated to ${orchid.to.slice(0, 7)}`)), "announcement");
       expect(readUpdateState(env)!.announced).toBe(true);
       expect(next.projects[0]!.project.ledger.eventsSince(0, "orchid.update").length).toBeGreaterThan(0);
     } finally {
       await next.stop();
     }
+  });
+
+  // #488: a record the install has moved past is dropped and said once, never announced or acted on.
+  it("drops a stale record at start, says so once, and not again at the next start", async () => {
+    const repo = tempRepo();
+    const orchid = install();
+    // Moved on by hand past both of the record's commits.
+    writeFileSync(path.join(orchid.root, "manual.txt"), "by hand\n");
+    git(orchid.root, "merge", "-q", "--ff-only", orchid.to);
+    git(orchid.root, "add", ".");
+    git(orchid.root, "commit", "-q", "-m", "manual");
+    const head = git(orchid.root, "rev-parse", "HEAD");
+    const env = { ORCHID_JOBS_DB: path.join(tempDir(), "jobs.db") };
+    writeUpdateState({ status: "rolled-back", from: orchid.from, to: orchid.to, allowMigration: false, pluginOnly: false, requestedAt: "2026-12-08T18:40:16.018Z", announced: false, error: "exited with null after starting" }, env);
+    const runner = new FakeSessionRunner();
+    const logs: string[] = [];
+    const where = { shell: realShell, orchidRoot: orchid.root };
+    for (let start = 0; start < 2; start++) {
+      const daemon = await startDaemon({ projects: [{ name: "app", root: repo }], runner, log: (t) => logs.push(t), env, updateCheckMs: 60_000, ...where });
+      try {
+        await daemon.checkUpdate();
+      } finally {
+        await daemon.stop();
+      }
+    }
+    expect(logs.filter((l) => l.includes("no longer matches the install"))).toHaveLength(1);
+    expect(logs.join("\n")).not.toContain("was rolled back");
+    expect(readUpdateState(env)).toBeUndefined();
+    expect(git(orchid.root, "rev-parse", "HEAD")).toBe(head);
   });
 });
 

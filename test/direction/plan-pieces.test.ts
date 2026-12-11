@@ -41,7 +41,7 @@ describe("a goal's question lists its tasks, and Accept takes exactly those (#28
     expect(q.text).toContain("Accept makes it a release goal and adds these 2 tasks as planned work for it:\n- T1 \"Cache dependencies\"\n- T2 \"Split the test job\"");
     expect(q.text).toContain("Each can still be changed or dropped on its own afterwards; a task drafted or reworded after this question is asked on its own.");
     answer(ledger, goalPieceId("Faster builds"), "Accept");
-    const [o] = applyPieces(ledger, paths, "approvals");
+    const [o] = applyPieces(ledger, paths, OWNER, "approvals");
     expect(o).toMatchObject({ outcome: "accepted", tasks: ["T1", "T2"] });
     for (const id of ["T1", "T2"]) {
       expect(ledger.getTask(id)).toMatchObject({ status: "planned", milestone: "Faster builds" });
@@ -95,7 +95,7 @@ describe("a goal's question lists its tasks, and Accept takes exactly those (#28
     ]);
     expect(ledger.listEvents({ kind: "piece.relisted" })).toEqual([]);
     answer(ledger, "goal/g", "Accept");
-    const [o] = applyPieces(ledger, paths, "approvals");
+    const [o] = applyPieces(ledger, paths, OWNER, "approvals");
     expect(o).toMatchObject({ outcome: "accepted", tasks: ["T1"] });
     expect(ledger.getTask("T1")!.status).toBe("planned");
     expect(ledger.getTask("T2")).toBeUndefined();
@@ -132,7 +132,7 @@ describe("a goal's question lists its tasks, and Accept takes exactly those (#28
     // After the owner answered, the drafter changes T1's title and adds T2: neither was on the card they accepted.
     savePiece(ledger, { ...getPiece(ledger, taskPieceId("T1"))!, name: "First, but bigger" });
     proposeTask(ledger, { task: "T2", title: "Second", goal: "G" }, "orchestrator");
-    applyPieces(ledger, paths, "approvals");
+    applyPieces(ledger, paths, OWNER, "approvals");
     expect(ledger.getTask("T1")).toBeUndefined();
     expect(ledger.getTask("T2")).toBeUndefined();
     expect(askPieces(ledger).map((p) => p.id).sort()).toEqual([taskPieceId("T1"), taskPieceId("T2")]);
@@ -144,9 +144,9 @@ describe("a goal's question lists its tasks, and Accept takes exactly those (#28
     proposeTask(ledger, { task: "T1", title: "First", goal: "G" }, "orchestrator");
     askPieces(ledger);
     answer(ledger, "goal/g", "Change");
-    applyPieces(ledger, paths, "approvals");
+    applyPieces(ledger, paths, OWNER, "approvals");
     answer(ledger, "goal/g", "Quick G: in words of my own");
-    applyPieces(ledger, paths, "approvals");
+    applyPieces(ledger, paths, OWNER, "approvals");
     expect(getGoal(ledger, "Quick G")).toBeDefined();
     expect(ledger.getTask("T1")).toBeUndefined();
     expect(askPieces(ledger).map((p) => p.id)).toEqual([taskPieceId("T1")]);
@@ -158,7 +158,7 @@ describe("a goal's question lists its tasks, and Accept takes exactly those (#28
     proposeTask(ledger, { task: "T1", title: "First", goal: "G" }, "orchestrator");
     askPieces(ledger);
     answer(ledger, "goal/g", "Drop");
-    applyPieces(ledger, paths, "approvals");
+    applyPieces(ledger, paths, OWNER, "approvals");
     expect(getPiece(ledger, taskPieceId("T1"))!.status).toBe("dropped");
     expect(ledger.listTasks()).toEqual([]);
   });
@@ -174,7 +174,7 @@ describe("the plan, piece by piece (#97)", () => {
     expect(q.text).toMatch(/^Accept the goal "Faster builds": CI under five minutes\?/);
     expect(q.recommend_why).toBe("Drafted as a step toward the project's purpose.");
     expect(listGoals(ledger)).toEqual([]);
-    expect(applyPieces(ledger, project().paths, "approvals")).toEqual([]);
+    expect(applyPieces(ledger, project().paths, OWNER, "approvals")).toEqual([]);
     expect(getPiece(ledger, goalPieceId("Faster builds"))!.status).toBe("asked");
   });
 
@@ -187,7 +187,7 @@ describe("the plan, piece by piece (#97)", () => {
     proposeTask(ledger, { task: "T1", title: "Cache dependencies", goal: "Faster builds" }, "orchestrator");
     expect(ledger.listQuestions()).toHaveLength(1);
     expect(askPieces(ledger)).toEqual([]);
-    expect(applyPieces(ledger, paths, "approvals").map((o) => o.outcome)).toEqual(["accepted"]);
+    expect(applyPieces(ledger, paths, OWNER, "approvals").map((o) => o.outcome)).toEqual(["accepted"]);
     expect(getGoal(ledger, "Faster builds")).toMatchObject({ name: "Faster builds", set_by: "approvals" });
     // The accepted goal and its piece state are written together.
     expect(getPiece(ledger, goalPieceId("Faster builds"))!.status).toBe("accepted");
@@ -195,7 +195,7 @@ describe("the plan, piece by piece (#97)", () => {
     const [t] = askPieces(ledger);
     expect(question(ledger, t!.id).text).toMatch(/^Accept the task T1 "Cache dependencies" for the goal "Faster builds"\?/);
     answer(ledger, taskPieceId("T1"), "Accept");
-    applyPieces(ledger, paths, "approvals");
+    applyPieces(ledger, paths, OWNER, "approvals");
     expect(ledger.getTask("T1")).toMatchObject({ status: "planned", milestone: "Faster builds", title: "Cache dependencies" });
     expect(servesOf(ledger, "T1")).toEqual({ kind: "goal", ref: "Faster builds" });
     expect(existsSync(path.join(paths.orchidDir, "plans", "T1.md"))).toBe(true);
@@ -207,7 +207,7 @@ describe("the plan, piece by piece (#97)", () => {
     proposeTask(ledger, { task: "P1", title: "Plugin loader", goal: "Plugins" }, "orchestrator");
     askPieces(ledger);
     answer(ledger, goalPieceId("Plugins"), "Drop");
-    applyPieces(ledger, paths, "approvals");
+    applyPieces(ledger, paths, OWNER, "approvals");
     expect(getPiece(ledger, goalPieceId("Plugins"))!.status).toBe("dropped");
     expect(getPiece(ledger, taskPieceId("P1"))!.status).toBe("dropped");
     expect(askPieces(ledger)).toEqual([]);
@@ -223,22 +223,22 @@ describe("the plan, piece by piece (#97)", () => {
     proposeTask(ledger, { task: "T1", title: "Cache dependencies", goal: "Faster builds" }, "orchestrator");
     askPieces(ledger);
     answer(ledger, goalPieceId("Faster builds"), "Change");
-    expect(applyPieces(ledger, paths, "approvals").map((o) => o.outcome)).toEqual(["change-asked"]);
+    expect(applyPieces(ledger, paths, OWNER, "approvals").map((o) => o.outcome)).toEqual(["change-asked"]);
     const change = question(ledger, goalPieceId("Faster builds"));
     expect(change).toMatchObject({ kind: "text", recommended: "Faster builds: CI under five minutes", agent_id: "piece:goal/faster builds:change" });
     expect(listGoals(ledger)).toEqual([]);
     ledger.answerQuestion(change.id, "Quick CI: every check in three minutes", OWNER);
-    applyPieces(ledger, paths, "approvals");
+    applyPieces(ledger, paths, OWNER, "approvals");
     expect(listGoals(ledger).map((g) => [g.name, g.text])).toEqual([["Quick CI", "every check in three minutes"]]);
     // The renamed goal keeps its task draft.
     expect(getPiece(ledger, taskPieceId("T1"))!.goal).toBe("Quick CI");
     expect(askPieces(ledger).map((p) => p.id)).toEqual([taskPieceId("T1")]);
     // A task's change is its title, accepted as it stands.
     answer(ledger, taskPieceId("T1"), "Change");
-    applyPieces(ledger, paths, "approvals");
+    applyPieces(ledger, paths, OWNER, "approvals");
     expect(question(ledger, taskPieceId("T1"))).toMatchObject({ kind: "text", recommended: "Cache dependencies" });
     answer(ledger, taskPieceId("T1"), "Cache npm and pip downloads");
-    applyPieces(ledger, paths, "approvals");
+    applyPieces(ledger, paths, OWNER, "approvals");
     expect(ledger.getTask("T1")).toMatchObject({ title: "Cache npm and pip downloads", status: "planned", milestone: "Quick CI" });
   });
 
@@ -248,13 +248,13 @@ describe("the plan, piece by piece (#97)", () => {
     expect(askPieces(ledger).map((p) => p.id)).toEqual(["goal/a", "goal/b"]);
     answer(ledger, "goal/a", "Accept");
     answer(ledger, "goal/b", "Accept");
-    applyPieces(ledger, paths, "approvals");
+    applyPieces(ledger, paths, OWNER, "approvals");
     // Drafted after the goals were accepted: each is asked on its own.
     for (const [t, g] of [["B1", "B"], ["A1", "A"], ["B2", "B"], ["A2", "A"], ["A3", "A"], ["B3", "B"]] as const) proposeTask(ledger, { task: t, title: `Task ${t}`, goal: g }, "orchestrator");
     expect(askPieces(ledger).map((p) => p.task)).toEqual(["A1", "A2", "A3", "B1", "B2"]);
     expect(ledger.listQuestions("open")).toHaveLength(PIECE_BATCH);
     answer(ledger, "task/A1", "Accept");
-    applyPieces(ledger, paths, "approvals");
+    applyPieces(ledger, paths, OWNER, "approvals");
     expect(askPieces(ledger).map((p) => p.task)).toEqual(["B3"]);
     // One answer, one piece: only A1 became a task.
     expect(ledger.listTasks().map((t) => t.id)).toEqual(["A1"]);
@@ -266,10 +266,10 @@ describe("the plan, piece by piece (#97)", () => {
     askPieces(ledger);
     const q = question(ledger, "goal/g");
     ledger.db.prepare("UPDATE questions SET status = 'answered', answer = 'Accept', answered_by = 'worker' WHERE id = ?").run(q.id);
-    expect(applyPieces(ledger, paths, "approvals")).toEqual([]);
+    expect(applyPieces(ledger, paths, OWNER, "approvals")).toEqual([]);
     expect(listGoals(ledger)).toEqual([]);
     ledger.db.prepare("UPDATE questions SET status = 'cancelled' WHERE id = ?").run(q.id);
-    applyPieces(ledger, paths, "approvals");
+    applyPieces(ledger, paths, OWNER, "approvals");
     expect(getPiece(ledger, "goal/g")!.status).toBe("draft");
     expect(askPieces(ledger)[0]!.question).not.toBe(q.id);
   });
@@ -374,7 +374,7 @@ describe("the plan, piece by piece (#97)", () => {
     expect(text).toMatch(/Wait for the owner's answers \(questions #\d+, #\d+, #\d+\) before drafting/);
     expect(text).toMatch(/Orchid applies the answers shortly/);
     // Once applied, the prompt drafts from it.
-    applyIntent(ledger, path.join(paths.root, "ROADMAP.md"), "approvals");
+    applyIntent(ledger, path.join(paths.root, "ROADMAP.md"), OWNER, "approvals");
     const applied = firstPlanSection(ledger, "orchid", 1).join("\n");
     expect(applied).not.toMatch(/Wait for/);
     expect(applied).toContain("- The owner's answer about the next release: Fix the crash on export.");
@@ -397,7 +397,7 @@ describe("the plan, piece by piece (#97)", () => {
     const { paths, ledger } = project();
     const asked = askIntent(ledger, "app", { headings: [], milestones: [], purpose: undefined }).asked;
     ledger.answerQuestion(asked.find((q) => q.agent_id === "intent:release")!.id, "Fix the crash on export and add dark mode", OWNER);
-    applyIntent(ledger, path.join(paths.root, "ROADMAP.md"), "approvals");
+    applyIntent(ledger, path.join(paths.root, "ROADMAP.md"), OWNER, "approvals");
     const NONE = /No task piece drafted so far goes to the fix lane/;
     expect(firstPlanSection(ledger, "orchid", 0).join("\n")).not.toMatch(NONE);
     proposeGoal(ledger, { name: "v0.2" }, "orchestrator");
@@ -415,7 +415,7 @@ describe("the plan, piece by piece (#97)", () => {
     const { paths, ledger } = project();
     const asked = askIntent(ledger, "app", { headings: [], milestones: [], purpose: undefined }).asked;
     ledger.answerQuestion(asked.find((q) => q.agent_id === "intent:release")!.id, "Fix the crash on export", OWNER);
-    applyIntent(ledger, path.join(paths.root, "ROADMAP.md"), "approvals");
+    applyIntent(ledger, path.join(paths.root, "ROADMAP.md"), OWNER, "approvals");
     proposeGoal(ledger, { name: "v0.2", text: "x", servesPurpose: "it does" }, "orchestrator");
     proposeTask(ledger, { task: "t1", title: "Add dark mode", goal: "v0.2" }, "orchestrator");
     expect(firstPlanSection(ledger, "orchid", 1).join("\n")).toMatch(/No task piece drafted so far/);
@@ -430,11 +430,11 @@ describe("the plan, piece by piece (#97)", () => {
     const { paths, ledger } = project();
     const asked = askIntent(ledger, "app", { headings: [], milestones: [], purpose: undefined }).asked;
     ledger.answerQuestion(asked.find((q) => q.agent_id === "intent:release")!.id, "Fix the crash on export", OWNER);
-    applyIntent(ledger, path.join(paths.root, "ROADMAP.md"), "approvals");
+    applyIntent(ledger, path.join(paths.root, "ROADMAP.md"), OWNER, "approvals");
     proposeGoal(ledger, { name: "v0.2" }, "orchestrator");
     askPieces(ledger);
     answer(ledger, goalPieceId("v0.2"), "Accept");
-    applyPieces(ledger, paths, "approvals");
+    applyPieces(ledger, paths, OWNER, "approvals");
     proposeTask(ledger, { task: "R1", title: "Repair export", goal: "v0.2" }, "orchestrator");
     askPieces(ledger);
     expect(getPiece(ledger, taskPieceId("R1"))!.status).toBe("asked");
@@ -468,7 +468,7 @@ describe("the plan, piece by piece (#97)", () => {
     const asked = askIntent(ledger, "app", { headings: [{ file: "ROADMAP.md", heading: "Parser" }], milestones: [], purpose: undefined }).asked;
     const release = asked.find((q) => q.agent_id === "intent:release")!;
     ledger.answerQuestion(release.id, "   ", OWNER);
-    for (let i = 0; i < 3; i++) applyIntent(ledger, path.join(paths.root, "ROADMAP.md"), "approvals");
+    for (let i = 0; i < 3; i++) applyIntent(ledger, path.join(paths.root, "ROADMAP.md"), OWNER, "approvals");
     expect(awaitedIntents(ledger).map((q) => q.id)).not.toContain(release.id);
     const text = firstPlanSection(ledger, "orchid", 2).join("\n");
     expect(text).not.toMatch(/Wait for/);
@@ -481,13 +481,13 @@ describe("the plan, piece by piece (#97)", () => {
     const { paths, ledger } = project();
     const asked = askIntent(ledger, "app", { headings: [{ file: "ROADMAP.md", heading: "Parser" }], milestones: [], purpose: undefined }).asked;
     ledger.answerQuestion(asked.find((q) => q.agent_id === "intent:release")!.id, "Fix the crash on export", OWNER);
-    applyIntent(ledger, path.join(paths.root, "ROADMAP.md"), "approvals");
+    applyIntent(ledger, path.join(paths.root, "ROADMAP.md"), OWNER, "approvals");
     const oos = asked.find((q) => q.agent_id === "intent:out-of-scope")!;
     expect(firstPlanSection(ledger, "orchid", 0).join("\n")).not.toMatch(/Out of scope/);
     ledger.answerQuestion(oos.id, "No plugin store", OWNER);
     const lines = firstPlanSection(ledger, "orchid", 0).filter((l) => /Out of scope/.test(l));
     expect(lines).toEqual([`- Out of scope: answered (question #${oos.id}), Orchid applies it shortly, and it shows here then.`]);
-    applyIntent(ledger, path.join(paths.root, "ROADMAP.md"), "approvals");
+    applyIntent(ledger, path.join(paths.root, "ROADMAP.md"), OWNER, "approvals");
     expect(firstPlanSection(ledger, "orchid", 0).filter((l) => /Out of scope/.test(l))).toEqual(["- Out of scope (plan no work for it): No plugin store."]);
   });
 
@@ -497,7 +497,7 @@ describe("the plan, piece by piece (#97)", () => {
     askPieces(ledger);
     const first = getPiece(ledger, goalPieceId("Faster builds"))!;
     answer(ledger, goalPieceId("Faster builds"), "Accept");
-    applyPieces(ledger, paths, "approvals");
+    applyPieces(ledger, paths, OWNER, "approvals");
     expect(getGoal(ledger, "Faster builds")).toBeDefined();
     expect(() => proposeGoal(ledger, { name: "Faster builds" }, "orchestrator")).toThrow(/already a release goal/);
     dropGoal(ledger, "Faster builds", { owner: true, actor: "owner" });
@@ -512,7 +512,7 @@ describe("the plan, piece by piece (#97)", () => {
     expect(again.n).toBeLessThan(getPiece(ledger, goalPieceId("Plugins"))!.n);
     expect(askPieces(ledger).map((p) => p.id)).toEqual([goalPieceId("Faster builds"), goalPieceId("Plugins")]);
     answer(ledger, goalPieceId("Faster builds"), "Accept");
-    applyPieces(ledger, paths, "approvals");
+    applyPieces(ledger, paths, OWNER, "approvals");
     expect(getGoal(ledger, "Faster builds")).toBeDefined();
     proposeTask(ledger, { task: "T9", title: "Cache", goal: "Faster builds" }, "orchestrator");
   });
@@ -583,7 +583,7 @@ describe("the plan, piece by piece (#97)", () => {
     answer(ledger, "goal/a", "yes");
     const first = question(ledger, "goal/b").id;
     answer(ledger, "goal/b", "maybe later");
-    expect(applyPieces(ledger, paths, "approvals").map((o) => [o.piece.id, o.outcome])).toEqual([["goal/a", "accepted"], ["goal/b", "unclear"]]);
+    expect(applyPieces(ledger, paths, OWNER, "approvals").map((o) => [o.piece.id, o.outcome])).toEqual([["goal/a", "accepted"], ["goal/b", "unclear"]]);
     expect(listGoals(ledger).map((g) => g.name)).toEqual(["A"]);
     expect(getPiece(ledger, "goal/b")!.status).toBe("draft");
     const again = askPieces(ledger);
@@ -598,14 +598,21 @@ describe("the plan, piece by piece (#97)", () => {
     expect(() => proposeGoal(ledger, { name: "One more" }, "orchestrator")).toThrow(`${MAX_OPEN_PIECES} plan pieces already wait for the owner. Wait for their answers before drafting more.`);
   });
 
-  it("only the orchestrator or the owner drafts pieces; plan apply acts as the approvals actor", async () => {
+  it("only the orchestrator or the owner drafts pieces; only the owner's plan apply applies, as the approvals actor (#495)", async () => {
     const repo = tempRepo();
     const w = await orchid(repo, ["plan", "propose-goal", "G"], { ORCHID_ROLE: "worker" });
     expect(w.code).toBe(1);
     expect(w.err).toMatch(/Only the orchestrator drafts plan pieces/);
     expect((await orchid(repo, ["plan", "propose-goal", "G"], AGENT)).code).toBe(0);
     await orchid(repo, ["question", "answer", "1", "Accept"]);
-    await orchid(repo, ["plan", "apply"], AGENT);
+    const agent = await orchid(repo, ["plan", "apply"], AGENT);
+    expect(agent.code).toBe(0);
+    expect(agent.out).toBe("Nothing applied: only Orchid itself, or the owner in their own terminal with Orchid stopped, applies the owner's answers. Orchid applies them itself when it next runs.");
+    const before = testProject(repo);
+    expect(getGoal(before.ledger, "G")).toBeUndefined();
+    before.close();
+    const owner = await orchid(repo, ["plan", "apply"]);
+    expect(owner.out).toBe('Goal "G": accepted.');
     const p = testProject(repo);
     expect(getGoal(p.ledger, "G")).toMatchObject({ set_by: "approvals" });
   });
@@ -617,11 +624,11 @@ describe("an accepted task piece's lane", () => {
     proposeGoal(ledger, { name: "v0.2" }, "orchestrator");
     askPieces(ledger);
     answer(ledger, goalPieceId("v0.2"), "Accept");
-    applyPieces(ledger, paths, "approvals");
+    applyPieces(ledger, paths, OWNER, "approvals");
     proposeTask(ledger, { task: "R1", title, goal: "v0.2" }, "orchestrator");
     askPieces(ledger);
     answer(ledger, taskPieceId("R1"), "Accept");
-    applyPieces(ledger, paths, "approvals");
+    applyPieces(ledger, paths, OWNER, "approvals");
     return { ledger, paths };
   }
 
@@ -652,12 +659,12 @@ describe("an accepted task piece's lane", () => {
     proposeGoal(ledger, { name: "v0.2" }, "orchestrator");
     askPieces(ledger);
     answer(ledger, goalPieceId("v0.2"), "Accept");
-    applyPieces(ledger, paths, "approvals");
+    applyPieces(ledger, paths, OWNER, "approvals");
     proposeTask(ledger, { task: "R1", title: "Repair export", goal: "v0.2" }, "orchestrator");
     askPieces(ledger);
     answer(ledger, taskPieceId("R1"), "Accept");
     // No .orchid folder to draft into: drafting the plan throws.
-    const out = applyPieces(ledger, { ...paths, orchidDir: undefined as unknown as string }, "approvals");
+    const out = applyPieces(ledger, { ...paths, orchidDir: undefined as unknown as string }, OWNER, "approvals");
     expect(out.map((o) => o.outcome)).toEqual(["accepted"]);
     expect(getPiece(ledger, taskPieceId("R1"))!.status).toBe("accepted");
     expect(ledger.getTask("R1")).toBeDefined();
