@@ -1,6 +1,6 @@
 {
   "name": "orchid",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Supervisor that makes a long-running Claude Code orchestrator disposable.",
   "private": true,
   "type": "module",
