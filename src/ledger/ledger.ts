@@ -567,7 +567,7 @@ export class Ledger {
       const from = Object.fromEntries(Object.keys(changes).map((f) => [f, before[f as keyof Agent]]));
       this.event("agent.updated", { id, from, to: changes }, actor);
       // A finished agent no longer beats; drop its heartbeat (round 4: 23 stale keys).
-      if (changes.status === "done" || changes.status === "failed" || changes.status === "abandoned") this.setSetting(`heartbeat:${id}`, undefined);
+      if (changes.status === "done" || changes.status === "failed" || changes.status === "abandoned") for (const key of ["heartbeat", "doing"]) this.setSetting(`${key}:${id}`, undefined);
       return this.getAgent(id)!;
     })();
   }

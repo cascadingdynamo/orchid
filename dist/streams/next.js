@@ -11,6 +11,7 @@ import { accountAllows, accountFromEnv } from "./account.js";
 import { readText } from "../text/lines.js";
 import { taskOrder } from "../ledger/rank.js";
 import { blockedBy, floorReason, integrationPressure, pressureLines } from "./pressure.js";
+import { questionRefs, taskWaitsFor } from "./worker-status.js";
 import { savedPr } from "./work-state.js";
 import { finishOffer } from "./finish.js";
 import { pendingBlindReviews } from "./blind-review.js";
@@ -239,6 +240,7 @@ export function nextWork(ledger, config, orchidDir, root, options = {}) {
     const tasks = ledger.listTasks();
     const byRank = taskOrder(tasks);
     const pressure = integrationPressure(ledger, config);
+    const openQuestions = ledger.listQuestions("open");
     // 1. An open stream without a working editor continues with its best task.
     const open = ledger.listStreams().filter((s) => s.status === "open");
     const candidates = [];
@@ -249,6 +251,8 @@ export function nextWork(ledger, config, orchidDir, root, options = {}) {
             .filter((t) => t.stream_id === stream.id && (t.status === "ready" || t.status === "paused" || (t.status === "running" && !t.owner_agent)))
             // A task a cause in the machine holds comes back only through the hold's re-check (#500).
             .filter((t) => depsDone(ledger, t) && allowed(t) && !taskHold(ledger, t.id))
+            // Nor one its worker left until the owner answers (#615).
+            .filter((t) => !taskWaitsFor(ledger, t, openQuestions).length)
             .sort(byRank);
         if (mine[0])
             candidates.push({ stream, task: mine[0] });
@@ -353,11 +357,14 @@ export function nextWork(ledger, config, orchidDir, root, options = {}) {
     if (inbox)
         parts.push(`${inbox} inbox item(s) wait for the owner to promote them`);
     // What is under way, with what each waits for: never "done" while something is (#490).
-    const asked = tasksWithOpenQuestion(ledger.listQuestions("open"), (a) => ledger.getAgent(a)?.task_id);
+    const asked = tasksWithOpenQuestion(openQuestions, (a) => ledger.getAgent(a)?.task_id);
     for (const t of tasks) {
         if (taskHold(ledger, t.id) || (t.stream_id && busy.includes(t.stream_id) && t.status !== "blocked" && t.status !== "verifying"))
             continue;
-        if (t.status === "verifying")
+        const waits = taskWaitsFor(ledger, t, openQuestions).map((q) => q.id);
+        if (waits.length)
+            parts.push(`${t.id} waits for the owner's answer to ${questionRefs(waits)}`);
+        else if (t.status === "verifying")
             parts.push(`${t.id} is built and being checked: record its self-check, then \`${config.hookCommand} task done ${t.id}\``);
         else if (t.status === "blocked")
             parts.push(`${t.id} is blocked${asked.has(t.id) ? " until the owner answers its question" : ""}`);
@@ -380,11 +387,18 @@ export function nextWork(ledger, config, orchidDir, root, options = {}) {
         return { action: "wait", reason: parts.join(". ") + "." };
     if (tasks.some((t) => t.status === "done"))
         return { action: "wait", reason: ROADMAP_MAY_BE_DONE };
-    const questions = ledger.listQuestions("open").map((q) => `#${q.id}`);
+    const questions = openQuestions.map((q) => `#${q.id}`);
     return {
         action: "wait",
         reason: questions.length ? `No work is planned yet. It waits for the owner's answer to question${questions.length === 1 ? "" : "s"} ${questions.join(", ")}.` : "No work is planned yet, and no question is open. Ask the owner what they want built.",
     };
+}
+/** The approved work that waits while nothing is running: what `orchid next` would offer, as a task or a stream. The caller knows the orchestrator is idle. */
+export function idleWork(ledger, config, orchidDir) {
+    if (ledger.listAgents({ active: true }).some((a) => a.role === "worker" && a.status === "running"))
+        return undefined;
+    const next = nextWork(ledger, config, orchidDir);
+    return next.action === "finish" ? { stream: next.stream } : "task" in next ? { task: next.task } : undefined;
 }
 /** Does `file` (relative, forward slashes) fall in one of the stream's owned path globs? */
 export function ownsPath(patterns, file) {

@@ -78,6 +78,7 @@ import { landedOutcomes, refreshRework, reworkLine, reworkRatio } from "../strea
 import { fixDoneWhen, formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
 import { noteFoundationChange } from "../streams/foundations.js";
 import { askOwnerOverride } from "../ledger/override.js";
+import { workerLine, workerStatuses } from "../streams/worker-status.js";
 import { actor, agentPath, askerTag, sessionRecord, type Actor, type BoundCaller, type Where, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireIdentityEdit, requireOwner, requireReviewRegistrar, sessionHolder, supervision, UNCONFIRMED_VAR, withOwnerActionLog, type ProcessVerdict, type Supervision } from "../authority/index.js";
 import { confirmInDiscord } from "./owner-confirm.js";
 import { oneLine, pickChoices, questionList, shellArg, START_NO_DISCORD } from "../ledger/answer-how.js";
@@ -233,6 +234,12 @@ const proofNote = (ledger: Ledger, t: Task): string => {
 /** Rows per page of `orchid task list`: a page an agent can read without filling its context. */
 const TASK_PAGE = 100;
 const list = (value: string) => value.split(",").map((s) => s.trim()).filter(Boolean);
+
+/** "just now", "4 min ago", "2 h ago". */
+function ago(iso: string): string {
+  const min = Math.floor((Date.now() - Date.parse(iso)) / 60_000);
+  return min < 1 ? "just now" : min < 60 ? `${min} min ago` : `${Math.floor(min / 60)} h ago`;
+}
 
 function describeReconcile(r: ReconcileResult): string[] {
   const lines: string[] = [];
@@ -506,7 +513,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // Unreadable rows (#299), told to the owner once. --no-reconcile changes nothing, so it leaves them.
       const malformed = opts.reconcile && who().kind === "owner" ? p.ledger.takeMalformedNotes() : [];
       const models = modelsLine(modelsInUse(p.ledger));
-      const notes = [...(models ? [models] : []), ...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...pressureLines(integrationPressure(p.ledger, loadConfig(p.paths.root))), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
+      const notes = [...(models ? [models] : []), ...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...workerStatuses(p.ledger, (deps.supervision ?? supervision)(p.paths.dir).running).map((w) => `${workerLine(w, ago)}.`), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...pressureLines(integrationPressure(p.ledger, loadConfig(p.paths.root))), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
       if (notes.length) deps.out(notes.join("\n") + "\n");
       deps.out(renderStateMarkdown(snapshot));
     });

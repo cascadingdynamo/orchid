@@ -12,6 +12,7 @@ import { changeable, noteable, pollAnswer, recommendationLine, tasksWithOpenQues
 import type { HumanTicket } from "../supervisor/supervisor.js";
 import { OwnerQueue } from "./owner-queue.js";
 import { MessageAcks, DONE, FAILED } from "./acks.js";
+import { taskWaitsFor, workerLine, workerStatuses } from "../streams/worker-status.js";
 import { progressLine, statusLabel } from "../streams/work-state.js";
 import { taskHold } from "../streams/env-hold.js";
 import { endedByEnvironment } from "../streams/heal.js";
@@ -26,7 +27,7 @@ import { SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from 
 import type { Agent, LedgerEvent, Question, Stream, Task } from "../ledger/ledger.js";
 import type { Project } from "../ledger/project.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
-import { activeEditor, nextWork, usageBudget, holdsSlot, awaitingMerge } from "../streams/next.js";
+import { activeEditor, idleWork, nextWork, usageBudget, holdsSlot, awaitingMerge } from "../streams/next.js";
 import { integrationPressure, pressureLines, waitLabel } from "../streams/pressure.js";
 import { holdLines, holdReason, modeLine, usageLines } from "../streams/usage-hold.js";
 import { warningLine } from "../ledger/warnings.js";
@@ -60,6 +61,8 @@ import { SENT_EVENTS } from "../measure/ledger.js";
 /** The message under a stream's post that carries its Not now button (#86). */
 const NOT_NOW_OFFER = "Not for now? Not now moves this stream's open tasks to Next release and stops it. Its branch is kept.";
 
+/** How often the board is edited for what workers are doing; a change of state shows at once. */
+const BOARD_EDIT_MS = 15_000;
 /** How long an archived, locked or forbidden forum post is left before tagging it again. */
 const TAG_BACKOFF_MS = 60 * 60_000;
 
@@ -1122,7 +1125,7 @@ export class ControlBot {
       const said = to.last_summary ?? agent.last_summary;
       const line: Partial<Record<string, string>> = {
         running: `started ${agent.task_id ?? ""}`.trim() + ".",
-        done: `finished ${agent.task_id ?? ""}${said ? `: ${said}` : "."}`,
+        done: `${agent.task_id && this.ledger.getTask(agent.task_id)?.status === "paused" ? "stopped before finishing" : "finished"} ${agent.task_id ?? ""}${said ? `: ${said}` : "."}`,
         blocked: `is blocked${said ? `: ${said}` : "."}`,
         stalled: `stalled${said ? `: ${said}` : "."}`,
         failed: `failed${said ? `: ${said}` : "."}`,
@@ -1251,7 +1254,7 @@ export class ControlBot {
    */
   private async feedLine(task: Task, status: string): Promise<void> {
     // A task blocked with its own open question has one notice: that question's card (#285 F6).
-    if (status === "blocked" && this.escalated(task.id)) return;
+    if ((status === "blocked" && this.escalated(task.id)) || taskWaitsFor(this.ledger, task).length) return;
     // A task a cause in the machine holds has one notice for the cause (its question) and shows the
     // cause on its own thread and the board: no feed line, and no 🔁 that would start into it (#500).
     if (taskHold(this.ledger, task.id)) return;
@@ -1413,8 +1416,11 @@ export class ControlBot {
     }
   }
 
-  /** The board: one message in #orchestrator, edited in place (and pinned when the bot may). */
-  boardText(): string {
+  /**
+   * The board: one message in #orchestrator, edited in place (and pinned when the bot may).
+   * `live` false leaves out what each worker is doing this minute.
+   */
+  boardText(live = true): string {
     const config = loadConfig(this.options.project.paths.root);
     const tasks = this.ledger.listTasks();
     const streams = this.ledger.listStreams().filter((x) => x.status !== "merged" && x.status !== "dropped");
@@ -1422,6 +1428,14 @@ export class ControlBot {
     const holding = streams.filter((x) => holdsSlot(this.ledger, x)).length;
     // What holds work back, and the spend-freely switch while it is on, in the shared words (usage-hold.ts, #232).
     const lines = [`**Orchid board**${this.label}`, `Stream slots: ${holding} of ${budget.cap} in use${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`, ...holdLines(budget, config.usage, config.hookCommand), ...pressureLines(integrationPressure(this.ledger, config))];
+    const sup = this.options.supervisor?.status();
+    const idle = sup?.state === "running" && !sup.turnActive && !sup.queuedMessages ? idleWork(this.ledger, config, this.options.project.paths.dir) : undefined;
+    if (idle) lines.push(`**Orchid is idle, and approved work waits**: ${"task" in idle ? this.taskName(idle.task) : `stream ${idle.stream.display_name}`}.`);
+    const workers = workerStatuses(this.ledger);
+    const worker = (w: (typeof workers)[number]) => {
+      const said = live ? w : { ...w, detail: w.state === "working" ? undefined : w.detail };
+      return `- ${workerLine(said, (at) => (live || w.state !== "working" ? `<t:${Math.floor(Date.parse(at) / 1000)}:R>` : ""), (id) => this.links.message(`#${id}`, this.ids.inbox, this.ledger.getQuestion(id)?.discord_message_id))}`;
+    };
     for (const x of streams) {
       const mine = tasks.filter((t) => t.stream_id === x.id && t.status !== "dropped");
       const current = mine.find((t) => t.status === "running" || t.status === "verifying") ?? mine.find((t) => t.status === "blocked" || t.status === "paused");
@@ -1436,8 +1450,9 @@ export class ControlBot {
             : "idle";
       // The model as a badge (#256), only while something works in the stream.
       const model = streamModel(this.ledger, x.id);
-      lines.push(`- **${x.display_name}**${model ? ` \`${modelLabel(model.model)}\`` : ""}: ${state}. ${progressLine(this.ledger, mine)}.`);
+      lines.push(`- **${x.display_name}**${model ? ` \`${modelLabel(model.model)}\`` : ""}: ${state}. ${progressLine(this.ledger, mine)}.`, ...workers.filter((w) => w.agent.stream_id === x.id).map((w) => `  ${worker(w)}`));
     }
+    lines.push(...workers.filter((w) => !streams.some((x) => x.id === w.agent.stream_id)).map(worker));
     if (!streams.length) lines.push("- No streams open.");
     const loose = tasks.filter((t) => !t.stream_id);
     const ready = loose.filter((t) => t.status === "ready" || t.status === "paused");
@@ -1456,10 +1471,16 @@ export class ControlBot {
     return lines.join("\n");
   }
 
+  /** The board last posted, without what each worker is doing, and when. */
+  private boardSettled?: { text: string; at: number };
+
   private async updateBoard(): Promise<void> {
     const text = this.boardText();
     if (this.ledger.getSetting("discord.boardText") === text) return;
     const id = this.ledger.getSetting("discord.boardMessage");
+    // Workers act every few seconds: that alone edits the board only every BOARD_EDIT_MS, well inside Discord's rate limit.
+    const settled = this.boardText(false);
+    if (id && this.boardSettled?.text === settled && Date.now() - this.boardSettled.at < BOARD_EDIT_MS) return;
     const stamped = `${text}\n-# Updated <t:${Math.floor(Date.now() / 1000)}:R>`;
     try {
       if (id) {
@@ -1470,9 +1491,10 @@ export class ControlBot {
         await this.client.pinMessage?.(this.ids.orchestrator, msg.id).catch(() => {});
       }
       this.ledger.setSetting("discord.boardText", text);
+      this.boardSettled = { text: settled, at: Date.now() };
     } catch (err) {
-      // The board message was deleted: post a new one next time.
-      if (id) this.ledger.setSetting("discord.boardMessage", undefined);
+      // Only a deleted board is posted anew next time; after any other failure the same one is edited again.
+      if (id && discordError(err).code === DISCORD_ERRORS.unknownMessage) this.ledger.setSetting("discord.boardMessage", undefined);
       console.error("updating the board failed:", (err as Error).message);
     }
   }

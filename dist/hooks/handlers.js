@@ -28,6 +28,7 @@ import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 import { checkoutRoot, relPath, searchBeforeCreate } from "../reuse/guard.js";
 import { areasFor, docAreas } from "../docs/docs.js";
 import { checkEdit } from "../checks/checks.js";
+import { noteToolCall } from "../streams/worker-status.js";
 import { agentEnded, rowKind, rowKindsFor, supervisedSpawnProblem } from "../supervisor/workers.js";
 import { IMPLEMENTER_TYPE, spawnProblem } from "../supervisor/spawn.js";
 import { claimReviewerSession } from "../streams/blind-review.js";
@@ -510,7 +511,7 @@ export function preToolUse(payload, ctx) {
     // A subagent's tool call is its heartbeat; the supervisor uses it to spot stalls.
     const beating = hookAgent(payload, ctx);
     if (beating)
-        ctx.project.ledger.setSetting(`heartbeat:${beating.id}`, new Date().toISOString());
+        noteToolCall(ctx.project.ledger, beating.id, tool, input);
     // Every role: which skills get used (for retiring unused ones), and what they write (their residue).
     if (tool === "Skill") {
         const name = skillNameOf(input);

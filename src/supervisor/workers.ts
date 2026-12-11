@@ -14,6 +14,7 @@ import { claimReviewerSession, isBoundReviewer, releaseReviewerSession } from ".
 import type { Project } from "../ledger/project.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { writeHandoff } from "../streams/heal.js";
+import { askedOwner } from "../streams/worker-status.js";
 import { IMPLEMENTER_TYPE } from "./spawn.js";
 import { claimProbe, envHolds, envStartProblem, openEnvHold, probeFailed, probeUnresolved } from "../streams/env-hold.js";
 import { AGENT_TAG_PATTERN } from "../orchestrator/prompt.js";
@@ -255,6 +256,7 @@ export class WorkerPool {
     const root = project.paths.root;
     // Every refusal before the start is reserved is said the same way: the error, and a worker.refused event.
     const refuse = (reason: string, place?: string | null) => refuseWorker(ledger, req, reason, place);
+    if (this.replaced().length) await this.stopReplaced();
     const agent = ledger.getAgent(req.agent);
     if (!agent) throw refuse(`No agent ${req.agent}.`);
     // A row from before ids were checked: its id becomes a folder and a socket name, so it must be a name.
@@ -275,8 +277,10 @@ export class WorkerPool {
     const place = agent.worktree_path;
     if (!place || !isWorkerPlace(root, place)) throw refuse(`${agent.id} has ${place ? `${place}, which is not a place Orchid made` : "no worktree"}. A worker runs in its stream's worktree or a checking place Orchid made: register it with --task, --stream, --review, --verify or --reproduce.`, place);
     // One running agent per place: a second would write where the first works (a reviewer pointed at
-    // a running stream's worktree, say), and one editor per stream is the rule.
-    const busy = ledger.listAgents().find((a) => a.id !== agent.id && a.status === "running" && !!a.worktree_path && samePlace(a.worktree_path, place));
+    // a running stream's worktree, say), and one editor per stream is the rule. A session still open
+    // counts, whatever its agent's row says (#615).
+    const open = new Set(this.list().map((w) => w.agent));
+    const busy = ledger.listAgents().find((a) => a.id !== agent.id && (a.status === "running" || open.has(a.id)) && !!a.worktree_path && samePlace(a.worktree_path, place));
     if (busy) throw refuse(`${busy.id} is running in ${place}. One agent works in a place at a time: start ${agent.id} once ${busy.id} has finished.`, place);
     // The owner's local Claude Code settings (turned-off skills, local plugins) hold in a worker's place too (#265).
     let owner: ReturnType<typeof copyOwnerSessionFiles>;
@@ -462,6 +466,16 @@ export class WorkerPool {
     }
   }
 
+  /** Close the sessions of agents marked stalled or abandoned: another worker takes their place, so they must not go on writing there (#615). */
+  async stopReplaced(): Promise<void> {
+    await Promise.all(this.replaced().map((a) => this.stop(a)));
+  }
+
+  private replaced(): string[] {
+    const { ledger } = this.o.project;
+    return [...this.running.keys()].filter((a) => ["stalled", "abandoned"].includes(ledger.getAgent(a)?.status ?? ""));
+  }
+
   /** Close every worker session; returns the agents they ran. */
   async stopAll(): Promise<string[]> {
     const agents = [...this.running.keys()];
@@ -541,8 +555,8 @@ export class WorkerPool {
     }
     const task0 = row.task_id ? project.ledger.getTask(row.task_id) : undefined;
     const implementer = r.info.type === IMPLEMENTER_TYPE;
-    // Reporting blocked, or waiting on its own open question, is a report too.
-    const waiting = row.status === "blocked" || project.ledger.listQuestions("open").some((q) => q.agent_id === row.id);
+    // Reporting blocked, or having asked the owner something, is a report too: the answer may have come just before it ended.
+    const waiting = row.status === "blocked" || askedOwner(project.ledger, row);
     if (!failed && implementer && !TERMINAL_AGENT_STATUSES.includes(row.status) && !waiting && task0?.status === "running") {
       failed = `it ended without reporting: no \`${this.o.config.hookCommand} agent update ${row.id} --status done\`, so its work is not taken as finished`;
     }
@@ -587,6 +601,8 @@ export function workerPrompt(type: WorkerType, agent: Agent, cmd: string, networ
     "matches in its place, so a file named -R or a jq program becomes an option or a script, and Orchid refuses it.",
     "Your final message ends your session and goes to the orchestrator as your result. If you started a command in the",
     "background, wait for it to finish before you write that message.",
+    `If you ask the owner something, the answer is not sent to you. Go on with other work in your task, and look for it with \`${cmd} question list\``,
+    "or by trying again. If nothing is left to do without it, commit what you have and end: a new worker goes on here once it is answered.",
   ].join("\n");
 }
 
@@ -594,6 +610,7 @@ export function workerPrompt(type: WorkerType, agent: Agent, cmd: string, networ
  * An agent's session ended, a worker's own or a subagent's (the SubagentStop hook): its row ends,
  * its stream's handoff says where it left off, and a task it was running moves to verifying (done
  * needs a passing run). A failed session marks it failed instead, and the task stays where it is.
+ * An implementer that ended with its task unfinished, to wait for the owner say, leaves it paused, for `orchid next` (#615).
  */
 export function agentEnded(project: Project, agent: Agent, outcome: { summary?: string; failed?: string; implementer?: boolean }, actor: string): Agent {
   const { ledger } = project;
@@ -614,6 +631,10 @@ export function agentEnded(project: Project, agent: Agent, outcome: { summary?: 
   // Only work the agent reported done goes to be checked: a session that merely ended has nothing to check (#500).
   // For an implementer, whose brief ends with that report; other types keep the old rule (#500 review).
   if (!outcome.failed && (!outcome.implementer || agent.status === "done") && task?.status === "running") ledger.updateTask(task.id, { status: "verifying" });
+  else if (!outcome.failed && !terminal && task?.status === "running") {
+    ledger.updateTask(task.id, { status: "paused" });
+    ledger.db.prepare("UPDATE tasks SET owner_agent = NULL WHERE id = ?").run(task.id);
+  }
   project.snapshot();
   return ended;
 }

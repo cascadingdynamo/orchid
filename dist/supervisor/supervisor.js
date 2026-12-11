@@ -18,6 +18,7 @@ import { spentKey } from "../ledger/ledger.js";
 import { loadConfig } from "../config.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
+import { questionRefs, taskWaitsFor } from "../streams/worker-status.js";
 import { DELIVERED_KEY, DRAFT_NOTICE_KEY, ownerDecisions, tellingActs } from "./owner-decisions.js";
 import { SandboxStillWider, SessionLife, sessionStartOptions } from "./session-start.js";
 import { refuseWorker, supervisedSpawnProblem, WorkerPool } from "./workers.js";
@@ -375,7 +376,12 @@ export class Supervisor {
             return;
         const what = [end.type, end.agent.task_id ? `task ${end.agent.task_id}` : undefined].filter(Boolean).join(", ");
         const text = end.text?.trim() ? `Its last message:\n\n${end.text.trim().slice(-4000)}` : "It left no message.";
-        this.sendFromHuman(`Orchid: worker ${end.agent.id} (${what}) finished. ${text}`);
+        // Its task is not done (#615): it waits for the owner, or for another worker.
+        const task = end.agent.task_id ? this.ledger.getTask(end.agent.task_id) : undefined;
+        const waits = task ? taskWaitsFor(this.ledger, task).map((q) => q.id) : [];
+        const next = `\`${this.options.config.hookCommand} next\``;
+        const ended = task?.status !== "paused" ? "finished." : `ended before ${task.id} was done. ${waits.length ? `It waits for the owner's answer to ${questionRefs(waits)}; Orchid tells you once it is there, and ${next} offers ${task.id} again then.` : `${next} offers ${task.id} again.`}`;
+        this.sendFromHuman(`Orchid: worker ${end.agent.id} (${what}) ${ended} ${text}`);
     }
     /**
      * The environment this supervisor resolves Orchid's files from, as accountFor does: the process's
@@ -2128,6 +2134,7 @@ export class Supervisor {
                 }
             }
         }
+        await this.workers.stopReplaced();
         const cursor = Number(ledger.getSetting("heal.lastEvent") ?? "0");
         const events = ledger.eventsSince(cursor);
         const messages = [];

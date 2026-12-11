@@ -1,0 +1,126 @@
+import { sessionRecord } from "../authority/session-record.js";
+import type { Agent, Ledger, Question, Task } from "../ledger/ledger.js";
+import { commandName } from "../shell/command-name.js";
+
+/**
+ * What each worker is doing, for every surface that shows it (#600): the Discord board and
+ * `orchid status`. And which of the owner's answers a worker or its task waits for (#615).
+ */
+
+/** The agent a question came from; an approval's question carries a tag, and its event names the agent. */
+export function questionAgent(ledger: Ledger, q: Question): Agent | undefined {
+  if (!q.agent_id?.startsWith("approval:")) return q.agent_id ? ledger.getAgent(q.agent_id) : undefined;
+  const asked = ledger.eventsSince(0, "approval.asked").find((e) => e.payload.question === q.id);
+  return asked ? ledger.getAgent(String(asked.payload.agent)) : undefined;
+}
+
+const openFrom = (ledger: Ledger, agent: Agent, open: Question[]) => open.filter((q) => questionAgent(ledger, q)?.id === agent.id);
+
+/** Whether the agent asked the owner something, answered since or not. */
+export function askedOwner(ledger: Ledger, agent: Agent): boolean {
+  return ledger.listQuestions().some((q) => q.status !== "cancelled" && questionAgent(ledger, q)?.id === agent.id);
+}
+
+/** The open questions a paused task waits for: those of a worker that ended to wait for them. */
+export function taskWaitsFor(ledger: Ledger, task: Task, open = ledger.listQuestions("open")): Question[] {
+  if (task.status !== "paused" || !open.length) return [];
+  return open.filter((q) => {
+    const a = questionAgent(ledger, q);
+    return a?.task_id === task.id && a.status === "done";
+  });
+}
+
+/** "question #3", "questions #3 and #4". */
+export const questionRefs = (ids: (number | string)[]) => `question${ids.length === 1 ? "" : "s"} ${ids.map((i) => (typeof i === "number" ? `#${i}` : i)).join(" and ")}`;
+
+const doingKey = (agent: string) => `doing:${agent}`;
+
+/** Where `npm test` or `git commit` says more than the program alone; another program's arguments are never shown. */
+const SUBCOMMANDS = /^(npm|pnpm|yarn|git|cargo|go|make|orchid)$/;
+
+/**
+ * A tool call in a few words for the owner. Never the command line, which may hold a secret: only
+ * the program's name, and only when it reads as one.
+ */
+export function doingText(tool: string, input: Record<string, unknown>): string {
+  const file = String(input.file_path ?? input.notebook_path ?? "").split(/[\\/]/).at(-1)!;
+  const named = /^[\w.@+ -]{1,60}$/.test(file) ? `\`${file}\`` : "a file";
+  switch (tool) {
+    case "Bash": {
+      const words = String(input.command ?? "").trim().replace(/^cd\s+[^\s"']+\s*&&\s*/, "").split(/\s+/);
+      const program = commandName(words[0] ?? "");
+      if (!/^[a-z][a-z0-9.+-]{0,19}$/.test(program)) return "running a command";
+      const sub = SUBCOMMANDS.test(program) && /^[a-z]{2,12}$/.test(words[1] ?? "") ? ` ${words[1]}` : "";
+      return `running \`${program}${sub}\``;
+    }
+    case "Edit":
+    case "MultiEdit":
+    case "Write":
+    case "NotebookEdit":
+      return `editing ${named}`;
+    case "Read":
+      return `reading ${named}`;
+    case "Grep":
+    case "Glob":
+      return "searching the code";
+    case "WebFetch":
+    case "WebSearch":
+      return "reading the web";
+    default:
+      return "working";
+  }
+}
+
+/** A worker made a tool call: when (the supervisor spots stalls by it) and what. */
+export function noteToolCall(ledger: Ledger, agent: string, tool: string, input: Record<string, unknown>): void {
+  ledger.setSetting(`heartbeat:${agent}`, new Date().toISOString());
+  ledger.setSetting(doingKey(agent), doingText(tool, input));
+}
+
+export interface WorkerStatus {
+  agent: Agent;
+  state: "working" | "waiting" | "stopped";
+  /** What it does now, or why it stopped. */
+  detail?: string;
+  /** The questions it waits on. */
+  questions: number[];
+  /** When it last did something. */
+  last: string;
+}
+
+const STOPPED: Partial<Record<Agent["status"], string>> = { done: "its task is not finished", stalled: "it did nothing for too long", failed: "it failed", paused: "Orchid paused it", abandoned: "it was replaced" };
+
+/**
+ * The workers running, and the last one of each unfinished task. `supervised`: Orchid runs, so a
+ * worker it started runs too; one left marked running by an Orchid that died has stopped.
+ */
+export function workerStatuses(ledger: Ledger, supervised = true): WorkerStatus[] {
+  const rows = ledger.listAgents({ active: true }).filter((a) => a.role === "worker" && a.status === "running");
+  for (const t of ledger.tasksWithStatus(["running", "paused", "blocked"])) {
+    const last = ledger.db.prepare("SELECT * FROM agents WHERE task_id = ? AND role = 'worker' AND status != 'queued' ORDER BY started_at DESC, id DESC LIMIT 1").get(t.id) as Agent | undefined;
+    if (last && !rows.some((a) => a.id === last.id || a.task_id === t.id)) rows.push(last);
+  }
+  const open = ledger.listQuestions("open");
+  return rows.map((agent) => {
+    const beat = ledger.getSetting(`heartbeat:${agent.id}`);
+    const last = beat ?? agent.updated_at;
+    const runs = agent.status === "running" && (supervised || !runByOrchid(ledger, agent));
+    // A running worker that went on after it asked is working; one that failed or stalled does not wait, as in taskWaitsFor.
+    const waits = (q: Question) => (runs ? !beat || q.created_at >= beat : agent.status === "done");
+    const questions = openFrom(ledger, agent, open).filter(waits).map((q) => q.id);
+    if (questions.length) return { agent, state: "waiting", questions, last };
+    if (runs) return { agent, state: "working", detail: beat ? ledger.getSetting(doingKey(agent.id)) : "starting", questions, last };
+    return { agent, state: "stopped", detail: agent.status === "running" ? "Orchid is not running" : (STOPPED[agent.status] ?? agent.status), questions, last };
+  });
+}
+
+/** Whether Orchid runs this agent in a session of its own, which it watches itself. */
+export function runByOrchid(ledger: Ledger, agent: Agent): boolean {
+  return !!agent.session_id && !!sessionRecord(ledger, agent.session_id);
+}
+
+/** One worker in one line; the surface says how a time and a question look there. */
+export function workerLine(w: WorkerStatus, when: (iso: string) => string, question: (id: number) => string = (id) => `#${id}`): string {
+  const what = w.state === "waiting" ? `waiting for your answer to ${questionRefs(w.questions.map(question))}` : w.state === "stopped" ? `stopped: ${w.detail}` : w.detail && w.detail !== "working" ? `working, ${w.detail}` : "working";
+  return `\`${w.agent.id.replace(/`/g, "")}\`${w.agent.task_id ? ` (${w.agent.task_id})` : ""}: ${what}, ${w.state === "working" ? "" : "last active "}${when(w.last)}`;
+}

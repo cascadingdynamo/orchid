@@ -5,6 +5,7 @@ import { DISCORD_OWNER_LABEL } from "../authority/applied.js";
 import { ORCHID_SUPERVISOR_ASKER } from "../authority/index.js";
 import { TERMINAL_ASKER } from "../ledger/answer-how.js";
 import { draftCommands, firstPlanWaiting } from "../orchestrator/prompt.js";
+import { questionAgent, taskWaitsFor } from "../streams/worker-status.js";
 import { ENV_CAUSES, envTag } from "../streams/env-hold.js";
 /**
  * What the owner decided that the orchestrator has not been told. "Delivered" is one durable fact,
@@ -76,7 +77,10 @@ export function ownerDecisions(ledger, cmd, since, now) {
                 // The current answer (the owner may have changed it since), with their notes.
                 const notes = q.notes.length ? ` Their note${q.notes.length === 1 ? "" : "s"}: ${q.notes.join(" / ")}` : "";
                 const applies = ORCHID_APPLIES.test(q.agent_id ?? "") ? " Orchid carries this out itself." : "";
-                lines.push(`The human answered question #${q.id} ("${q.text}"): ${q.answer}.${notes}${applies}`);
+                // The worker that asked has ended, and its task can go on now (#615).
+                const waited = ledger.getTask(questionAgent(ledger, q)?.task_id ?? "");
+                const goesOn = waited?.status === "paused" && !taskWaitsFor(ledger, waited).length ? ` ${waited.id} waited for this and its worker has ended: start a new one with \`${cmd} next\`.` : "";
+                lines.push(`The human answered question #${q.id} ("${q.text}"): ${q.answer}.${notes}${applies}${goesOn}`);
                 answered.push(q);
                 break;
             }
