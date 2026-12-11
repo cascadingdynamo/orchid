@@ -59,7 +59,9 @@ export interface QuestionInput {
   unblocks?: string;
   /**
    * Set by Orchid itself, never from a flag: the text quotes a command an agent wants to run, for
-   * the owner to allow or deny (src/authority/approval.ts), so it is not refused as asking them to run one.
+   * the owner to allow or deny (src/authority/approval.ts), or names the check that fixes a cause in
+   * the owner's machine, which only they can fix there (an env hold, #503), so it is not refused as
+   * asking them to run one.
    */
   quotesCommand?: boolean;
   /**

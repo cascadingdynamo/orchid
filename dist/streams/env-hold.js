@@ -252,12 +252,22 @@ export function sinceText(iso) {
     const d = new Date(iso);
     return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
+/**
+ * What fixes the cause, in one short clause, from what Orchid learned of it (#503): a temp folder Orchid
+ * chose too long for the sandbox's sockets is a bug in Orchid, so the fix is an update, never the doctor
+ * check; any other start failure is the machine's, and the doctor check names what is missing. `full`
+ * adds what the doctor check looks at, for the owner's question.
+ */
+export function envFix(hold, cmd = "orchid", full = false) {
+    if (/this is a bug/.test(hold.detail))
+        return "update Orchid (Orchid chose a folder that is too long: a bug)";
+    return `run \`${cmd} doctor\` and fix what it reports${full ? " (it lists the sandbox's missing programs: bubblewrap and socat on Linux)" : ""}`;
+}
 /** What the owner does about it, in one short clause. */
 export function envRecovery(hold, cmd = "orchid") {
     if (hold.checking)
         return "Orchid is checking whether it is fixed, with one worker";
-    const fix = /this is a bug/.test(hold.detail) ? "update Orchid (Orchid chose a folder that is too long: a bug)" : `run \`${cmd} doctor\` and fix what it reports`;
-    return `${fix}, then answer ${hold.question !== undefined ? `question #${hold.question}` : "Orchid's question about it"} "${CHECK_AGAIN}"`;
+    return `${envFix(hold, cmd)}, then answer ${hold.question !== undefined ? `question #${hold.question}` : "Orchid's question about it"} "${CHECK_AGAIN}"`;
 }
 /** A held task's status: "waiting: worker sandbox can't start (since 07:40) — <what to do>". */
 export function heldLabel(hold, cmd = "orchid") {

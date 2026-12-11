@@ -117,11 +117,10 @@ describe("the supervise terminal without Discord (#495)", () => {
     await first.stop();
     const daemon = await startDaemon({ projects: [{ name: "app", root: repo }], runner, ...quiet, log: (l) => lines.push(l), detail: { write: (t) => detail.push(t), where: "/tmp/fake/supervise.log" } });
     try {
-      // Paused from a previous run: Orchid needs the owner, so both lines are marked.
+      // Paused from a previous run: Orchid needs the owner. One event, so one marked line: the alert; the start's state line is plain (#503).
       const paused = lines.filter((l) => /paused/i.test(l) && !l.includes("state:"));
-      expect(paused).toHaveLength(2);
-      for (const l of paused) expect(l.startsWith(`${NEEDS_YOU} [app] `), l).toBe(true);
-      expect(lines.at(-1)).toBe(">> [app] paused: nothing runs until you stop Orchid, run `orchid resume`, and start it again.");
+      expect(paused.filter((l) => l.startsWith(`${NEEDS_YOU} `))).toEqual([`${NEEDS_YOU} [app] Orchid is paused from a previous run: nothing runs until you resume. Stop Orchid, run \`orchid resume\`, and start it again.`]);
+      expect(lines.at(-1)).toBe("[app] paused: nothing runs until you stop Orchid, run `orchid resume`, and start it again.");
     } finally {
       await daemon.stop();
     }

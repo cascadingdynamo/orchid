@@ -7,6 +7,7 @@ import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { MemoryNotifier } from "../../src/discord/notify.js";
 import { CHECK_AGAIN, envHolds, envStartProblem, openEnvHold, taskHold } from "../../src/streams/env-hold.js";
+import { sandboxStartFailure } from "../../src/supervisor/sandboxing.js";
 import { failedAttempts } from "../../src/streams/heal.js";
 import { nextWork, streamNotesPath } from "../../src/streams/next.js";
 import { statusLabel } from "../../src/streams/work-state.js";
@@ -211,6 +212,37 @@ describe("a worker whose sandbox can't start holds its task under the cause (#50
     expect(q!.text).toMatch(/Workers can't start: .*Orchid holds T1/);
     expect(q!.text).not.toMatch(/#alerts|#inbox|React|\/orchid/);
   });
+});
+
+describe("the hold's one question carries everything the owner needs (#503)", () => {
+  // Each cause Orchid can tell apart, as the hold's detail records it (sandboxStartFailure), and the fix it must name.
+  const causes = [
+    { name: "the machine's sandbox programs", tmp: "/tmp/w1", fix: /To fix it: run `orchid doctor` and fix what it reports \(it lists the sandbox's missing programs: bubblewrap and socat on Linux\)\./, not: /update Orchid/ },
+    { name: "a worker temp folder Orchid chose too long", tmp: `/tmp/${"x".repeat(200)}`, fix: /To fix it: update Orchid \(Orchid chose a folder that is too long: a bug\)\./, not: /doctor|bubblewrap|socat/ },
+  ];
+  for (const c of causes) {
+    it(`${c.name}: the cause, since when, its own fix and how answering re-checks, once, with no alert line of its own`, async () => {
+      const repo = tempRepo();
+      const project = testProject(repo);
+      const supervisor = testSupervisor({ project, config: DEFAULT_CONFIG, runner: new FakeSessionRunner(), checkpointTimeoutMs: 500, restartDelayMs: 5, idleCheckMs: 10, terminal: true });
+      const alerts: string[] = [];
+      supervisor.on({ alert: (a) => alerts.push(a) });
+      await supervisor.start();
+      project.ledger.addTask({ id: "T1", title: "one", status: "paused" });
+      openEnvHold(project.ledger, "sandbox", sandboxStartFailure("worker", "Failed to create bridge sockets after 5 attempts.", c.tmp, "linux"), "T1");
+      await waitFor(() => envQuestions(project).length === 1, "the question");
+      await settle();
+      const qs = envQuestions(project);
+      expect(qs).toHaveLength(1);
+      const text = qs[0]!.text;
+      expect(text).toMatch(/^Workers can't start: the worker sandbox can't start \(since \d\d:\d\d\)\./);
+      expect(text).toMatch(c.fix);
+      expect(text.match(/To fix it:/g)).toHaveLength(1);
+      expect(text).not.toMatch(c.not);
+      expect(text).toContain(`answer "${CHECK_AGAIN}"`);
+      expect(alerts.filter((a) => /sandbox|Workers can't start|To fix it/.test(a))).toEqual([]);
+    });
+  }
 });
 
 describe("re-checking a held cause (#500)", () => {

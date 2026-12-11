@@ -175,8 +175,9 @@ describe("daemon", () => {
         expect(out, `start ${start}`).toContain("restart orchid supervise");
         expect(out, `start ${start}`).not.toContain("/orchid resume");
         expect(out, `start ${start}`).not.toContain("supervising");
-        // Without Discord the terminal marks what needs the owner (#495).
-        expect(lines.at(-1), `start ${start}`).toMatch(/^>> \[app\] halted: nothing runs until you fix the above and restart orchid supervise/);
+        // Without Discord the terminal marks what needs the owner (#495): the halt is one event, so one marked line (#503).
+        expect(lines.filter((l) => l.startsWith(">> ")), `start ${start}`).toEqual([expect.stringMatching(/^>> \[app\] Not starting agents: Claude Code has no sandbox on native Windows/)]);
+        expect(lines.at(-1), `start ${start}`).toMatch(/^\[app\] halted: nothing runs until you fix the above and restart orchid supervise/);
       } finally {
         await daemon.stop();
       }
@@ -215,7 +216,7 @@ describe("daemon", () => {
     const daemon = await startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: (l) => lines.push(l) });
     try {
       expect(lines.join("\n")).not.toContain("supervising");
-      expect(lines.at(-1)).toBe(">> [app] paused: nothing runs until you stop Orchid, run `orchid resume`, and start it again.");
+      expect(lines.at(-1)).toBe("[app] paused: nothing runs until you stop Orchid, run `orchid resume`, and start it again.");
     } finally {
       await daemon.stop();
     }

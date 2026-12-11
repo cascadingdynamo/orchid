@@ -236,9 +236,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const log = (t: string) => out(terminalSafe(t));
   const tell = (t: string) => out(t);
   /**
-   * A line that needs the owner (a halt, a pause, an owner decision put back): marked with NEEDS_YOU
+   * A line that needs the owner (an owner decision put back): marked with NEEDS_YOU
    * without Discord, where the terminal is the owner's interface. Questions do not come here: they
    * reach the terminal as blocks from the ledger (tellOwner), the one path every question takes (#495).
+   * The supervisor's alerts are marked by their kind (ALERT_KINDS in src/supervisor/supervisor.ts).
    */
   const ownerLine = (t: string) => (options.chat ? log(t) : tell(`${NEEDS_YOU} ${terminalSafe(t)}`));
   const multi = options.projects.length > 1;
@@ -486,9 +487,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
       running.push({ entry, project, supervisor, bot, syncIssues: sync, watch, agents });
       starting = undefined;
-      // A halt at start runs nothing: say so, after the alert with its reason and fix (#111).
-      if (supervisor?.state === "halted") ownerLine(`[${entry.name}] halted: nothing runs until you fix the above and ${resumeHow}.`);
-      else if (supervisor?.state === "paused") ownerLine(`[${entry.name}] paused: nothing runs until you ${options.chat ? "send /orchid resume in Discord" : "stop Orchid, run `orchid resume`, and start it again"}.`);
+      // A halt at start runs nothing: say so, after the alert with its reason and fix (#111). That alert
+      // is the event and carries the owner's mark; this is the start's state line, so it is not marked again (#503).
+      if (supervisor?.state === "halted") log(`[${entry.name}] halted: nothing runs until you fix the above and ${resumeHow}.`);
+      else if (supervisor?.state === "paused") log(`[${entry.name}] paused: nothing runs until you ${options.chat ? "send /orchid resume in Discord" : "stop Orchid, run `orchid resume`, and start it again"}.`);
       else log(`[${entry.name}] ${supervisor ? "supervising" : "watching"} ${project.paths.root}`);
       // A lasting state, so the terminal says it at each start (Discord's notice is posted once, on entering).
       if (fixesAllowed(project.ledger)) log(`[${entry.name}] ${roadmapDoneLine(config.hookCommand)}`);
