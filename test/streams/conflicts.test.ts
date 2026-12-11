@@ -574,7 +574,8 @@ describe("real conflicts between Orchid's own PRs (#429)", () => {
     const src = path.join(import.meta.dirname, "..", "..", "src");
     const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(dir, e.name)) : e.name.endsWith(".ts") ? [path.join(dir, e.name)] : []));
     const rel = (f: string) => path.relative(src, f).split(path.sep).join("/");
-    expect(files(src).filter((f) => /\bmergeConflicts\b/.test(readFileSync(f, "utf8"))).map(rel).sort()).toEqual(["git/gate-read.ts", "streams/conflicts.ts"]);
+    // streams/merge.ts: once per landed stream, for each open stream with work left (#622), never per pass.
+    expect(files(src).filter((f) => /\bmergeConflicts\b/.test(readFileSync(f, "utf8"))).map(rel).sort()).toEqual(["git/gate-read.ts", "streams/conflicts.ts", "streams/merge.ts"]);
     expect(files(src).filter((f) => /\bcheckConflicts\(/.test(readFileSync(f, "utf8"))).map(rel).sort()).toEqual(["streams/conflicts.ts", "streams/land.ts"]);
     // #486 review: one merge-tree run in src, and it carries the driver overrides.
     expect(files(src).filter((f) => readFileSync(f, "utf8").includes('"merge-tree"')).map(rel)).toEqual(["git/gate-read.ts"]);
