@@ -64,6 +64,7 @@ import { actorRuns, idleAfter, trace, workingHours, type ActorName, type OwnerYe
 import type { Ledger } from "./ledger/ledger.js";
 import { everyTick, type Tick } from "./db/ticks.js";
 import { spikeBranches } from "./streams/spike.js";
+import { roadmapPath } from "./authority/owner-files.js";
 
 export interface ProjectEntry {
   name: string;
@@ -745,6 +746,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const approvals = (now = new Date()) => {
       for (const r of running) {
         try {
+          // The owner keys (the roadmap these writes go to among them) are the watch's baseline
+          // while it runs, never a config forged between its looks (src/authority/trusted-config.ts).
           const cfg = loadConfig(r.project.paths.root);
           const root = r.project.paths.root;
           const ledger = r.project.ledger;
@@ -764,7 +767,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             // The owner's intent and the plan's pieces (#97): one answer applies to one piece. This
             // pass, in the daemon's own process, is where the owner's answers become owner decisions:
             // its writes are noted for the watch (applied.ts), so it carries the owner's authority (#495).
-            for (const a of applyIntent(ledger, path.join(root, cfg.roadmap), OWNER, by, now)) {
+            for (const a of applyIntent(ledger, roadmapPath(root, cfg), OWNER, by, now)) {
               if (!a.fileProblem) {
                 act(r, "approvals", `${INTENT_DONE[a.kind]} (#${a.question})`);
                 continue;
@@ -774,7 +777,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
               act(r, "approvals", text);
               void r.bot?.alert(text);
             }
-            for (const kind of writePendingSections(ledger, path.join(root, cfg.roadmap))) act(r, "approvals", `Wrote ${kind === "purpose" ? "the purpose" : "what is out of scope"} into ${cfg.roadmap}, now that it is a plain file again`);
+            for (const kind of writePendingSections(ledger, roadmapPath(root, cfg))) act(r, "approvals", `Wrote ${kind === "purpose" ? "the purpose" : "what is out of scope"} into ${cfg.roadmap}, now that it is a plain file again`);
             for (const o of applyPieces(ledger, { orchidDir: r.project.paths.dir, root, roadmap: cfg.roadmap }, OWNER, by)) {
               // Drop and Change are the owner's own click (Change asks for their wording): no second notice.
               if (o.outcome === "dropped" || o.outcome === "change-asked") continue;

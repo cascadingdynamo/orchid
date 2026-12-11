@@ -23,6 +23,7 @@ import { rmSync } from "node:fs";
 import { scratchDir } from "../git/scratch.js";
 import { Ledger as LedgerClass } from "../ledger/ledger.js";
 import { EPIC_LABEL, QUEUED_LABEL, WAITING_LABEL, syncIssues } from "./issues.js";
+import { roadmapPath } from "../authority/owner-files.js";
 /**
  * GitHub as the durable record (Marc: "encourage proper documentation, and not just rely on
  * md documents"). The intake pass (issues.ts) pulls issues in; this pass pushes the ledger
@@ -41,7 +42,7 @@ import { EPIC_LABEL, QUEUED_LABEL, WAITING_LABEL, syncIssues } from "./issues.js
 export { EPIC_LABEL } from "./issues.js";
 /** The options a real sync uses: ROADMAP.md's text, and the configured board (if any). */
 export function recordOptions(root, config, board) {
-    const file = path.join(root, config.roadmap);
+    const file = roadmapPath(root, config);
     const roadmap = existsSync(file) ? readText(file) : undefined;
     const project = config.github?.project;
     // The Projects board is GitHub's; on GitLab and Gitea it is off (projectForge says why).

@@ -78,6 +78,7 @@ import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
 import { registerRegenerateCommand } from "./regenerate.js";
 import { cleanupMerged, ledgerRecorder, liveBranches, openPrBranches, orchidBranches, removedTip, restoreBranch, tidyBranches } from "../git/branches.js";
 import { landStream, protectedHold, seemsToChangeProtected } from "../streams/land.js";
+import { roadmapPath } from "../authority/owner-files.js";
 import { integrationPressure, pressureLines, waitLabel } from "../streams/pressure.js";
 import { revertStream } from "../streams/revert.js";
 import { EXIT_WAIT_TIMEOUT, joinCommand, runJob } from "../jobs/run.js";
@@ -794,7 +795,7 @@ export async function runCli(argv, deps) {
     const roadmapPhaseOf = (ref) => {
         const p = open();
         try {
-            return roadmapPhase(readText(path.join(p.paths.root, loadConfig(p.paths.root).roadmap)), ref);
+            return roadmapPhase(readText(roadmapPath(p.paths.root, loadConfig(p.paths.root))), ref);
         }
         catch {
             return undefined;
@@ -1298,7 +1299,7 @@ export async function runCli(argv, deps) {
         .action((opts) => {
         const p = open();
         const config = loadConfig(p.paths.root);
-        const file = path.join(p.paths.root, config.roadmap);
+        const file = roadmapPath(p.paths.root, config);
         const previous = existsSync(file) ? readText(file) : undefined;
         const epics = new Map();
         for (const t of p.ledger.listTasks()) {

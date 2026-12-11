@@ -8,6 +8,7 @@ import { listGoals } from "./goals.js";
 import { lstatSync } from "node:fs";
 import { fileProblemOf, findPurpose, getPurpose, hasOutOfScopeSection, hasPurposeSection, rulesNothingOut, setPurpose, withOutOfScope, withPurposeSection } from "./purpose.js";
 import { readText, rewriteText } from "../text/lines.js";
+import { roadmapPath } from "../authority/owner-files.js";
 export const INTENT_KINDS = ["purpose", "release", "out-of-scope"];
 export const intentTag = (kind) => `intent:${kind}`;
 const KEY = (kind) => `intent:${kind}`;
@@ -16,7 +17,7 @@ const NOTHING_YET = "Nothing yet";
 export function openSections(root, roadmap = "ROADMAP.md") {
     const headings = [];
     for (const file of [roadmap, "TODO.md"]) {
-        const full = path.join(root, file);
+        const full = file === roadmap ? roadmapPath(root, { roadmap }) : path.join(root, file);
         if (!existsSync(full))
             continue;
         const leaves = roadmapLeaves(readText(full)).filter((s) => !/✅|\(done\)|\[x\]/i.test(s.heading));

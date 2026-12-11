@@ -14,6 +14,7 @@ import { orchidRoot } from "./update/update.js";
 import { setupFromLockfile } from "./setup/lockfile.js";
 import { applyClaudeAttribution } from "./attribution/attribution.js";
 import { GIT_LINE, rewriteText } from "./text/lines.js";
+import { roadmapPath } from "./authority/owner-files.js";
 /**
  * Whether a .gitignore's text ignores Orchid's folder, read the way git reads it: lines split at LF
  * (a CR right before it dropped, a lone CR kept inside the line) and trailing spaces trimmed.
@@ -116,7 +117,7 @@ export function initProject(options) {
         attribution: options.attribution ?? defaults.attribution,
     };
     writeIfMissing(path.join(root, CONFIG_FILE), JSON.stringify(config, null, 2) + "\n", report, root, (file, text) => writeProtected(file, text, root));
-    writeIfMissing(path.join(root, config.roadmap), template.roadmap, report, root);
+    writeIfMissing(roadmapPath(root, config), template.roadmap, report, root);
     for (const [file, content] of Object.entries(template.files ?? {})) {
         writeIfMissing(path.join(root, file), content, report, root);
     }

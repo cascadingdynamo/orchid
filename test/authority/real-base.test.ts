@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { DEFAULT_OWNER_FILES } from "../../src/authority/owner-files.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -417,7 +418,7 @@ describe("#89 review: fake history, symbolic refs, an unset-up forge, owner keys
     const change = (patch: (c: Record<string, unknown>) => void) => {
       const c = JSON.parse(before) as Record<string, unknown>;
       patch(c);
-      return protectedChange("orchid.config.json", before, JSON.stringify(c));
+      return protectedChange("orchid.config.json", before, JSON.stringify(c), DEFAULT_OWNER_FILES);
     };
     expect(change((c) => setConfigValue(c, "github.repo", "evil/app"))).toBeTruthy();
     expect(change((c) => setConfigValue(c, "forge", { kind: "gitlab", host: "gitlab.evil" }))).toBeTruthy();

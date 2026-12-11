@@ -2,11 +2,14 @@ import { DEFAULT_IDENTITY, identityConfig } from "./identity/identity-config.js"
 import { DEFAULT_RELEASE, releaseConfig } from "./release/config.js";
 import { releaseDefault, resolveBaseBranch } from "./git/base-branch.js";
 import { docsConfig } from "./docs/docs-config.js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { readRegularFile } from "./fs/regular-file.js";
 import path from "node:path";
 import { inAgentCall } from "./authority/applied.js";
 import { placeProblem } from "./authority/places.js";
-import { AGENT_STATE } from "./authority/paths.js";
+import { AGENT_STATE, withOwnerKeys } from "./authority/paths.js";
+import { trustedConfig } from "./authority/trusted-config.js";
+import { DEFAULT_ROADMAP, roadmapRel } from "./authority/owner-files.js";
 import { DEFAULT_BUGS } from "./bugs/bugs-config.js";
 import { DEFAULT_REUSE } from "./reuse/reuse-config.js";
 import { DEFAULT_CHECKS, PATTERN_PRESETS } from "./checks/rules.js";
@@ -33,7 +36,7 @@ export class ConfigError extends Error {
 }
 export const CONFIG_FILE = "orchid.config.json";
 export const DEFAULT_CONFIG = {
-    roadmap: "ROADMAP.md",
+    roadmap: DEFAULT_ROADMAP,
     rules: ["CLAUDE.md"],
     contextThreshold: 0.6,
     compactionsAllowed: { orchestrator: 1, stream: 2 },
@@ -107,20 +110,47 @@ export const DEFAULT_CONFIG = {
 export function laneMinimum(lanes) {
     return Object.values(lanes).reduce((n, l) => n + (l?.min ?? 0), 0);
 }
+/**
+ * The config file's raw JSON while a watch over `root` runs in this process: what is on disk with
+ * every owner key as the owner approved it (src/authority/trusted-config.ts, #343 review), so a
+ * config a program rewrote between the watch's looks never steers what Orchid protects, restores
+ * or writes. A file that is missing or can't be read gives the baseline whole. Undefined when no
+ * watch runs here: the file on disk is then the config.
+ */
+function ownerApproved(root, file) {
+    const trusted = trustedConfig(root);
+    if (!trusted)
+        return undefined;
+    let disk;
+    try {
+        const raw = existsSync(file) ? JSON.parse(readRegularFile(file)) : {};
+        if (raw && typeof raw === "object" && !Array.isArray(raw))
+            disk = raw;
+    }
+    catch {
+        // Unreadable (it may be forged): the owner's baseline stands for all of it.
+    }
+    return withOwnerKeys(disk ?? trusted.config, trusted.config);
+}
 export function loadConfig(root) {
     const file = path.join(root, CONFIG_FILE);
-    if (!existsSync(file))
+    const approved = ownerApproved(root, file);
+    if (approved ? Object.keys(approved).length === 0 && !existsSync(file) : !existsSync(file))
         return withBase(root, { ...DEFAULT_CONFIG }, {});
-    let raw;
-    try {
-        raw = JSON.parse(readFileSync(file, "utf8"));
-    }
-    catch (err) {
-        throw new Error(`${CONFIG_FILE} is not valid JSON: ${err.message}`);
+    let raw = approved;
+    if (!approved) {
+        try {
+            raw = JSON.parse(readRegularFile(file));
+        }
+        catch (err) {
+            throw new Error(`${CONFIG_FILE} is not valid JSON: ${err.message}`);
+        }
     }
     if (!raw || typeof raw !== "object" || Array.isArray(raw))
         throw new Error(`${CONFIG_FILE} must hold a JSON object`);
     const config = { ...DEFAULT_CONFIG, ...raw };
+    // The roadmap as one path, the reading the protected paths use too (#343).
+    config.roadmap = roadmapRel(config.roadmap);
     if (!(config.contextThreshold > 0 && config.contextThreshold < 1)) {
         throw new Error(`${CONFIG_FILE}: contextThreshold must be between 0 and 1, got ${config.contextThreshold}`);
     }
@@ -394,10 +424,10 @@ function withBase(root, config, raw) {
 /** The project's base branch and where it came from: the owner's config, the remote's default branch, or the repository's own branch. */
 export function projectBase(root) {
     const file = path.join(root, CONFIG_FILE);
-    let raw = {};
+    let raw = ownerApproved(root, file) ?? {};
     try {
-        if (existsSync(file))
-            raw = JSON.parse(readFileSync(file, "utf8")) ?? {};
+        if (!trustedConfig(root) && existsSync(file))
+            raw = JSON.parse(readRegularFile(file)) ?? {};
     }
     catch {
         // An unreadable config is loadConfig's to report; the base then comes from git.

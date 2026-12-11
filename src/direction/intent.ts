@@ -10,6 +10,7 @@ import { listGoals, type Who } from "./goals.js";
 import { lstatSync } from "node:fs";
 import { fileProblemOf, findPurpose, getPurpose, hasOutOfScopeSection, hasPurposeSection, rulesNothingOut, setPurpose, withOutOfScope, withPurposeSection } from "./purpose.js";
 import { readText, rewriteText } from "../text/lines.js";
+import { roadmapPath } from "../authority/owner-files.js";
 
 /**
  * The owner's intent (#97): a project's first plan starts from what the owner wants, not from what
@@ -62,7 +63,7 @@ export interface FoundInRepo {
 export function openSections(root: string, roadmap = "ROADMAP.md"): FoundInRepo["headings"] {
   const headings: FoundInRepo["headings"] = [];
   for (const file of [roadmap, "TODO.md"]) {
-    const full = path.join(root, file);
+    const full = file === roadmap ? roadmapPath(root, { roadmap }) : path.join(root, file);
     if (!existsSync(full)) continue;
     const leaves = roadmapLeaves(readText(full)).filter((s) => !/✅|\(done\)|\[x\]/i.test(s.heading));
     for (const s of leaves) headings.push({ file, heading: s.heading.trim() });

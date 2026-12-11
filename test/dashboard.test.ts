@@ -16,8 +16,11 @@ afterEach(async () => {
   cleanup = [];
 });
 
-async function serve(opts: DashboardOptions = {}, supervise = true): Promise<{ daemon: Daemon; base: string; port: number; server: Server; log: string[]; file: string }> {
-  const daemon = await startDaemon({ projects: [{ name: "app", root: tempRepo(), supervise }], runner: new FakeSessionRunner(), log: () => {}, watchMs: 0 });
+async function serve(opts: DashboardOptions = {}, supervise = true, config?: Record<string, unknown>): Promise<{ daemon: Daemon; base: string; port: number; server: Server; log: string[]; file: string }> {
+  const root = tempRepo();
+  // The owner's config, as it stands when Orchid starts: while it runs, its owner keys are the watch's baseline.
+  if (config) writeFileSync(path.join(root, "orchid.config.json"), JSON.stringify(config));
+  const daemon = await startDaemon({ projects: [{ name: "app", root, supervise }], runner: new FakeSessionRunner(), log: () => {}, watchMs: 0 });
   const log: string[] = [];
   const file = path.join(tempDir(), "orchid", "dashboard-link");
   const server = await startDashboard(daemon.projects, 0, "127.0.0.1", undefined, { log: (l) => log.push(l), linkFile: file, requestPollMs: 20, ...opts });
@@ -220,9 +223,8 @@ describe("dashboard server", () => {
 
   it("follows a login change on each view it builds", async () => {
     let kind: "api" | "subscription" = "subscription";
-    const { base, daemon } = await serve({ cacheMs: 0, login: () => kind });
     // Only a project that allows API billing bills an API login (#142).
-    writeFileSync(path.join(daemon.projects[0]!.project.paths.root, "orchid.config.json"), JSON.stringify({ allowApiBilling: true }));
+    const { base } = await serve({ cacheMs: 0, login: () => kind }, true, { allowApiBilling: true });
     const before = JSON.stringify(await (await fetch(`${base}/api/view`)).json());
     kind = "api";
     const after = JSON.stringify(await (await fetch(`${base}/api/view`)).json());
