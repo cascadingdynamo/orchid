@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { consumeAnswer } from "../ledger/answers.js";
 import type { Ledger, Question } from "../ledger/ledger.js";
+import { own, quotedCommand, renderQuestionText, type QuestionPart } from "../ledger/questions.js";
 import { ownerAnswered } from "./tags.js";
 
 /**
@@ -51,19 +52,32 @@ export function approvalTag(a: Pick<ApprovalAsk, "command" | "cwd" | "agent">): 
  * renders each kind's question and checks it.
  */
 export function approvalQuestionText(a: ApprovalAsk): string {
+  return renderQuestionText(approvalQuestionParts(a));
+}
+
+/**
+ * The question in parts (#503): the command is shown in Orchid's own fence as the thing to Allow or
+ * Deny; every other field (who, where, what it does, what it loses) is a plain part, checked on its
+ * own, so none of it can ask the owner to run a command.
+ */
+export function approvalQuestionParts(a: ApprovalAsk): QuestionPart[] {
+  const lost = a.lost?.length ? `${a.lost.slice(0, 15).join(", ")}${a.lost.length > 15 ? `, and ${a.lost.length - 15} more` : ""}` : undefined;
   return [
-    `${a.agent === "orchestrator" ? "The orchestrator" : `Agent ${a.agent}`}${a.stream ? ` (stream ${a.stream})` : ""} asks to run a command that ${a.risk}.`,
-    "",
-    "```",
-    a.command.slice(0, 1500),
-    "```",
-    `In: ${a.cwd}`,
-    `It: ${a.what}`,
-    ...(a.lost?.length ? [`Would lose: ${a.lost.slice(0, 15).join(", ")}${a.lost.length > 15 ? `, and ${a.lost.length - 15} more` : ""}`] : []),
-    ...(a.kind === "destructive" ? ["On Allow, Orchid saves an undo point before it runs: `orchid undo` with this question's number puts things back."] : []),
-    ...(a.snapshot ? [`Latest snapshot: ${a.snapshot}`] : []),
-    "Allow covers this one run only.",
-  ].join("\n");
+    ...(a.agent === "orchestrator" ? [own`The orchestrator`] : [own`Agent `, a.agent]),
+    ...(a.stream ? [own` (stream `, a.stream, own`)`] : []),
+    own` asks to run a command that `,
+    a.risk,
+    own`.\n\n`,
+    quotedCommand(a.command.slice(0, 1500)),
+    own`\nIn: `,
+    a.cwd,
+    own`\nIt: `,
+    a.what,
+    ...(lost ? [own`\nWould lose: `, lost] : []),
+    ...(a.kind === "destructive" ? [own`\nOn Allow, Orchid saves an undo point before it runs: \`orchid undo\` with this question's number puts things back.`] : []),
+    ...(a.snapshot ? [own`\nLatest snapshot: `, a.snapshot] : []),
+    own`\nAllow covers this one run only.`,
+  ];
 }
 
 export type ApprovalState = { status: "approved"; question: Question } | { status: "denied"; question: Question } | { status: "pending"; question: Question };
@@ -85,12 +99,11 @@ export function requestApproval(ledger: Ledger, ask: ApprovalAsk): ApprovalState
   const question = ledger.askQuestion({
     agent_id: tag,
     subject: tag,
-    text: approvalQuestionText(ask),
+    text: approvalQuestionParts(ask),
     options: [ALLOW, DENY],
     recommend: ask.recommend,
     why: ask.why,
-    unblocks: `${ask.agent}'s command: ${normalizeCommand(ask.command).slice(0, 80)}`,
-    quotesCommand: true,
+    unblocks: [ask.agent, own`'s command: `, quotedCommand(normalizeCommand(ask.command).slice(0, 80), true)],
   });
   ledger.logEvent("approval.asked", { question: question.id, kind: ask.kind, command: ask.command.slice(0, 500), cwd: ask.cwd, agent: ask.agent }, "supervisor");
   return { status: "pending", question };

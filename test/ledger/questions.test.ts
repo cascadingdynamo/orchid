@@ -65,7 +65,7 @@ describe("one question per decision", () => {
       expect(asksToRunCommand(text), text).toBeTruthy();
       const r = await t.run(["question", "ask", text, "--recommend", "approve", "--why", "Test reason."]);
       expect(r.code).toBe(1);
-      expect(r.err).toMatch(/does not use a terminal.*--type action --run/s);
+      expect(r.err).toMatch(/Questions never do that.*--type action --run/s);
     }
     expect(asksToRunCommand("T1 failed the same way 3 runs in a row (`npm test`, log x). What next?")).toBeUndefined();
     const ok = await t.run(["question", "ask", "Web is over the stream cap; opening it lets T7 start.", "--type", "action", "--run", "orchid stream open web --task T7 --force", "--unblocks", "T7", "--recommend", "run", "--why", "Test reason."]);

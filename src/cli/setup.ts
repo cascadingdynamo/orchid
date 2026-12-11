@@ -18,6 +18,7 @@ import { askIntent, foundInRepo, type IntentKind } from "../direction/intent.js"
 import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe } from "../ledger/reconcile.js";
 import { fromGit } from "../git/reported-path.js";
+import { answerLines } from "../ledger/answer-how.js";
 
 /** A terminal prompt; `secret` answers are not echoed. */
 export const terminalAsk: Ask = (question, options) =>
@@ -45,14 +46,19 @@ const INTENT_ASKED: Record<IntentKind, string> = { purpose: "the purpose", relea
  * out of scope, with what the repo already says as recommendations or listed input. Never set
  * anything on its own. A project with release goals is not asked.
  */
-function askOwnerIntent(root: string, deps: CliDeps, input: { name: string; description?: string; milestones?: string[] }): string | undefined {
+export function askOwnerIntent(root: string, deps: Pick<CliDeps, "env">, input: { name: string; description?: string; milestones?: string[] }): string | undefined {
   const p = new Project(projectPaths(root, deps.env), new PidSessionProbe(), { actor: "adopt" });
   try {
     const r = askIntent(p.ledger, input.name, foundInRepo(root, { roadmap: loadConfig(root).roadmap, description: input.description, milestones: input.milestones }));
     if (!r.asked.length) return undefined;
     const what = r.asked.map((q) => INTENT_ASKED[q.agent_id!.slice("intent:".length) as IntentKind]);
     const list = what.length > 1 ? `${what.slice(0, -1).join(", ")}, and ${what.at(-1)}` : what[0];
-    return `Asked you ${r.asked.length} question${r.asked.length === 1 ? "" : "s"} (${r.asked.map((q) => `#${q.id}`).join(", ")}): ${list}. Orchid drafts the plan from your answers, and you accept, change or drop each goal together with the tasks its question lists. Nothing is set until you answer.`;
+    // Each with the exact command that answers it (src/ledger/answer-how.ts), the same as the supervise window prints (#495).
+    return [
+      `Asked you ${r.asked.length} question${r.asked.length === 1 ? "" : "s"} (${r.asked.map((q) => `#${q.id}`).join(", ")}): ${list}. Orchid drafts the plan from your answers, and you accept, change or drop each goal together with the tasks its question lists. Nothing is set until you answer.`,
+      "Answer each here; orchid question list shows them in full:",
+      ...answerLines(r.asked.map((q) => p.ledger.withRevision(q))),
+    ].join("\n");
   } finally {
     p.close();
   }

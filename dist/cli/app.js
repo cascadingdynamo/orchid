@@ -74,6 +74,7 @@ import { noteFoundationChange } from "../streams/foundations.js";
 import { askOwnerOverride } from "../ledger/override.js";
 import { actor, agentPath, askerTag, sessionRecord, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireIdentityEdit, requireOwner, requireReviewRegistrar, sessionHolder, supervision, UNCONFIRMED_VAR, withOwnerActionLog } from "../authority/index.js";
 import { confirmInDiscord } from "./owner-confirm.js";
+import { oneLine, pickChoices, questionList, shellArg, START_NO_DISCORD } from "../ledger/answer-how.js";
 import { bindChecker, isCheckerFor, needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
 import { registerRegenerateCommand } from "./regenerate.js";
@@ -100,7 +101,7 @@ import { admittedLock, assignStream, streamLock } from "../direction/record.js";
 import { markPromoted } from "../direction/serves.js";
 import { fileTask } from "../direction/admit.js";
 import { registerDocsCommands } from "./docs.js";
-import { registerSetupCommands } from "./setup.js";
+import { askOwnerIntent, registerSetupCommands } from "./setup.js";
 import { registerReleaseCommands } from "./release.js";
 import { withOrchidEnv } from "../setup/env.js";
 import { escalateRatchet, escalationTag, ratchetFailures } from "../maintenance/ratchet.js";
@@ -1985,6 +1986,20 @@ export async function runCli(argv, deps) {
     });
     const question = program.command("question").description("Questions waiting on you.");
     question
+        .command("list", { isDefault: true })
+        .description("The open questions, each with the exact command that answers it. Read-only: agents may run it too; only the owner answers.")
+        .option("--json", "print JSON")
+        .action((opts) => {
+        const ledger = open().ledger;
+        const waiting = ledger.listQuestions("open");
+        if (opts.json)
+            return json(waiting);
+        deps.out(questionList(waiting.map((q) => ledger.withRevision(q)), { running: sup.running && !sup.discord }));
+        // With Discord, the inbox is where an answer counts while agents run; a terminal answer asks there first.
+        if (waiting.length && sup.running && sup.discord)
+            deps.out("Orchid is running with Discord: answer in #inbox. A command typed here asks you to confirm it there.");
+    });
+    question
         .command("ask <text>")
         .description("Ask the owner. Say what kind of answer you need; Orchid picks how it looks in Discord (see the README). One question per decision: restating an open one, or reusing its --about, updates it.")
         .option("--agent <agentId>", "the owner only: who the question is from; an agent's question carries its own identity, and Orchid's tags (selfcheck:, plan:, landing: ...) are refused")
@@ -2022,12 +2037,21 @@ export async function runCli(argv, deps) {
         deps.out(String(r.question.id));
     });
     question
-        .command("answer <id> <answer>")
+        .command("answer <id> [answer]")
         .description("Owner only: answer a question from your own terminal (agents are refused; the owner answers in #inbox too).")
-        .action((id, answer) => {
-        open().ledger.answerQuestion(parseIntStrict(id), answer, who());
+        .option("--choice <n>", "pick a choice by its number in orchid question list; repeat it for a poll that takes more than one", collect, [])
+        .option("--of <stamp>", "the choices' stamp printed with the command; refused if the question's choices changed since")
+        .action((id, typed, opts) => {
+        const ledger = open().ledger;
+        // A choice is answered by number, so an option's text (an agent's words) is never part of a command the owner runs (#495).
+        const asked = ledger.getQuestion(parseIntStrict(id));
+        const answer = opts.choice.length ? choiceAnswer(asked && ledger.withRevision(asked), opts.choice, typed, opts.of) : typed;
+        if (answer === undefined)
+            throw new Error(`Give the answer, or --choice <n> for a choice: orchid question list shows both for #${id}.`);
+        ledger.answerQuestion(parseIntStrict(id), answer, who());
         refresh();
-        deps.out(`#${id} answered`);
+        // Which option a number recorded, said back (one line, no control characters).
+        deps.out(opts.choice.length ? `#${id} answered: ${oneLine(answer).slice(0, 200)}` : `#${id} answered`);
     });
     program
         .command("checkpoint")
@@ -2210,6 +2234,10 @@ export async function runCli(argv, deps) {
         const first = firstRunProblem(root);
         if (first)
             deps.out(first);
+        // The same intent questions setup and adopt ask, unless already open or answered: the first plan starts from the owner (#97, #495).
+        const asked = askOwnerIntent(root, deps, { name: path.basename(root) });
+        if (asked)
+            deps.out(asked);
     });
     program
         .command("catalog")
@@ -2992,12 +3020,19 @@ export async function runCli(argv, deps) {
             login = loginKind(status);
             deps.out(status.loggedIn ? `Using ${claude} (logged in with ${status.authMethod ?? "unknown method"}). API key variables are removed from the orchestrator's environment.` : `Using ${claude} with the API key in the environment (not logged in; allowApiBilling is on).`);
         }
+        // Without Discord, routine lines are one line in the terminal and in full in Orchid's log (#495).
+        const { orchidHome } = await import("../update/update.js");
+        const { appendLog } = await import("./pipes.js");
+        const { BESIDE_JOBS_DB } = await import("../setup/user-paths.js");
+        const logFile = path.join(orchidHome(deps.env), BESIDE_JOBS_DB.superviseLog);
         const daemon = await startDaemon({
             projects,
             runner: deps.sessionRunner ?? new (await import("../supervisor/sdk.js")).SdkSessionRunner(),
             chat,
             notifier,
             log: deps.out,
+            startCommand: `${START_NO_DISCORD}${opts.projects ? ` --projects ${shellArg(opts.projects)}` : ""}${opts.watchOnly ? " --watch-only" : ""}`,
+            detail: chat ? undefined : { write: (t) => appendLog(logFile, `${new Date().toISOString()} ${t}`), where: logFile },
             claudeExecutable: claude,
             // With each project's allowApiBilling and the API key variables present, this decides its billing (#142).
             login,
@@ -3051,6 +3086,13 @@ export async function runCli(argv, deps) {
         await follower?.stop();
         await daemon.stop();
     });
+    // `list` is question's default, so a mistyped subcommand would land there and read "too many
+    // arguments for 'list'": name the mistake and the commands instead.
+    const sub = argv[0] === "question" ? argv[1] : undefined;
+    if (sub && !sub.startsWith("-") && sub !== "help" && !question.commands.some((c) => c.name() === sub)) {
+        deps.err(`orchid: orchid question has no command "${oneLine(sub).slice(0, 40)}". Its commands: ${question.commands.map((c) => c.name()).join(", ")} (orchid question answer <id> <answer>).`);
+        return 1;
+    }
     try {
         // Every owner-only action let through is recorded before it acts, for the daemon's watch (src/authority/watch.ts).
         await withOwnerActionLog((action) => open().ledger.logEvent(OWNER_ACTION_EVENT, { action, argv }, ownerLabel("owner")), () => program.parseAsync(argv, { from: "user" }));
@@ -3115,4 +3157,15 @@ export function orchidVersion() {
         // Installed from a package, not a checkout.
     }
     return version;
+}
+/** The option(s) `--choice` picks, by 1-based number in `orchid question list` (pickChoices), checked against the --of stamp. */
+export function choiceAnswer(q, choice, typed, stamp) {
+    if (!q)
+        throw new Error("No such question.");
+    if (typed !== undefined)
+        throw new Error("Give either the answer or --choice, not both.");
+    const r = pickChoices(q, choice, stamp);
+    if ("problem" in r)
+        throw new Error(r.problem);
+    return r.answer;
 }

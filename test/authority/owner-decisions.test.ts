@@ -140,7 +140,7 @@ describe("owner decisions apply only for the owner's own authority (#495)", () =
       const said = lines.filter((l) => l.includes("outside Orchid's own process"));
       expect(said).toHaveLength(1);
       expect(said[0]).not.toMatch(/Discord/);
-      expect(said[0]).toMatch(/^\[app\] Your answer about the purpose was written outside Orchid's own process, so Orchid undid it: setting purpose \(.*\); setting intent:purpose/);
+      expect(said[0]).toMatch(/^>> \[app\] Your answer about the purpose was written outside Orchid's own process, so Orchid undid it: setting purpose \(.*\); setting intent:purpose/);
       expect(said[0]).toContain("stop Orchid (Ctrl+C where `orchid supervise` runs; its agents stop with it), do it again in your terminal, run `orchid idle off`, then start Orchid again with `orchid supervise --no-discord`.");
       expect(said[0]).toContain("`orchid idle off`");
       expect(idleState(ledger)!.by).not.toMatch(/Discord/);

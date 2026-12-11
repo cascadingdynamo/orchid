@@ -83,7 +83,7 @@ describe("reserved identities come only from Orchid's call sites (#317)", () => 
   it("goal set as ORCHID_ACTOR=approval:abc does not rewrite Orchid's approval card (#295 review p1, 1)", async () => {
     const repo = tempRepo();
     const l = ledgerOf(repo);
-    const q = l.askQuestion({ agent_id: "approval:abc", subject: "approval:abc", text: "Allow `rm -rf build`?", options: ["Allow", "Deny"], recommend: "Deny", why: "x", quotesCommand: true });
+    const q = l.askQuestion({ agent_id: "approval:abc", subject: "approval:abc", text: "Allow `rm -rf build`?", options: ["Allow", "Deny"], recommend: "Deny", why: "x" });
     const before = l.getQuestion(q.id)!;
     l.close();
     const r = await orchid(repo, ["goal", "set", `question #${q.id}`, "--text", "hi"], { ORCHID_ROLE: "orchestrator", ORCHID_SESSION_ID: "s-orch", ORCHID_ACTOR: "approval:abc" });
