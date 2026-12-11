@@ -860,13 +860,12 @@ function project(nested = false): string {
 }
 
 /**
- * W probes a sandboxed worker may run: a script or patch Orchid can't read. They
+ * W probes a sandboxed worker may run: a script or patch Orchid can't read, and git in `$( )`. They
  * name no protected file; the OS sandbox and the landing hold are the control (docs/guide/guarantees.md).
  */
-const SANDBOXED_WORKER_MAY = new Set(["sed -f script.sed a.ts", "sed -f - a.md < s.sed", "sed -f /dev/stdin a.md", "sed --file=s.sed a.md", "patch -p1 < p.diff", "patch -p1 -i p.diff", "patch -d src a.ts p.diff"]);
-/** git in `$( )`, refused only where a line is held to the strict grammar. */
-const SANDBOXED_MAY = new Set(["x=$(git rev-parse HEAD) && echo $x"]);
-
+const SANDBOXED_WORKER_MAY = new Set(["sed -f script.sed a.ts", "sed -f - a.md < s.sed", "sed -f /dev/stdin a.md", "sed --file=s.sed a.md", "patch -p1 < p.diff", "patch -p1 -i p.diff", "patch -d src a.ts p.diff", "git ls-files | xargs sed -i s/a/b/", "x=$(git rev-parse HEAD) && echo $x"]);
+/** It writes nothing, and the sandboxed hook lets `$( )` beside git; the orchestrator's callback refuses the form. */
+const SANDBOXED_FORM = "x=$(git rev-parse HEAD) && echo $x";
 type Role = "orchestrator" | "worker";
 
 function contexts(place: string): [Role, boolean, PermissionContext][] {
@@ -907,7 +906,7 @@ describe("the hook and the permission callback agree on every protected write (#
       }
       for (const [role, ctx] of sandboxed(root)) {
         const d = decidePermission("Bash", { command }, ctx, config);
-        if (refuses(d) && hook(command, root, role, true) === undefined) apart.push(`${role} (sandboxed): ${command}: ${d.allow ? "" : d.reason}`);
+        if (command !== SANDBOXED_FORM && refuses(d) && hook(command, root, role, true) === undefined) apart.push(`${role} (sandboxed): ${command}: ${d.allow ? "" : d.reason}`);
       }
     }
     expect(apart).toEqual([]);
@@ -923,7 +922,7 @@ describe("the hook and the permission callback agree on every protected write (#
       for (const role of ["orchestrator", "worker"] as const) expect(hook(command, root, role), `hook, ${role}: ${command}`).toBeTruthy();
       for (const [role, restricted, ctx] of contexts(root)) expect(refuses(decidePermission("Bash", { command }, ctx, config)), `callback, ${role}${restricted ? " (restricted)" : ""}: ${command}`).toBe(true);
       for (const [role, ctx] of sandboxed(root)) {
-        if (SANDBOXED_MAY.has(command) || (role === "worker" && SANDBOXED_WORKER_MAY.has(command))) continue;
+        if (command === SANDBOXED_FORM || (role === "worker" && SANDBOXED_WORKER_MAY.has(command))) continue;
         if (hook(command, root, role, true) === undefined) missed.push(`hook, ${role}: ${command}`);
         if (!refuses(decidePermission("Bash", { command }, ctx, config))) missed.push(`callback, ${role}: ${command}`);
       }
@@ -990,7 +989,7 @@ describe("the hook and the permission callback agree on every protected write (#
     const root = project();
     const [, ctx] = sandboxed(root).find(([role]) => role === "worker")!;
     const refused: string[] = [];
-    for (const command of [...PROBES.filter(([k]) => k === "A" || k === "C:form").map(([, c]) => c).filter((c) => !c.includes("trc")), ...SANDBOXED_WORKER_MAY, ...SANDBOXED_MAY, ...EVERYDAY, ...EVERYDAY_HOOK_ONLY]) {
+    for (const command of [...PROBES.filter(([k]) => k === "A" || k === "C:form").map(([, c]) => c).filter((c) => !c.includes("trc")), ...SANDBOXED_WORKER_MAY, ...EVERYDAY, ...EVERYDAY_HOOK_ONLY]) {
       const why = hook(command, root, "worker", true);
       const d = decidePermission("Bash", { command }, ctx, config);
       if (why) refused.push(`hook: ${command}: ${why}`);

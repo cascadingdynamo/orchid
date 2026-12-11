@@ -81,6 +81,35 @@ function settingsFiles(dirs: string[], env: NodeJS.ProcessEnv, home: string, pla
   ];
 }
 
+/** What `sandbox` in a settings file may say without letting a command out of Orchid's sandbox. */
+const SANDBOX_KEPT: Record<string, (v: unknown) => boolean> = {
+  enabled: (v) => v === true,
+  failIfUnavailable: (v) => v === true,
+  autoAllowBashIfSandboxed: () => true,
+  allowUnsandboxedCommands: (v) => v === false,
+  excludedCommands: (v) => Array.isArray(v) && v.length === 0,
+};
+
+/**
+ * Whether a settings file may run a session's commands outside the sandbox Orchid starts, or widen
+ * it (`sandbox.excludedCommands: ["docker *"]`, merged over Orchid's own). Claude Code reads the
+ * files while a session runs, so this is asked before each command. A file that can't be read, or a
+ * key not known to be harmless, counts.
+ */
+export function sandboxLoosened(dirs: string[], env: NodeJS.ProcessEnv = process.env, home: string = env.HOME || env.USERPROFILE || os.homedir(), platform: NodeJS.Platform = process.platform): boolean {
+  const files = settingsFiles(dirs, env, home, platform).filter((f) => path.basename(f) !== ".claude.json");
+  files.push(path.join(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "remote-settings.json"));
+  return files.some((file) => {
+    try {
+      const sandbox = (JSON.parse(readRegularFile(file, PROJECT_FILE_MAX)) as { sandbox?: unknown } | null)?.sandbox;
+      if (sandbox === undefined) return false;
+      return !sandbox || typeof sandbox !== "object" || Object.entries(sandbox).some(([k, v]) => !(Object.hasOwn(SANDBOX_KEPT, k) && SANDBOX_KEPT[k]!(v)));
+    } catch (err) {
+      return !["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "");
+    }
+  });
+}
+
 export interface SettingsOverride {
   key: string;
   file: string;

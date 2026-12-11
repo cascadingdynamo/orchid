@@ -36,14 +36,14 @@ const RUNS_ITS_WORDS = new Set("sh bash zsh dash ksh fish su env xargs parallel 
 const GIT_READS = /^(GIT|ORCHID|LD|DYLD|SSH|XDG|BASH|ZSH|PERL|LESS|GNUPG|GPG|LC)(_?\w*)$|_PROXY$|^(PATH|HOME|USER|LOGNAME|IFS|ENV|SHELL|SHELLOPTS|CDPATH|FPATH|MANPATH|MODULE_PATH|FUNCTIONS|ALIASES|COMMANDS|PWD|OLDPWD|TMPDIR|PAGER|EDITOR|VISUAL|BROWSER|ZDOTDIR|EMAIL|LANG|PROMPT_COMMAND|PS[0-4]|OPTIND|POSIXLY_CORRECT)$/i;
 /** A git subcommand's operands that may be a glob or braces: it only reads them, or stages or commits what they match. */
 const TAKES_GLOBS = new Set(["add", "commit", "status", "diff", "log", "show", "ls-files", "blame", "grep"]);
-/** An expansion that only gives a value: `$x`, `${x}`, `${x%.ts}`, `$(...)` (its commands are judged on their own). Any other may assign or run code. */
-export const COMPLEX = /\$(?:\(\(|\[|\{(?![A-Za-z_]\w*(?:[%#]{1,2}[^$`{}[\]]*)?\}))/;
+/** An expansion that only gives a value: `$x`, `${x}`, `${x%.ts}`, `${x:-y}`, `$(...)` (its commands are judged on their own). Any other may assign or run code. */
+export const COMPLEX = /\$(?:\(\(|\[|\{(?![A-Za-z_]\w*(?:(?::?[-+]|[%#]{1,2})[^$`{}[\]]*)?\}))/;
 /** Whether a variable changes which program a name runs, or what one loads. */
-export const steersShell = (name) => name === ANY_VARIABLE || GIT_READS.test(name);
+const steersShell = (name) => name === ANY_VARIABLE || GIT_READS.test(name);
 const READ_VARIABLE = (name) => `\`${name}\` is a variable git or the shell reads, so a line that runs git can't set it. Drop it.`;
 const SETS = "A line that runs git can't set variables; run that in a separate command.";
 const LOOP = " To work on several files, name them for git (`git add a.ts b.ts`) or give a pathspec (`git add '*.ts'`).";
-const UNREADABLE = "Orchid cannot read all of this line, and it may run git. Run git on a line of its own, with plain words beside it.";
+export const UNREADABLE = "Orchid cannot read all of this line (a function or an array, say), so it can't tell whether it runs git. Put that part in a script file, or write it as plain commands.";
 const short = (text) => (text.length > 40 ? `${text.slice(0, 37)}...` : text);
 const BESIDE = "A line that runs git may use only plain commands beside it";
 const beside = (name) => `${BESIDE} (cd, ls, cat, grep, sed, echo, test, mkdir, cp, mv, rm, npm, node, gh, make and a few more); run \`${short(name)}\` in a separate command.`;
@@ -72,6 +72,8 @@ function nameMayBeGit(name) {
             last = i;
     }
     const part = name.slice(last + 1);
+    if (part === "[" || part === "[[")
+        return false;
     return part === "" || /[$`*?[\]{}~]/.test(part) || isGit(part) || /^git-/i.test(part);
 }
 /** A word bash takes as it is written: no expansion, substitution, brace, glob or `~`. */
@@ -109,7 +111,7 @@ function commandWords(words) {
 export function mayRunGit(command, parsed, start) {
     if (!parsed.ok)
         return /git/i.test(command.replace(/[\\'"]/g, "")) || /[$`*?[~]|\{[^{}]*(,|\.\.)[^{}]*\}/.test(command) ? "command" : undefined;
-    if (walkCommands(command, start, (words) => (nameMayBeGit(words[0]) ? true : undefined), () => true))
+    if (walkCommands(command, start, (words) => (!assignmentWord(words[0]) && nameMayBeGit(words[0]) ? true : undefined), () => true))
         return "command";
     for (const item of items(parsed.script.list)) {
         const [name, ...args] = item.kind === "command" ? commandWords(item.words) : [];
@@ -171,7 +173,8 @@ function sandboxedProblem(all) {
     while (words.length && assignmentWord(words[0].text))
         prefix.push(...assignedVariables([words[0].text], [words[0].expands])), (words = words.slice(1));
     const set = [...prefix, ...assignedVariables(words.map((w) => w.text), words.map((w) => w.expands))];
-    const steers = set.find(steersShell);
+    // `PATH=x npm test` sets it for npm alone; with no command, for the rest of the line.
+    const steers = (words.length ? set.slice(prefix.length) : set).find(steersShell) ?? prefix.find((v) => v === ANY_VARIABLE);
     if (steers)
         return [steers === ANY_VARIABLE ? SETS : READ_VARIABLE(steers)];
     const [first, ...rest] = words;
@@ -240,7 +243,7 @@ function commandProblem(words) {
     return badWord(words);
 }
 /** Why a test's operands may run as arithmetic, which can set variables or run commands. */
-export function arithmeticTest(name, args) {
+function arithmeticTest(name, args) {
     // `test -v 'a[PATH=1]'` evaluates the subscript as arithmetic, which assigns.
     if ((name === "test" || name === "[" || name === "[[") && args.some((a) => /^-[vR]$/.test(a)))
         return `\`${name} -v\` reads its operand as a variable, whose subscript can set variables. Run it in a separate command.`;

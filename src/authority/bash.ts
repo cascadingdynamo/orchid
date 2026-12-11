@@ -8,7 +8,7 @@ import { ANY_VARIABLE, assignedVariables, driveRelativeWord, expandPath, expandW
 import { AGENT_MARKERS, OWNER_LABEL_VAR, SESSION_KEY_VAR } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { execOption, GIT_COMMANDS, gitSubcommand, lfsKind, parseGitArgs, type GitArgs } from "./git-args.js";
-import { gitLineProblems, isGit, mayRunGit } from "./git-line.js";
+import { gitLineProblems, isGit, mayRunGit, UNREADABLE } from "./git-line.js";
 import { discoveredRepoProblem, namedRepoProblem, ownGitPlaces, PLANTED_ADVICE } from "./git-repo.js";
 import { protectedNames, protectedTopFiles, SETTINGS_NAME, shellWriteProblem } from "./paths.js";
 import { ownerDirection } from "./owner-files.js";
@@ -908,7 +908,7 @@ function commandProblem(words: string[], at: Where, scope: ShellScope, dynamic?:
   });
   const hidden = optionMayHide(name, argWords);
   if (hidden && ARCHIVERS.has(name)) return `\`${hidden.text}\` may expand to a name that starts with @ or - once bash expands it (a file named @spec or ${RISKY_LETTER[name]} there, say), which ${name === "zip" ? "zip reads as a file of patterns or an option" : "bsdtar reads as an archive that may list files to read, and tar as an option"}, so Orchid can't tell what ${name} reads or writes. Write ./${hidden.text} instead of ${hidden.text}.`;
-  if (hidden) return `\`${hidden.text}\` may become an option of ${name} once bash expands it (a file named ${RISKY_LETTER[name] ?? "-t or -u"} there, say), so Orchid can't tell what ${name} does. Write ./${hidden.text} instead of ${hidden.text}, and put file names after --.`;
+  if (hidden && !scope.unseen) return `\`${hidden.text}\` may become an option of ${name} once bash expands it (a file named ${RISKY_LETTER[name] ?? "-t or -u"} there, say), so Orchid can't tell what ${name} does. Write ./${hidden.text} instead of ${hidden.text}, and put file names after --.`;
   if (name === "env" && args.some((a) => /^-[a-zA-Z]*[ui]|^--unset|^--ignore-environment|^-$/.test(a.replace(/^(-[a-zA-Z0-9]*?[SC])[\s\S]*$/, "$1")))) {
     return "`env -u` and `env -i` drop the variables that tell Orchid who is calling. Run the command as it is.";
   }
@@ -942,6 +942,7 @@ function commandProblem(words: string[], at: Where, scope: ShellScope, dynamic?:
   const hardLinks = programHardLinks(name, argWords);
   if (typeof hardLinks === "string") return hardLinks;
   for (const { source: { text: source }, folder, unplaced } of hardLinks) {
+    if (scope.unseen && /[$`]|^<stdin>$/.test(source)) continue;
     if (unplaced && !path.isAbsolute(source)) return `\`${name}\` hard-links ${source} from the folder of each file find finds, which Orchid can't place. Use -exec from a known folder, or absolute paths.`;
     if (underOrchid(source, at.dir, scope.root) || writeProblem(source, at.dir, scope, true) || holdsProtected(source, at.dir, scope)) {
       // rsync's --link-dest hard-links what the folder it names holds into the target.
@@ -957,6 +958,7 @@ function commandProblem(words: string[], at: Where, scope: ShellScope, dynamic?:
   // A write on another host (`rsync src/ host:x`) is the callback's to refuse; a remote source lands here as its remote path's name (writes.ts).
   const local = localPathWords(words, [words[0] ?? "", ...argWords.map((a) => a.source)]);
   for (const written of writes) {
+    if (scope.unseen && written.text === "<stdin>") continue;
     if (!local(written.text) || (written.lands && !local(written.lands.target.text))) continue;
     // A move is written whole where what it moves may be a folder (writes.ts treeIf).
     const file = written.treeIf?.some((s) => folderNow(s, at.dir, scope) !== false) ? { ...written, tree: true } : written;
@@ -1019,7 +1021,7 @@ export function everyProblem(problems: readonly string[]): string | undefined {
 /** Whether `command` names a protected file or folder anywhere, quotes aside, or may enter one by a pattern (`cd .g?t`). */
 function namesProtected(command: string, scope: ShellScope): boolean {
   const flat = command.replace(/[\\'"]/g, "");
-  return /\bcd\s+[^\s;&|]*[*?[{]/.test(flat) || protectedNames(ownerDirection(scope.root)).some((n) => new RegExp(`(?<![\\w.-])${n.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/\\s]*")}(?![\\w-])`, "i").test(flat));
+  return /\bcd\s+[^\s;&|]*[*?[{]/.test(flat) || protectedNames(ownerDirection(scope.root)).some((n) => n !== "git" && new RegExp(`(?<![\\w.-])${n.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/\\s]*")}(?![\\w-])`, "i").test(flat));
 }
 
 /** Whether a word of `command` is `ln` or rsync (which makes links), or a link on disk. */
@@ -1048,7 +1050,7 @@ function shellDecision(command: string, given: ShellScope): string[] {
       return undefined;
     },
     // A line Orchid cannot read may write anything: refused here as by the permission callback (round 13).
-    (why) => (git ? "Orchid cannot read all of this line, and it may run git. Run git on a line of its own, with plain words beside it." : unreadableLine(UNSURE[why])),
+    (why) => (git ? UNREADABLE : unreadableLine(UNSURE[why])),
     0,
     (r, at) => {
       const view = line.redirect();

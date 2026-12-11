@@ -333,7 +333,7 @@ function snapshotLocked(root, worktree, options) {
             }
             if (isEmptyTree(tree))
                 refuseEmptySnapshot(root, worktree, work, skipped, nested);
-            return { tree, skipped };
+            return { tree, skipped, whole: !skipped.length && !nested.length };
         }
         finally {
             dropJailScratch(scratch.dir);
@@ -352,13 +352,14 @@ function snapshotLocked(root, worktree, options) {
     };
     let tree;
     let skipped;
+    let whole;
     try {
-        ({ tree, skipped } = capture(false));
+        ({ tree, skipped, whole } = capture(false));
         rmSync(failsFile, { force: true });
     }
     catch (err) {
         if (missingObject(err)) {
-            ({ tree, skipped } = remake());
+            ({ tree, skipped, whole } = remake());
         }
         else if (err?.[AT_WRITE_TREE]) {
             const n = (Number(readIfExists(failsFile)) || 0) + 1;
@@ -367,7 +368,7 @@ function snapshotLocked(root, worktree, options) {
                 throw err;
             }
             options.onRebuild?.(`write-tree failed ${n} times running in ${worktree}; the snapshot index was made again from the files. Last error: ${String(err.message).split(GIT_OUTPUT)[0]}`);
-            ({ tree, skipped } = remake());
+            ({ tree, skipped, whole } = remake());
         }
         else {
             throw err;
@@ -375,7 +376,7 @@ function snapshotLocked(root, worktree, options) {
     }
     const last = options.latest ? options.latest.get(key) : latestSnapshot(root, key);
     if (last && !options.force && last.tree === tree) {
-        return { ref: last.ref, commit: last.commit, tree, skipped, stored: false };
+        return { ref: last.ref, commit: last.commit, tree, skipped, whole, stored: false };
     }
     // saveTips copies every branch tip in first; a detached HEAD on a commit no branch holds has no parent here.
     let head = options.head ?? worktreeHead(root, worktree);
@@ -395,7 +396,7 @@ function snapshotLocked(root, worktree, options) {
         const ref = n === 1 ? `refs/snapshots/${key}/${at}` : `refs/snapshots/${key}/${at}-${n}`;
         try {
             bgit(root, ["update-ref", ref, commit, ""]);
-            return { ref, commit, tree, skipped, stored: true };
+            return { ref, commit, tree, skipped, whole, stored: true };
         }
         catch (err) {
             if (n >= 50 || !refExists(root, ref))

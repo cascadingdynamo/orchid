@@ -5,7 +5,7 @@ import type { GateEventPayload } from "../ledger/gate-names.js";
 import { DASHBOARD_PORT_SETTING, dashboardPorts, targetsDashboard } from "./dashboard-guard.js";
 import { isMainPlace } from "../git/admin.js";
 import { workerStartRefusal } from "../actors/index.js";
-import { bashPrograms, judgeBash, narrowed } from "../supervisor/permissions.js";
+import { bashPrograms, judgeBash, sandboxIsControl } from "../supervisor/permissions.js";
 import { checkAfterEdit, editProblem, isAgentEnv, keepBeforeEdit, shellAuthorityProblem, tagWorkerCommand, tryReal, type Actor, type EditRequest } from "../authority/index.js";
 import { getPurpose, purposeSection } from "../direction/purpose.js";
 import { commentsInText } from "../maintenance/comments.js";
@@ -660,13 +660,13 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
       const worktree = role === "worker" ? (agent?.worktree_path ?? linkedWorktree(payload.cwd, ctx.project.paths.root)) : undefined;
       const supervised = ctx.env.ORCHID_SUPERVISED === "1";
       // With agentSandbox.required on, the supervisor starts no session outside the OS sandbox (sandboxPlan).
-      const sandboxed = supervised && ctx.config.agentSandbox?.required === true && process.platform !== "win32" && !input.dangerouslyDisableSandbox;
+      const sandboxed = supervised && !payload.agent_id && ctx.config.agentSandbox?.required === true && !input.dangerouslyDisableSandbox && sandboxIsControl(ctx.config, [worktree ?? payload.cwd ?? ctx.project.paths.root, ctx.project.paths.root], ctx.env);
       const command = String(input.command ?? "");
       const scope = { root: ctx.project.paths.root, worktree, cwd: payload.cwd, base: baseOf(ctx.config), remote: remoteOf(ctx.config), sandboxed };
       let problem = shellAuthorityProblem(command, { kind: role, ...scope });
       // The supervisor's own check comes after this one: what it would refuse is said now too (#598).
       if (problem && supervised) {
-        const all = judgeBash(command, { ...scope, prefixes: bashPrograms(ctx.config, role), anyProgram: sandboxed && !!worktree && !narrowed(ctx.config) }, role === "worker");
+        const all = judgeBash(command, { ...scope, prefixes: bashPrograms(ctx.config, role), anyProgram: sandboxed && !!worktree }, role === "worker");
         if (!all.ok) problem = all.problem;
       }
       if (problem) {

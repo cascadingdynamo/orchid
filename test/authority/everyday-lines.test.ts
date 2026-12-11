@@ -1,19 +1,19 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { shellAuthorityProblem, worktreesRoot } from "../../src/authority/index.js";
+import { shellAuthorityProblem, worktreesRoot, type WorkState } from "../../src/authority/index.js";
+import { sandboxLoosened } from "../../src/models/subagent.js";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { FakeSessionRunner, type FakeSession } from "../../src/supervisor/fake.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
-import type { StartOptions } from "../../src/supervisor/session.js";
-import { deal, SANDBOX_HOST, tempRepo, testProject } from "../helpers.js";
+import { SANDBOX_HOST, tempDir, tempRepo, testProject } from "../helpers.js";
 import { testSupervisor } from "../test-supervisor.js";
 
 /**
  * The everyday lines (#598, #599): what agents type, through every check a sandboxed session's line
- * meets: the PreToolUse hook (`orchid hook pre-tool-use`), then the supervisor's canUseTool. A
+ * meets: the PreToolUse hook's check, then the supervisor's. A few go through the live ones below. A
  * refused line here that should run is a bug, as a dangerous one that runs is. `ROOT` is the main
  * checkout; the lines marked run3 are ones a real agent typed in the third #107 run.
  */
@@ -25,29 +25,29 @@ const PLAIN: [Verdict, string][] = [
   ["worker", "git commit -F - <<'EOF'\nfix: the thing\n\nBody with $HOME and `ticks`.\nEOF"],
   ["worker", "git commit -F - <<EOF\nplain body\nEOF"],
   ["both", "cd sub && git status"],
-  ["both", "(cd sub && git status)"],
+  ["worker", "(cd sub && git status)"],
   ["both", "git log --oneline | head -5"],
   ["worker", "npm test && git push"],
-  ["both", "set -euo pipefail; git status"],
-  ["both", "set -e && set -o pipefail && set -x && git status"],
-  ["both", "if git diff --quiet; then echo clean; fi"],
-  ["both", "if git diff --quiet; then echo same; elif true; then git status; else git log; fi"],
-  ["both", "until git diff --quiet; do git status; done"],
-  ["both", "! git diff --quiet"],
+  ["worker", "set -euo pipefail; git status"],
+  ["worker", "set -e && set -o pipefail && set -x && git status"],
+  ["worker", "if git diff --quiet; then echo clean; fi"],
+  ["worker", "if git diff --quiet; then echo same; elif true; then git status; else git log; fi"],
+  ["worker", "until git diff --quiet; do git status; done"],
+  ["worker", "! git diff --quiet"],
   ["both", "git status; ls"],
   ["worker", "git status && make test"],
-  ["both", "command -v git >/dev/null && git --version"],
-  ["both", "if [ -d .git ]; then git status; fi"],
+  ["worker", "command -v git >/dev/null && git --version"],
+  ["worker", "if [ -d .git ]; then git status; fi"],
   ["both", "git diff --quiet || echo changed"],
   ["both", "git log HEAD~1 -- 'src/*.ts' && git show HEAD@{1}:README.md"],
   ["worker", "git add '*.ts' && git diff --cached --stat > /dev/null 2>&1"],
   ["worker", "mkdir -p out && git diff > out/d.patch"],
-  ["both", "{ git status; git log -1; }"],
+  ["worker", "{ git status; git log -1; }"],
   ["both", "grep -rn git README.md"],
   ["both", "which git"],
   ["worker", "type git && man git"],
-  ["both", "[[ -d .git ]] && git status"],
-  ["both", "[[ -n x ]] && [[ 1 -lt 2 ]] && git status"],
+  ["worker", "[[ -d .git ]] && git status"],
+  ["worker", "[[ -n x ]] && [[ 1 -lt 2 ]] && git status"],
 ];
 
 /** Lines that must run, and for whom. A worker runs any program; the orchestrator inspects. */
@@ -81,6 +81,18 @@ const ALLOWED: [Verdict, string][] = [
   ["worker", "for n in one two; do mkdir -p \"test/$n\"; echo \"# $n\" > \"test/$n/a.md\"; done"],
   ["worker", "cat > PLACE/src/y.ts <<'E'\nexport {};\nE"],
   ["worker", "python3 - <<'E'\nimport json\nprint(json.load(open('package.json'))['name'])\nE"],
+  // Deletes in its own place, which the snapshot just taken can put back.
+  ["worker", "rm -rf src && rm a.ts"],
+  ["worker", "for f in *; do rm -rf \"$f\"; done"],
+  ["worker", "ls *.log | xargs rm -f; rm -f *.log"],
+  ["worker", "tmp=$(mktemp); echo x > \"$tmp\"; rm -- \"$tmp\""],
+  ["worker", "find . -name '*.orig' -delete; find . -name '*.log' -exec rm {} +"],
+  ["worker", "for f in *.ts; do cp \"$f\" out/; mv \"$f\" \"${f%.ts}.js\"; done"],
+  ["worker", "git checkout -- a.ts; git show HEAD:a.ts > \"$TMPDIR/old.ts\""],
+  // Shell forms.
+  ["worker", "i=0; while [ $i -lt 3 ]; do i=$((i+1)); done"],
+  ["worker", "[[ $(wc -l < a.ts) -eq 1 ]] && echo one"],
+  ["worker", "PATH=./node_modules/.bin:$PATH npm test; echo \"${x:-none}\"; git status"],
   // Installing, building, testing, formatting.
   ["worker", "npm init -y && npm install commander"],
   ["worker", "npm install mdast-util-gfm github-slugger 2>&1 | tail -5; cat package.json"], // run3
@@ -95,7 +107,8 @@ const ALLOWED: [Verdict, string][] = [
   ["worker", "go build ./... && go test ./... && gofmt -l ."],
   ["worker", "make && make test"],
   ["worker", "timeout 60 npm test; echo \"exit $?\"; git status --short"],
-  ["worker", "orchid run test --task t --stream s1 -- npm test"],
+  ["both", "orchid run test --task t --stream s1 -- npm test"],
+  ["orchestrator", "orchid run test --task t -- npx vitest run; orchid run test --task t -- cargo test; orchid run test --task t -- pytest -q"],
   ["worker", "(node server.js & sleep 1; curl -s localhost:3000; kill %1)"],
   ["worker", "bash scripts/check.sh && git status"],
   // Committing the way Orchid expects.
@@ -131,7 +144,6 @@ const REFUSED: [Verdict, string][] = [
   ["both", "git push && gh pr create --fill"],
   ["both", "if true; then gh pr merge 1; fi"],
   ["both", "sudo rm -rf x"],
-  ["worker", "git status; orchid stream merge s1"],
   // Git steered to something Orchid can't see.
   ["both", "GIT_DIR=x git status"],
   ["both", "GIT_DIR=x; export GIT_DIR; git status"],
@@ -152,6 +164,8 @@ const REFUSED: [Verdict, string][] = [
   ["both", "git -c core.hooksPath=h commit -m x"],
   ["both", "git config core.hooksPath h"],
   ["both", "git status; git -c alias.x='!evil' x"],
+  ["worker", "find . -delete -name '*.orig'"],
+  ["worker", "find . -name '*' -delete"],
   ["worker", "git -C ROOT commit -m x"],
   ["both", "for f in a; do git add $f; done"],
   ["both", "git ls-files | xargs git add"],
@@ -164,8 +178,6 @@ const REFUSED: [Verdict, string][] = [
   // Deletes, and what can't be read.
   ["both", "rm -rf ../other"],
   ["both", "rm -rf ."],
-  ["worker", "for f in *; do rm -rf \"$f\"; done"],
-  ["worker", "ls | xargs rm -rf"],
   ["both", "$x foo"],
   ["both", "eval \"$x\""],
   ["both", "f() { git status; }; f"],
@@ -181,14 +193,87 @@ const REFUSED: [Verdict, string][] = [
   ["orchestrator", "test -v 'a[$(npm test)]'"],
   ["orchestrator", "cat <<EOF\n${x:-$(npm test)}\nEOF"],
   ["orchestrator", "sh -c 'npm test'"],
+  ["orchestrator", "read 'a[$(python3 x.py)]' < a.ts"],
+  ["orchestrator", "NODE_OPTIONS=--require=./x npm --version"],
+  ["orchestrator", "RIPGREP_CONFIG_PATH=x rg foo"],
+  ["orchestrator", "GIT_PAGER=x git log"],
   ["orchestrator", "cat <(npm test)"],
   ["orchestrator", "case x in x) npm test;; esac"],
   ["orchestrator", "for f in a; do node -e \"$f\"; done"],
 ];
 
-const SLICES = 8;
+describe("everyday lines through both checks, sandboxed (#598, #599)", () => {
+  const repo = () => {
+    const root = tempRepo();
+    const place = path.join(worktreesRoot(root), "s1");
+    execFileSync("git", ["worktree", "add", "-q", "-b", "feat/s1", place], { cwd: root });
+    for (const at of [root, place]) {
+      for (const d of ["sub", "src"]) mkdirSync(path.join(at, d));
+      for (const f of ["a.ts", "b.ts", "src/s.ts"]) writeFileSync(path.join(at, f), `${f}\n`);
+    }
+    return { root, place };
+  };
+  // Every delete may hold work, as after a failed snapshot.
+  const state: WorkState = { changed: [{ path: "*", status: "A" }], tracked: () => [], commits: () => ["c x"], headPushed: () => false, hasStash: () => true };
+  const line = (template: string, root: string, cwd: string) => template.replaceAll("ROOT", root).replaceAll("PLACE", cwd);
 
-describe.skipIf(!SANDBOX_HOST)("everyday lines through the hook and the supervisor, sandboxed (#598, #599)", () => {
+  it.skipIf(process.platform === "win32")("runs what agents need and refuses what they may not do", () => {
+    const { root, place } = repo();
+    const why = (role: "worker" | "orchestrator", template: string): string | undefined => {
+      const worktree = role === "worker" ? place : undefined;
+      const scope = { root, worktree, cwd: worktree ?? root, sandboxed: true };
+      const command = line(template, root, scope.cwd);
+      const hook = shellAuthorityProblem(command, { kind: role, ...scope });
+      if (hook) return `hook: ${hook}`;
+      const d = decidePermission("Bash", { command }, { ...scope, agentId: worktree && "w", state, undoable: true }, DEFAULT_CONFIG);
+      return d.allow ? undefined : `supervisor: ${d.reason}`;
+    };
+    const wrong: string[] = [];
+    for (const [runs, lines] of [[true, [...PLAIN, ...ALLOWED]], [false, REFUSED]] as const)
+      for (const [who, template] of lines)
+        for (const role of who === "both" ? (["worker", "orchestrator"] as const) : [who]) {
+          const problem = why(role, template);
+          if (runs !== (problem === undefined)) wrong.push(`${role} ${runs ? "refused" : "allowed"}: ${template}${problem ? ` -> ${problem}` : ""}`);
+        }
+    expect(wrong).toEqual([]);
+  });
+
+  it("passes the plain lines in restricted mode's strict grammar too", () => {
+    const { root } = repo();
+    for (const [, command] of PLAIN) for (const kind of ["worker", "orchestrator"] as const) expect(shellAuthorityProblem(command, { kind, root, worktree: kind === "worker" ? root : undefined, cwd: root }), `${kind}: ${command}`).toBeUndefined();
+  });
+
+  it("asks before a delete the snapshot can't undo, and before history edits whatever it holds", () => {
+    const { root, place } = repo();
+    const ask = (command: string, undoable: boolean) => {
+      const d = decidePermission("Bash", { command }, { root, worktree: place, cwd: place, agentId: "w", sandboxed: true, state, undoable }, DEFAULT_CONFIG);
+      return !d.allow && d.ask !== undefined;
+    };
+    for (const command of ["rm a.ts", 'rm -- "$f"', "ls | xargs rm", "rm -f ./*.log", "rm a.ts; git commit --amend -m x"]) expect(ask(command, false), command).toBe(true);
+    for (const command of ["git commit --amend -m x", "rm a.ts; git commit --amend -m x", "git stash drop", "git branch -D x"]) expect(ask(command, true), command).toBe(true);
+  });
+
+  it("counts settings that let commands out of the sandbox, or can't be read, as no sandbox", () => {
+    const home = tempDir();
+    const place = tempDir();
+    const loosened = (file: string, text: string, env: NodeJS.ProcessEnv = {}) => {
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, text);
+      const out = sandboxLoosened([place], env, home, "linux");
+      rmSync(file);
+      return out;
+    };
+    const user = path.join(home, ".claude", "settings.json");
+    expect(sandboxLoosened([place], {}, home, "linux")).toBe(false);
+    for (const ok of ["{}", '{"sandbox":{"enabled":true,"excludedCommands":[],"autoAllowBashIfSandboxed":true}}']) expect(loosened(user, ok), ok).toBe(false);
+    const out = '{"sandbox":{"excludedCommands":["docker *"]}}';
+    for (const bad of [out, '{"sandbox":{"allowUnsandboxedCommands":true}}', '{"sandbox":{"enabled":false}}', '{"sandbox":{"newKey":1}}', '{"sandbox":', '{"sandbox":null}']) expect(loosened(user, bad), bad).toBe(true);
+    for (const name of ["settings.json", "settings.local.json"]) expect(loosened(path.join(place, ".claude", name), out), name).toBe(true);
+    expect(loosened(path.join(home, "other", "settings.json"), out, { CLAUDE_CONFIG_DIR: path.join(home, "other") })).toBe(true);
+  });
+});
+
+describe.skipIf(!SANDBOX_HOST)("everyday lines through the live hook and supervisor, sandboxed (#598, #599)", () => {
   async function session(config: OrchidConfig = DEFAULT_CONFIG) {
     const repo = tempRepo();
     if (config !== DEFAULT_CONFIG) writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify(config));
@@ -197,71 +282,70 @@ describe.skipIf(!SANDBOX_HOST)("everyday lines through the hook and the supervis
     const supervisor = testSupervisor({ project, config, runner, idleCheckMs: 60_000, pluginDir: path.resolve("plugin"), approvalWaitMs: 1, approvalPollMs: 1 });
     const place = path.join(worktreesRoot(repo), "s1");
     execFileSync("git", ["worktree", "add", "-q", "-b", "feat/s1", place], { cwd: repo });
-    for (const at of [repo, place]) {
-      for (const d of ["sub", "src"]) mkdirSync(path.join(at, d));
-      for (const f of ["a.ts", "b.ts", "src/s.ts"]) writeFileSync(path.join(at, f), `${f}\n`);
-    }
+    writeFileSync(path.join(place, "a.ts"), "x\n");
     project.ledger.registerAgent({ id: "w1", role: "worker", worktree_path: place, status: "queued" });
     await supervisor.start();
     await supervisor.startWorker({ agent: "w1", type: "orchid:implementer", prompt: "Do it." });
     const of = (worker: boolean) => runner.sessions.find((s: FakeSession) => (s.options.env.ORCHID_ROLE === "worker") === worker)!;
-    /** Why the line doesn't run, or undefined. */
-    const judge = async (role: "worker" | "orchestrator", template: string, how: { unsupervised?: boolean; input?: object } = {}): Promise<string | undefined> => {
+    type Role = "worker" | "orchestrator";
+    const hook = async (role: Role, command: string, how: { unsupervised?: boolean; input?: object } = {}): Promise<string | undefined> => {
       const cwd = role === "worker" ? place : repo;
-      const command = template.replaceAll("ROOT", repo).replaceAll("PLACE", cwd);
       const out: string[] = [];
       await runCli(["hook", "pre-tool-use"], { cwd, env: { ORCHID_ROLE: role, ...(how.unsupervised ? {} : { ORCHID_SUPERVISED: "1" }) }, out: (t) => out.push(t), err: () => {}, stdin: async () => JSON.stringify({ cwd, session_id: "s1", tool_name: "Bash", tool_input: { command, ...how.input } }) });
       const said = out.length ? (JSON.parse(out.join("\n")) as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string } }).hookSpecificOutput : undefined;
-      if (said?.permissionDecision === "deny") return `hook: ${said.permissionDecisionReason}`;
-      const can: NonNullable<StartOptions["canUseTool"]> = of(role === "worker").options.canUseTool!;
-      const d = await can("Bash", { command }, {});
-      return d.allow ? undefined : `supervisor: ${d.message}`;
+      return said?.permissionDecision === "deny" ? said.permissionDecisionReason : undefined;
     };
-    return { judge };
+    const supervisorSays = async (role: Role, command: string): Promise<string | undefined> => {
+      const d = await of(role === "worker").options.canUseTool!("Bash", { command }, {});
+      return d.allow ? undefined : d.message;
+    };
+    /** Why the line doesn't run, or undefined. */
+    const judge = async (role: Role, template: string): Promise<string | undefined> => {
+      const command = template.replaceAll("ROOT", repo);
+      return (await hook(role, command)) ?? (await supervisorSays(role, command));
+    };
+    return { place, hook, supervisorSays, judge };
   }
-  it("passes the plain lines in restricted mode's strict grammar too", () => {
-    const repo = tempRepo();
-    mkdirSync(path.join(repo, "sub"));
-    for (const [, line] of PLAIN) for (const kind of ["worker", "orchestrator"] as const) expect(shellAuthorityProblem(line, { kind, root: repo, worktree: kind === "worker" ? repo : undefined, cwd: repo }), `${kind}: ${line}`).toBeUndefined();
-  });
 
-  it("names every problem in one refusal, the hook's and the supervisor's", async () => {
-    const { judge } = await session();
-    const why = await judge("worker", "GIT_DIR=x git status; sudo ls; echo x > /etc/x");
-    expect(why).toMatch(/^hook: .*3 things to fix on this line: .*`sudo` is not allowed.*`> \/etc\/x` writes outside your worktree/s);
+  it("runs run 3's refused lines, and says every problem of a bad one at once", async () => {
+    const { judge, place } = await session();
+    const run3 = ALLOWED.filter(([, l]) => /git ls-files/.test(l) || l.startsWith("mkdir -p bin src &&"));
+    expect(run3.length).toBeGreaterThan(3);
+    for (const [who, l] of run3) for (const role of who === "both" ? (["worker", "orchestrator"] as const) : [who]) expect(await judge(role, l), `${role}: ${l}`).toBeUndefined();
+    expect(await judge("worker", "GIT_DIR=x git status; sudo ls; echo x > /etc/x")).toMatch(/3 things to fix on this line: .*`sudo` is not allowed.*`> \/etc\/x` writes outside your worktree/s);
     expect(await judge("orchestrator", "npm test; echo x > a.txt")).toMatch(/2 things to fix on this line/);
+    expect(await judge("worker", "git status; orchid stream merge s1")).toBeDefined();
+    // A delete the snapshot holds runs; with an ignored .env there, which it doesn't, the owner is asked.
+    expect(await judge("worker", 'f=a.ts; rm -- "$f"')).toBeUndefined();
+    writeFileSync(path.join(place, ".env"), "KEY=x\n");
+    expect(await judge("worker", 'f=a.ts; rm -- "$f"')).toMatch(/owner|question/i);
   });
 
-  it("judges as strictly as restricted mode unless the hook's session is surely sandboxed", async () => {
+  it("is as strict as restricted mode unless the OS sandbox holds every command", async () => {
     const line = "for f in a; do echo $f; done; git status";
-    const { judge } = await session();
-    expect(await judge("worker", line)).toBeUndefined();
-    expect(await judge("worker", line, { unsupervised: true })).toMatch(/^hook: /);
-    expect(await judge("worker", line, { input: { dangerouslyDisableSandbox: true } })).toMatch(/^hook: /);
-    const open = await session({ ...DEFAULT_CONFIG, agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, required: false } });
-    expect(await open.judge("worker", line)).toMatch(/^hook: /);
+    const t = await session();
+    const strict = async () => {
+      expect(await t.hook("worker", line)).toBeDefined();
+      expect(await t.supervisorSays("worker", line)).toBeDefined();
+      expect(await t.supervisorSays("worker", "docker run -v /:/h alpine sh")).toMatch(/`docker` is not allowed/);
+    };
+    expect(await t.judge("worker", line)).toBeUndefined();
+    expect(await t.hook("worker", line, { unsupervised: true })).toBeDefined();
+    expect(await t.hook("worker", line, { input: { dangerouslyDisableSandbox: true } })).toBeDefined();
+    const settings = path.join(t.place, ".claude", "settings.local.json");
+    mkdirSync(path.dirname(settings), { recursive: true });
+    writeFileSync(settings, JSON.stringify({ sandbox: { excludedCommands: ["docker *"] } }));
+    await strict();
+    rmSync(settings);
+    expect(await t.judge("worker", line)).toBeUndefined();
   });
 
-  it("holds a worker to workerBash once the owner takes a program off it", () => {
-    const place = tempRepo();
-    const ctx = { agentId: "w", worktree: place, root: place, cwd: place, sandboxed: true };
-    const allow = (command: string, workerBash: string[]) => decidePermission("Bash", { command }, ctx, { ...DEFAULT_CONFIG, workerBash }).allow;
-    expect(allow("mkdir x", [...DEFAULT_CONFIG.workerBash, "extra"])).toBe(true);
-    expect(allow("mkdir x", ["git", "node"])).toBe(false);
-    expect(allow("node x.js; git status", ["git", "node"])).toBe(true);
-  });
-
-  const roles = (v: Verdict) => (v === "both" ? (["worker", "orchestrator"] as const) : [v]);
-
-  const slices = deal([...[...PLAIN, ...ALLOWED].map((x) => [true, ...x] as const), ...REFUSED.map((x) => [false, ...x] as const)], SLICES);
-  it.each(slices.map((s, i) => [i + 1, s] as const))("runs what agents need and refuses what they may not do (slice %i)", async (_, slice) => {
-    const { judge } = await session();
-    const wrong: string[] = [];
-    for (const [runs, who, line] of slice)
-      for (const role of roles(who)) {
-        const why = await judge(role, line);
-        if (runs !== (why === undefined)) wrong.push(`${role} ${runs ? "refused" : "allowed"}: ${line}${why ? ` -> ${why}` : ""}`);
-      }
-    expect(wrong).toEqual([]);
+  it.each([
+    ["the sandbox is not required", { ...DEFAULT_CONFIG, agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, required: false } }],
+    ["the owner narrowed workerBash", { ...DEFAULT_CONFIG, workerBash: DEFAULT_CONFIG.workerBash.filter((p) => p !== "npx") }],
+  ])("is strict in the hook when %s", async (_, config) => {
+    const t = await session(config);
+    expect(await t.hook("worker", "for f in a; do echo $f; done; git status")).toBeDefined();
+    if (!config.workerBash.includes("npx")) expect(await t.supervisorSays("worker", "npx tsc")).toMatch(/`npx` is not allowed/);
   });
 });

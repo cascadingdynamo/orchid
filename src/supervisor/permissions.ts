@@ -12,7 +12,8 @@ import { expandingOption, mayFollowLinks, maySet, optionText, mayHave, namesFrom
 import { restrictedTier } from "./restricted.js";
 import { statSync } from "node:fs";
 import { DEFAULT_CONFIG, gateMode, type OrchidConfig } from "../config.js";
-import { arithmeticTest, COMPLEX, items, steersShell } from "../authority/git-line.js";
+import { COMPLEX, items } from "../authority/git-line.js";
+import { sandboxLoosened } from "../models/subagent.js";
 import { workerTmpRoots } from "../authority/worker-tmp.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
@@ -61,10 +62,10 @@ export interface BashScope {
   remote?: string;
   /**
    * The line runs in the OS sandbox, which is the control (docs/decisions/2026-12-11-sandboxed-workers-run-any-program.md):
-   * shell forms are read, not refused. Unset is strict.
+   * beside git only what may steer git is refused, and a tool may be asked its version. Unset is strict.
    */
   sandboxed?: boolean;
-  /** With `sandboxed`: any program may run (a worker whose owner didn't narrow workerBash). */
+  /** A sandboxed worker in its own worktree: any program, and any shell form Orchid can read. */
   anyProgram?: boolean;
   /** Folders outside the worktree the sandbox lets it write. */
   writable?: string[];
@@ -131,7 +132,7 @@ function namedInside(worktree: string, file: string): boolean {
   return !!rel && !rel.startsWith("..") && !path.isAbsolute(rel) && rel.split(path.sep)[0] !== ".git";
 }
 
-function redirectProblem(r: { op: Redirect["op"]; target: { text: string } }, scope: BashScope, cwd: string | undefined, disk: DiskView): string | undefined {
+function redirectProblem(r: Redirect, scope: BashScope, cwd: string | undefined, disk: DiskView): string | undefined {
   const target = r.target.text;
   if (!WRITES.has(r.op) || DEVICES.has(target)) return undefined;
   const file = resolveTarget(target, cwd);
@@ -149,6 +150,7 @@ function redirectProblem(r: { op: Redirect["op"]; target: { text: string } }, sc
 function commandProblem(words: string[], piped: boolean, scope: BashScope, sources?: string[]): { problem: string; program?: string } | undefined {
   const name = words[0];
   if (!name) return { problem: "A redirect needs a command." };
+  if (scope.sandboxed && words.length === 2 && TOOLS.test(name) && /^(--version|-v|-V)$/.test(words[1]!)) return undefined;
   if (/^[A-Za-z_]\w*=/.test(name)) return { problem: `\`${name}\` sets a variable for the command: drop it, or ask the human to set it in the environment.` };
   // A program the human allowed runs with any arguments, as before read-only programs existed.
   const configured = scope.prefixes.some((p) => startsWith(words, p));
@@ -180,18 +182,14 @@ export function judgeBash(command: string, scope: BashScope, worker = true): Bas
     return { ok: false, problem, ...(programs.includes(undefined) ? {} : { program: programs.join("`, `") }) };
   };
   if (scope.root) for (const p of shellAuthorityProblems(command, { kind: worker ? "worker" : "orchestrator", root: scope.root, worktree: scope.worktree, cwd: scope.cwd, base: scope.base, remote: scope.remote, sandboxed: scope.sandboxed })) say(p);
-  if (scope.sandboxed) {
+  if (scope.anyProgram) {
     for (const item of items(s.list)) {
       const words = item.kind === "command" ? item.words : item.kind === "case" ? [item.subject, ...item.patterns] : [];
-      // Commands inside `${x:-$(...)}` or `$(( ... ))` are ones the walk doesn't see; on a program list, neither may be there.
-      const hidden = [...words, ...item.redirects.map((r) => r.target)].find((w) => w.expands && COMPLEX.test(w.text) && (!scope.anyProgram || /\$\((?!\()|`/.test(w.text)));
+      // Commands inside `${x:-$(...)}` or `$(( $(...) ))` are ones the walk doesn't see.
+      const hidden = [...words, ...item.redirects.map((r) => r.target)].find((w) => w.expands && COMPLEX.test(w.text) && /\$\((?!\()|`/.test(w.text));
       if (hidden) say(`\`${hidden.text.slice(0, 40)}\` may run a command Orchid can't see. Use a plain $name, or run that part on its own.`);
-      if (!scope.anyProgram && item.kind === "subshell" && item.arith !== undefined) say(`\`((${item.arith}))\` is arithmetic, which can run commands. Leave it out.`);
-      const body = item.redirects.find((r) => r.op.startsWith("<<") && r.op !== "<<<" && r.target.expands);
-      if (!scope.anyProgram && body) say(PARSE_PROBLEM.expansion("the heredoc's body", worker));
     }
     sandboxedLine(command, scope, say);
-    if (s.background && !scope.anyProgram) say(PARSE_PROBLEM.background());
     return verdict();
   }
   // Anything whose effect is only known when it runs, or that hides commands in a subshell, is refused.
@@ -238,28 +236,23 @@ export function judgeBash(command: string, scope: BashScope, worker = true): Bas
   return verdict();
 }
 
-/** Shell words that run no program: a sandboxed line may use them whatever its program list. */
-const SHELL_WORDS = new Set("for select [[ [ test : set false fi done esac break continue wait sleep read export unset type cd".split(" "));
 /** Programs whose version a listed line may ask for (`node --version`). */
 const TOOLS = /^(node|npm|npx|pnpm|yarn|bun|deno|python3?|pip3?|uv|pytest|go|cargo|rustc|java|ruby|gcc|clang|make)$/;
 /** Programs that act as the owner on the forge or the machine: no agent runs them, in any mode. */
 const OWNERS = new Set([...INSTEAD[0]![0], "sudo", "doas", "su", "pkexec"]);
 
 /**
- * A sandboxed session's line, past the authority checks (docs/decisions/2026-12-11-sandboxed-workers-run-any-program.md):
+ * A sandboxed worker's line, past the authority checks (docs/decisions/2026-12-11-sandboxed-workers-run-any-program.md):
  * any shell form the walk can read, and each command in it, wrappers' and substitutions' too, judged:
- * a program named in plain text, not the owner's, on the list where the role has one; and no write
- * written outside the worktree.
+ * a program named in plain text, not the owner's; and no write written outside the worktree.
  */
 function sandboxedLine(command: string, scope: BashScope, say: (problem: string, program?: string) => void): void {
-  // A link out of the worktree is the sandbox's to stop, where any program may make one.
-  const disk = scope.anyProgram ? STEADY : new LineDisk(command, scope.cwd ?? UNKNOWN).any();
-  const stray = (op: Redirect["op"], text: string, dir: string) => {
+  const stray = (what: string, text: string, dir: string) => {
     const file = resolveTarget(text, dir === UNKNOWN ? undefined : dir);
-    // A name only known when it runs, or the session's own folder: the sandbox decides.
-    if (scope.worktree && (!file || tryReal(file) === tryReal(scope.worktree) || scope.writable?.some((w) => within(tryReal(file) ?? file, tryReal(w) ?? w)))) return;
-    const problem = redirectProblem({ op, target: { text } }, scope, dir === UNKNOWN ? undefined : dir, disk);
-    if (problem) say(scope.worktree ? `${problem} For a scratch file, use "$TMPDIR/<name>".` : problem);
+    // A name only known when it runs: the sandbox decides.
+    if (!scope.worktree || !file || DEVICES.has(text) || tryReal(file) === tryReal(scope.worktree) || writesInside(scope.worktree, file)) return;
+    if (scope.writable?.some((w) => within(tryReal(file) ?? file, tryReal(w) ?? w))) return;
+    say(`\`${what}\` writes outside your worktree (${scope.worktree}). Write inside it, or to "$TMPDIR/<name>".`);
   };
   const unsure = walkCommands<true>(
     command,
@@ -272,34 +265,17 @@ function sandboxedLine(command: string, scope: BashScope, say: (problem: string,
         return undefined;
       }
       if (OWNERS.has(name)) say(`\`${name}\` is not allowed. ${instead(name) ?? ""}`.trim(), name);
-      else if (!scope.anyProgram) {
-        const steers = assignedVariables(words, dynamic).concat(Object.keys(at.env)).find(steersShell);
-        if (steers) say(`\`${steers}\` is a variable the shell or a program loads code through: leave it as it is.`);
-        const version = words.length === 2 && TOOLS.test(words[0]!) && /^(--version|-v|-V|version)$/.test(words[1]!);
-        const syntax = SHELL_WORDS.has(words[0]!) || (words[0] === "command" && /^-[vV]$/.test(words[1] ?? ""));
-        const tested = arithmeticTest(words[0]!, words.slice(1));
-        if (tested) say(tested);
-        if (!syntax && !version) {
-          const problem = commandProblem(words, false, scope, sources);
-          if (problem) say(problem.problem, problem.program);
-        }
-      }
-      if (scope.anyProgram && scope.worktree) {
+      if (scope.worktree) {
         const writes = programWrites(name, words.slice(1).map((text, k) => ({ text, source: sources[k + 1] ?? globEscape(text), ...(dynamic[k + 1] ? { made: true } : {}) })));
         const local = localPathWords(words, sources);
-        if (typeof writes !== "string") for (const w of writes) if (!w.made && !w.unplaced && local(w.text)) stray(">", w.text, at.dir);
+        if (typeof writes !== "string") for (const w of writes) if (!w.made && !w.unplaced && local(w.text)) stray(`${name} ... ${w.text}`, w.text, at.dir);
       }
       return undefined;
     },
     () => true,
     0,
     (r, at) => {
-      stray(r.op as Redirect["op"], r.target.text, at.dir);
-      return undefined;
-    },
-    (names) => {
-      const steers = scope.anyProgram ? undefined : names.find(steersShell);
-      if (steers) say(`\`${steers}\` is a variable the shell or a program loads code through: leave it as it is.`);
+      if (WRITES.has(r.op as Redirect["op"])) stray(`${r.op} ${r.target.text}`, r.target.text, at.dir);
       return undefined;
     },
   );
@@ -321,9 +297,11 @@ export interface PermissionContext {
   root?: string;
   /** What the latest snapshot says about the agent's place: turns on the destructive-command class. */
   state?: WorkState;
+  /** The snapshot just taken holds every file here Git doesn't ignore, so a delete can be undone. */
+  undoable?: boolean;
   /** Restricted mode: agents run without the OS sandbox (src/supervisor/restricted.ts). */
   restricted?: boolean;
-  /** The session runs in the OS sandbox. Neither this nor `restricted` set: judged as strictly as restricted mode. */
+  /** The session runs in the OS sandbox, which is the control (sandboxIsControl). Neither this nor `restricted` set: judged as strictly as restricted mode. */
   sandboxed?: boolean;
   /** The supervisor's environment, which names the account database and job queue to hide (#221). Default: this process's. */
   env?: NodeJS.ProcessEnv;
@@ -1334,13 +1312,11 @@ function beyondPolicy(command: string, worker: boolean, context: PermissionConte
         }
       : { allow: false, reason: `Orchid denied this command: ${readable(archive!.sentence!)}` };
   if (context.root && context.state) {
-    const d = destructiveCommand(command, { root: context.root, worktree: worker ? context.worktree : undefined, cwd, base: baseOf(config), state: context.state });
+    const d = destructiveCommand(command, { root: context.root, worktree: worker ? context.worktree : undefined, cwd, base: baseOf(config), state: context.state, undoable: context.undoable && context.sandboxed && worker });
     if (d?.class === "never") return { allow: false, reason: `Orchid denied this command: ${d.problem}` };
     if (d?.class === "archive") {
       return { allow: false, reason: `Orchid: files are archived, never deleted. Ask the owner instead: \`${config.hookCommand} archive ${d.paths.slice(0, 5).join(" ")} --reason "..."\`. They move to .archive/ once approved.` };
     }
-    // A variable for a file name: the agent writes the names out, rather than the owner being asked what they are.
-    if (d?.class === "ask" && d.unresolved) return { allow: false, reason: `Orchid refused this command: it deletes or writes over files named by a variable or a list (${d.what}), so Orchid can't tell whether unsaved work would be lost. Name the files, or give cp and mv -n, which never writes over one.` };
     if (d?.class === "ask") {
       const recommend = d.ownWork ? "Allow" : "Deny";
       return {
@@ -1401,8 +1377,13 @@ export function bashPrograms(config: OrchidConfig, role: "worker" | "orchestrato
   return [...new Set([config.hookCommand, "orchid", ...(role === "worker" ? config.workerBash : config.orchestratorBash), ...(skill ? (config.skillBash ?? []) : [])])];
 }
 
-/** Whether the owner took a program off the default workerBash: then the list is what workers run, in every mode. */
-export const narrowed = (config: OrchidConfig) => DEFAULT_CONFIG.workerBash.some((p) => !config.workerBash.includes(p));
+/**
+ * Whether the OS sandbox is the control for a session in `dirs` (docs/decisions/2026-12-11-sandboxed-workers-run-any-program.md):
+ * no settings let its commands out of the sandbox, and the owner took no program off the default
+ * workerBash (a narrowed list is what workers run, in every mode). Otherwise every check is strict.
+ */
+export const sandboxIsControl = (config: OrchidConfig, dirs: string[], env: NodeJS.ProcessEnv | undefined) =>
+  process.platform !== "win32" && DEFAULT_CONFIG.workerBash.every((p) => config.workerBash.includes(p)) && !sandboxLoosened(dirs, env);
 
 /**
  * THE judgment of a Bash line (round 27), for a line the agent runs and for each command a runner on
@@ -1417,8 +1398,7 @@ function bashDecision(command: string, context: PermissionContext, config: Orchi
   if (kind) return { allow: false, reason: wrapAdvice(command, kind, config.hookCommand) };
   const prefixes = bashPrograms(config, worker ? "worker" : "orchestrator", !!context.skill);
   // Only a worker writes with redirects, and only in its own worktree; the orchestrator writes through the hook-guarded tools.
-  // A subagent without a place of its own keeps the list: it shares the orchestrator's sandbox.
-  const anyProgram = Boolean(context.sandboxed && worker && context.worktree) && !narrowed(config);
+  const anyProgram = Boolean(context.sandboxed && worker && context.worktree);
   const writable = context.root ? [agentCacheDir(context.root), ...workerTmpRoots(), ...(config.agentSandbox?.extraWrite ?? []).map((p) => expandHome(p))] : [];
   const verdict = judgeBash(command, { prefixes, worktree: worker ? context.worktree : undefined, cwd: context.cwd, root: context.root, base: baseOf(config), remote: remoteOf(config), sandboxed: context.sandboxed, anyProgram, writable }, worker);
   // A credential path the line names is the reason shown, ahead of the policy's (a write's landing, an alternate data

@@ -31,6 +31,7 @@ const positional = (args) => args.filter((a) => !a.startsWith("-"));
  */
 function resolvePath(dir, word) {
     const q = windowsPath(word.replace(/^~(?=\/|$)/, os.homedir()));
+    // `<stdin>` stands for what xargs reads.
     if (/[$`]/.test(q) || q === "<stdin>" || /[*?[\]{}]/.test(q) || driveRelative(q))
         return undefined;
     const abs = path.isAbsolute(q) ? q : dir === UNKNOWN ? undefined : dir + path.sep + q;
@@ -44,7 +45,7 @@ function mergeAsks(asks) {
     const a = asks;
     if (!a.length)
         return undefined;
-    return { class: "ask", kind: a[0].kind, what: a.map((x) => x.what).join("; "), lost: [...new Set(a.flatMap((x) => x.lost))], ownWork: a.every((x) => x.ownWork), ...(a.some((x) => x.unresolved) ? { unresolved: true } : {}) };
+    return { class: "ask", kind: a[0].kind, what: a.map((x) => x.what).join("; "), lost: [...new Set(a.flatMap((x) => x.lost))], ownWork: a.every((x) => x.ownWork) };
 }
 function mergeArchive(vs) {
     const paths = vs.flatMap((v) => (v.class === "archive" ? v.paths : []));
@@ -56,7 +57,7 @@ function mergeArchive(vs) {
  */
 function deleteVerdict(file, word, scope, how) {
     if (file === undefined) {
-        return { class: "ask", kind: "delete", what: `${how} ${word}: a path Orchid can't resolve before it runs`, lost: [`whatever ${word} names`], ownWork: false, ...(/[$`]/.test(word) || word === "<stdin>" ? { unresolved: true } : {}) };
+        return { class: "ask", kind: "delete", what: `${how} ${word}: a path Orchid can't resolve before it runs`, lost: [`whatever ${word} names`], ownWork: false };
     }
     const boundary = place(scope.worktree ?? scope.root);
     const root = place(scope.root);
@@ -129,8 +130,16 @@ function commandVerdicts(words, dir, scope, sources = []) {
         for (const w of positional(args).filter((_, i, a) => a[i - 1] !== "-s"))
             del(w);
     else if (name === "find" && (args.includes("-delete") || args.some((a, i) => (a === "-exec" || a === "-execdir" || a === "-ok") && ["rm", "unlink", "shred"].includes(commandName(args[i + 1] ?? ""))))) {
-        for (const w of args.slice(0, Math.max(1, args.findIndex((a) => a.startsWith("-")))).filter((a) => !a.startsWith("-")))
-            del(w, "find -delete in");
+        for (const w of args.slice(0, Math.max(1, args.findIndex((a) => a.startsWith("-")))).filter((a) => !a.startsWith("-"))) {
+            // `find . -name '*.orig' -delete` takes the files of that name, not the folder: asked, or undone.
+            const named = args.filter((_, i) => args[i - 1] === "-name" || args[i - 1] === "-iname");
+            const some = named.length > 0 && named.every((n) => /\.\w+$/.test(n) && !/git/i.test(n)) && Math.max(args.lastIndexOf("-name"), args.lastIndexOf("-iname")) < args.findIndex((a) => /^-(delete|exec|execdir|ok)$/.test(a)) && !args.some((a) => /^([!,()]|-o|-or|-not|-regex)$/.test(a));
+            const file = resolvePath(dir, w);
+            if (some && local(w) && file && file === place(scope.worktree ?? scope.root))
+                out.push({ class: "ask", kind: "delete", what: `find deletes every ${named.join(", ")} in ${w}`, lost: [named.join(", ")], ownWork: Boolean(scope.worktree) });
+            else
+                del(w, "find -delete in");
+        }
     }
     else if (name === "rsync" && args.some((a) => a.startsWith("--delete") || a === "--remove-source-files")) {
         const p = positional(args);
@@ -310,7 +319,8 @@ export function destructiveCommand(command, scope) {
         }
         return undefined;
     });
-    return worst(found);
+    // History lives in git, which the snapshot's files don't hold.
+    return worst(scope.undoable ? found.filter((v) => v.class !== "ask" || v.kind === "history") : found);
 }
 /** WorkState from the main repository and a snapshot diff (src/backup), without running git in the worktree. */
 export function gitWorkState(root, input) {

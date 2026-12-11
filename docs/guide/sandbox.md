@@ -464,7 +464,7 @@ What happens depends on the files:
 | --- | --- |
 | Ignored files, and the temp folder | Free |
 | Tracked files in the main checkout | The archive flow, as before |
-| Uncommitted or untracked files (anything a snapshot shows changed) | Asks you |
+| Uncommitted or untracked files (anything a snapshot shows changed) | A sandboxed worker in its own worktree: free when the snapshot just taken holds them all. Otherwise asks you |
 | Anything outside the agent's worktree, the worktree itself, the project, or `.git` | Never |
 
 **Throwing away uncommitted work.** This covers:
@@ -475,7 +475,11 @@ What happens depends on the files:
 - `git stash drop` and `git stash clear`;
 - `git worktree remove --force`.
 
-These are free when nothing would be lost, and ask otherwise.
+These are free when nothing would be lost, and ask otherwise. For a sandboxed worker the snapshot
+just taken counts here too, except for `stash` and `worktree remove`.
+
+That snapshot counts only when it left nothing out: no file over `backups.maxFileMb`, no nested
+repository, and no `.env` file at the worktree's top. Ignored files are in no snapshot.
 
 **Rewriting history.** This covers:
 

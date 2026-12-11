@@ -219,10 +219,10 @@ like every command `orchid run` runs for an agent. `orchid sandbox show <name> <
 ## Agent commands
 
 The supervisor answers each Bash call itself. In the OS sandbox a worker runs any program, with
-loops, variables and files made in its own worktree, and the orchestrator may use the same shell forms
-with its own programs
-([what stays refused](../decisions/2026-12-11-sandboxed-workers-run-any-program.md)). In restricted
-mode, on Windows, or once you take a default program off `workerBash`, the list below holds:
+loops, variables and files made in its own worktree
+([what stays refused](../decisions/2026-12-11-sandboxed-workers-run-any-program.md)). The list below
+holds for the orchestrator, and for workers in restricted mode, on Windows, once you take a default
+program off `workerBash`, or while a Claude Code settings file changes the sandbox (`sandbox.excludedCommands`, say):
 
 - Orchid itself, and the programs in `orchestratorBash` or `workerBash` (and `skillBash` while
   a skill that bundles code runs: a scripts or bin folder, or a script or executable beside its
