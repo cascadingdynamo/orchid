@@ -5,6 +5,8 @@ import { defaultBudget, hardTimeout, idleShare, onCI, suiteWorkers } from "./tes
 export default defineConfig(async () => ({
   test: {
     include: ["test/**/*.test.ts"],
+    // The terminal journeys run on their own (vitest.journeys.config.ts, `npm run test:journeys`).
+    exclude: ["**/node_modules/**", "test/journeys/**/*.journey.test.ts"],
     // The hard timeout of a test that states no budget (test/time-budget.ts): its default budget,
     // larger on Windows, where starting a process is several times slower, and on Windows CI times
     // SLOWDOWN_MARGIN to ride out runner slowdowns (#412). A test past 75% of its budget, not of

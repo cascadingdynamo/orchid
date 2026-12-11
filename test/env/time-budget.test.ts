@@ -264,20 +264,30 @@ describe("the suite's time budget (#218, #336)", () => {
   });
 
   it("keeps every hard timeout on Windows CI within a quarter of the Windows job's timeout, so a hang fails as a named test (#412)", () => {
-    // The job timeouts live in the CI plan (#339 P4); the shortest Windows one is the limit.
-    const plan = JSON.parse(readFileSync(path.join(root, ".github", "ci-plan.json"), "utf8")) as { test: { os: string; timeout: number }[] };
-    const windows = plan.test.filter((t) => t.os === "windows-latest").map((t) => t.timeout);
-    expect(windows.length, "the Windows test jobs in .github/ci-plan.json").toBeGreaterThan(0);
-    const limit = Math.min(...windows) * 60_000 * JOB_SHARE;
-    expect(hardTimeout(defaultBudget("win32"), "win32", WIN_CI)).toBeLessThanOrEqual(limit);
+    // The job timeouts live in the CI plan (#339 P4). Each test file is held to the job that runs
+    // it: the terminal journeys (test/journeys/*.journey.test.ts) to the journeys job, the rest to
+    // the test jobs. The shortest Windows timeout of that job is the limit.
+    const plan = JSON.parse(readFileSync(path.join(root, ".github", "ci-plan.json"), "utf8")) as { test: { os: string; timeout: number }[]; journeys?: { run: { os: string; timeout: number }[] } };
+    const shortest = (jobs: { os: string; timeout: number }[], what: string) => {
+      const windows = jobs.filter((t) => t.os === "windows-latest").map((t) => t.timeout);
+      expect(windows.length, `the Windows ${what} in .github/ci-plan.json`).toBeGreaterThan(0);
+      expect(windows.every(Number.isFinite), `every Windows ${what} names its timeout`).toBe(true);
+      return Math.min(...windows) * 60_000 * JOB_SHARE;
+    };
+    const testLimit = shortest(plan.test, "test jobs");
+    const journeyLimit = shortest(plan.journeys?.run ?? [], "journey jobs");
+    const isJourney = (file: string) => /^test\/journeys\/.*\.journey\.test\.ts$/.test(file);
+    const limitOf = (file: string) => (isJourney(file) ? journeyLimit : testLimit);
+    expect(hardTimeout(defaultBudget("win32"), "win32", WIN_CI)).toBeLessThanOrEqual(Math.min(testLimit, journeyLimit));
     const stated = checkedAll().stated.filter((b) => !b.file.startsWith(FIXTURE_PREFIX));
     expect(stated.length).toBeGreaterThan(20);
+    expect(stated.filter((b) => isJourney(b.file)).length, "the journeys' budgets are read and held to their own job").toBeGreaterThan(0);
     expect(stated.filter((b) => !Number.isFinite(b.ms))).toEqual([]);
     // A test skipped on Windows never starts there: its hard timeout takes nothing from that job.
-    const over = stated.filter((b) => b.windows && budget(b.ms, "a stated budget, checked here", "win32", WIN_CI) > limit);
+    const over = stated.filter((b) => b.windows && budget(b.ms, "a stated budget, checked here", "win32", WIN_CI) > limitOf(b.file));
     expect(stated.filter((b) => !b.windows).length, "tests skipped on Windows, read by test/timeout-check.ts").toBeGreaterThan(0);
     expect(pinnedKeys(over)).toEqual(OVER_BEFORE_ROOM);
-    for (const b of over) expect(b.ms * WINDOWS_FACTOR, `${b.file}:${b.line}`).toBeGreaterThan(limit);
+    for (const b of over) expect(b.ms * WINDOWS_FACTOR, `${b.file}:${b.line}`).toBeGreaterThan(limitOf(b.file));
   }, CHECK_BUDGET);
 
   it("reads CI once, when the budget file loads: a test that stubs CI changes neither its timeout nor the guard (#412)", () => {
