@@ -231,9 +231,15 @@ export function preMergeHold(ledger, root, config, stream, pr) {
     // A second party (#623): the orchestrator, with the request in view, gives each finding the reviewer
     // did not call a correction a recommendation (or marks it one) before the PR merges past it.
     const unread = r.findings.filter((id) => ledger.getTask(id)?.status === "inbox" && !isCorrection(ledger, id) && !inboxRecommendation(ledger, id));
+    // Its own kind: no finish task may build an inbox improvement into the PR (finish.ts FINISHABLE).
     if (!fixes.length && unread.length)
-        return { kind: "findings", text: `${label} waits for the orchestrator's look at ${unread.join(", ")}, which the blind review did not call a correction: \`${config.hookCommand} task update <id> --recommend promote|note|drop --why "..."\`, or \`--correction\` when it is one.${told}` };
-    if (fixes.length)
-        return { kind: "findings", text: `The blind review of ${label} before merge found ${fixes.length} problem(s) for the stream to fix: ${fixes.join(", ")}.${told}` };
+        return { kind: "orchestrator", text: `${label} waits for the orchestrator's look at ${unread.join(", ")}, which the blind review did not call a correction: \`${config.hookCommand} task update <id> --recommend promote|note|drop --why "..."\`, or \`--correction\` when it is one.${told}` };
+    if (fixes.length) {
+        // Say where each correction is: a fix in the stream, or waiting in the inbox (the owner is reviewing its parent's follow-ups).
+        const inbox = fixes.filter((id) => ledger.getTask(id)?.status === "inbox");
+        const stream_ = fixes.filter((id) => !inbox.includes(id));
+        const where = [stream_.length ? `${stream_.join(", ")} for the stream to fix` : "", inbox.length ? `${inbox.join(", ")} waiting in the inbox for you` : ""].filter(Boolean).join("; ");
+        return { kind: "findings", text: `The blind review of ${label} before merge found ${fixes.length} problem(s): ${where}.${told}` };
+    }
     return undefined;
 }

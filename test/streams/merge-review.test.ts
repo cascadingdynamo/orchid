@@ -3,6 +3,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { landReady } from "../../src/streams/land.js";
 import { REFETCH } from "../../src/streams/pre-merge.js";
+import { headWaits } from "../../src/streams/pressure.js";
+import { finishOffer } from "../../src/streams/finish.js";
 import { ownsPath } from "../../src/streams/next.js";
 import { blindBrief, blindReview, finishBlindReview, pendingBlindReviews, preMergeReview, recordFinding, requestPreMergeReview } from "../../src/streams/blind-review.js";
 import { FakeIssueSource } from "../../src/github/issues.js";
@@ -231,6 +233,9 @@ describe("review before merge for critical areas (#110)", () => {
     const waiting = (await landReady(env))[0]!;
     expect(waiting.action).toBe("waiting");
     expect(waiting.lines.join(" ")).toContain(`waits for the orchestrator's look at ${later.id}`);
+    // The orchestrator's own to-do, never a finish task that could build the improvement into the PR.
+    expect(headWaits(env.ledger, "parser")!.kinds).toEqual(["orchestrator"]);
+    expect(finishOffer(env.ledger, env.config)).toBeUndefined();
     expect((await w.orchid("task", "update", later.id, "--recommend", "note", "--why", "Wording only; nothing breaks.")).code).toBe(0);
     expect((await landReady(env))[0]!.action).toBe("merged");
     expect(w.pulls.prs[0]!.merged).toBe(true);
@@ -239,9 +244,13 @@ describe("review before merge for critical areas (#110)", () => {
 
   it("the orchestrator marks a mislabelled pre-merge finding a correction: fixed in the stream, and the PR waits (#623)", async () => {
     const { w, env } = await roundThree();
-    const real = recordFinding(env.ledger, "parser", { ...issue, title: "Grant works for anyone", relevance: "outside", cause: "grant has no owner check" }, "rev-3", undefined, env);
+    const real = recordFinding(env.ledger, "parser", { ...issue, title: "Grant works for anyone", relevance: "improvement", cause: "grant has no owner check" }, "rev-3", undefined, env);
+    const extra = recordFinding(env.ledger, "parser", { ...issue, title: "Grant could also revoke", relevance: "outside", cause: "no revoke command" }, "rev-3", undefined, env);
     expect(real).toMatchObject({ status: "inbox", stream_id: null });
     finishBlindReview(env.ledger, "parser", "rev-3");
+    // Outside the request is scope only the owner adds: never made stream work by a mark.
+    expect(await w.orchid("task", "update", extra.id, "--correction")).toMatchObject({ code: 1, err: expect.stringContaining("outside the owner's request") });
+    expect(env.ledger.getTask(extra.id)).toMatchObject({ status: "inbox", stream_id: null });
     expect((await w.orchid("task", "update", real.id, "--correction")).code).toBe(0);
     expect(env.ledger.getTask(real.id)).toMatchObject({ status: "ready", stream_id: "parser" });
     expect(preMergeReview(env.ledger, "parser")).toMatchObject({ verdict: "issues" });
@@ -249,6 +258,24 @@ describe("review before merge for critical areas (#110)", () => {
     expect(w.pulls.prs[0]!.merged).toBe(false);
     // From round 3 the owner hears of it, as of any open correction.
     expect(String(env.ledger.listEvents({ kind: "stream.premerge_rounds" }).at(-1)?.payload.text ?? "")).toContain(`${real.id} (marked a correction by the orchestrator)`);
+  });
+
+  it("a correction held in the inbox by the follow-up cap is said to be there, not in the stream (#623)", async () => {
+    const { w, env } = await roundThree();
+    const capped = { ...env, config: { ...env.config, followUpCap: 1 } };
+    // A parent still at work: the cap pauses it once it has one open follow-up.
+    env.ledger.updateTask("T1", { status: "running" });
+    const first = recordFinding(env.ledger, "parser", { ...issue, title: "Grant ignores --expires", relevance: "plan", cause: "expires flag unread" }, "rev-3", undefined, capped);
+    const held = recordFinding(env.ledger, "parser", { ...issue, title: "Grant skips the owner check", relevance: "security", cause: "grant skips requireOwner" }, "rev-3", undefined, capped);
+    expect(first).toMatchObject({ status: "ready", stream_id: "parser" });
+    expect(held).toMatchObject({ status: "inbox", stream_id: null });
+    finishBlindReview(env.ledger, "parser", "rev-3");
+    // The stream's own work is done; the owner has the follow-ups question.
+    env.ledger.updateTask(first.id, { status: "done" });
+    env.ledger.updateTask("T1", { status: "done" });
+    const text = (await landReady(env))[0]!.lines.join(" ");
+    expect(text).toContain(`${first.id} for the stream to fix; ${held.id} waiting in the inbox for you`);
+    expect(w.pulls.prs[0]!.merged).toBe(false);
   });
 
   it("from round 3, an open plan correction is told to the owner too (#623)", async () => {

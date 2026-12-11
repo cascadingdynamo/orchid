@@ -271,6 +271,9 @@ export function markCorrection(ledger, taskId, by, root) {
     const e = findingEvidence(ledger, taskId);
     if (e?.when !== "before-merge")
         throw new Error(`${taskId} is not a pre-merge review finding; only those are marked corrections. After landing, recommend Promote instead.`);
+    // Outside the request is extra scope: only the owner adds it (Promote), never a mark (#623).
+    if (e.relevance === "outside")
+        throw new Error(`${taskId} is outside the owner's request, so it is not a correction: making it stream work adds scope only the owner can add. Recommend Promote if it should be done.`);
     if (!fixesInStream(ledger, e.stream))
         throw new Error(`Stream ${e.stream} is not before merge any more; recommend Promote on ${taskId} instead.`);
     ledger.transaction(() => {

@@ -159,10 +159,12 @@ follow-up cap, what it serves):
 - **Everything else**, and **every finding after landing**, waits in the inbox under Next release
   for you. A label alone never makes work after landing.
 - A second party checks the label: the orchestrator, with your request in view, gives each such
-  inbox item a recommendation (Promote for a correction), and a pre-merge PR waits until it has.
+  inbox item a recommendation (Promote for a correction), and a pre-merge PR waits until it has
+  ("waits for the orchestrator's look"; its own to-do, never a finish task, so no worker builds
+  the improvement into the PR).
   When a pre-merge finding the reviewer called an improvement is really a correction, the
   orchestrator marks it so (`orchid task update <id> --correction`): it is fixed in the stream and
-  the PR waits for it.
+  the PR waits for it. A finding outside your request is refused: that is new scope, yours to add.
 - Findings that name the same root cause are one task, at the most serious relevance of them
   (security, then request, then plan, then the rest); each one's evidence is shown in
   `orchid task show`, its issue and its card.

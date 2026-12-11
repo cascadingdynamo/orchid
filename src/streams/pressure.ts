@@ -31,6 +31,7 @@ export const WAIT_KINDS = [
   "ci-failed", // a required check failed
   "stale-head", // the PR is not at the branch's head
   "tasks", // the stream has unfinished tasks (a fix round under way)
+  "orchestrator", // the orchestrator's look at pre-merge findings not called corrections (#623): its own to-do, never a finish task
   // Outside Orchid's own work: shown, never a reason to slow new starts by themselves.
   "ci-queued", // required checks wait for a CI runner, or have not reported yet
   "ci-running", // required checks are running
@@ -55,7 +56,7 @@ export interface Wait {
   blocker?: string;
 }
 
-const ACTIONABLE = new Set<WaitKind>(["changes", "changes-held", "findings", "ci-failed", "stale-head", "tasks"]);
+const ACTIONABLE = new Set<WaitKind>(["changes", "changes-held", "findings", "ci-failed", "stale-head", "tasks", "orchestrator"]);
 const EXTERNAL = new Set<WaitKind>(["ci-queued", "ci-running", "review-pending", "owner"]);
 
 export const isActionable = (k: WaitKind) => ACTIONABLE.has(k);
