@@ -4,6 +4,8 @@ import type { Command } from "commander";
 import path from "node:path";
 import { agentPath, callerOf, ownerAnswered } from "../authority/index.js";
 import { ownerRequest } from "../direction/record.js";
+import { objectiveOf, requestContext } from "../streams/checklist.js";
+import type { Task } from "../ledger/ledger.js";
 import { askedAbout } from "../streams/worker-status.js";
 import { maintenanceKeeps } from "../actors/index.js";
 import { reachLines } from "../docs/hits.js";
@@ -134,7 +136,7 @@ export function registerHonestyCommands(program: Command, task: Command, ctx: Ct
       deps.out(
         [
           `${id}: ${t.title}${t.issue ? ` (issue #${t.issue})` : ""}, ${statusLabel(p.ledger, t)}.`,
-          ...(request ? [`The owner's request (${request.ref}) comes first in the checklist, each line a point: an explicit requirement left out, or something it excludes added, fails its point, whatever the plan says.`] : []),
+          ...(request ? requestNote(p, t, request) : []),
           ...decided.map((q) => `The owner decided in question #${q.id} ("${q.text}"): ${q.answer}. That answer changes the request where they differ.`),
           r ? `Proof to re-run on the default branch: ${r.command}${r.test ? ` (test ${r.test})` : ""}; it showed: ${r.output}` : "No reproduction recorded: re-run the task's tests on the default branch.",
           "## Proof",
@@ -207,4 +209,15 @@ export function registerHonestyCommands(program: Command, task: Command, ctx: Ct
       const what = r.when === "before-merge" ? `Blind review of ${stream} before merge` : `Blind review of ${stream}`;
       deps.out(r.findings.length ? `${what}: ${r.findings.length} finding(s), ${r.findings.join(", ")}.` : `${what}: nothing it could break${r.when === "before-merge" ? "; its PR may merge" : ""}.`);
     });
+}
+
+/** What the verifier is told about the owner's request (#620): the whole of it on the objective's root, the exclusions on every other task. */
+function requestNote(p: Project, t: Task, request: { ref: string; text: string }): string[] {
+  const root = objectiveOf(p.ledger, t)?.root;
+  if (root && root.id !== t.id) return [`This task serves the owner's request (${request.ref}) with others: check its own plan, and that it adds nothing the request excludes. The whole request is checked on ${root.id} once all its tasks have landed.`];
+  const context = requestContext(request.text);
+  return [
+    `The owner's request (${request.ref}) is the checklist, each line a point, checked on main now that all its tasks have landed: an explicit requirement left out, or something it excludes added, fails its point, whatever the plan says.`,
+    ...(context.length ? [`Context about how to work, not checked: ${context.map((c) => `"${c}"`).join(" ")}`] : []),
+  ];
 }

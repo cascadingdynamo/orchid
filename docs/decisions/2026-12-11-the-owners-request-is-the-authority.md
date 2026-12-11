@@ -39,8 +39,13 @@ read (`ownerRequest`, src/direction/record.ts), so it survives restarts and clea
 - The orchestrator prompt and the orchid-plan skill say the request wins: keep every explicit
   requirement, add nothing it excludes, correct the plan yourself, and ask only for real ambiguity,
   infeasibility or a material trade-off, once, with `question ask --about task:<id>`. No plan review.
-- Verification: `taskChecklist` puts every line of the request first (bullets and sentences: an
-  exclusion in prose counts). The verifier (and the blind reviewer's goal) see it; an unticked line is
+- Verification at two levels. The objective is the tasks serving the same message; its root is
+  the first filed. Each other task checks its own plan plus "adds nothing the request excludes".
+  The root checks every line of the request (bullets and sentences: an exclusion in prose counts),
+  and its verification waits until every task of the objective has landed, so the whole request is
+  checked once, against main, before completion. Lines about how to work ("work independently",
+  "choose ... yourself") are context, shown and never checked. The verifier (and the blind
+  reviewer's goal) see this; an unticked line is
   the existing failed check: the task is planned again for the orchestrator, no owner question until
   the existing third failure. `task checklist` prints the owner's answers about the task, which amend
   the request. The one new check is that the checklist has these lines; no new gate.
@@ -53,7 +58,9 @@ shows "⭐ Use this answer" (one press) and prefills the Answer form. Nothing wa
 Completion reuses the roadmap-done Idle (Maintenance, src/streams/roadmap-done.ts): with no ROADMAP
 task, the tasks that serve an owner request are the planned set. When they and every other task are
 done, landed, verified and reviewed, no streams are open and no setup answer or plan piece is on its
-way, Orchid enters Maintenance and says once what was done. Inbox findings are the owner's to promote,
+way, and no owner message is waiting for or in its turn, Orchid enters Maintenance and says once
+what was done. Leaving for a setup answer clears the fired mark, so if no task follows, the same work
+settles into Maintenance again. Inbox findings are the owner's to promote,
 not open work: they no longer hold completion back (roadmap or not) and are counted in the line. An
 answer to a setup question the owner had left resumes development like a new task.
 
@@ -65,8 +72,8 @@ flight lands and is checked. Wrap-up stays useful for stopping early with work i
 
 - Tasks verified before this change that serve a Discord request show as not verified until a
   verifier checks the request's lines.
-- Every request line is a point, including "work independently"; the verifier ticks such a line with
-  its evidence. Simpler than judging which lines are requirements, and nothing the owner wrote is lost.
+- "How to work" lines are told apart by a short word list (yourself, independently, ask me, my
+  input); a line it misses is checked like a requirement.
 - Follow-up tasks are checked against their own plan; the parent carries the request.
 - The roadmap and Maintenance texts elsewhere (status line, orchestrator brief) still say "the
   roadmap is done".

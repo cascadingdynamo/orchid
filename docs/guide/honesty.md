@@ -110,9 +110,11 @@ twice. `orchid next` says when.
   An issue whose author Orchid cannot tell, or one Orchid filed itself, is not taken as the
   owner's: it is labelled the same way and its comment says the author is unknown.
 - **Before closing.** The issue body is split into a checklist (bullets, numbered points, "Done
-  when" lines, and the plan's Done when lines). A task that serves your Discord message, with no
-  issue, takes every line of that message instead, ahead of the plan's: the request is the
-  authority, and your answers to questions about the task (`--about task:<id>`) amend it (#620). `orchid task checklist <id>` prints it with the
+  when" lines, and the plan's Done when lines). Work that serves your Discord message, with no
+  issue, is checked at two levels (#620): each task checks its own plan and that it adds nothing
+  the message excludes; the first task filed for it checks every line of the message on main, once
+  all its tasks have landed. Lines about how to work ("work independently") are shown as context,
+  not checked. Your answers to questions about a task (`--about task:<id>`) amend the request. `orchid task checklist <id>` prints it with the
   proof to re-run; the verifier checks each point on the default branch and records
   `orchid task verify <id> --file <report>` (`-` reads stdin). Only that verifier, registered with
   `--verify <id>`, or you may record it (#433). Verifiers and reproducers are registered under the

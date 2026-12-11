@@ -6,12 +6,14 @@ import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
-import { askIntent, foundInRepo } from "../../src/direction/intent.js";
+import { applyIntent, askIntent, foundInRepo } from "../../src/direction/intent.js";
 import { finishBlindReview } from "../../src/streams/blind-review.js";
 import { afterMerged } from "../../src/streams/merge.js";
 import { nextWork } from "../../src/streams/next.js";
 import { checkRoadmapDone } from "../../src/streams/roadmap-done.js";
-import { recordVerification, taskChecklist } from "../../src/streams/verify.js";
+import { awaitingVerification, recordVerification, taskChecklist } from "../../src/streams/verify.js";
+import { ADDS_NOTHING_EXCLUDED } from "../../src/streams/checklist.js";
+import { OwnerQueue } from "../../src/discord/owner-queue.js";
 import { workState } from "../../src/streams/work-state.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { tempRepo, testEnv, testProject } from "../helpers.js";
@@ -96,7 +98,10 @@ async function briefed() {
   const repo = tempRepo();
   const project = testProject(repo);
   const client = new FakeChatClient(CHANNELS, ["tasks"]);
+  let release: (() => void) | undefined;
   const runner = new FakeSessionRunner(async (m, s) => {
+    // "Also" messages hold their turn until the test releases it.
+    if (m.includes("Also,")) await new Promise<void>((r) => (release = r));
     const link = /\[Their message: (\S+)\. /.exec(m)?.[1];
     if (link && m.includes("Markdown link checker")) await orchid(repo, ORCH, "task", "add", "link-checker", "Markdown link checker CLI", "--kind", "feature", "--serves", `request:${link}`);
     s.emit({ type: "text", text: "On it." });
@@ -112,12 +117,13 @@ async function briefed() {
   let live = await start();
   await client.deliver({ authorId: OWNER, channelId: "c-orch", content: BRIEF });
   await waitFor(() => !!project.ledger.getTask("link-checker"), "the task filed");
+  await waitFor(() => new OwnerQueue(project.ledger).list().length === 0, "the brief's turn to finish");
   const restart = async () => {
     await live.bot.stop();
     await live.supervisor.stop();
     live = await start();
   };
-  return { repo, project, ledger: project.ledger, client, runner, restart, get bot() {
+  return { repo, project, ledger: project.ledger, client, runner, restart, release: () => release?.(), get bot() {
     return live.bot;
   } };
 }
@@ -231,6 +237,8 @@ describe("setup questions and completion from a detailed brief (#621)", () => {
     const notices = t.client.inChannel("alerts").filter((m) => m.content.includes("**Maintenance**"));
     expect(notices).toHaveLength(1);
     expect(notices[0]!.content).toContain("what you asked for is done (Markdown link checker CLI)");
+    // What really happens to a new request: it waits in the inbox until promoted.
+    expect(notices[0]!.content).toContain("A new request goes to your inbox, and promoting it");
     expect(nextWork(t.ledger, DEFAULT_CONFIG, t.project.paths.dir, t.repo).action).toBe("wait");
     expect(isIdle(t.ledger)).toBe(true);
   });
@@ -246,5 +254,45 @@ describe("setup questions and completion from a detailed brief (#621)", () => {
     expect((await check()).changed, "open setup questions hold nothing").toBe("entered");
     t.ledger.answerQuestion(purpose!.id, "Keep Markdown docs free of dead links.", { kind: "owner", id: "owner" });
     expect((await check()).changed).toBe("left");
+    // Orchid applies the answer; no task follows from a purpose, so the same work settles again.
+    applyIntent(t.ledger, path.join(t.repo, "ROADMAP.md"), { kind: "owner", id: "owner" }, "approvals");
+    expect((await check()).changed).toBe("entered");
+  });
+
+  it("does not enter Maintenance while the orchestrator is still answering a new owner message", async () => {
+    const t = await briefed();
+    landed(t, PLAN.replace(/## Done when[\s\S]*/, ""));
+    finishBlindReview(t.ledger, "lc", "owner");
+    const task = t.ledger.getTask("link-checker")!;
+    recordVerification(t.ledger, task, { commit: "abc", proof: "p => ok", points: taskChecklist(t.ledger, task).map((p) => ({ text: p, ok: true, evidence: "ok" })), actor: "owner" }, OWNER_WHO);
+    await t.client.deliver({ authorId: OWNER, channelId: "c-orch", content: "Also, add a --quiet flag." });
+    const check = () => checkRoadmapDone(t.ledger, DEFAULT_CONFIG, t.project.paths.dir, t.repo, undefined);
+    expect(await check()).toEqual({});
+    t.release();
+    await waitFor(() => new OwnerQueue(t.ledger).list().length === 0, "the queue to empty", 5000);
+    expect((await check()).changed).toBe("entered");
+  });
+});
+
+describe("the request is checked at two levels when the work is split (#620)", () => {
+  it("each task checks its own plan and the exclusions; the root checks the whole request once all have landed", async () => {
+    const t = await briefed();
+    const link = /request:(\S+)/.exec(JSON.stringify(t.ledger.listEvents({ kind: "task.serves" }).map((e) => `request:${e.payload.ref}`)))![1]!.replace(/"\]?$/, "");
+    expect((await orchid(t.repo, ORCH, "task", "add", "json-output", "JSON output format", "--kind", "feature", "--serves", `request:${link}`)).code).toBe(0);
+    const second = t.ledger.getTask("json-output")!;
+    expect(taskChecklist(t.ledger, second)).toEqual(["JSON output format", ADDS_NOTHING_EXCLUDED]);
+    const root = taskChecklist(t.ledger, t.ledger.getTask("link-checker")!);
+    expect(root).toContain("Provide human-readable output and an optional JSON output format.");
+    // How to work is context, neither failed nor ticked.
+    expect(root.some((p) => p.startsWith("Work independently"))).toBe(false);
+    landed(t, PLAN.replace(/## Done when[\s\S]*/, ""));
+    expect(awaitingVerification(t.ledger).map((x) => x.id), "the root waits for its sibling").not.toContain("link-checker");
+    t.ledger.addStream({ id: "js", lane: "feature", owned_paths: [], branch: "feat/js" });
+    t.ledger.updateTask("json-output", { status: "done", stream_id: "js" });
+    t.ledger.updateStream("js", { status: "merged" });
+    afterMerged(t.ledger, "js", t.repo);
+    expect(awaitingVerification(t.ledger).map((x) => x.id)).toEqual(expect.arrayContaining(["link-checker", "json-output"]));
+    const out = (await orchid(t.repo, ORCH, "task", "checklist", "link-checker")).out;
+    expect(out).toContain('Context about how to work, not checked: "Work independently');
   });
 });

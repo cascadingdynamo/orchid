@@ -11,7 +11,9 @@ import { nextWork, ROADMAP_MAY_BE_DONE } from "./next.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 import { roadmapPath } from "../authority/owner-files.js";
 import { ownerAnswered } from "../authority/tags.js";
-import { awaitedIntents } from "../direction/intent.js";
+import { awaitedIntents, getIntent } from "../direction/intent.js";
+import { listGoals } from "../direction/goals.js";
+import { OwnerQueue } from "../discord/owner-queue.js";
 import { listPieces } from "../direction/plan-pieces.js";
 import { taskServes } from "../direction/serves.js";
 
@@ -79,6 +81,8 @@ export async function checkRoadmapDone(ledger: Ledger, config: OrchidConfig, orc
     // The owner answered a setup question they had left (#621): Orchid applies it outside Maintenance.
     const plan = fresh || section ? false : planComing(ledger);
     if (!fresh && !section && !plan) return {};
+    // Left for the owner's setup answer: if no task follows it, the same work may settle into Maintenance again.
+    if (plan) ledger.setSetting(FIRED_KEY, undefined);
     const what = fresh ? `${fresh.milestone || fresh.roadmap_ref ? "a new ROADMAP task" : "a new task"} (${fresh.id})` : section ? `a new ROADMAP section (${section})` : "the owner's answer about what comes next";
     return leaveIdleOf(ledger, ROADMAP_DONE, what) ? { changed: "left" } : {};
   }
@@ -93,6 +97,8 @@ export async function checkRoadmapDone(ledger: Ledger, config: OrchidConfig, orc
   const next = nextWork(ledger, config, orchidDir, root, { throughHours: true });
   if (next.action !== "wait" || !next.reason.startsWith(ROADMAP_MAY_BE_DONE)) return {};
   if (ledger.listStreams().some((s) => s.status === "open" || s.status === "review")) return {};
+  // An owner message not yet delivered, or whose turn is still running, may be new work.
+  if (new OwnerQueue(ledger).list().length) return {};
   // Inbox items wait for the owner's promote; they are named in the line, never waited on (#621).
   if (ledger.listTasks().some((t) => t.status !== "done" && t.status !== "dropped" && t.status !== "inbox")) return {};
   const inbox = ledger.listTasks().filter((t) => t.status === "inbox").length;
@@ -144,13 +150,16 @@ function requestedTasks(ledger: Ledger): Task[] {
  * open hold nothing: they are not asked again, and leaving them is not a plan.
  */
 function planComing(ledger: Ledger): boolean {
-  return awaitedIntents(ledger).some(ownerAnswered) || listPieces(ledger).some((p) => p.status === "draft" || p.status === "asked");
+  const pieces = listPieces(ledger);
+  // An applied answer about the next release, with nothing drafted from it yet: the orchestrator drafts next.
+  const drafting = !!getIntent(ledger, "release") && !listGoals(ledger).length && !pieces.length;
+  return drafting || awaitedIntents(ledger).some(ownerAnswered) || pieces.some((p) => p.status === "draft" || p.status === "asked");
 }
 
 /** What the owner is told once, when the work they asked for is done and Orchid settles into Maintenance (#621). */
 export function requestDoneLine(titles: string[], inbox = 0): string {
   const named = titles.slice(0, 3).join("; ") + (titles.length > 3 ? `; and ${titles.length - 3} more` : "");
-  return `What you asked for is done: ${named}. It is merged, verified and reviewed, so Orchid is in Maintenance: reproduced bug and security fixes still run, and nothing new starts until you ask for more or resume.${inboxLine(inbox)}`;
+  return `What you asked for is done: ${named}. It is merged, verified and reviewed, so Orchid is in Maintenance: reproduced bug and security fixes still run. A new request goes to your inbox, and promoting it, or Resume, starts development again.${inboxLine(inbox)}`;
 }
 
 /** The inbox items still waiting for the owner, said with the completion (#621). */

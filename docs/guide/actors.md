@@ -121,8 +121,9 @@ no forge is set up while a ROADMAP task has an issue, it does not enter and says
 check runs in Orchid itself, at the end of each issue sync pass, or every minute where no issues
 sync. `orchid next` only reads: agents run it, and no agent turns Idle on or off (#608). You get one Maintenance notice in #alerts, with the **Resume work** button, and the
 terminal says it when it enters and at each start while it lasts. For a standalone objective the
-notice names what you asked for; asking for more, or answering a setup question you had left,
-resumes development.
+notice names what you asked for. A new request goes to your inbox; promoting it, Resume, or
+answering a setup question you had left starts development again. It does not enter while the
+orchestrator is still answering a message of yours.
 
 Following [what Orchid takes on after the roadmap](../decisions/2026-12-07-after-the-roadmap.md),
 this variant still lets fixes through:
