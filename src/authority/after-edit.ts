@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { blobAt, commitAt } from "../git/gate-read.js";
 import type { Ledger } from "../ledger/ledger.js";
@@ -51,7 +52,7 @@ export function keepBeforeEdit(ledger: Ledger, req: EditRequest, toolUseId: stri
     if (existsSync(g.file)) {
       const size = statSync(g.file).size;
       if (size > KEEP_BEFORE_MAX) return `${g.rel} is ${(size / 1048576).toFixed(1)} MB, too big for Orchid to keep a copy before the edit (the most is ${KEEP_BEFORE_MAX / 1048576} MB), so it can't put the file back if the edit changes the owner's part. The edit is refused; ask the owner to make it.`;
-      text = readFileSync(g.file, "utf8");
+      text = readRegularFile(g.file, PROJECT_FILE_MAX);
     }
   } catch (err) {
     return `Orchid could not read ${g.rel} to keep a copy before the edit (${(err as Error).message}), so the edit is refused.`;
@@ -63,7 +64,7 @@ export function keepBeforeEdit(ledger: Ledger, req: EditRequest, toolUseId: stri
 
 function read(file: string): string | null {
   try {
-    return existsSync(file) ? readFileSync(file, "utf8") : null;
+    return existsSync(file) ? readRegularFile(file, PROJECT_FILE_MAX) : null;
   } catch {
     return null;
   }

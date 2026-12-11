@@ -3,7 +3,8 @@ import { lookOnce, tryReal } from "./real-path.js";
 import path from "node:path";
 import { isAgentEnv } from "./actor.js";
 import { parseWorktreePorcelain, WORKTREE_LIST } from "../git/worktrees.js";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import { resolveGitDirs, StampCache, stampEntries, type Stamp } from "../fs/stamp-cache.js";
 
 /**
@@ -64,7 +65,7 @@ export function worktreeListStamp(root: string): Stamp | undefined {
   if (!dirs) return undefined;
   const config = path.join(dirs.common, "config");
   try {
-    if (/^\s*\[\s*include/im.test(readFileSync(config, "utf8"))) return undefined;
+    if (/^\s*\[\s*include/im.test(readRegularFile(config, PROJECT_FILE_MAX))) return undefined;
   } catch {
     // No config: stamped as missing below.
   }
@@ -80,7 +81,7 @@ export function worktreeListStamp(root: string): Stamp | undefined {
   // as written, and insidePlaces resolves links at each check.
   for (const n of names) {
     try {
-      if (!path.isAbsolute(readFileSync(path.join(admin, n, "gitdir"), "utf8").trim())) return undefined;
+      if (!path.isAbsolute(readRegularFile(path.join(admin, n, "gitdir"), PROJECT_FILE_MAX).trim())) return undefined;
     } catch {
       // No gitdir file: stamped as missing below.
     }

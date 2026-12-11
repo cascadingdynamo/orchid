@@ -1,5 +1,6 @@
 import type { Ledger } from "../ledger/ledger.js";
-import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, rmSync, statSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularBytes, readRegularFile } from "../fs/regular-file.js";
 import { replaceFile, safeFolder } from "../fs/daemon-write.js";
 import path from "node:path";
 import { placeOverlap } from "../authority/real-path.js";
@@ -124,7 +125,7 @@ function copyInto(root: string, dir: string): { excludeSkipped?: string } {
   for (const f of OWNER_SESSION_FILES) {
     const from = path.join(root, f);
     // The owner's own file, in the main checkout (read-only to agents), read as it is, with its own permissions.
-    if (existsSync(from)) replaceFile(path.join(dir, f), readFileSync(from), dir, { mode: statSync(from).mode & 0o777 });
+    if (existsSync(from)) replaceFile(path.join(dir, f), readRegularBytes(from, PROJECT_FILE_MAX), dir, { mode: statSync(from).mode & 0o777 });
     else replaceFile(path.join(dir, f), OWNER_FILE_EMPTY[f]!, dir);
   }
   // Orchid's places are clones with a .git folder of their own. A .git file (a linked worktree or a
@@ -142,7 +143,7 @@ function copyInto(root: string, dir: string): { excludeSkipped?: string } {
   const exclude = path.join(info, "exclude");
   // Read only a plain file of the place's own: never a link's or a hard link's target.
   const st = lstatSync(exclude, { throwIfNoEntry: false });
-  const have = st?.isFile() && st.nlink === 1 ? readFileSync(exclude, "utf8") : "";
+  const have = st?.isFile() && st.nlink === 1 ? readRegularFile(exclude, PROJECT_FILE_MAX) : "";
   const lines = new Set(have.split(GIT_LINE));
   const add = OWNER_EXCLUDE_LINES.filter((l) => !lines.has(l));
   if (!add.length && st?.isFile() && st.nlink === 1) return {};

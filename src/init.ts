@@ -3,7 +3,8 @@ import type { ReleaseConfig } from "./release/config.js";
 import { writeProtected } from "./authority/protected-write.js";
 import { PLAN_TEMPLATE } from "./ledger/gates.js";
 import { PR_TEMPLATE } from "./github/roadmap.js";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "./fs/regular-file.js";
 import path from "node:path";
 import { CONFIG_FILE, DEFAULT_CONFIG, loadConfig, projectBase, type OrchidConfig } from "./config.js";
 import { baseBranchProblem, baseNotice, describeBase, keepBase, readKept } from "./git/base-branch.js";
@@ -15,6 +16,7 @@ import { orchidRoot } from "./update/update.js";
 import { setupFromLockfile } from "./setup/lockfile.js";
 import { applyClaudeAttribution, type AttributionConfig } from "./attribution/attribution.js";
 import { GIT_LINE, rewriteText } from "./text/lines.js";
+import { roadmapPath } from "./authority/owner-files.js";
 
 /**
  * Whether a .gitignore's text ignores Orchid's folder, read the way git reads it: lines split at LF
@@ -122,7 +124,7 @@ export function enablePlugins(settings: Record<string, unknown>, plugins: string
 function readSettings(file: string): Record<string, unknown> {
   if (!existsSync(file)) return {};
   try {
-    return JSON.parse(readFileSync(file, "utf8"));
+    return JSON.parse(readRegularFile(file, PROJECT_FILE_MAX));
   } catch (err) {
     throw new Error(`.claude/${path.basename(file)} is not valid JSON; fix it before running init: ${(err as Error).message}`);
   }
@@ -169,7 +171,7 @@ export function initProject(options: InitOptions): InitReport {
     attribution: options.attribution ?? defaults.attribution,
   };
   writeIfMissing(path.join(root, CONFIG_FILE), JSON.stringify(config, null, 2) + "\n", report, root, (file, text) => writeProtected(file, text, root));
-  writeIfMissing(path.join(root, config.roadmap), template.roadmap, report, root);
+  writeIfMissing(roadmapPath(root, config), template.roadmap, report, root);
   for (const [file, content] of Object.entries(template.files ?? {})) {
     writeIfMissing(path.join(root, file), content, report, root);
   }
@@ -183,11 +185,11 @@ export function initProject(options: InitOptions): InitReport {
   // .gitignore: the ledger is local state, never committed.
   const gitignore = path.join(root, ".gitignore");
   // Read as git reads it: a lone CR is inside a line, not a break, so a pattern after one is not seen by git either.
-  const existing = existsSync(gitignore) ? readFileSync(gitignore, "utf8") : "";
+  const existing = existsSync(gitignore) ? readRegularFile(gitignore, PROJECT_FILE_MAX) : "";
   if (!ignoresOrchid(existing)) {
     rewriteText(gitignore, (t) => t + (t && !t.endsWith("\n") ? "\n" : "") + ".orchid/\n", { missing: "" });
     // A file with only lone CRs (an old Mac file) is one line to git: give the pattern a line of its own.
-    if (!ignoresOrchid(readFileSync(gitignore, "utf8"))) appendFileSync(gitignore, "\n.orchid/\n");
+    if (!ignoresOrchid(readRegularFile(gitignore, PROJECT_FILE_MAX))) appendFileSync(gitignore, "\n.orchid/\n");
     (existing ? report.updated : report.created).push(".gitignore");
   } else {
     report.unchanged.push(".gitignore");

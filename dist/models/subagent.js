@@ -1,4 +1,5 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import os from "node:os";
 import path from "node:path";
 /**
@@ -84,7 +85,7 @@ export function settingsModelOverride(dirs, env = process.env, home = env.HOME |
     for (const file of settingsFiles(dirs, env, home, platform)) {
         let vars;
         try {
-            vars = JSON.parse(readFileSync(file, "utf8"))?.env;
+            vars = JSON.parse(readRegularFile(file, PROJECT_FILE_MAX))?.env;
         }
         catch {
             continue;

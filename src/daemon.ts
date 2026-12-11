@@ -10,10 +10,10 @@ import { LAND_PASS_MS, landPassDone } from "./streams/pressure.js";
 import { bringBackStreams } from "./streams/bring-back.js";
 import { ledgerRecorder, liveBranches, openPrBranches, orchidBranches, tidyBranches } from "./git/branches.js";
 import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { loadConfig, projectBase } from "./config.js";
+import { CONFIG_FILE, loadConfig, projectBase, type OrchidConfig } from "./config.js";
 import { baseBranchProblem, baseMoved, baseNotice, describeBase, holdBase, keepBase, releaseHeldBase } from "./git/base-branch.js";
 import type { ChatClient } from "./discord/chat.js";
 import { ControlBot, DEFAULT_CHANNELS, type ChannelNames } from "./discord/control.js";
@@ -48,7 +48,8 @@ import type { ReleasePublisher } from "./release/publisher.js";
 import { runRelease } from "./release/release.js";
 import { completeReleases, pendingReleases } from "./release/through-pr.js";
 import { applyApproved } from "./archive/archive.js";
-import { applyIntent, writePendingSections, type IntentKind } from "./direction/intent.js";
+import { applyIntent, sectionFiles, writePendingSections, type IntentKind } from "./direction/intent.js";
+import { notRegularFile, PROJECT_FILE_MAX, readRegularFile } from "./fs/regular-file.js";
 import { applyPieces, askPieces } from "./direction/plan-pieces.js";
 import { applyMerges } from "./docs/decisions.js";
 import { recordJobUsage, SIZES, tick, type UsageView } from "./schedule/schedule.js";
@@ -64,6 +65,7 @@ import { actorRuns, idleAfter, trace, workingHours, type ActorName, type OwnerYe
 import type { Ledger } from "./ledger/ledger.js";
 import { everyTick, type Tick } from "./db/ticks.js";
 import { spikeBranches } from "./streams/spike.js";
+import { roadmapPath } from "./authority/owner-files.js";
 
 export interface ProjectEntry {
   name: string;
@@ -83,9 +85,16 @@ export interface ProjectEntry {
 export function loadProjects(file: string): ProjectEntry[] {
   // A projects file that is missing or wrong is the owner's to fix: a setup problem, never restarted (#489).
   if (!existsSync(file)) throw new SetupProblem(`No projects file at ${file}`);
+  let text: string;
+  try {
+    // Only a regular file (#514): a named pipe or folder at the name is refused, never waited on.
+    text = readRegularFile(file, PROJECT_FILE_MAX);
+  } catch (err) {
+    throw new SetupProblem(`${file} can't be read: ${(err as Error).message}`);
+  }
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(file, "utf8"));
+    raw = JSON.parse(text);
   } catch (err) {
     throw new SetupProblem(`${file} is not valid JSON: ${(err as Error).message}`);
   }
@@ -212,6 +221,25 @@ const INTENT_DONE: Record<IntentKind, string> = {
   "out-of-scope": "Kept your answer about what is out of scope",
 };
 
+/**
+ * Why a project can't start (#514): its config does not load (a ConfigError for a folder or a
+ * named pipe at orchid.config.json), or its roadmap or TODO.md is not a regular file (a
+ * SetupProblem). Undefined when it can.
+ */
+function projectFilesProblem(root: string): Error | undefined {
+  let config: OrchidConfig;
+  try {
+    config = loadConfig(root);
+  } catch (err) {
+    return err as Error;
+  }
+  for (const { file: f, full } of sectionFiles(root, config.roadmap)) {
+    const kind = notRegularFile(full);
+    if (kind) return new SetupProblem(`${f} is ${kind}, not a file. Orchid reads the roadmap only from a regular file: move it out of the way and put the file back, then start Orchid again.`);
+  }
+  return undefined;
+}
+
 export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const log = options.log ?? ((t: string) => console.log(t));
   const multi = options.projects.length > 1;
@@ -223,6 +251,38 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const live = () => !stopping;
   /** A timer's failure that is not a closed ledger: logged, and the timer keeps running. */
   const onError = (label: string) => (err: unknown) => log(`${label} failed: ${err instanceof Error ? err.message : String(err)}`);
+  /** Per project, the config problem last said, so a config that stays broken is said once, not every pass (#514). */
+  const configTold = new Map<string, string>();
+  /** Projects whose broken config was said to hold something (a requested update), said once too. */
+  const holdTold = new Set<string>();
+  /**
+   * A project's config for one pass, read again each time so edits apply without a restart;
+   * undefined when it does not load (bad JSON, a folder, a named pipe an agent made), and the pass
+   * skips the project. Its problem is logged and sent to the owner once, until the config loads
+   * again, which is said once too. `hold` names what waits on it (a requested update): added to
+   * the problem's notice, or said once on its own when the problem was already said.
+   */
+  const configOf = (r: { entry: { name: string }; project: { paths: { root: string } }; bot?: { alert(text: string): Promise<unknown> } }, o: { hold?: string } = {}): OrchidConfig | undefined => {
+    const say = (text: string) => {
+      log(`[${r.entry.name}] ${text}`);
+      void r.bot?.alert(text);
+    };
+    try {
+      const cfg = loadConfig(r.project.paths.root);
+      holdTold.delete(r.entry.name);
+      if (configTold.delete(r.entry.name)) say(`${CONFIG_FILE} loads again: Orchid's timed jobs run for this project again.`);
+      return cfg;
+    } catch (err) {
+      const problem = `Orchid's timed jobs are skipping this project: ${(err as Error).message}`;
+      const hold = o.hold && !holdTold.has(r.entry.name) ? o.hold : undefined;
+      if (hold) holdTold.add(r.entry.name);
+      if (configTold.get(r.entry.name) !== problem) {
+        configTold.set(r.entry.name, problem);
+        say(hold ? `${problem} ${hold}` : problem);
+      } else if (hold) say(hold);
+      return undefined;
+    }
+  };
   /** Log a line and leave it as the actor's trace (src/actors/registry.ts). */
   const act = (r: RunningProject, name: ActorName, line: string, o?: { yes?: OwnerYes; to?: TraceMode }) => {
     log(`[${r.entry.name}] ${line}`);
@@ -280,6 +340,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     // left out with its message; the others start. Inside the try: a throw here is torn down like any
     // failed start, every held base let go.
     for (const entry of options.projects) {
+      // First (#514): a config or roadmap that is a folder or a named pipe (or a config that does
+      // not load) is the owner's to fix, said now rather than as a hang or a failed start later.
+      const unreadable = projectFilesProblem(entry.root);
+      if (unreadable && !multi) throw unreadable;
+      if (unreadable) {
+        log(`[${entry.name}] Not started: ${unreadable.message}`);
+        skipped.add(entry.root);
+        continue;
+      }
       if (entry.supervise === false) continue;
       const base = projectBase(entry.root);
       const problem = baseBranchProblem(entry.root, base);
@@ -417,8 +486,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           busy = true;
           try {
             // Re-read the config and roadmap each pass, so edits apply without a restart.
-            const cfg = loadConfig(project.paths.root);
-            if (!actorRuns(project.ledger, cfg, "githubSync")) return;
+            const cfg = configOf({ entry, project, bot });
+            if (!cfg || !actorRuns(project.ledger, cfg, "githubSync")) return;
             const r = await syncGitHub(project.ledger, cfg, source, recordOptions(project.paths.root, cfg, options.board));
             // A step that keeps failing (no project scope, say) is logged once, not every pass.
             const skipped = r.skipped.join("\n");
@@ -472,7 +541,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       unverified = record.unverified;
       const state = record.state;
       if (!state) return;
-      if (running.some((r) => !actorRuns(r.project.ledger, loadConfig(r.project.paths.root), "updateRestart"))) return;
+      // A project whose config does not load holds the restart: its switches are not known. Only an
+      // update that is asked for is said to wait on it, never one that already ran.
+      const waitingUpdate = state.status === "requested" && !state.pluginOnly;
+      if (running.some((r) => {
+        const cfg = configOf(r, waitingUpdate ? { hold: `The Orchid update waits until ${CONFIG_FILE} loads again.` } : {});
+        return !cfg || !actorRuns(r.project.ledger, cfg, "updateRestart");
+      })) return;
       if (!state.announced && ["applied", "rolled-back", "failed"].includes(state.status)) {
         writeUpdateState({ ...state, announced: true }, env);
         alertAll(
@@ -515,7 +590,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const sweep = (now = Date.now()) => {
       for (const r of running) {
         try {
-          const cfg = loadConfig(r.project.paths.root);
+          const cfg = configOf(r);
+          if (!cfg) continue;
           if (!actorRuns(r.project.ledger, cfg, "healthSweep") || !sweepDue(r.project.ledger, cfg, now)) continue;
           // Its trace stays in the ledger: the sweep posts its own weekly report in #activity (maintenance.report).
           act(r, "healthSweep", `Weekly health sweep: ${formatSweep(runSweep(r.project.ledger, cfg, r.project.paths.root, { now })).replace(/\n/g, " ")}`);
@@ -529,7 +605,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       const shell = options.shell ?? realShell;
       for (const r of running) {
         try {
-          const cfg = loadConfig(r.project.paths.root);
+          const cfg = configOf(r);
+          if (!cfg) continue;
           const root = r.project.paths.root;
           if (!actorRuns(r.project.ledger, cfg, "releases")) continue;
           for (const p of proposeReleases({ ledger: r.project.ledger, config: cfg.release, root, shell, now })) {
@@ -582,7 +659,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (!account) return;
       for (const r of running) {
         try {
-          const cfg = loadConfig(r.project.paths.root);
+          const cfg = configOf(r);
+          if (!cfg) continue;
           if (!actorRuns(r.project.ledger, cfg, "accountClaims")) continue;
           reportClaim(r.project.ledger, cfg, r.project.paths.root, account);
         } catch (err) {
@@ -594,7 +672,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const pacing = (now = Date.now()) => {
       for (const r of running) {
         try {
-          const cfg = loadConfig(r.project.paths.root);
+          const cfg = configOf(r);
+          if (!cfg) continue;
           if (!actorRuns(r.project.ledger, cfg, "usagePacing")) continue;
           const b = usageBudget(r.project.ledger, cfg, now, account);
           const sig = `${b.level}:${b.cap}`;
@@ -613,7 +692,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       const shell = options.shell ?? realShell;
       for (const r of running) {
         try {
-          const cfg = loadConfig(r.project.paths.root);
+          const cfg = configOf(r);
+          if (!cfg) continue;
           if (!cfg.idle.after || !actorRuns(r.project.ledger, cfg, "idleTrigger")) continue;
           // 1: no such tag yet. A tag git can't read throws, and this project is tried again next pass.
           const tag = idleAfter(r.project.ledger, cfg.idle.after, (t) => tagExists(shell, r.project.paths.root, t), now);
@@ -632,13 +712,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const hoursFailed = new Set<string>();
     const hoursTick = (now = new Date()) => {
       for (const r of running) {
-        let cfg: ReturnType<typeof loadConfig>;
-        try {
-          cfg = loadConfig(r.project.paths.root);
-        } catch {
-          // A config that does not load is reported by the jobs that read it each minute; it is not a failed change of Idle.
-          continue;
-        }
+        // A config that does not load is said once by configOf; it is not a failed change of Idle.
+        const cfg = configOf(r);
+        if (!cfg) continue;
         try {
           if (!actorRuns(r.project.ledger, cfg, "idleTrigger")) continue;
           const change = workingHours(r.project.ledger, cfg, now);
@@ -674,7 +750,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       const shell = options.shell ?? realShell;
       const root = options.orchidRoot ?? orchidRoot();
       try {
-        if (!actorRuns(first.project.ledger, loadConfig(first.project.paths.root), "updateOffer")) return;
+        const cfg = configOf(first);
+        if (!cfg || !actorRuns(first.project.ledger, cfg, "updateOffer")) return;
         const check = checkForUpdate(shell, root, env, now);
         const q = offerUpdate(first.project.ledger, check);
         if (q) act(first, "updateOffer", `Orchid ${check.latest} is available; asked whether to update (question #${q}).`);
@@ -705,7 +782,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const schedules = (now = Date.now()) => {
       for (const r of running) {
         try {
-          const cfg = loadConfig(r.project.paths.root);
+          const cfg = configOf(r);
+          if (!cfg) continue;
           if (!actorRuns(r.project.ledger, cfg, "schedules", "plumbing")) continue;
           // Summaries are plumbing and run in Idle; sweeps and orchestrator jobs are development and wait.
           const held = (s: { what: string }) => !actorRuns(r.project.ledger, cfg, "schedules", s.what === "summary" ? "plumbing" : "development");
@@ -745,7 +823,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const approvals = (now = new Date()) => {
       for (const r of running) {
         try {
-          const cfg = loadConfig(r.project.paths.root);
+          // The owner keys (the roadmap these writes go to among them) are the watch's baseline
+          // while it runs, never a config forged between its looks (src/authority/trusted-config.ts).
+          // configOf loads it through loadConfig, so that holds here too.
+          const cfg = configOf(r);
+          if (!cfg) continue;
           const root = r.project.paths.root;
           const ledger = r.project.ledger;
           if (actorRuns(ledger, cfg, "approvals")) {
@@ -764,7 +846,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             // The owner's intent and the plan's pieces (#97): one answer applies to one piece. This
             // pass, in the daemon's own process, is where the owner's answers become owner decisions:
             // its writes are noted for the watch (applied.ts), so it carries the owner's authority (#495).
-            for (const a of applyIntent(ledger, path.join(root, cfg.roadmap), OWNER, by, now)) {
+            for (const a of applyIntent(ledger, roadmapPath(root, cfg), OWNER, by, now)) {
               if (!a.fileProblem) {
                 act(r, "approvals", `${INTENT_DONE[a.kind]} (#${a.question})`);
                 continue;
@@ -774,7 +856,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
               act(r, "approvals", text);
               void r.bot?.alert(text);
             }
-            for (const kind of writePendingSections(ledger, path.join(root, cfg.roadmap))) act(r, "approvals", `Wrote ${kind === "purpose" ? "the purpose" : "what is out of scope"} into ${cfg.roadmap}, now that it is a plain file again`);
+            for (const kind of writePendingSections(ledger, roadmapPath(root, cfg))) act(r, "approvals", `Wrote ${kind === "purpose" ? "the purpose" : "what is out of scope"} into ${cfg.roadmap}, now that it is a plain file again`);
             for (const o of applyPieces(ledger, { orchidDir: r.project.paths.dir, root, roadmap: cfg.roadmap }, OWNER, by)) {
               // Drop and Change are the owner's own click (Change asks for their wording): no second notice.
               if (o.outcome === "dropped" || o.outcome === "change-asked") continue;
@@ -806,7 +888,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       try {
         for (const r of running) {
           try {
-            const cfg = loadConfig(r.project.paths.root);
+            const cfg = configOf(r);
+            if (!cfg) continue;
             const root = r.project.paths.root;
             // Two actors share this pass: auto-land, and the releases actor finishing a release that
             // waits on its PR (issue #55), only when one does. Both are development, so Idle holds both.
@@ -864,7 +947,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const tidy = async (now = Date.now()) => {
       for (const r of running) {
         try {
-          const cfg = loadConfig(r.project.paths.root);
+          const cfg = configOf(r);
+          if (!cfg) continue;
           if (!cfg.branches.cleanup || !actorRuns(r.project.ledger, cfg, "branchTidy")) continue;
           const last = r.project.ledger.getSetting("branches.tidied");
           if (last && now - Date.parse(last) < 86_400_000) continue;

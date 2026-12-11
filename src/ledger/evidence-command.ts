@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import { hasShellControl, unwrappedKind } from "../jobs/kinds.js";
@@ -40,7 +41,7 @@ function testScript(cwd: string): string | undefined {
   const pkg = path.join(cwd, "package.json");
   if (!existsSync(pkg)) return undefined;
   try {
-    const script = (JSON.parse(readFileSync(pkg, "utf8")) as { scripts?: Record<string, unknown> }).scripts?.test;
+    const script = (JSON.parse(readRegularFile(pkg, PROJECT_FILE_MAX)) as { scripts?: Record<string, unknown> }).scripts?.test;
     return typeof script === "string" ? squash(script) : undefined;
   } catch {
     return undefined;

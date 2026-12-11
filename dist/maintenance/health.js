@@ -1,7 +1,8 @@
 import { trackedFiles } from "../git/gate-read.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { ownsPath, streamArea } from "../streams/next.js";
 import { captureOutput, localRunRefused } from "../jobs/exec.js";
@@ -40,7 +41,7 @@ export function readBaseline(file) {
     if (!existsSync(file))
         return undefined;
     try {
-        const b = JSON.parse(readFileSync(file, "utf8"));
+        const b = JSON.parse(readRegularFile(file, PROJECT_FILE_MAX));
         return { version: 1, bars: b.bars ?? {}, notes: b.notes ?? [] };
     }
     catch {
@@ -167,7 +168,7 @@ export function measure(ctx, options = {}) {
     if (cfg.coverage.on && cfg.coverage.summary) {
         const file = path.join(ctx.cwd, cfg.coverage.summary);
         if (existsSync(file)) {
-            const summary = JSON.parse(readFileSync(file, "utf8"));
+            const summary = JSON.parse(readRegularFile(file, PROJECT_FILE_MAX));
             const per = new Map();
             for (const [abs, s] of Object.entries(summary)) {
                 if (abs === "total" || !s.lines)

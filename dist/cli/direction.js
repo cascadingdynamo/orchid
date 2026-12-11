@@ -1,4 +1,3 @@
-import path from "node:path";
 import { callerOf, requireOwner, supervision } from "../authority/index.js";
 import { actorHeld } from "../actors/registry.js";
 import { loadConfig } from "../config.js";
@@ -9,11 +8,12 @@ import { applyPieces, askPieces, getPiece, goalPieceId, PIECE_BATCH, planView, p
 import { getPurpose, setPurpose } from "../direction/purpose.js";
 import { roadmapView } from "../direction/view.js";
 import { precision, precisionBadge } from "../direction/record.js";
+import { roadmapPath } from "../authority/owner-files.js";
 /** `orchid purpose` and `orchid goal` (owner only), `orchid plan` (pieces), `orchid roadmap` (the view), and `orchid stream not-now`. */
 export function registerDirectionCommands(program, stream, roadmap, ctx) {
     const { deps } = ctx;
     const who = () => ({ owner: callerOf(deps).kind === "owner", actor: callerOf(deps).id });
-    const roadmapFile = (p) => path.join(p.paths.root, loadConfig(p.paths.root).roadmap);
+    const roadmapFile = (p) => roadmapPath(p.paths.root, loadConfig(p.paths.root));
     const purpose = program.command("purpose").description("The project's purpose: the long-term goal its release goals serve. Only the owner sets it; an agent's purpose set asks the owner.");
     purpose
         .command("set <sentence>")

@@ -1,4 +1,5 @@
-import { type BigIntStats, closeSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
+import { type BigIntStats, closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "./regular-file.js";
 import path from "node:path";
 import { inodeText } from "./identity.js";
 
@@ -209,7 +210,7 @@ export function resolveGitDirs(dir: string, bare = false): GitDirs | undefined {
       const dot = path.join(dir, ".git");
       if (lstatSync(dot).isDirectory()) gitdir = dot;
       else {
-        const m = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dot, "utf8"));
+        const m = /^gitdir:\s*(.+?)\s*$/m.exec(readRegularFile(dot, PROJECT_FILE_MAX));
         if (!m) return undefined;
         gitdir = path.resolve(dir, m[1]!);
       }
@@ -219,7 +220,7 @@ export function resolveGitDirs(dir: string, bare = false): GitDirs | undefined {
     let common = gitdir;
     let named: string | undefined;
     try {
-      named = readFileSync(path.join(gitdir, "commondir"), "utf8").trim();
+      named = readRegularFile(path.join(gitdir, "commondir"), PROJECT_FILE_MAX).trim();
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
     }

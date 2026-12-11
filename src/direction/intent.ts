@@ -10,6 +10,7 @@ import { listGoals, type Who } from "./goals.js";
 import { lstatSync } from "node:fs";
 import { fileProblemOf, findPurpose, getPurpose, hasOutOfScopeSection, hasPurposeSection, rulesNothingOut, setPurpose, withOutOfScope, withPurposeSection } from "./purpose.js";
 import { readText, rewriteText } from "../text/lines.js";
+import { roadmapPath } from "../authority/owner-files.js";
 
 /**
  * The owner's intent (#97): a project's first plan starts from what the owner wants, not from what
@@ -58,13 +59,33 @@ export interface FoundInRepo {
   headings: { file: string; heading: string }[];
 }
 
-/** The headings of ROADMAP.md (or the configured roadmap) and TODO.md that are not marked done. */
+/**
+ * The files openSections reads, for start's check that each is a regular file (#514): the roadmap
+ * where the config puts it (roadmapPath, #487) and TODO.md. `file` is the name to show.
+ */
+export function sectionFiles(root: string, roadmap = "ROADMAP.md"): { file: string; full: string }[] {
+  return [
+    { file: roadmap, full: roadmapPath(root, { roadmap }) },
+    { file: "TODO.md", full: path.join(root, "TODO.md") },
+  ];
+}
+
+/**
+ * The headings of ROADMAP.md (or the configured roadmap) and TODO.md that are not marked done. A
+ * file that is missing or not a regular file (a folder, a named pipe an agent made, #514) adds
+ * none: this runs at every orchestrator start, and start's own check reports such a file.
+ */
 export function openSections(root: string, roadmap = "ROADMAP.md"): FoundInRepo["headings"] {
   const headings: FoundInRepo["headings"] = [];
-  for (const file of [roadmap, "TODO.md"]) {
-    const full = path.join(root, file);
+  for (const { file, full } of sectionFiles(root, roadmap)) {
     if (!existsSync(full)) continue;
-    const leaves = roadmapLeaves(readText(full)).filter((s) => !/✅|\(done\)|\[x\]/i.test(s.heading));
+    let text: string;
+    try {
+      text = readText(full);
+    } catch {
+      continue;
+    }
+    const leaves = roadmapLeaves(text).filter((s) => !/✅|\(done\)|\[x\]/i.test(s.heading));
     for (const s of leaves) headings.push({ file, heading: s.heading.trim() });
   }
   return headings;
