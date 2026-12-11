@@ -1,4 +1,5 @@
 import { protectedUnder, shellWriteProblem } from "../../src/authority/paths.js";
+import { DEFAULT_OWNER_FILES } from "../../src/authority/owner-files.js";
 import { describe, expect, it, vi } from "vitest";
 import { protectedFilesChanged } from "../../src/streams/land.js";
 import { REFETCH } from "../../src/streams/pre-merge.js";
@@ -183,12 +184,12 @@ describe("protected files on a branch", () => {
     });
 
     it("names which protected paths could lie under a path, in the widest fold", () => {
-      expect(protectedUnder(".claude")).toBe(".claude/settings.json");
-      expect(protectedUnder(".CLAUDE.")).toBe(".CLAUDE./settings.json");
-      expect(protectedUnder(".config")).toBe(".config/git/config");
-      expect(protectedUnder("a/.git")).toBeDefined();
-      expect(protectedUnder("docs/x")).toBeUndefined();
-      expect(protectedUnder(".orchid/plans")).toBeUndefined();
+      expect(protectedUnder(".claude", DEFAULT_OWNER_FILES)).toBe(".claude/settings.json");
+      expect(protectedUnder(".CLAUDE.", DEFAULT_OWNER_FILES)).toBe(".CLAUDE./settings.json");
+      expect(protectedUnder(".config", DEFAULT_OWNER_FILES)).toBe(".config/git/config");
+      expect(protectedUnder("a/.git", DEFAULT_OWNER_FILES)).toBeDefined();
+      expect(protectedUnder("docs/x", DEFAULT_OWNER_FILES)).toBeUndefined();
+      expect(protectedUnder(".orchid/plans", DEFAULT_OWNER_FILES)).toBeUndefined();
     });
   });
 });

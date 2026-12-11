@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 
 /**
@@ -104,7 +105,7 @@ export function settingsHooks(root: string): SettingsHooks[] {
     const full = path.join(root, ".claude", file);
     if (!existsSync(full)) continue;
     try {
-      const hooks = (JSON.parse(readFileSync(full, "utf8")) as { hooks?: SettingsHooks }).hooks;
+      const hooks = (JSON.parse(readRegularFile(full, PROJECT_FILE_MAX)) as { hooks?: SettingsHooks }).hooks;
       if (hooks && typeof hooks === "object") out.push(hooks);
     } catch {
       // An unreadable settings file runs no hooks either.

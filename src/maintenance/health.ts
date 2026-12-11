@@ -1,7 +1,8 @@
 import { trackedFiles } from "../git/gate-read.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import type { Ledger } from "../ledger/ledger.js";
@@ -62,7 +63,7 @@ export const emptyBaseline = (): Baseline => ({ version: 1, bars: {}, notes: [] 
 export function readBaseline(file: string): Baseline | undefined {
   if (!existsSync(file)) return undefined;
   try {
-    const b = JSON.parse(readFileSync(file, "utf8")) as Baseline;
+    const b = JSON.parse(readRegularFile(file, PROJECT_FILE_MAX)) as Baseline;
     return { version: 1, bars: b.bars ?? {}, notes: b.notes ?? [] };
   } catch {
     throw new Error(`${file} is not valid JSON.`);
@@ -194,7 +195,7 @@ export function measure(ctx: MeasureContext, options: { duplicateMinLines?: numb
   if (cfg.coverage.on && cfg.coverage.summary) {
     const file = path.join(ctx.cwd, cfg.coverage.summary);
     if (existsSync(file)) {
-      const summary = JSON.parse(readFileSync(file, "utf8")) as Record<string, { lines?: { total: number; covered: number } }>;
+      const summary = JSON.parse(readRegularFile(file, PROJECT_FILE_MAX)) as Record<string, { lines?: { total: number; covered: number } }>;
       const per = new Map<string, { total: number; covered: number }>();
       for (const [abs, s] of Object.entries(summary)) {
         if (abs === "total" || !s.lines) continue;

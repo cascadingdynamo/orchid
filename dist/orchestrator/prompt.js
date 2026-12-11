@@ -16,6 +16,7 @@ import { getPurpose } from "../direction/purpose.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 import { bashPrograms } from "../supervisor/permissions.js";
 import { READ_ONLY_NAMES } from "../supervisor/readonly.js";
+import { roadmapPath } from "../authority/owner-files.js";
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 /** The task of the registered agent an Agent or Task spawn names with `[orchid:<id>]` in its description or prompt. */
 export function spawnTaskId(ledger, input) {
@@ -181,7 +182,7 @@ export function buildOrchestratorPrompt(project, config, options) {
     // not depend on the orchestrator deciding to read the roadmap (round 4: it sat idle until woken).
     let roadmapText;
     try {
-        roadmapText = readText(path.join(root, config.roadmap));
+        roadmapText = readText(roadmapPath(root, config));
     }
     catch {
         roadmapText = undefined;

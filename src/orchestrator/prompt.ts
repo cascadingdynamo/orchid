@@ -19,6 +19,7 @@ import type { Agent, Ledger } from "../ledger/ledger.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 import { bashPrograms } from "../supervisor/permissions.js";
 import { READ_ONLY_NAMES } from "../supervisor/readonly.js";
+import { roadmapPath } from "../authority/owner-files.js";
 
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 
@@ -318,7 +319,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
   // not depend on the orchestrator deciding to read the roadmap (round 4: it sat idle until woken).
   let roadmapText: string | undefined;
   try {
-    roadmapText = readText(path.join(root, config.roadmap));
+    roadmapText = readText(roadmapPath(root, config));
   } catch {
     roadmapText = undefined;
   }

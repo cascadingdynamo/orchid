@@ -13,6 +13,7 @@ import { roadmapView } from "../direction/view.js";
 import { precision, precisionBadge } from "../direction/record.js";
 import type { Project } from "../ledger/project.js";
 import type { CliDeps } from "./app.js";
+import { roadmapPath } from "../authority/owner-files.js";
 
 interface Ctx {
   deps: CliDeps;
@@ -25,7 +26,7 @@ interface Ctx {
 export function registerDirectionCommands(program: Command, stream: Command, roadmap: Command, ctx: Ctx): void {
   const { deps } = ctx;
   const who = () => ({ owner: callerOf(deps).kind === "owner", actor: callerOf(deps).id });
-  const roadmapFile = (p: Project) => path.join(p.paths.root, loadConfig(p.paths.root).roadmap);
+  const roadmapFile = (p: Project) => roadmapPath(p.paths.root, loadConfig(p.paths.root));
 
   const purpose = program.command("purpose").description("The project's purpose: the long-term goal its release goals serve. Only the owner sets it; an agent's purpose set asks the owner.");
   purpose

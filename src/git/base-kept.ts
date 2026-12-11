@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, renameSync, writeFileSync } from "node:fs";
+import { readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 
 /**
@@ -34,7 +35,8 @@ export const keptText = (b: KeptBase) => JSON.stringify({ branch: b.branch, sour
 /** The kept answer, or undefined when none is kept or it can't be read. */
 export function readKept(root: string): KeptBase | undefined {
   try {
-    const kept = JSON.parse(readFileSync(path.join(root, BASE_PIN), "utf8")) as { branch?: unknown; source?: unknown };
+    // Only a regular file (#514): a named pipe at the name is refused, never waited on.
+    const kept = JSON.parse(readRegularFile(path.join(root, BASE_PIN))) as { branch?: unknown; source?: unknown };
     if (typeof kept.branch === "string" && kept.branch && !kept.branch.startsWith("-") && KEPT_SOURCES.includes(String(kept.source))) return { branch: kept.branch, source: kept.source as KeptSource };
   } catch {
     // None kept, or unreadable.

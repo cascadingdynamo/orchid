@@ -7,6 +7,7 @@ import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { roadmapRefs } from "../ledger/context.js";
 import { nextWork, ROADMAP_MAY_BE_DONE } from "./next.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
+import { roadmapPath } from "../authority/owner-files.js";
 
 /**
  * When the roadmap is done, Orchid stops by itself (#130). No new mechanism: it enters Idle as
@@ -50,7 +51,7 @@ function gaps(ledger: Ledger, config: OrchidConfig, root: string | undefined): s
   if (!root) return [];
   let text: string;
   try {
-    text = readText(path.resolve(root, config.roadmap));
+    text = readText(roadmapPath(root, config));
   } catch {
     return [];
   }
@@ -74,7 +75,7 @@ export async function checkRoadmapDone(ledger: Ledger, config: OrchidConfig, orc
   }
 
   // No roadmap, or nothing on it: nothing was planned, which is not the same as done.
-  if (!root || !existsSync(path.resolve(root, config.roadmap)) || !tasks.length) return {};
+  if (!root || !existsSync(roadmapPath(root, config)) || !tasks.length) return {};
 
   // Through a working-hours Idle: its "wait" says nothing about whether the roadmap is done (#415).
   const next = nextWork(ledger, config, orchidDir, root, { throughHours: true });
