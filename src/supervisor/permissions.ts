@@ -2,16 +2,18 @@ import { existsSync } from "node:fs";
 import { linksUnder, linkText, oneLook, PROCESS_WHY, processPath, spellings, standardStream, tryReal, within } from "../authority/real-path.js";
 import { foundFolderWord, handed, programWrites, runnerCommands, sedReads, type Written } from "../authority/writes.js";
 import { globBase, LineDisk, STEADY, type DiskView } from "../authority/line-disk.js";
-import { agentReach, expandHome, projectWritable, READ_TOOLS, readToolProcessProblem } from "../authority/sandbox.js";
+import { agentCacheDir, agentReach, expandHome, projectWritable, READ_TOOLS, readToolProcessProblem } from "../authority/sandbox.js";
 import { homedir } from "node:os";
 import path from "node:path";
-import { credentialJudge, writeDeniedPath, destructiveCommand, destructiveRisk, editProblem, shellAuthorityProblem, unreadableLine, type ApprovalAsk, type WorkState } from "../authority/index.js";
-import { BRACE_CAP, braceWords, driveRelative, driveRelativeWord, expandWord, PlaceRule, UNKNOWN, walkCommands, windowsPath, workingDirs } from "../shell/walk.js";
+import { credentialJudge, everyProblem, writeDeniedPath, destructiveCommand, destructiveRisk, editProblem, shellAuthorityProblems, unreadableLine, type ApprovalAsk, type WorkState } from "../authority/index.js";
+import { BRACE_CAP, braceWords, driveRelative, driveRelativeWord, expandWord, PlaceRule, UNKNOWN, assignedVariables, walkCommands, windowsPath, workingDirs } from "../shell/walk.js";
 import { DIR_CAP, globEscape, globUnescape, hasGlob, LIT, MATCH_CAP, mayExpand, mayStartWith, toolPattern } from "../shell/glob.js";
 import { expandingOption, mayFollowLinks, maySet, optionText, mayHave, namesFromList, optionTables, programName, readings, surelyHas, unallowedOption, type OptionWord } from "../shell/options.js";
 import { restrictedTier } from "./restricted.js";
 import { statSync } from "node:fs";
-import { gateMode, type OrchidConfig } from "../config.js";
+import { DEFAULT_CONFIG, gateMode, type OrchidConfig } from "../config.js";
+import { arithmeticTest, COMPLEX, items, steersShell } from "../authority/git-line.js";
+import { workerTmpRoots } from "../authority/worker-tmp.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
 import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 import { expandAdvice, optionFiles, optionsMatter, patternWords, READ_ONLY, READ_ONLY_NAMES, readOnlyProblem, recurses, type Recursion } from "./readonly.js";
@@ -57,6 +59,15 @@ export interface BashScope {
   /** The base branch and its remote, which the orchestrator may fast-forward the main checkout to. */
   base?: string;
   remote?: string;
+  /**
+   * The line runs in the OS sandbox, which is the control (docs/decisions/2026-12-11-sandboxed-workers-run-any-program.md):
+   * shell forms are read, not refused. Unset is strict.
+   */
+  sandboxed?: boolean;
+  /** With `sandboxed`: any program may run (a worker whose owner didn't narrow workerBash). */
+  anyProgram?: boolean;
+  /** Folders outside the worktree the sandbox lets it write. */
+  writable?: string[];
 }
 
 /** `program`: set only when the refusal is a program that isn't allowed (the one case a config list fixes), never for its arguments or a redirect. */
@@ -120,7 +131,7 @@ function namedInside(worktree: string, file: string): boolean {
   return !!rel && !rel.startsWith("..") && !path.isAbsolute(rel) && rel.split(path.sep)[0] !== ".git";
 }
 
-function redirectProblem(r: Redirect, scope: BashScope, cwd: string | undefined, disk: DiskView): string | undefined {
+function redirectProblem(r: { op: Redirect["op"]; target: { text: string } }, scope: BashScope, cwd: string | undefined, disk: DiskView): string | undefined {
   const target = r.target.text;
   if (!WRITES.has(r.op) || DEVICES.has(target)) return undefined;
   const file = resolveTarget(target, cwd);
@@ -159,27 +170,52 @@ export function judgeBash(command: string, scope: BashScope, worker = true): Bas
   const parsed = parseShell(command);
   if (!parsed.ok) return { ok: false, problem: PARSE_PROBLEM.syntax(parsed.error) };
   const s = parsed.script;
+  // Every problem the line has, so one refusal names them all (#598).
+  const found: { problem: string; program?: string }[] = [];
+  const say = (problem: string, program?: string) => void found.push({ problem, program });
+  const verdict = (): BashVerdict => {
+    const problem = everyProblem(found.map((x) => x.problem));
+    if (problem === undefined) return { ok: true };
+    const programs = [...new Set(found.map((x) => x.program))];
+    return { ok: false, problem, ...(programs.includes(undefined) ? {} : { program: programs.join("`, `") }) };
+  };
+  if (scope.root) for (const p of shellAuthorityProblems(command, { kind: worker ? "worker" : "orchestrator", root: scope.root, worktree: scope.worktree, cwd: scope.cwd, base: scope.base, remote: scope.remote, sandboxed: scope.sandboxed })) say(p);
+  if (scope.sandboxed) {
+    for (const item of items(s.list)) {
+      const words = item.kind === "command" ? item.words : item.kind === "case" ? [item.subject, ...item.patterns] : [];
+      // Commands inside `${x:-$(...)}` or `$(( ... ))` are ones the walk doesn't see; on a program list, neither may be there.
+      const hidden = [...words, ...item.redirects.map((r) => r.target)].find((w) => w.expands && COMPLEX.test(w.text) && (!scope.anyProgram || /\$\((?!\()|`/.test(w.text)));
+      if (hidden) say(`\`${hidden.text.slice(0, 40)}\` may run a command Orchid can't see. Use a plain $name, or run that part on its own.`);
+      if (!scope.anyProgram && item.kind === "subshell" && item.arith !== undefined) say(`\`((${item.arith}))\` is arithmetic, which can run commands. Leave it out.`);
+      const body = item.redirects.find((r) => r.op.startsWith("<<") && r.op !== "<<<" && r.target.expands);
+      if (!scope.anyProgram && body) say(PARSE_PROBLEM.expansion("the heredoc's body", worker));
+    }
+    sandboxedLine(command, scope, say);
+    if (s.background && !scope.anyProgram) say(PARSE_PROBLEM.background());
+    return verdict();
+  }
   // Anything whose effect is only known when it runs, or that hides commands in a subshell, is refused.
-  if (s.expansions.length) return { ok: false, problem: PARSE_PROBLEM.expansion(s.expansions[0]!, worker) };
-  if (s.subshells.length) return { ok: false, problem: PARSE_PROBLEM.subshell(s.subshells[0]!) };
-  if (s.groups) return { ok: false, problem: PARSE_PROBLEM.group() };
-  if (s.background) return { ok: false, problem: PARSE_PROBLEM.background() };
-  const authority = scope.root ? shellAuthorityProblem(command, { kind: worker ? "worker" : "orchestrator", root: scope.root, worktree: scope.worktree, cwd: scope.cwd, base: scope.base, remote: scope.remote }) : undefined;
-  if (authority) return { ok: false, problem: authority };
+  if (s.expansions.length) say(PARSE_PROBLEM.expansion(s.expansions[0]!, worker));
+  if (s.subshells.length) say(PARSE_PROBLEM.subshell(s.subshells[0]!));
+  if (s.groups) say(PARSE_PROBLEM.group());
+  if (s.background) say(PARSE_PROBLEM.background());
   let cwd = scope.cwd;
   const disk = new LineDisk(command, cwd ?? UNKNOWN).any();
   // Where a redirect writes after a cd: the one rule every walk uses (src/shell/walk.ts PlaceRule).
   const places = new PlaceRule(cwd ?? UNKNOWN);
   for (const pipeline of s.list.pipelines) {
     // A `case` is a conditional (and judging never throws on one, round 10); groups and subshells were refused above.
-    if (pipeline.items.some((item) => item.kind !== "command")) return { ok: false, problem: instead("case")! };
+    if (pipeline.items.some((item) => item.kind !== "command")) {
+      if (pipeline.items.some((item) => item.kind === "case")) say(instead("case")!);
+      continue;
+    }
     const commands = pipeline.items as Command[];
     const first = commands[0]!;
     const words = (c: Command) => c.words.map((w) => w.text);
     places.enter(pipeline);
     const before = cwd ?? UNKNOWN;
     if (first.words[0]?.text === "cd" && commands.length === 1 && !first.redirects.length) {
-      if (first.words.length > 2) return { ok: false, problem: "`cd` takes one directory." };
+      if (first.words.length > 2) say("`cd` takes one directory.");
       const to = first.words[1]?.text;
       const after = (to === undefined ? homedir() : to === "-" ? undefined : resolveTarget(to, cwd)) ?? UNKNOWN;
       const placed = places.leave(pipeline, before, after);
@@ -187,16 +223,88 @@ export function judgeBash(command: string, scope: BashScope, worker = true): Bas
       continue;
     }
     for (const [k, c] of commands.entries()) {
-      if (c.words[0]?.text === "cd") return { ok: false, problem: "`cd` works only on its own, as in `cd <dir> && <command>`." };
+      if (c.words[0]?.text === "cd") {
+        say("`cd` works only on its own, as in `cd <dir> && <command>`.");
+        continue;
+      }
       const problem = commandProblem(words(c), k > 0, scope, c.words.map((w) => w.source));
-      if (problem) return { ok: false, ...problem };
+      if (problem) say(problem.problem, problem.program);
       const redirect = c.redirects.map((r) => redirectProblem(r, scope, cwd, disk)).find(Boolean);
-      if (redirect) return { ok: false, problem: redirect };
+      if (redirect) say(redirect);
     }
     const placed = places.leave(pipeline, before, before);
     cwd = placed === UNKNOWN ? undefined : placed;
   }
-  return { ok: true };
+  return verdict();
+}
+
+/** Shell words that run no program: a sandboxed line may use them whatever its program list. */
+const SHELL_WORDS = new Set("for select [[ [ test : set false fi done esac break continue wait sleep read export unset type cd".split(" "));
+/** Programs whose version a listed line may ask for (`node --version`). */
+const TOOLS = /^(node|npm|npx|pnpm|yarn|bun|deno|python3?|pip3?|uv|pytest|go|cargo|rustc|java|ruby|gcc|clang|make)$/;
+/** Programs that act as the owner on the forge or the machine: no agent runs them, in any mode. */
+const OWNERS = new Set([...INSTEAD[0]![0], "sudo", "doas", "su", "pkexec"]);
+
+/**
+ * A sandboxed session's line, past the authority checks (docs/decisions/2026-12-11-sandboxed-workers-run-any-program.md):
+ * any shell form the walk can read, and each command in it, wrappers' and substitutions' too, judged:
+ * a program named in plain text, not the owner's, on the list where the role has one; and no write
+ * written outside the worktree.
+ */
+function sandboxedLine(command: string, scope: BashScope, say: (problem: string, program?: string) => void): void {
+  // A link out of the worktree is the sandbox's to stop, where any program may make one.
+  const disk = scope.anyProgram ? STEADY : new LineDisk(command, scope.cwd ?? UNKNOWN).any();
+  const stray = (op: Redirect["op"], text: string, dir: string) => {
+    const file = resolveTarget(text, dir === UNKNOWN ? undefined : dir);
+    // A name only known when it runs, or the session's own folder: the sandbox decides.
+    if (scope.worktree && (!file || scope.writable?.some((w) => within(tryReal(file) ?? file, tryReal(w) ?? w)))) return;
+    const problem = redirectProblem({ op, target: { text } }, scope, dir === UNKNOWN ? undefined : dir, disk);
+    if (problem) say(scope.worktree ? `${problem} For a scratch file, use "$TMPDIR/<name>".` : problem);
+  };
+  const unsure = walkCommands<true>(
+    command,
+    scope.cwd ?? UNKNOWN,
+    (words, at, _depth, dynamic, _patterns, sources) => {
+      const name = commandName(words[0]!);
+      const base = globUnescape(sources[0]!).split("/").at(-1)!;
+      if ((dynamic[0] || mayExpand(sources[0]!)) && /[$`*?[\]{}]/.test(base)) {
+        say(`\`${words[0]!.slice(0, 40)}\` names a program only when the line runs. Write its name in plain text.`);
+        return undefined;
+      }
+      if (OWNERS.has(name)) say(`\`${name}\` is not allowed. ${instead(name) ?? ""}`.trim(), name);
+      else if (!scope.anyProgram) {
+        const steers = assignedVariables(words, dynamic).concat(Object.keys(at.env)).find(steersShell);
+        if (steers) say(`\`${steers}\` is a variable the shell or a program loads code through: leave it as it is.`);
+        const version = words.length === 2 && TOOLS.test(words[0]!) && /^(--version|-v|-V|version)$/.test(words[1]!);
+        const syntax = SHELL_WORDS.has(words[0]!) || (words[0] === "command" && /^-[vV]$/.test(words[1] ?? ""));
+        const tested = arithmeticTest(words[0]!, words.slice(1));
+        if (tested) say(tested);
+        if (!syntax && !version) {
+          const problem = commandProblem(words, false, scope, sources);
+          if (problem) say(problem.problem, problem.program);
+        }
+      }
+      if (scope.anyProgram && scope.worktree) {
+        const writes = programWrites(name, words.slice(1).map((text, k) => ({ text, source: sources[k + 1] ?? globEscape(text), ...(dynamic[k + 1] ? { made: true } : {}) })));
+        const local = localPathWords(words, sources);
+        if (typeof writes !== "string") for (const w of writes) if (!w.made && !w.unplaced && local(w.text)) stray(">", w.text, at.dir);
+      }
+      return undefined;
+    },
+    () => true,
+    0,
+    (r, at) => {
+      stray(r.op as Redirect["op"], r.target.text, at.dir);
+      return undefined;
+    },
+    (names) => {
+      const steers = scope.anyProgram ? undefined : names.find(steersShell);
+      if (steers) say(`\`${steers}\` is a variable the shell or a program loads code through: leave it as it is.`);
+      return undefined;
+    },
+  );
+  // shellAuthorityProblems refuses such a line too, where it runs (scope.root).
+  if (unsure && !scope.root) say(unreadableLine("a script or command whose words are only known when it runs"));
 }
 
 /** True when `judgeBash` allows the command. */
@@ -215,6 +323,8 @@ export interface PermissionContext {
   state?: WorkState;
   /** Restricted mode: agents run without the OS sandbox (src/supervisor/restricted.ts). */
   restricted?: boolean;
+  /** The session runs in the OS sandbox. Neither this nor `restricted` set: judged as strictly as restricted mode. */
+  sandboxed?: boolean;
   /** The supervisor's environment, which names the account database and job queue to hide (#221). Default: this process's. */
   env?: NodeJS.ProcessEnv;
 }
@@ -643,7 +753,7 @@ export const unknownFolderSentence = (command: string) =>
  * what it reads from a list. `judge` takes a glob source (src/authority/sandbox.ts); a hit names
  * the path as text. It never throws: a word it cannot read is a hit.
  */
-export function pathHitInCommand(command: string, cwd: string, judge: (p: string) => string | undefined, options: { cdpath?: boolean } = {}): PathHit | undefined {
+export function pathHitInCommand(command: string, cwd: string, judge: (p: string) => string | undefined, options: { cdpath?: boolean; /** Only a credential it finds, not one it can't rule out (the OS sandbox hides those). */ certain?: boolean } = {}): PathHit | undefined {
   let hit: PathHit | undefined;
   // An option Orchid has not judged is reported only when no path is: a credential always reads as one.
   let unjudged: PathHit | undefined;
@@ -652,6 +762,7 @@ export function pathHitInCommand(command: string, cwd: string, judge: (p: string
   // The command being judged, as a refusal shows it.
   let current = "";
   const found = (what: string, kind: PathHit["kind"] = "reach", sentence?: string) => {
+    if (options.certain && (kind !== "reach" || (sentence && !sentence.includes(PROCESS_WHY)))) return;
     hit ??= { what, kind, ...(sentence ? { sentence } : {}) };
   };
   /** A folder a program follows the links in: it may reach anything, though nothing there need be a credential. */
@@ -951,11 +1062,11 @@ export function pathHitInCommand(command: string, cwd: string, judge: (p: string
     // The design rule: a check that cannot read a command never lets it through, and never throws.
     found(`the command (Orchid could not read it: ${(err as Error).message})`);
   }
-  return hit ?? unjudged ?? archive;
+  return hit ?? (options.certain ? undefined : unjudged) ?? archive;
 }
 
 /** pathHitInCommand's word or path, for the checks that only need to know whether there is one. */
-export function pathInCommand(command: string, cwd: string, judge: (p: string) => string | undefined, options: { cdpath?: boolean } = {}): string | undefined {
+export function pathInCommand(command: string, cwd: string, judge: (p: string) => string | undefined, options: { cdpath?: boolean; certain?: boolean } = {}): string | undefined {
   const hit = pathHitInCommand(command, cwd, judge, options);
   return hit?.kind === "option" || hit?.kind === "archive" ? undefined : hit?.what;
 }
@@ -1187,7 +1298,7 @@ function credentialHit(command: string, worker: boolean, context: PermissionCont
     const exact = hit === file && judge(globEscape(file + path.sep + "x")) === file;
     if (hit !== undefined && named === undefined && (hit !== file || exact) && !hasGlob(p) && path.isAbsolute(file) && path.isAbsolute(hit) && within(file, hit)) named = file;
     return hit;
-  });
+  }, { certain: context.sandboxed });
   return { secret, ...(named !== undefined ? { named } : {}) };
 }
 
@@ -1204,7 +1315,7 @@ function beyondPolicy(command: string, worker: boolean, context: PermissionConte
   const { secret } = credentialHit(command, worker, context, config);
   if (secret?.kind === "glob" || secret?.kind === "braces") return { allow: false, reason: overReason(secret.what, secret.kind) };
   if (secret?.kind === "reach") return credentialRefusal(secret.what, secret.sentence);
-  const denied = pathInCommand(command, cwd, (p) => writeDeniedPath(p, context.env, undefined, reach));
+  const denied = pathInCommand(command, cwd, (p) => writeDeniedPath(p, context.env, undefined, reach), { certain: context.sandboxed });
   if (denied) return { allow: false, reason: WRITE_DENIED_REASON(readable(denied), writeDeniedPath(denied, context.env, undefined, reach) ?? "", context.env) };
   const unplaced = unplacedInCommand(command, cwd);
   if (unplaced) return { allow: false, reason: `Orchid denied this command: ${unplaced} is a drive-relative path, resolved from that drive's own current folder, which Orchid cannot see. Git Bash reads an unquoted \\ as an escape (C:\\Users becomes C:Users): quote the path or write it with forward slashes.` };
@@ -1228,6 +1339,8 @@ function beyondPolicy(command: string, worker: boolean, context: PermissionConte
     if (d?.class === "archive") {
       return { allow: false, reason: `Orchid: files are archived, never deleted. Ask the owner instead: \`${config.hookCommand} archive ${d.paths.slice(0, 5).join(" ")} --reason "..."\`. They move to .archive/ once approved.` };
     }
+    // A variable for a file name: the agent writes the names out, rather than the owner being asked what they are.
+    if (d?.class === "ask" && d.unresolved) return { allow: false, reason: `Orchid refused this command: it deletes or writes over files named by a variable or a list (${d.what}), so Orchid can't tell whether unsaved work would be lost. Name the files, or give cp and mv -n, which never writes over one.` };
     if (d?.class === "ask") {
       const recommend = d.ownWork ? "Allow" : "Deny";
       return {
@@ -1288,6 +1401,9 @@ export function bashPrograms(config: OrchidConfig, role: "worker" | "orchestrato
   return [...new Set([config.hookCommand, "orchid", ...(role === "worker" ? config.workerBash : config.orchestratorBash), ...(skill ? (config.skillBash ?? []) : [])])];
 }
 
+/** Whether the owner took a program off the default workerBash: then the list is what workers run, in every mode. */
+export const narrowed = (config: OrchidConfig) => DEFAULT_CONFIG.workerBash.some((p) => !config.workerBash.includes(p));
+
 /**
  * THE judgment of a Bash line (round 27), for a line the agent runs and for each command a runner on
  * it runs (find -exec, fd -x): the allowlist and the hook's checks (judgeBash), then credentials,
@@ -1301,7 +1417,10 @@ function bashDecision(command: string, context: PermissionContext, config: Orchi
   if (kind) return { allow: false, reason: wrapAdvice(command, kind, config.hookCommand) };
   const prefixes = bashPrograms(config, worker ? "worker" : "orchestrator", !!context.skill);
   // Only a worker writes with redirects, and only in its own worktree; the orchestrator writes through the hook-guarded tools.
-  const verdict = judgeBash(command, { prefixes, worktree: worker ? context.worktree : undefined, cwd: context.cwd, root: context.root, base: baseOf(config), remote: remoteOf(config) }, worker);
+  // A subagent without a place of its own keeps the list: it shares the orchestrator's sandbox.
+  const anyProgram = Boolean(context.sandboxed && worker && context.worktree) && !narrowed(config);
+  const writable = context.root ? [agentCacheDir(context.root), ...workerTmpRoots(), ...(config.agentSandbox?.extraWrite ?? []).map((p) => expandHome(p))] : [];
+  const verdict = judgeBash(command, { prefixes, worktree: worker ? context.worktree : undefined, cwd: context.cwd, root: context.root, base: baseOf(config), remote: remoteOf(config), sandboxed: context.sandboxed, anyProgram, writable }, worker);
   // A credential path the line names is the reason shown, ahead of the policy's (a write's landing, an alternate data
   // stream). One a word only holds or may reach (a drive root, a path Orchid can't resolve) keeps the policy's reason.
   if (!verdict.ok) {
@@ -1312,13 +1431,13 @@ function bashDecision(command: string, context: PermissionContext, config: Orchi
     // One refused part stops the whole line (#495): say so. A program that isn't allowed is named, with the one
     // config list that fixes it; a refused argument or redirect keeps its own short problem, which says what to change.
     const ran = verdict.program ? `Orchid refused \`${verdict.program}\`, so none of this line ran` : "Orchid refused this line, so none of it ran";
-    const hint = verdict.program ? ` The owner can add programs in orchid.config.json (${lists}).` : "";
+    const hint = verdict.program && !anyProgram ? ` The owner can add programs in orchid.config.json (${lists}).` : "";
     const shown = `${command.slice(0, 80)}${command.length > 80 ? "..." : ""}`;
     return {
       allow: false,
       reason:
-        `${ran} (${role}): \`${command.slice(0, 200)}\`. ${verdict.problem} ` +
-        `Allowed: ${prefixes.join(", ")}, and the read-only ${READ_ONLY_NAMES.join(", ")}; joined with &&, || or ;, and piped into read-only programs.${hint}`,
+        `${ran} (${role}): \`${command.slice(0, 200)}\`. ${verdict.problem}` +
+        (anyProgram ? "" : ` Allowed: ${prefixes.join(", ")}, and the read-only ${READ_ONLY_NAMES.join(", ")}; joined with &&, || or ;, and piped into read-only programs.${hint}`),
       alert: verdict.program ? `${ran} (${role}: \`${shown}\`).${hint}` : `${ran} (${role}: \`${shown}\`). ${verdict.problem}`,
     };
   }

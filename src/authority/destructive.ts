@@ -32,7 +32,7 @@ export type DestructiveVerdict =
   | { class: "never"; kind: DestructiveKind; problem: string }
   /** Tracked files in the main checkout: the archive flow (src/archive). */
   | { class: "archive"; paths: string[] }
-  | { class: "ask"; kind: DestructiveKind; what: string; lost: string[]; ownWork: boolean };
+  | { class: "ask"; kind: DestructiveKind; what: string; lost: string[]; ownWork: boolean; /** It names what it loses through a variable, a substitution or xargs: the agent can name it instead. */ unresolved?: true };
 
 /** What Orchid knows about the place the command runs in, from the latest snapshot (src/backup). */
 export interface WorkState {
@@ -85,7 +85,7 @@ const positional = (args: string[]) => args.filter((a) => !a.startsWith("-"));
  */
 function resolvePath(dir: string, word: string): string | undefined {
   const q = windowsPath(word.replace(/^~(?=\/|$)/, os.homedir()));
-  if (q.includes("$") || /[*?[\]{}]/.test(q) || driveRelative(q)) return undefined;
+  if (/[$`]/.test(q) || q === "<stdin>" || /[*?[\]{}]/.test(q) || driveRelative(q)) return undefined;
   const abs = path.isAbsolute(q) ? q : dir === UNKNOWN ? undefined : dir + path.sep + q;
   return abs === undefined ? undefined : (tryReal(abs) ?? LOOP);
 }
@@ -98,7 +98,7 @@ function worst(vs: DestructiveVerdict[]): DestructiveVerdict | undefined {
 function mergeAsks(asks: DestructiveVerdict[]): DestructiveVerdict | undefined {
   const a = asks as Extract<DestructiveVerdict, { class: "ask" }>[];
   if (!a.length) return undefined;
-  return { class: "ask", kind: a[0]!.kind, what: a.map((x) => x.what).join("; "), lost: [...new Set(a.flatMap((x) => x.lost))], ownWork: a.every((x) => x.ownWork) };
+  return { class: "ask", kind: a[0]!.kind, what: a.map((x) => x.what).join("; "), lost: [...new Set(a.flatMap((x) => x.lost))], ownWork: a.every((x) => x.ownWork), ...(a.some((x) => x.unresolved) ? { unresolved: true } : {}) };
 }
 
 function mergeArchive(vs: DestructiveVerdict[]): DestructiveVerdict | undefined {
@@ -112,7 +112,7 @@ function mergeArchive(vs: DestructiveVerdict[]): DestructiveVerdict | undefined 
  */
 function deleteVerdict(file: string | undefined, word: string, scope: DestructiveScope, how: string): DestructiveVerdict | undefined {
   if (file === undefined) {
-    return { class: "ask", kind: "delete", what: `${how} ${word}: a path Orchid can't resolve before it runs`, lost: [`whatever ${word} names`], ownWork: false };
+    return { class: "ask", kind: "delete", what: `${how} ${word}: a path Orchid can't resolve before it runs`, lost: [`whatever ${word} names`], ownWork: false, ...(/[$`]/.test(word) || word === "<stdin>" ? { unresolved: true as const } : {}) };
   }
   const boundary = place(scope.worktree ?? scope.root);
   const root = place(scope.root);
