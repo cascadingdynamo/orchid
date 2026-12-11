@@ -51,6 +51,10 @@ and Seatbelt on macOS. Under `orchid supervise`, each worker runs in a session o
 - Every `orchid` call on its socket acts as that worker, whatever the call says it is.
 - The orchestrator starts only Explore and Plan subagents, for reading and planning; a worker's
   session starts none.
+- No session lists or messages your other Claude Code sessions: the tools for it (`ListAgents`,
+  `SendMessage` and `SendToProject`) are off, and their sockets are hidden from shell commands.
+  The orchestrator reaches a worker through its brief and the stream's notes, which Orchid keeps,
+  and a worker reaches the orchestrator with its last message (#602).
 
 Without `orchid supervise`, Orchid's workers are subagents of your session and share its sandbox.
 
@@ -173,7 +177,7 @@ The settings are built in `src/authority/sandbox.ts`:
     zellij server, kitty's or wezterm's remote control (#536). So is a socket your environment names
     (`TMUX`, `KITTY_LISTEN_ON`) and what `TMUX_TMPDIR`, `SCREENDIR` or `ZELLIJ_SOCKET_DIR` point at.
     The orchestrator's sandbox is checked again before each of its commands; a worker's when it
-    starts. tmux's, screen's and zellij's own folders are hidden always, there or not yet, so their
+    starts. tmux's, screen's, zellij's and Claude Code's own folders are hidden always, there or not yet, so their
     servers started later are hidden too; another program's socket in a new folder made after a
     worker started is reachable to it until its next start (#545).
     A socket elsewhere in your home folder is not looked for: keep control sockets in those folders,

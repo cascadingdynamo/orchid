@@ -1,6 +1,7 @@
 import type { SandboxPlan } from "../authority/index.js";
 import type { OrchidConfig } from "../config.js";
 import type { SessionModel } from "../models/session.js";
+import { SESSION_TOOLS } from "./permissions.js";
 import { sessionEnv, type SessionEnvInput } from "./session-env.js";
 import type { StartOptions } from "./session.js";
 
@@ -58,6 +59,7 @@ export function sessionStartOptions(input: SessionStartInput): StartOptions {
     permissionMode: config.permissionMode,
     ...input.model,
     allowedTools: config.allowedTools,
+    disallowedTools: SESSION_TOOLS,
     ...(input.tools ? { tools: input.tools } : {}),
     plugins: pluginDir ? [pluginDir] : undefined,
     settingSources: ["user", "project", "local"],

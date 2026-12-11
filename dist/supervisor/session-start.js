@@ -1,3 +1,4 @@
+import { SESSION_TOOLS } from "./permissions.js";
 import { sessionEnv } from "./session-env.js";
 export function sessionStartOptions(input) {
     const { config, plan, pluginDir } = input;
@@ -12,6 +13,7 @@ export function sessionStartOptions(input) {
         permissionMode: config.permissionMode,
         ...input.model,
         allowedTools: config.allowedTools,
+        disallowedTools: SESSION_TOOLS,
         ...(input.tools ? { tools: input.tools } : {}),
         plugins: pluginDir ? [pluginDir] : undefined,
         settingSources: ["user", "project", "local"],

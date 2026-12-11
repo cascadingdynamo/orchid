@@ -482,7 +482,7 @@ export function sharedSocketPlaces(tmp: string = os.tmpdir()): string[] {
  * Where tmux, GNU screen and zellij keep the owner's server sockets, by their documented defaults
  * and settings, whether the folder is there yet or not (#536 review): tmux's tmux-<uid> in
  * TMUX_TMPDIR and /tmp, zellij's zellij-<uid> (or ZELLIJ_SOCKET_DIR), screen's S-<user> under
- * /run/screen and /var/run/screen, /tmp/screens, or SCREENDIR. A backstop for ownerSocketDenies'
+ * /run/screen and /var/run/screen, /tmp/screens, or SCREENDIR; and Claude Code's. A backstop for ownerSocketDenies'
  * rule, which can only see a socket that is there when the plan is made.
  */
 export function multiplexerFolders(env: NodeJS.ProcessEnv, uid: number, user?: string): string[] {
@@ -496,6 +496,8 @@ export function multiplexerFolders(env: NodeJS.ProcessEnv, uid: number, user?: s
     ...(name ? [`/run/screen/S-${name}`, `/var/run/screen/S-${name}`] : []),
     "/tmp/screens",
     ...abs(env.SCREENDIR),
+    // Claude Code's own sessions and background service (2.1.345), elsewhere only with a runtime folder, hidden whole (#602).
+    ...["/tmp", ...abs(env.CLAUDE_CODE_TMPDIR)].flatMap((d) => [path.join(d, "cc-socks"), path.join(d, `cc-socks-${uid}`), path.join(d, `cc-daemon-${uid}`)]),
   ];
 }
 
