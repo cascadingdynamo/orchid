@@ -42,12 +42,14 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["authority/destructive.ts", "if (!local(w)) return;"],
     ["authority/bash.ts", "if (!local(written.text) || (written.lands && !local(written.lands.target.text))) continue;"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "skips a word on another host (remote.ts localPathWords), which counts one only when bash leaves it as written (mayExpand)" })),
+  // #617: a word Orchid could not place, held to plain characters bash never rewrites ([\w.@+-] and /), compared with the snapshot's changed paths.
+  { file: "authority/destructive.ts", holds: "const ends = (p: string) => p === rel", why: "a path word already refused unless it is only characters bash leaves as written, matched against the worktree's changed paths" },
   // Not a command word.
   { file: "shell/glob.ts", holds: "(-?\\d+|[A-Za-z])\\.\\.", why: "reads a brace sequence's body, inside the brace expander itself" },
   // #598: the sandboxed grammar. A sandboxed line is a first filter; the OS sandbox is the control.
   ...([
     ["shell/shell.ts", "if (w.expands && !bareExpansion"],
-    ["supervisor/permissions.ts", "COMPLEX.test(w.text)"],
+    ["supervisor/permissions.ts", "COMPLEX.test(text)"],
     ["authority/git-line.ts", "COMPLEX.test(w.text)"],
     ["authority/git-line.ts", "name === ANY_VARIABLE || GIT_READS.test(name)"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "asks which expansions the word holds, from the parser's own reading, or a variable's name" })),

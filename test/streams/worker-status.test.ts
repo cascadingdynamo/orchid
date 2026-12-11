@@ -228,6 +228,38 @@ describe("a worker that stops to wait for the owner (#615)", () => {
     expect(requestApproval(t.ledger, ask("w3", "make clean")).question.id).not.toBe(second.id);
   });
 
+  it("an Allow given while Orchid was stopped reaches the replacement after the restart: it is told the exact line, which runs once (#617)", async () => {
+    const t = await world(forever);
+    await t.startNext();
+    const command = "git restore -- package-lock.json && git status --short";
+    const ask = (agent: string, line = command): ApprovalAsk => ({ kind: "destructive", command: line, cwd: t.place, agent, stream: "s1", what: "git restore package-lock.json: throws away uncommitted changes there", risk: "throws away uncommitted work", lost: ["package-lock.json (uncommitted changes)"], recommend: ALLOW, why: "Test reason." });
+    const q = requestApproval(t.ledger, ask("w1")).question;
+    // The owner stops Orchid, answers in the terminal and starts it again.
+    await t.bot.stop();
+    await t.supervisor.stop();
+    t.ledger.answerQuestion(q.id, ALLOW, OWNER_ACTOR);
+    const again = testSupervisor({ project: t.project, config: t.config, runner: t.runner, idleCheckMs: 10, pluginDir: path.resolve("plugin") });
+    await again.start();
+    const start = async (id: string) => {
+      t.ledger.updateTask("T1", { status: "running" });
+      t.ledger.registerAgent({ id, role: "worker", task_id: "T1", stream_id: "s1", worktree_path: t.place, status: "queued" });
+      await again.startWorker({ agent: id, type: "orchid:implementer", prompt: "x" });
+      return t.runner.sessions.at(-1)!.options.systemPromptAppend ?? "";
+    };
+    const told = await start("w2");
+    expect(told).toContain(`The owner allowed this command for your task before you started`);
+    expect(told).toContain(`\n${command}\n`);
+    // Its own line asks again; the exact line runs, once.
+    expect(requestApproval(t.ledger, ask("w2", "git checkout -- package-lock.json")).status).toBe("pending");
+    expect(requestApproval(t.ledger, ask("w2"))).toMatchObject({ status: "approved", question: { id: q.id } });
+    expect(requestApproval(t.ledger, ask("w2")).status).toBe("pending");
+    // Used, it is told to no later worker.
+    await again.workers.stop("w2");
+    t.ledger.updateAgent("w2", { status: "done" });
+    expect(await start("w3")).not.toContain("The owner allowed this command");
+    await again.stop();
+  });
+
   it("tells a worker that answers are not sent to it", async () => {
     const t = await world(forever);
     await t.startNext();

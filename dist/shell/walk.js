@@ -466,6 +466,16 @@ function cdOperands(args) {
     }
     return args.slice(i);
 }
+/** Where the command a plain wrapper (WRAPPERS) runs starts among its words: past its options, and timeout's or nice's number. */
+function wrappedAt(name, words) {
+    let i = 1;
+    while (i < words.length && words[i].text.startsWith("-"))
+        i += /^-(n|s|k|u|g|o|e|signal|kill-after)$/.test(words[i].text) ? 2 : 1;
+    // timeout and nice take a duration or a number before the command.
+    if ((name === "timeout" || name === "nice") && /^\d/.test(words[i]?.text ?? ""))
+        i++;
+    return i;
+}
 /** A `cd`, `pushd` or `popd`: moves `at`; true when it was one. */
 function moveDir(name, args, at) {
     const named = (a) => a === undefined
@@ -587,7 +597,9 @@ function walkCommandIn(cmd, at, w, depth) {
         // A wrapper's own options decide which word is the command it runs, and a shell's which is its
         // script (round 11): a word bash may still rewrite there (`timeout -* git push`, `sh -* x`) leaves
         // the command unknown, so the text checks below read only words bash leaves as written.
-        if ((name === "env" || name === "xargs" || name === "flock" || name === "watch" || WRAPPERS.has(name) || SHELLS.has(name)) && words.slice(1).some((x) => x.dynamic || mayExpand(sourceOf(x)))) {
+        // A plain wrapper's words after the command it runs are that command's own, judged on the next turn (#617: `timeout 60 node "$f"`).
+        const own = WRAPPERS.has(name) ? wrappedAt(name, words) + 1 : words.length;
+        if ((name === "env" || name === "xargs" || name === "flock" || name === "watch" || WRAPPERS.has(name) || SHELLS.has(name)) && words.slice(1, own).some((x) => x.dynamic || mayExpand(sourceOf(x)))) {
             return w.unsure("unknown");
         }
         if (name === "env") {
@@ -640,13 +652,7 @@ function walkCommandIn(cmd, at, w, depth) {
             return script(words.slice(i), local, w, depth);
         }
         if (WRAPPERS.has(name)) {
-            let i = 1;
-            while (i < words.length && words[i].text.startsWith("-"))
-                i += /^-(n|s|k|u|g|o|e|signal|kill-after)$/.test(words[i].text) ? 2 : 1;
-            // timeout and nice take a duration or a number before the command.
-            if ((name === "timeout" || name === "nice") && /^\d/.test(words[i]?.text ?? ""))
-                i++;
-            words = words.slice(i);
+            words = words.slice(wrappedAt(name, words));
             continue;
         }
         // eval and source run commands in this shell that may move it (`eval cd src`, a sourced file):

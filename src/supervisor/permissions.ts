@@ -191,7 +191,11 @@ export function judgeBash(command: string, scope: BashScope, worker = true): Bas
     for (const item of items(s.list)) {
       const words = item.kind === "command" ? item.words : item.kind === "case" ? [item.subject, ...item.patterns] : [];
       // Commands inside `${x:-$(...)}` or `$(( $(...) ))` are ones the walk doesn't see.
-      const hidden = [...words, ...item.redirects.map((r) => r.target)].find((w) => w.expands && COMPLEX.test(w.text) && /\$\((?!\()|`/.test(w.text));
+      // An array element at a literal index (`${PIPESTATUS[0]}`) runs nothing, so it hides none beside it (#617).
+      const hidden = [...words, ...item.redirects.map((r) => r.target)].find((w) => {
+        const text = w.text.replace(/\$\{[A-Za-z_]\w*\[(?:\d+|@|\*)\]\}/g, "x");
+        return w.expands && COMPLEX.test(text) && /\$\((?!\()|`/.test(text);
+      });
       if (hidden) say(`\`${hidden.text.slice(0, 40)}\` may run a command Orchid can't see. Use a plain $name, or run that part on its own.`);
     }
     sandboxedLine(command, scope, say);
@@ -306,6 +310,8 @@ export interface PermissionContext {
   restricted?: boolean;
   /** The session runs in the OS sandbox, which is the control (sandboxIsControl). Neither this nor `restricted` set: judged as strictly as restricted mode. */
   sandboxed?: boolean;
+  /** A worker's own temp folder (its TMPDIR): its file tools may write there (#617). */
+  tmp?: string;
   /** The supervisor's environment, which names the account database and job queue to hide (#221). Default: this process's. */
   env?: NodeJS.ProcessEnv;
 }
@@ -1195,7 +1201,7 @@ function decision(tool: string, input: Record<string, unknown>, context: Permiss
     const target = String(input.file_path ?? input.notebook_path ?? "");
     const denied = target ? writeDeniedPath(path.isAbsolute(target) ? target : (context.cwd ?? context.root ?? process.cwd()) + path.sep + target, context.env, undefined, reachable(context, config)) : undefined;
     if (denied) return { allow: false, reason: WRITE_DENIED_REASON(target, denied, context.env) };
-    const problem = context.root ? editProblem({ kind: worker ? "worker" : "orchestrator", tool, input, root: context.root, worktree: worker ? context.worktree : undefined }) : undefined;
+    const problem = context.root ? editProblem({ kind: worker ? "worker" : "orchestrator", tool, input, root: context.root, worktree: worker ? context.worktree : undefined, tmp: worker ? context.tmp : undefined }) : undefined;
     return problem ? { allow: false, reason: `Orchid denied this edit: ${problem}` } : { allow: true };
   }
 
@@ -1316,7 +1322,7 @@ function beyondPolicy(command: string, worker: boolean, context: PermissionConte
         }
       : { allow: false, reason: `Orchid denied this command: ${readable(archive!.sentence!)}` };
   if (context.root && context.state) {
-    const d = destructiveCommand(command, { root: context.root, worktree: worker ? context.worktree : undefined, cwd, base: baseOf(config), state: context.state, unlisted: context.sandboxed && worker ? (p) => !config.workerBash.includes(p) : undefined });
+    const d = destructiveCommand(command, { root: context.root, worktree: worker ? context.worktree : undefined, cwd, base: baseOf(config), state: context.state, unlisted: context.sandboxed && worker ? (p) => !config.workerBash.includes(p) : undefined, confined: !config.agentSandbox?.extraWrite?.length });
     if (d?.class === "never") return { allow: false, reason: `Orchid denied this command: ${d.problem}` };
     if (d?.class === "archive") {
       return { allow: false, reason: `Orchid: files are archived, never deleted. Ask the owner instead: \`${config.hookCommand} archive ${d.paths.slice(0, 5).join(" ")} --reason "..."\`. They move to .archive/ once approved.` };
@@ -1491,4 +1497,10 @@ function runnerDecision(command: string, context: PermissionContext, config: Orc
     return { allow: false, reason: `Orchid denied this command: it runs \`${run.text.slice(0, 120)}\`, which Orchid refuses on its own. ${d.reason}` };
   }
   return undefined;
+}
+
+/** The refused input for the ledger: whole up to 2000 characters, so the reason never quotes a part the record cut off (#617), and a cut is marked. */
+export function summarizeInput(input: Record<string, unknown>): string {
+  const text = typeof input.command === "string" ? input.command : JSON.stringify(input);
+  return text.length > 2000 ? `${text.slice(0, 2000)}… (${text.length - 2000} more characters)` : text;
 }

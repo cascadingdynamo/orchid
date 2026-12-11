@@ -273,6 +273,9 @@ class Parser {
 
   private parseItem(): Item {
     this.skipSpace();
+    // `time` only measures the pipeline after it: `time ( ... )` reads as the subshell alone (#617).
+    const timed = /^time(?:[ \t]+-p)?[ \t]+(?=\()/.exec(this.s.slice(this.pos));
+    if (timed) this.pos += timed[0].length;
     // `case` at the start of a command, also after `then`, `do` and the like (which mean nothing to callers).
     const kase = /^(?:(?:then|else|elif|if|do|while|until|!)[ \t]+)*case(?=[ \t\n;&|()<>]|$)/.exec(this.s.slice(this.pos));
     if (kase) {

@@ -87,6 +87,39 @@ const nameThem = (shown) => {
     return refuse(`Orchid can't tell which files \`${shown.slice(0, 80)}\` deletes or writes over. ${folder && !/^\.+$/.test(folder) ? `Delete the folder instead: \`rm -rf ${folder}\`.` : "List the files, then name them: `rm a.log b.log`."}${shown.includes("$") ? " Leave a file mktemp made: it isn't part of your work." : ""}`);
 };
 const refuse = (problem) => ({ class: "never", kind: "delete", problem });
+/** Whether a line may set TMPDIR (`TMPDIR=x`, `export TMPDIR`, `read TMPDIR`): then `$TMPDIR` isn't the session's temp folder. */
+const setsTmpdir = (command) => /(?<!\$\{?)\bTMPDIR\b/.test(command);
+/** The variables `command` sets once, to what a bare `mktemp` or `mktemp -d` made: a fresh file or folder in the temp folder, holding no work. */
+function mktempVars(command) {
+    const names = [...command.matchAll(/(?<![\w$])(\w+)=\$\(mktemp(?: -d)?\)(?=[\s;&|)]|$)/g)].map((m) => m[1]);
+    return new Set(names.filter((n) => n !== "TMPDIR" && (command.match(new RegExp(`(?<!\\$\\{?|-)\\b${n}\\b`, "g")) ?? []).length === 1));
+}
+/**
+ * A path in the session's own temp folder, which holds no work (#617): `$TMPDIR/<path>` while the line
+ * doesn't set TMPDIR, or a `mktemp` variable of the line (mktempVars) and what is under it. No `..`.
+ */
+function inSessionTmp(word, scope) {
+    const m = /^\$\{?(\w+)\}?((?:\/[\w.@+-]+)*)\/?$/.exec(word);
+    if (!m || m[2].split("/").includes(".."))
+        return false;
+    return m[1] === "TMPDIR" ? !scope.setsTmpdir && m[2] !== "" : (scope.tmpVars?.has(m[1]) ?? false);
+}
+/**
+ * Whether a literal relative path, from a folder Orchid can't place (after `cd "$TMPDIR"`, or a `cd`
+ * that may have failed), loses nothing (#617). A confined sandboxed worker writes only its worktree,
+ * temp folder and cache, and only the worktree holds work: none of its changed files, `.env` files,
+ * git's own files or the worktree itself may end with that path.
+ */
+function unplacedLosesNothing(word, scope) {
+    if (!scope.unlisted || !scope.confined || !scope.worktree)
+        return false;
+    const rel = word.replace(/^(\.\/)+/, "");
+    const parts = rel.split("/");
+    if (!/^[\w.@+-]+(\/[\w.@+-]+)*$/.test(rel) || parts.some((p) => p === "." || p === ".." || p === ".git" || SECRETS.test(p) || p === path.basename(scope.worktree)))
+        return false;
+    const ends = (p) => p === rel || p.endsWith(`/${rel}`) || p.startsWith(`${rel}/`) || p.includes(`/${rel}/`);
+    return !scope.state.changed.some((c) => c.status !== "D" && (c.path === "*" || ends(c.path)));
+}
 const runAlone = (shown) => refuse(`\`${shown.slice(0, 80)}\` runs after a command that moves files, so Orchid can't tell what it loses. Run it as its own command.`);
 /** Programs that overwrite or delete files in ways nothing here reads: a worker runs them only where the owner listed them. */
 const BLIND = new Set(["busybox", "dd", "install", "patch", "shred", "truncate", "unzip"]);
@@ -158,7 +191,7 @@ function commandVerdicts(words, dir, scope, sources = []) {
     const out = [];
     // A word bash may turn into an option (`find . ?delete` with a file named -delete there, round 12):
     // what the program deletes is unknown, so a worker is told to name the files and anyone else asks. The checks below read words as written.
-    const hidden = DELETERS.has(name) ? args.findIndex((a, k) => mayExpand(sources[k + 1] ?? a) && mayStartWith(sources[k + 1] ?? a, "-")) : -1;
+    const hidden = DELETERS.has(name) ? args.findIndex((a, k) => mayExpand(sources[k + 1] ?? a) && mayStartWith(sources[k + 1] ?? a, "-") && !inSessionTmp(a, scope)) : -1;
     // A cp only receives, so it is judged by what its target holds, below.
     const unlisted = scope.unlisted?.(name) ?? false;
     const copies = hidden >= 0 && name === "cp" && unlisted;
@@ -174,6 +207,8 @@ function commandVerdicts(words, dir, scope, sources = []) {
         if (!local(w))
             return;
         const file = resolvePath(dir, w);
+        if (file === undefined && (inSessionTmp(w, scope) || unplacedLosesNothing(w, scope)))
+            return;
         // A glob alone still asks where the owner listed the program, as everywhere else.
         if (file === undefined && (unlisted || (scope.unlisted && /[$`]|^<stdin>$/.test(w)))) {
             out.push(nameThem(w === "<stdin>" ? `${how} (names piped in)` : name === "rm" ? words.join(" ") : `${how} ${w}`));
@@ -228,7 +263,8 @@ function commandVerdicts(words, dir, scope, sources = []) {
             // Which names land there is unknown: any file there may be written over.
             if (unlisted && args.some((a) => /^-[a-zA-Z]*t|^--target-directory/.test(a)))
                 return [refuse(`Write \`${name}\` with the folder last, not with -t, so Orchid can tell what it writes over.`)];
-            if (unlisted && p.slice(0, -1).some((w) => resolvePath(dir, w) === undefined) && deleteVerdict(file, target, scope, "cp over"))
+            const over = file === undefined && (inSessionTmp(target, scope) || unplacedLosesNothing(target, scope)) ? undefined : deleteVerdict(file, target, scope, "cp over");
+            if (unlisted && p.slice(0, -1).some((w) => resolvePath(dir, w) === undefined) && over)
                 return [nameThem(words.join(" "))];
             if (file === undefined || file === LOOP || boundary === undefined || holdsWork(file) || (existsSync(file) && !lstatSync(file).isDirectory() && secretsAt(file, scope).length))
                 del(target, `${name} over`);
@@ -397,7 +433,7 @@ export function destructiveCommand(command, scope) {
     const start = scope.cwd ?? scope.worktree ?? scope.root;
     const found = [];
     let moved = false;
-    let now = scope;
+    let now = { ...scope, setsTmpdir: setsTmpdir(command), tmpVars: mktempVars(command) };
     walkCommands(command, start, (words, at, _depth, _dynamic, _patterns, sources) => {
         const name = commandName(words[0] ?? "");
         const args = words.slice(1);
@@ -421,9 +457,9 @@ export function destructiveCommand(command, scope) {
             return undefined;
         const file = resolvePath(at.dir, r.target.text);
         // The session's own temp folder holds no work.
-        const temp = /^\$\{?TMPDIR\}?\/[\w.-]+$/.test(r.target.text) && !/\bTMPDIR=/.test(command);
+        const temp = inSessionTmp(r.target.text, now) || unplacedLosesNothing(r.target.text, now);
         if (file === undefined && scope.unlisted && !temp)
-            found.push(refuse(`Orchid can't tell which file \`> ${r.target.text}\` empties. Write to \`"$TMPDIR/<name>"\`, or write its name in plain text.`));
+            found.push(refuse(`Orchid can't tell which file \`> ${r.target.text}\` empties. Write under \`"$TMPDIR/"\` or a folder \`d=$(mktemp -d)\` made on this line, or write its name in plain text.`));
         const boundary = place(scope.worktree ?? scope.root);
         if (file && file !== LOOP && boundary !== undefined && within(boundary, file)) {
             const relp = path.relative(boundary, file).split(path.sep).join("/");

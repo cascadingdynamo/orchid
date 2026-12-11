@@ -461,6 +461,9 @@ function editProblemIn(req) {
         return device;
     const abs = path.isAbsolute(file) ? file : (req.worktree ?? req.root) + path.sep + file;
     const inTree = req.worktree ? inside(req.worktree, abs) : undefined;
+    // The worker's own temp folder holds nothing of the owner's or of Orchid's; links are followed (inside reads real paths).
+    if (req.kind === "worker" && req.tmp && inTree === undefined && inside(req.tmp, abs) !== undefined)
+        return undefined;
     if (req.kind === "worker" && req.worktree && inTree === undefined)
         return `${file} is outside your worktree (${req.worktree}). Workers edit only inside their own worktree.`;
     const rel = inTree ?? inside(req.root, abs);

@@ -38,6 +38,9 @@ and Seatbelt on macOS. Under `orchid supervise`, each worker runs in a session o
 - It cannot read other workers' caches and temp folders, or the run folder apart from its own
   socket, so it reaches neither the shared socket nor another worker's. The orchestrator writes
   no worker's temp folder in `orchid-tmp-<uid>` and reads none.
+- Its file tools (Write, Edit) may write its own temp folder too, links followed, so a scratch
+  file can be written the same way in the shell and with a tool. Another worker's temp folder stays
+  refused ([#617](https://github.com/cascadingdynamo/orchid/issues/617)).
 - If Claude Code's sandbox can't start for a session, its first command says so. Orchid then
   records it once, ends a worker as failed with the cause and what to do, and tells you when it
   is the orchestrator's. That end doesn't count against the task's retries, no fresh agent is
@@ -485,7 +488,8 @@ What happens depends on the files:
 
 | Files | What happens |
 | --- | --- |
-| Ignored files, and the temp folder | Free, apart from `.env` files |
+| Ignored files, and the temp folder | Free, apart from `.env` files. For a sandboxed worker this covers anything under `"$TMPDIR/..."` (when the line doesn't set TMPDIR) and under a folder `d=$(mktemp -d)` made on the line |
+| A plain name, for a sandboxed worker, from a folder Orchid can't place (after `cd "$TMPDIR"`, or a `cd` that may have failed) | Free when no changed file of its worktree, no `.env`, git's own files or the worktree itself ends with that name; refused otherwise. Not where you set `extraWrite`, which may hold your work |
 | A `.env` or `.env.*` file, at any depth, or a folder holding one | Asks you. A tracked `.env.example` doesn't count |
 | Tracked files in the main checkout | The archive flow, as before |
 | Uncommitted or untracked files (anything a snapshot shows changed) | Asks you |

@@ -53,7 +53,9 @@ describe("destructive commands: permanent deletion", () => {
     for (const command of ["mv sub other && rm -rf other", "mv work/new.txt out/ && rm -rf out", "ln -s work l && rm -rf l/", "mv work/new.txt t; mv out/a.txt t", "mv work/new.txt out/ && echo x > out/new.txt",
       "busybox rm x", "dd if=/dev/null of=x", "install x y", "ln -sf x out/a.txt", "unzip x.zip", "patch -p1 -i p", "truncate -s 0 x", "shred x", "tee out/a.txt", 'tee "$f"', 'f=a.ts; > "$f"', "sed -i s/a/b/ .env*", "mv -t out x"])
       expect(judge(command), command).toMatchObject({ class: "never" });
-    expect(judge('tmp=$(mktemp); npm test > "$tmp"')).toMatchObject({ class: "never", problem: expect.stringContaining('`"$TMPDIR/<name>"`') });
+    // A file mktemp made on the line is the temp folder's (#617); a variable set any other way is not known.
+    expect(judge('tmp=$(mktemp); npm test > "$tmp"')).toBeUndefined();
+    expect(judge('tmp=$(mktemp); tmp=x; npm test > "$tmp"')).toMatchObject({ class: "never", problem: expect.stringContaining('`"$TMPDIR/"`') });
     expect(judge('npm test > "$TMPDIR/out.txt"')).toBeUndefined();
     expect(judge("mv sub other && rm -rf other")).toMatchObject({ problem: expect.stringContaining("Run it as its own command") });
     expect(judge("rm -rf out/*")).toMatchObject({ problem: expect.stringContaining("`rm -rf out`") });

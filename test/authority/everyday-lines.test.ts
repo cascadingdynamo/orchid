@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { shellAuthorityProblem, worktreesRoot, type WorkState } from "../../src/authority/index.js";
@@ -7,7 +7,8 @@ import { sandboxLoosened } from "../../src/models/subagent.js";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { FakeSessionRunner, type FakeSession } from "../../src/supervisor/fake.js";
-import { decidePermission } from "../../src/supervisor/permissions.js";
+import { decidePermission, summarizeInput } from "../../src/supervisor/permissions.js";
+import { isWorkerTmpOf, workerTmpDir } from "../../src/authority/worker-tmp.js";
 import { SANDBOX_HOST, tempDir, tempRepo, testProject } from "../helpers.js";
 import { testSupervisor } from "../test-supervisor.js";
 
@@ -85,6 +86,17 @@ const ALLOWED: [Verdict, string][] = [
   ["worker", "rm -rf src && rm a.ts"],
   ["worker", "for f in *.ts; do cp \"$f\" out/; done"],
   ["worker", "git checkout -- a.ts; git show HEAD:a.ts > \"$TMPDIR/old.ts\""],
+  // Scratch work in its own temp folder, and fixtures in folders the line makes (#617, smoke and live run).
+  ["worker", 'cd "$TMPDIR" && cp sample.txt sample.txt.bak; printf x > sample.txt; printf y > u.txt; node ./a.js u.txt'],
+  ["worker", 'ls -la "$TMPDIR/b.txt"; rm -f -- "$TMPDIR/b.txt"'],
+  ["worker", 'cd "$TMPDIR" && rm -rf t && mkdir t && ls t'],
+  ["worker", 'mkdir -p "$TMPDIR/mdl" && printf x > "$TMPDIR/mdl/doc.md" && cat "$TMPDIR/mdl/doc.md"'],
+  ["worker", 'd=$(mktemp -d); printf x > "$d/doc.md"; cd "$d" && node "$OLDPWD/bin/x.js" doc.md; rm -rf "$d"'],
+  ["worker", "mkdir -p test/fixtures/docs/sub && cd test/fixtures/docs && cat > README.md <<'EOF'\n# a\nEOF\ncat > guide.md <<'EOF'\n# g\nEOF\ncat > sub/b.md <<'EOF'\nb\nEOF"],
+  ["worker", 'W=./bin/w.js\ntime (node $W "$TMPDIR/b.txt" 2>&1 | tail -4; echo "exit=${PIPESTATUS[0]}")'],
+  ["worker", 'timeout 60 npx --no-install wordfreq "$TMPDIR/sample.txt"; echo "exit $?"'],
+  ["worker", 'cd "$TMPDIR/t1" && W="PLACE"\nfor f in big1 big2; do s=$(date +%s.%N); timeout 120 node "$W/bin/m.js" "$f.md" | tail -2; echo "exit=${PIPESTATUS[0]} $(date +%s)"; done'],
+  ["worker", 'for f in big1 big2; do time timeout 120 node "$W/bin/m.js" "$f.md"; done'],
   // Shell forms.
   ["worker", "i=0; while [ $i -lt 3 ]; do i=$((i+1)); done"],
   ["worker", "[[ $(wc -l < a.ts) -eq 1 ]] && echo one"],
@@ -184,6 +196,10 @@ const REFUSED: [Verdict, string][] = [
   ["worker", "mv a.ts b.ts && rm b.ts"],
   ["worker", "patch -p1 -i p.diff"],
   ["both", "$x foo"],
+  ["worker", "timeout 60 $x foo"],
+  ["worker", 'echo "${x:-$(npm test)} ${PIPESTATUS[0]}"'],
+  ["worker", 'cd "$TMPDIR" && cat > ../../x.ts <<\'E\'\nE'],
+  ["worker", 'd=$(mktemp -d); d=.; printf x > "$d/a.ts"'],
   ["both", "eval \"$x\""],
   ["both", "f() { git status; }; f"],
   // The orchestrator inspects; workers do the work.
@@ -243,6 +259,56 @@ describe("everyday lines through both checks, sandboxed (#598, #599)", () => {
     expect(wrong).toEqual([]);
   });
 
+  it("each refusal's advice, followed as written, runs (#617)", () => {
+    const { root, place } = repo();
+    mkdirSync(path.join(place, "build"));
+    const verdict = (command: string) => {
+      const scope = { root, worktree: place, cwd: place, sandboxed: true };
+      const hook = shellAuthorityProblem(command, { kind: "worker", ...scope });
+      const d = decidePermission("Bash", { command }, { ...scope, agentId: "w", state }, DEFAULT_CONFIG);
+      return hook ?? (d.allow ? undefined : d.reason);
+    };
+    // The refused line, words its advice says, and the line that advice gives.
+    const cases: [string, string, string][] = [
+      ['f=a.ts; printf x > "$f"', 'Write under `"$TMPDIR/"`', 'printf x > "$TMPDIR/m/a.ts"'],
+      ['f=a.ts; printf x > "$f"', "a folder `d=$(mktemp -d)` made on this line", 'd=$(mktemp -d); printf x > "$d/a.ts"'],
+      ["rm -f *.log", "name them: `rm a.log b.log`", "rm a.log b.log"],
+      ["cp -t out a.ts", "with the folder last", "cp a.ts out/"],
+      ["echo x | tee a.ts", "`tee -a`", "echo x | tee -a a.ts"],
+      ["mv a.ts c.ts && rm c.ts", "Run it as its own command", "rm c.ts"],
+      ["echo x > ~/x", '"$TMPDIR/<name>"', 'echo x > "$TMPDIR/x"'],
+    ];
+    for (const [line, advice, form] of cases) {
+      expect(verdict(line), line).toContain(advice);
+      expect(verdict(form), form).toBeUndefined();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("lets a worker's file tools write its own temp folder, and no other outside its worktree (#617)", () => {
+    const { root, place } = repo();
+    const tmp = workerTmpDir(root, "w1");
+    mkdirSync(tmp, { recursive: true });
+    const other = workerTmpDir(root, "w2");
+    mkdirSync(other, { recursive: true });
+    symlinkSync(path.join(root, "a.ts"), path.join(tmp, "link.ts"));
+    expect(isWorkerTmpOf(root, "w1", tmp)).toBe(true);
+    expect(isWorkerTmpOf(root, "w1", other)).toBe(false);
+    expect(isWorkerTmpOf(root, "w1", path.dirname(tmp))).toBe(false);
+    const write = (file_path: string) => decidePermission("Write", { file_path, content: "x" }, { root, worktree: place, cwd: place, agentId: "w", sandboxed: true, tmp, state }, DEFAULT_CONFIG).allow;
+    expect(write(path.join(tmp, "sample.txt"))).toBe(true);
+    expect(write(path.join(tmp, "sub", "doc.md"))).toBe(true);
+    // A link out of it, another worker's, and the main checkout stay refused.
+    expect(write(path.join(tmp, "link.ts"))).toBe(false);
+    expect(write(path.join(other, "sample.txt"))).toBe(false);
+    expect(write(path.join(root, "b.ts"))).toBe(false);
+  });
+
+  it("records a refused line whole, so its reason never quotes a part the record lacks (#617)", () => {
+    const line = `W=${"x".repeat(320)}; rm -f -- "$TMPDIR/b.txt"`;
+    expect(summarizeInput({ command: line })).toBe(line);
+    expect(summarizeInput({ command: "y".repeat(2100) })).toMatch(/^y{2000}… \(100 more characters\)$/);
+  });
+
   it("passes the plain lines in restricted mode's strict grammar too", () => {
     const { root } = repo();
     for (const [, command] of PLAIN) for (const kind of ["worker", "orchestrator"] as const) expect(shellAuthorityProblem(command, { kind, root, worktree: kind === "worker" ? root : undefined, cwd: root }), `${kind}: ${command}`).toBeUndefined();
@@ -255,6 +321,17 @@ describe("everyday lines through both checks, sandboxed (#598, #599)", () => {
       return !d.allow && d.ask !== undefined;
     };
     for (const command of ["rm a.ts", "echo x > a.ts", "git commit --amend -m x", "git stash drop"]) expect(asks(command), command).toBe(true);
+    // From a folder Orchid can't place, a name that may be a changed file, a `.env`, git's or the worktree itself is never run unasked (#617).
+    const runs = (command: string, config = DEFAULT_CONFIG) => decidePermission("Bash", { command }, { root, worktree: place, cwd: place, agentId: "w", sandboxed: true, state: { ...state, changed: [{ path: "src/a.ts", status: "M" }] } }, config).allow;
+    for (const command of ['cd "$TMPDIR"; printf x > a.ts', 'cd "$TMPDIR"; cp b.ts src/a.ts', 'cd "$TMPDIR"; rm -rf src', 'cd "$TMPDIR"; printf x > .env', 'cd "$TMPDIR"; rm -rf .git', 'cd "$TMPDIR"; rm -rf s1', 'TMPDIR=.; printf x > "$TMPDIR/src/a.ts"', 'printf x > "$TMPDIR/../a.ts"', 'd=$(mktemp -d ./x.XXX); printf x > "$d/a.ts"'])
+      expect(runs(command), command).toBe(false);
+    for (const command of ['cd "$TMPDIR"; printf x > b.ts', 'cd "$TMPDIR"; rm -rf t'])
+      expect(runs(command), command).toBe(true);
+    // An owner's extraWrite folder may hold work, so there nothing unplaced runs.
+    expect(runs('cd "$TMPDIR"; printf x > b.ts', { ...DEFAULT_CONFIG, agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, extraWrite: ["~/shared"] } })).toBe(false);
+    // Restricted mode is as strict as before.
+    const restricted = (command: string) => decidePermission("Bash", { command }, { root, worktree: place, cwd: place, agentId: "w", restricted: true, state }, DEFAULT_CONFIG).allow;
+    for (const command of ['cd "$TMPDIR" && printf x > u.txt', 'timeout 60 node "$TMPDIR/a.js"', 'time (node a.js)', 'd=$(mktemp -d); printf x > "$d/doc.md"']) expect(restricted(command), command).toBe(false);
     for (const command of ["rm b.ts", "rm -rf src", "rm -rf node_modules", 'rm -- "$f"', "ls | xargs rm"]) expect(asks(command), command).toBe(false);
   });
 
