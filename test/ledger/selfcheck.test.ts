@@ -330,13 +330,17 @@ describe("selfcheck and close_verify block by default", () => {
     ledger.addTask({ id: "GH-1", title: "Tabs", status: "done", issue: n });
     const run = ledger.startRun({ task_id: "GH-1", kind: "test", command: "npm test", cwd: "/r", commit_sha: "abc1234567", clean: true });
     ledger.finishRun(run.id, 0, 1);
-    recordLanding(ledger, "GH-1", { commit: "abc1234567" });
-    recordVerification(ledger, ledger.getTask("GH-1")!, { commit: "abc1234567", proof: "npm test", actor: "v1", points: [{ text: "tabs count as one column", ok: true, evidence: "tab test" }, { text: "errors name the column", ok: false, evidence: "says line only" }] }, { id: "owner", kind: "owner" });
+    // The first two failed checks have it fixed without a question; the third asks.
+    for (let n = 0; n < 3; n++) {
+      ledger.updateTask("GH-1", { status: "done" });
+      recordLanding(ledger, "GH-1", { commit: "abc1234567" });
+      recordVerification(ledger, ledger.getTask("GH-1")!, { commit: "abc1234567", proof: "npm test", actor: "v1", points: [{ text: "tabs count as one column", ok: true, evidence: "tab test" }, { text: "errors name the column", ok: false, evidence: "says line only" }] }, { id: "owner", kind: "owner" });
+    }
     const config: OrchidConfig = { ...DEFAULT_CONFIG, github: { repo: "me/app", label: "orchid", roadmap: false } };
     await syncGitHub(ledger, config, gh);
     expect(gh.issues.get(n)!.state).toBe("open");
     const q = ledger.listQuestions("open").find((x) => x.agent_id === "closecheck:GH-1")!;
-    expect(q.text).toMatch(/"errors name the column"/);
+    expect(q.text).toMatch(/errors name the column: says line only/);
     expect(q).toMatchObject({ recommended: "Rejected", recommend_why: "Keep it open until the work does all of it." });
     ledger.answerQuestion(q.id, "yes", OWNER);
     await syncGitHub(ledger, config, gh);
