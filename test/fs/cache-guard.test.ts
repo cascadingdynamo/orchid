@@ -76,6 +76,7 @@ const ALLOWED: Record<string, string> = {
   "ledger/ledger.ts malformedLogged": OWN_STATE,
   "supervisor/workers.ts running": OWN_STATE,
   "supervisor/workers.ts unwinding": OWN_STATE,
+  "supervisor/supervisor.ts silentTold": OWN_STATE,
   "supervisor/supervisor.ts intentionalClose": OWN_STATE,
   "supervisor/supervisor.ts deniedKeys": OWN_STATE,
   "supervisor/supervisor.ts reminded": OWN_STATE,
