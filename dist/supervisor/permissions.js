@@ -11,7 +11,7 @@ import { DIR_CAP, globEscape, globUnescape, hasGlob, LIT, MATCH_CAP, mayExpand, 
 import { expandingOption, mayFollowLinks, maySet, optionText, mayHave, namesFromList, optionTables, programName, readings, surelyHas, unallowedOption } from "../shell/options.js";
 import { restrictedTier } from "./restricted.js";
 import { statSync } from "node:fs";
-import { DEFAULT_CONFIG, gateMode } from "../config.js";
+import { gateMode, narrowedWorkerBash } from "../config.js";
 import { COMPLEX, items } from "../authority/git-line.js";
 import { sandboxLoosened } from "../models/subagent.js";
 import { workerTmpRoots } from "../authority/worker-tmp.js";
@@ -1222,7 +1222,7 @@ function beyondPolicy(command, worker, context, config) {
         }
         : { allow: false, reason: `Orchid denied this command: ${readable(archive.sentence)}` };
     if (context.root && context.state) {
-        const d = destructiveCommand(command, { root: context.root, worktree: worker ? context.worktree : undefined, cwd, base: baseOf(config), state: context.state, undoable: context.undoable && context.sandboxed && worker });
+        const d = destructiveCommand(command, { root: context.root, worktree: worker ? context.worktree : undefined, cwd, base: baseOf(config), state: context.state });
         if (d?.class === "never")
             return { allow: false, reason: `Orchid denied this command: ${d.problem}` };
         if (d?.class === "archive") {
@@ -1291,10 +1291,10 @@ export function bashPrograms(config, role, skill = false) {
 }
 /**
  * Whether the OS sandbox is the control for a session in `dirs` (docs/decisions/2026-12-11-sandboxed-workers-run-any-program.md):
- * no settings let its commands out of the sandbox, and the owner took no program off the default
- * workerBash (a narrowed list is what workers run, in every mode). Otherwise every check is strict.
+ * no settings let its commands out of the sandbox, and the owner took no program off
+ * workerBash (narrowedWorkerBash; a narrowed list is what workers run, in every mode). Otherwise every check is strict.
  */
-export const sandboxIsControl = (config, dirs, env) => process.platform !== "win32" && DEFAULT_CONFIG.workerBash.every((p) => config.workerBash.includes(p)) && !sandboxLoosened(dirs, env);
+export const sandboxIsControl = (config, dirs, env) => process.platform !== "win32" && !narrowedWorkerBash(config).length && !sandboxLoosened(dirs, env).length;
 /**
  * THE judgment of a Bash line (round 27), for a line the agent runs and for each command a runner on
  * it runs (find -exec, fd -x): the allowlist and the hook's checks (judgeBash), then credentials,

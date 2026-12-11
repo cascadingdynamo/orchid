@@ -243,8 +243,6 @@ export interface Snapshot {
   tree: string;
   /** Files left out for size. */
   skipped: string[];
-  /** Every file Git does not ignore is in it: none left out for size, no repository nested in the place. */
-  whole: boolean;
   /** False when the tree was the same as the last snapshot's (nothing new was stored). */
   stored: boolean;
 }
@@ -345,7 +343,7 @@ function snapshotLocked(root: string, worktree: string, options: SnapshotOptions
   // after the index was removed (`capture(true)`): nothing decided before a rebuild is reused after
   // it (PR #283 review: a listing made against the old index let `add` be skipped, and an empty tree
   // became the latest snapshot).
-  const capture = (rebuilt: boolean): { tree: string; skipped: string[]; whole: boolean } => {
+  const capture = (rebuilt: boolean): { tree: string; skipped: string[] } => {
     // Gitlinks are dropped from Orchid's own index first, read again on every snapshot (PR #283 round
     // 5): git compares none, an ignored one cannot make `add` fail on its exclusion, and a nested
     // repository replaced by plain files is snapshotted again. So is anything in Orchid's own folder
@@ -389,7 +387,7 @@ function snapshotLocked(root: string, worktree: string, options: SnapshotOptions
         throw Object.assign(err as Error, { [AT_WRITE_TREE]: true });
       }
       if (isEmptyTree(tree)) refuseEmptySnapshot(root, worktree, work, skipped, nested);
-      return { tree, skipped, whole: !skipped.length && !nested.length };
+      return { tree, skipped };
     } finally {
       dropJailScratch(scratch.dir);
     }
@@ -400,20 +398,19 @@ function snapshotLocked(root: string, worktree: string, options: SnapshotOptions
   // before the daily prune). Any other failure would come back the same, and rehashing every file
   // each time would not mend it.
   const failsFile = `${index}.fails`;
-  const remake = (): { tree: string; skipped: string[]; whole: boolean } => {
+  const remake = (): { tree: string; skipped: string[] } => {
     rmSync(index, { force: true });
     rmSync(failsFile, { force: true });
     return capture(true);
   };
   let tree: string;
   let skipped: string[];
-  let whole: boolean;
   try {
-    ({ tree, skipped, whole } = capture(false));
+    ({ tree, skipped } = capture(false));
     rmSync(failsFile, { force: true });
   } catch (err) {
     if (missingObject(err)) {
-      ({ tree, skipped, whole } = remake());
+      ({ tree, skipped } = remake());
     } else if ((err as Record<symbol, unknown>)?.[AT_WRITE_TREE]) {
       const n = (Number(readIfExists(failsFile)) || 0) + 1;
       if (n < WRITE_TREE_RETRIES) {
@@ -421,14 +418,14 @@ function snapshotLocked(root: string, worktree: string, options: SnapshotOptions
         throw err;
       }
       options.onRebuild?.(`write-tree failed ${n} times running in ${worktree}; the snapshot index was made again from the files. Last error: ${String((err as Error).message).split(GIT_OUTPUT)[0]}`);
-      ({ tree, skipped, whole } = remake());
+      ({ tree, skipped } = remake());
     } else {
       throw err;
     }
   }
   const last = options.latest ? options.latest.get(key) : latestSnapshot(root, key);
   if (last && !options.force && last.tree === tree) {
-    return { ref: last.ref, commit: last.commit, tree, skipped, whole, stored: false };
+    return { ref: last.ref, commit: last.commit, tree, skipped, stored: false };
   }
   // saveTips copies every branch tip in first; a detached HEAD on a commit no branch holds has no parent here.
   let head = options.head ?? worktreeHead(root, worktree);
@@ -447,7 +444,7 @@ function snapshotLocked(root: string, worktree: string, options: SnapshotOptions
     const ref = n === 1 ? `refs/snapshots/${key}/${at}` : `refs/snapshots/${key}/${at}-${n}`;
     try {
       bgit(root, ["update-ref", ref, commit, ""]);
-      return { ref, commit, tree, skipped, whole, stored: true };
+      return { ref, commit, tree, skipped, stored: true };
     } catch (err) {
       if (n >= 50 || !refExists(root, ref)) throw err;
     }

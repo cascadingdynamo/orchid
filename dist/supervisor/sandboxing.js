@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { prepareSecretsFile } from "../setup/env.js";
 import { agentCacheDir, awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage } from "../authority/index.js";
@@ -182,8 +182,6 @@ export function snapshotWorked(ledger, place) {
     if (ledger.getSetting(failingKey(place)) !== undefined)
         ledger.setSetting(failingKey(place), undefined);
 }
-/** A file of settings and keys, usually ignored, so no snapshot holds it: where one is, a delete Orchid can't place still asks. */
-const SECRETS_FILE = /^\.env(?!.*\.(example|sample|template)$)/;
 /**
  * Snapshot an agent's place before its command and say what is uncommitted there. Fails closed:
  * without a snapshot every delete asks. A failure is told through `tell`, once per place and cause
@@ -223,7 +221,7 @@ export function before(root, place, config, ledger, tell) {
         });
         // Commits and branches are read where they are: the clone (through its mirror), or the main repository.
         const repo = agentPlaceOf(place) ? place : root;
-        return { state: gitWorkState(repo, { head, branch: worktreeBranch(place), changed }), snapshot: snap?.ref, undoable: Boolean(snap?.whole) && !readdirSync(place).some((f) => SECRETS_FILE.test(f)) };
+        return { state: gitWorkState(repo, { head, branch: worktreeBranch(place), changed }), snapshot: snap?.ref };
     }
     catch (err) {
         failed(place, err);

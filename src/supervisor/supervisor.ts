@@ -903,7 +903,7 @@ export class Supervisor {
       // Before every agent command, a snapshot of its place (src/backup), taken here in the daemon.
       const watched = WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, this.ledger, (text) => this.alert("backupFailed", text)) : undefined;
       // The policy tells a worker by its agentId: a worker session's is its own session.
-      const d = decidePermission(tool, asked, { ...ctx, agentId: worker?.session ?? ctx.agentId, worktree: agent?.worktree_path ?? undefined, cwd, root: project.paths.root, state: watched?.state, restricted: plan()?.mode === "restricted", undoable: watched?.undoable, // A subagent has no sandbox of its own, so nothing keeps it in its place.
+      const d = decidePermission(tool, asked, { ...ctx, agentId: worker?.session ?? ctx.agentId, worktree: agent?.worktree_path ?? undefined, cwd, root: project.paths.root, state: watched?.state, restricted: plan()?.mode === "restricted", // A subagent has no sandbox of its own, so nothing keeps it in its place.
         sandboxed: (worker !== undefined || !ctx.agentId) && plan()?.mode === "sandboxed" && !input.dangerouslyDisableSandbox && sandboxIsControl(config, [cwd, project.paths.root], this.ownEnv()), env: this.ownEnv(), skill: codeSkill }, config);
       const allowed = (): ToolPermission => (tool === "Bash" && ids ? { allow: true, updatedInput: { ...input, command: tagWorkerCommand(String(input.command ?? ""), ids) } } : { allow: true });
       if (d.allow) return allowed();

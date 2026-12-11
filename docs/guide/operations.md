@@ -222,7 +222,7 @@ The supervisor answers each Bash call itself. In the OS sandbox a worker runs an
 loops, variables and files made in its own worktree
 ([what stays refused](../decisions/2026-12-11-sandboxed-workers-run-any-program.md)). The list below
 holds for the orchestrator, and for workers in restricted mode, on Windows, once you take a default
-program off `workerBash`, or while a Claude Code settings file changes the sandbox (`sandbox.excludedCommands`, say):
+program off `workerBash`, or while a Claude Code settings file changes the sandbox (`sandbox.excludedCommands`, say; `orchid doctor` names it):
 
 - Orchid itself, and the programs in `orchestratorBash` or `workerBash` (and `skillBash` while
   a skill that bundles code runs: a scripts or bin folder, or a script or executable beside its

@@ -1,10 +1,12 @@
 import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
+import { worktreesRoot } from "../git/admin.js";
+import { sandboxLoosened } from "../models/subagent.js";
 import { firstRun, firstRunProblem } from "../git/first-run.js";
 import { FIRST_COMMIT, IDENTITY_FIX, shortBranch } from "../git/unborn.js";
 import os from "node:os";
 import path from "node:path";
-import { CONFIG_FILE, ConfigError, loadConfig, type OrchidConfig } from "../config.js";
+import { CONFIG_FILE, ConfigError, loadConfig, narrowedWorkerBash, type OrchidConfig } from "../config.js";
 import { claudeAttributionProblem } from "../attribution/attribution.js";
 import { ORCHID_PLUGIN } from "../plugin/plugin.js";
 import { groupLabel, missingHookGroups, settingsRunOrchid } from "../hooks/hook-set.js";
@@ -93,6 +95,15 @@ export function testSlotsCheck(o: DoctorOptions, config: OrchidConfig | undefine
   return { name: "Test slots", level: "ok", detail: `${r.reason} recommended (a heuristic: half the CPU threads, ${GB_PER_TEST_RUN} GB a run after ${OWNER_GB} GB for you)${now}` };
 }
 
+/** The places agents work in, beside the project. */
+function placesOf(root: string): string[] {
+  try {
+    return readdirSync(worktreesRoot(root)).map((n) => path.join(worktreesRoot(root), n));
+  } catch {
+    return [];
+  }
+}
+
 /**
  * The OS sandbox around agents' commands (docs/guide/sandbox.md): present, missing and required
  * (agents do not start), or missing and turned off by the owner (restricted mode, a lasting badge).
@@ -105,13 +116,13 @@ export function sandboxCheck(o: DoctorOptions, config: OrchidConfig | undefined)
   if (support.supported) out.push({ name: "Agent sandbox", level: "ok", detail: platform === "darwin" ? "macOS Seatbelt" : "bubblewrap and socat found" });
   else if (required) out.push({ name: "Agent sandbox", level: "fail", detail: `${support.reason}; Orchid starts no agents without it`, fix: [...installHelp(support), ...(support.missing.length ? [] : ["Run Orchid under WSL2 or Linux, or set agentSandbox.required to false in orchid.config.json for restricted mode (every command past reading asks you)."])].join("\n    ") });
   else out.push({ name: "Agent sandbox", level: "warn", detail: `${UNSANDBOXED_BADGE}: ${support.reason}, and agentSandbox.required is off, so agents run unsandboxed and every command past reading asks you`, fix: installHelp(support).join("\n    ") || undefined });
-  // A user-level excludedCommands entry still takes commands out of the sandbox Orchid starts.
-  try {
-    const user = JSON.parse(readRegularFile(path.join(o.home ?? os.homedir(), ".claude", "settings.json"), PROJECT_FILE_MAX)) as { sandbox?: { excludedCommands?: string[] } };
-    const ex = user.sandbox?.excludedCommands ?? [];
-    if (ex.length) out.push({ name: "Agent sandbox exclusions", level: "warn", detail: `~/.claude/settings.json runs ${ex.join(", ")} outside the sandbox, for Orchid's agents too`, fix: "Remove sandbox.excludedCommands from ~/.claude/settings.json." });
-  } catch {
-    // No user settings, or not JSON: nothing excluded.
+  // Why sandboxed workers are still held to the strict command checks (sandboxIsControl), for every settings file a session reads.
+  if (support.supported && required) {
+    const places = o.root ? [o.root, ...placesOf(o.root)] : [];
+    const loosened = sandboxLoosened(places, o.env, o.home ?? os.homedir(), platform);
+    const narrowed = config ? narrowedWorkerBash(config) : [];
+    const why = [...loosened, ...(narrowed.length ? [`workerBash lacks ${narrowed.join(", ")}`] : [])];
+    if (why.length) out.push({ name: "Worker commands", level: "warn", detail: `workers may run only the programs in workerBash, because ${why.join(" and ")}`, fix: "Remove those sandbox settings, or put the programs back, if you want sandboxed workers to run any program." });
   }
   return out;
 }

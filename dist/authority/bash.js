@@ -1,7 +1,7 @@
 import { existsSync, statSync, lstatSync } from "node:fs";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
-import { braceWords, globEscape, globUnescape, hasGlob, LIT, mayExpand, mayExpandPastTilde, mayStartWith, meetName, unmarked } from "../shell/glob.js";
+import { asFileAdvice, braceWords, globEscape, globUnescape, hasGlob, LIT, mayExpand, mayExpandPastTilde, mayStartWith, meetName, unmarked } from "../shell/glob.js";
 import { parseShell } from "../shell/shell.js";
 import { UNRESOLVED_BASE } from "../git/base-branch.js";
 import { ANY_VARIABLE, assignedVariables, driveRelativeWord, expandPath, expandWord, UNKNOWN, walkCommands } from "../shell/walk.js";
@@ -945,7 +945,7 @@ function commandProblem(words, at, scope, dynamic, sources) {
     if (hidden && ARCHIVERS.has(name))
         return `\`${hidden.text}\` may expand to a name that starts with @ or - once bash expands it (a file named @spec or ${RISKY_LETTER[name]} there, say), which ${name === "zip" ? "zip reads as a file of patterns or an option" : "bsdtar reads as an archive that may list files to read, and tar as an option"}, so Orchid can't tell what ${name} reads or writes. Write ./${hidden.text} instead of ${hidden.text}.`;
     if (hidden && !scope.unseen)
-        return `\`${hidden.text}\` may become an option of ${name} once bash expands it (a file named ${RISKY_LETTER[name] ?? "-t or -u"} there, say), so Orchid can't tell what ${name} does. Write ./${hidden.text} instead of ${hidden.text}, and put file names after --.`;
+        return `\`${hidden.text}\` may become an option of ${name} once bash expands it (a file named ${RISKY_LETTER[name] ?? "-t or -u"} there, say), so Orchid can't tell what ${name} does. ${asFileAdvice(hidden.text)}`;
     if (name === "env" && args.some((a) => /^-[a-zA-Z]*[ui]|^--unset|^--ignore-environment|^-$/.test(a.replace(/^(-[a-zA-Z0-9]*?[SC])[\s\S]*$/, "$1")))) {
         return "`env -u` and `env -i` drop the variables that tell Orchid who is calling. Run the command as it is.";
     }

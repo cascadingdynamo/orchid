@@ -11,7 +11,7 @@ import { DIR_CAP, globEscape, globUnescape, hasGlob, LIT, MATCH_CAP, mayExpand, 
 import { expandingOption, mayFollowLinks, maySet, optionText, mayHave, namesFromList, optionTables, programName, readings, surelyHas, unallowedOption, type OptionWord } from "../shell/options.js";
 import { restrictedTier } from "./restricted.js";
 import { statSync } from "node:fs";
-import { DEFAULT_CONFIG, gateMode, type OrchidConfig } from "../config.js";
+import { gateMode, narrowedWorkerBash, type OrchidConfig } from "../config.js";
 import { COMPLEX, items } from "../authority/git-line.js";
 import { sandboxLoosened } from "../models/subagent.js";
 import { workerTmpRoots } from "../authority/worker-tmp.js";
@@ -297,8 +297,6 @@ export interface PermissionContext {
   root?: string;
   /** What the latest snapshot says about the agent's place: turns on the destructive-command class. */
   state?: WorkState;
-  /** The snapshot just taken holds every file here Git doesn't ignore, so a delete can be undone. */
-  undoable?: boolean;
   /** Restricted mode: agents run without the OS sandbox (src/supervisor/restricted.ts). */
   restricted?: boolean;
   /** The session runs in the OS sandbox, which is the control (sandboxIsControl). Neither this nor `restricted` set: judged as strictly as restricted mode. */
@@ -1312,7 +1310,7 @@ function beyondPolicy(command: string, worker: boolean, context: PermissionConte
         }
       : { allow: false, reason: `Orchid denied this command: ${readable(archive!.sentence!)}` };
   if (context.root && context.state) {
-    const d = destructiveCommand(command, { root: context.root, worktree: worker ? context.worktree : undefined, cwd, base: baseOf(config), state: context.state, undoable: context.undoable && context.sandboxed && worker });
+    const d = destructiveCommand(command, { root: context.root, worktree: worker ? context.worktree : undefined, cwd, base: baseOf(config), state: context.state });
     if (d?.class === "never") return { allow: false, reason: `Orchid denied this command: ${d.problem}` };
     if (d?.class === "archive") {
       return { allow: false, reason: `Orchid: files are archived, never deleted. Ask the owner instead: \`${config.hookCommand} archive ${d.paths.slice(0, 5).join(" ")} --reason "..."\`. They move to .archive/ once approved.` };
@@ -1379,11 +1377,11 @@ export function bashPrograms(config: OrchidConfig, role: "worker" | "orchestrato
 
 /**
  * Whether the OS sandbox is the control for a session in `dirs` (docs/decisions/2026-12-11-sandboxed-workers-run-any-program.md):
- * no settings let its commands out of the sandbox, and the owner took no program off the default
- * workerBash (a narrowed list is what workers run, in every mode). Otherwise every check is strict.
+ * no settings let its commands out of the sandbox, and the owner took no program off
+ * workerBash (narrowedWorkerBash; a narrowed list is what workers run, in every mode). Otherwise every check is strict.
  */
 export const sandboxIsControl = (config: OrchidConfig, dirs: string[], env: NodeJS.ProcessEnv | undefined) =>
-  process.platform !== "win32" && DEFAULT_CONFIG.workerBash.every((p) => config.workerBash.includes(p)) && !sandboxLoosened(dirs, env);
+  process.platform !== "win32" && !narrowedWorkerBash(config).length && !sandboxLoosened(dirs, env).length;
 
 /**
  * THE judgment of a Bash line (round 27), for a line the agent runs and for each command a runner on

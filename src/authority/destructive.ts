@@ -1,4 +1,5 @@
 import { commitAt, commits, remoteBranchesWith, treeFiles } from "../git/gate-read.js";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { worktreesRoot } from "../git/admin.js";
 import os from "node:os";
 import path from "node:path";
@@ -58,8 +59,6 @@ export interface DestructiveScope {
   cwd?: string;
   base: string;
   tmp?: string;
-  /** A sandboxed worker's place with a whole snapshot just taken: losing files there asks no one, since they can be put back. */
-  undoable?: boolean;
   state: WorkState;
 }
 
@@ -109,13 +108,40 @@ function mergeArchive(vs: DestructiveVerdict[]): DestructiveVerdict | undefined 
   return paths.length ? { class: "archive", paths: [...new Set(paths)] } : undefined;
 }
 
+/** A file of settings and keys: usually ignored, so neither git nor a snapshot holds it. */
+const SECRETS = /^\.env(\..+)?$/i;
+const TEMPLATE = /\.(example|sample|template|dist)$/i;
+
+/** The `.env` files at or under `file`, links not followed; node_modules and .git are not searched, and a tracked template (`.env.example`) is not one. */
+function secretsAt(file: string, scope: DestructiveScope): string[] {
+  const boundary = place(scope.worktree ?? scope.root) ?? "";
+  const out: string[] = [];
+  const visit = (at: string) => {
+    const name = path.basename(at);
+    if (name === "node_modules" || name === ".git") return;
+    try {
+      if (lstatSync(at).isDirectory()) for (const e of readdirSync(at)) visit(path.join(at, e));
+      else if (SECRETS.test(name)) {
+        const rel = path.relative(boundary, at).split(path.sep).join("/");
+        if (!(TEMPLATE.test(name) && scope.state.tracked(rel).length)) out.push(rel);
+      }
+    } catch {
+      // Not there, or not readable.
+    }
+  };
+  visit(file);
+  return out;
+}
+
+const secretsAsk = (how: string, secrets: string[]): DestructiveVerdict => ({ class: "ask", kind: "delete", what: `${how}: ${secrets.join(", ")} may hold keys, and no snapshot keeps an ignored file`, lost: secrets, ownWork: false });
+
 /**
  * What deleting (or overwriting) `file` loses. The boundary is the agent's worktree, or the main
  * checkout for the orchestrator: outside it, or the boundary itself, is never allowed.
  */
 function deleteVerdict(file: string | undefined, word: string, scope: DestructiveScope, how: string): DestructiveVerdict | undefined {
   if (file === undefined) {
-    return { class: "ask", kind: "delete", what: `${how} ${word}: a path Orchid can't resolve before it runs`, lost: [`whatever ${word} names`], ownWork: false };
+    return { class: "ask", kind: "delete", what: word === "<stdin>" ? `${how}: files named by what is piped into it` : `${how} ${word}: a path Orchid can't resolve before it runs`, lost: [word === "<stdin>" ? "whatever the piped list names" : `whatever ${word} names`], ownWork: false };
   }
   const boundary = place(scope.worktree ?? scope.root);
   const root = place(scope.root);
@@ -132,6 +158,9 @@ function deleteVerdict(file: string | undefined, word: string, scope: Destructiv
   if (!within(boundary, file)) return { class: "never", kind: "delete", problem: `\`${how} ${word}\` deletes ${file}, outside ${scope.worktree ? "your worktree" : "the project"}. Agents delete only inside their own place.` };
   const rel = path.relative(boundary, file).split(path.sep).join("/");
   if (rel === ".git" || rel.startsWith(".git/")) return { class: "never", kind: "delete", problem: `\`${how} ${word}\` deletes git's own files, which holds the history.` };
+  const secrets = secretsAt(file, scope);
+  // `.env` may itself be a link to a file of another name.
+  if (!secrets.length && SECRETS.test(path.basename(word)) && !TEMPLATE.test(word) && existsSync(file)) secrets.push(rel);
   // "*": the state is unknown (no snapshot), so anything may hold work.
   const under = (p: string) => p === "*" || p === rel || p.startsWith(`${rel}/`);
   const lost = scope.state.changed.filter((c) => c.status !== "D" && under(c.path));
@@ -142,8 +171,8 @@ function deleteVerdict(file: string | undefined, word: string, scope: Destructiv
       class: "ask",
       kind: "delete",
       what: `${how} ${rel}: ${[untracked.length && `${untracked.length} file(s) never committed`, modified.length && `${modified.length} file(s) with uncommitted changes`].filter(Boolean).join(" and ")}`,
-      lost: lost.map((c) => `${c.path}${c.status === "A" ? " (never committed)" : " (uncommitted changes)"}`),
-      ownWork: Boolean(scope.worktree),
+      lost: lost.map((c) => `${c.path}${c.status === "A" ? " (never committed)" : " (uncommitted changes)"}`).concat(secrets),
+      ownWork: Boolean(scope.worktree) && !secrets.length,
     };
   }
   // Committed files in a worktree come back from git; in the main checkout they go through the archive.
@@ -151,7 +180,7 @@ function deleteVerdict(file: string | undefined, word: string, scope: Destructiv
     const tracked = scope.state.tracked(rel);
     if (tracked.length) return { class: "archive", paths: tracked };
   }
-  return undefined;
+  return secrets.length ? secretsAsk(`${how} ${rel}`, secrets) : undefined;
 }
 
 /** The programs commandVerdicts reads the options of to tell what they delete. */
@@ -199,9 +228,11 @@ function commandVerdicts(words: string[], dir: string, scope: DestructiveScope, 
       const tmp = place(scope.tmp ?? os.tmpdir());
       // Overwriting a file that holds uncommitted work loses it; a folder target only receives.
       const holdsWork = (f: string) => scope.state.changed.some((c) => c.status !== "D" && boundary !== undefined && place(path.join(boundary, c.path)) === f);
-      if (file === undefined || file === LOOP || boundary === undefined || holdsWork(file)) del(target, `${name} over`);
+      if (file === undefined || file === LOOP || boundary === undefined || holdsWork(file) || (existsSync(file) && !lstatSync(file).isDirectory() && secretsAt(file, scope).length)) del(target, `${name} over`);
       else if (!within(boundary, file) && !(tmp !== undefined && within(tmp, file))) del(target, `${name} over`);
     }
+    // Into a folder: a `.env` there of the same name is written over.
+    if (p.length >= 2 && target) for (const w of p.slice(0, -1)) if (SECRETS.test(path.basename(w))) del(`${target}/${path.basename(w)}`, `${name} over`);
     if (name === "mv") for (const w of p.slice(0, -1)) {
       const file = resolvePath(dir, w);
       const boundary = place(scope.worktree ?? scope.root);
@@ -247,7 +278,9 @@ function gitVerdicts(all: string[], dir0: string, scope: DestructiveScope): Dest
       if (!(has("-f", "--force") || short(/f/)) || has("-n", "--dry-run") || short(/n/)) return [];
       const paths = positional(args).map(rel);
       const lost = st.changed.filter((c) => c.status === "A" && (!paths.length || paths.some((p) => p === "." || c.path === p || c.path.startsWith(`${p}/`)))).map((c) => `${c.path} (never committed)`);
-      return discard("git clean: deletes files that were never committed", lost);
+      // -x and -X delete ignored files too.
+      const ignored = short(/[xX]/) ? (paths.length ? paths : ["."]).flatMap((p) => secretsAt(path.join(place(scope.worktree ?? scope.root) ?? "", p), scope)) : [];
+      return ignored.length ? [secretsAsk("git clean", ignored)] : discard("git clean: deletes files that were never committed", lost);
     }
     case "reset": {
       const target = positional(args)[0];
@@ -346,14 +379,15 @@ export function destructiveCommand(command: string, scope: DestructiveScope): De
       const boundary = place(scope.worktree ?? scope.root);
       if (file && file !== LOOP && boundary !== undefined && within(boundary, file)) {
         const relp = path.relative(boundary, file).split(path.sep).join("/");
+        const secrets = secretsAt(file, scope);
+        if (secrets.length) found.push(secretsAsk(`> ${relp}`, secrets));
         const hit = scope.state.changed.find((c) => c.status !== "D" && c.path === relp);
         if (hit) found.push({ class: "ask", kind: "delete", what: `> ${relp}: empties a file with ${hit.status === "A" ? "work never committed" : "uncommitted changes"}`, lost: [relp], ownWork: Boolean(scope.worktree) });
       }
       return undefined;
     },
   );
-  // History lives in git, which the snapshot's files don't hold.
-  return worst(scope.undoable ? found.filter((v) => v.class !== "ask" || v.kind === "history") : found);
+  return worst(found);
 }
 
 /** WorkState from the main repository and a snapshot diff (src/backup), without running git in the worktree. */

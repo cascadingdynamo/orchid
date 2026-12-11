@@ -1,4 +1,4 @@
-import { symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -22,6 +22,19 @@ describe("destructive commands: permanent deletion", () => {
   it("lets an ignored build output go without asking", () => {
     expect(worker("rm -rf dist")).toBeUndefined();
     expect(worker("rm -rf /tmp/scratch")).toBeUndefined();
+  });
+  it("asks before a .env goes, at any depth, and not before an ordinary file or a tracked template", () => {
+    const repo = tempRepo();
+    const place = addWorktree(repo, "w9");
+    for (const f of [".env", "a/b/.env.local", "a/x.txt", "t/.env.example", "dist/o.js", "dist/node_modules/p/.env", "c/.env"]) {
+      mkdirSync(path.dirname(path.join(place, f)), { recursive: true });
+      writeFileSync(path.join(place, f), "x\n");
+    }
+    const s = state({ tracked: (r) => (r === "t/.env.example" ? [r] : []) });
+    const judge = (command: string) => destructiveCommand(command, { root: repo, worktree: place, cwd: place, base: "main", state: s, tmp: "/tmp" })?.class;
+    for (const command of ["rm .env", "rm -f ./.env", "rm a/b/.env.local", "rm -rf a", "rm -rf ./a/b", "git clean -fdx", "git clean -fdX a", "find a -delete", "find . -name .env -delete", 'rm "$f"', "rm ./*", "unlink .env", "truncate -s 0 .env", "> .env", "cp a/x.txt .env", "mv -f a/x.txt .env", "cp c/.env a/b/../../", "rsync -a --delete dist/ a/", "cd a && rm -rf b"])
+      expect(judge(command), command).toBe("ask");
+    for (const command of ["rm a/x.txt", "rm -rf dist", "rm -rf t", "rm t/.env.example", "mv .env .env.bak", "echo x > a/new.txt", "cp .env .env.copy", "git clean -fd"]) expect(judge(command), command).toBeUndefined();
   });
   it("never deletes the project, the worktree itself, git's files or anything outside", () => {
     expect(worker(`rm -rf ${bashPath(root)}`)).toMatchObject({ class: "never" });

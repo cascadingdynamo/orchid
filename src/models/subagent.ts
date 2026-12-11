@@ -88,26 +88,36 @@ const SANDBOX_KEPT: Record<string, (v: unknown) => boolean> = {
   autoAllowBashIfSandboxed: () => true,
   allowUnsandboxedCommands: (v) => v === false,
   excludedCommands: (v) => Array.isArray(v) && v.length === 0,
+  // Which hosts a command in the sandbox reaches.
+  network: (v) => !!v && typeof v === "object" && Object.keys(v).every((k) => k === "allowedDomains" || k === "deniedDomains"),
 };
 
 /**
- * Whether a settings file may run a session's commands outside the sandbox Orchid starts, or widen
- * it (`sandbox.excludedCommands: ["docker *"]`, merged over Orchid's own). Claude Code reads the
- * files while a session runs, so this is asked before each command. A file that can't be read, or a
- * key not known to be harmless, counts.
+ * Each settings file that may run a session's commands outside the sandbox Orchid starts, or
+ * widen it (`sandbox.excludedCommands: ["docker *"]`, merged over Orchid's own), and why; empty when none does. Claude
+ * Code reads the files while a session runs, so this is asked before each command. A file that
+ * can't be read, or a key not known to be harmless, counts.
  */
-export function sandboxLoosened(dirs: string[], env: NodeJS.ProcessEnv = process.env, home: string = env.HOME || env.USERPROFILE || os.homedir(), platform: NodeJS.Platform = process.platform): boolean {
-  const files = settingsFiles(dirs, env, home, platform).filter((f) => path.basename(f) !== ".claude.json");
-  files.push(path.join(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "remote-settings.json"));
-  return files.some((file) => {
+export function sandboxLoosened(dirs: string[], env: NodeJS.ProcessEnv = process.env, home: string = env.HOME || env.USERPROFILE || os.homedir(), platform: NodeJS.Platform = process.platform): string[] {
+  const why: string[] = [];
+  const remote = path.join(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "remote-settings.json");
+  for (const file of [...settingsFiles(dirs, env, home, platform).filter((f) => path.basename(f) !== ".claude.json"), remote]) {
     try {
-      const sandbox = (JSON.parse(readRegularFile(file, PROJECT_FILE_MAX)) as { sandbox?: unknown } | null)?.sandbox;
-      if (sandbox === undefined) return false;
-      return !sandbox || typeof sandbox !== "object" || Object.entries(sandbox).some(([k, v]) => !(Object.hasOwn(SANDBOX_KEPT, k) && SANDBOX_KEPT[k]!(v)));
+      const sandbox = (JSON.parse(readRegularFile(file, PROJECT_FILE_MAX).replace(/^\uFEFF/, "")) as { sandbox?: unknown } | null)?.sandbox;
+      if (sandbox === undefined) continue;
+      if (!sandbox || typeof sandbox !== "object") {
+        why.push(`${file} sets sandbox`);
+        continue;
+      }
+      // Orchid's own `enabled: true` is above the user's, the project's and the local file, and below managed settings (SDK 0.3.336, applyFlagSettings).
+      const managed = file === remote || file.startsWith(managedDir(platform));
+      const key = Object.entries(sandbox).find(([k, v]) => !(k === "enabled" && !managed) && !(Object.hasOwn(SANDBOX_KEPT, k) && SANDBOX_KEPT[k]!(v)))?.[0];
+      if (key) why.push(`${file} sets sandbox.${key}`);
     } catch (err) {
-      return !["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "");
+      if (!["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "")) why.push(`${file} can't be read`);
     }
-  });
+  }
+  return why;
 }
 
 export interface SettingsOverride {

@@ -81,13 +81,9 @@ const ALLOWED: [Verdict, string][] = [
   ["worker", "for n in one two; do mkdir -p \"test/$n\"; echo \"# $n\" > \"test/$n/a.md\"; done"],
   ["worker", "cat > PLACE/src/y.ts <<'E'\nexport {};\nE"],
   ["worker", "python3 - <<'E'\nimport json\nprint(json.load(open('package.json'))['name'])\nE"],
-  // Deletes in its own place, which the snapshot just taken can put back.
+  // Its own files, with nothing in them to lose.
   ["worker", "rm -rf src && rm a.ts"],
-  ["worker", "for f in *; do rm -rf \"$f\"; done"],
-  ["worker", "ls *.log | xargs rm -f; rm -f *.log"],
-  ["worker", "tmp=$(mktemp); echo x > \"$tmp\"; rm -- \"$tmp\""],
-  ["worker", "find . -name '*.orig' -delete; find . -name '*.log' -exec rm {} +"],
-  ["worker", "for f in *.ts; do cp \"$f\" out/; mv \"$f\" \"${f%.ts}.js\"; done"],
+  ["worker", "for f in *.ts; do echo \"$f\"; done; cp a.ts src/c.ts"],
   ["worker", "git checkout -- a.ts; git show HEAD:a.ts > \"$TMPDIR/old.ts\""],
   // Shell forms.
   ["worker", "i=0; while [ $i -lt 3 ]; do i=$((i+1)); done"],
@@ -178,6 +174,12 @@ const REFUSED: [Verdict, string][] = [
   // Deletes, and what can't be read.
   ["both", "rm -rf ../other"],
   ["both", "rm -rf ."],
+  // Deletes Orchid can't place: the owner is asked.
+  ["worker", "rm -rf \"$PWD\""],
+  ["worker", "ls -A | xargs rm -rf"],
+  ["worker", "for f in .* *; do rm -rf \"$f\"; done"],
+  ["worker", "tmp=$(mktemp); rm -- \"$tmp\"; rm -f *.log"],
+  ["worker", "find . -name '*.orig' -delete"],
   ["both", "$x foo"],
   ["both", "eval \"$x\""],
   ["both", "f() { git status; }; f"],
@@ -213,8 +215,8 @@ describe("everyday lines through both checks, sandboxed (#598, #599)", () => {
     }
     return { root, place };
   };
-  // Every delete may hold work, as after a failed snapshot.
-  const state: WorkState = { changed: [{ path: "*", status: "A" }], tracked: () => [], commits: () => ["c x"], headPushed: () => false, hasStash: () => true };
+  // Nothing uncommitted.
+  const state: WorkState = { changed: [], tracked: () => [], commits: () => ["c x"], headPushed: () => false, hasStash: () => true };
   const line = (template: string, root: string, cwd: string) => template.replaceAll("ROOT", root).replaceAll("PLACE", cwd);
 
   it.skipIf(process.platform === "win32")("runs what agents need and refuses what they may not do", () => {
@@ -225,7 +227,7 @@ describe("everyday lines through both checks, sandboxed (#598, #599)", () => {
       const command = line(template, root, scope.cwd);
       const hook = shellAuthorityProblem(command, { kind: role, ...scope });
       if (hook) return `hook: ${hook}`;
-      const d = decidePermission("Bash", { command }, { ...scope, agentId: worktree && "w", state, undoable: true }, DEFAULT_CONFIG);
+      const d = decidePermission("Bash", { command }, { ...scope, agentId: worktree && "w", state }, DEFAULT_CONFIG);
       return d.allow ? undefined : `supervisor: ${d.reason}`;
     };
     const wrong: string[] = [];
@@ -243,14 +245,14 @@ describe("everyday lines through both checks, sandboxed (#598, #599)", () => {
     for (const [, command] of PLAIN) for (const kind of ["worker", "orchestrator"] as const) expect(shellAuthorityProblem(command, { kind, root, worktree: kind === "worker" ? root : undefined, cwd: root }), `${kind}: ${command}`).toBeUndefined();
   });
 
-  it("asks before a delete the snapshot can't undo, and before history edits whatever it holds", () => {
+  it("asks before a worker loses uncommitted work or history, and lets it remove its other files", () => {
     const { root, place } = repo();
-    const ask = (command: string, undoable: boolean) => {
-      const d = decidePermission("Bash", { command }, { root, worktree: place, cwd: place, agentId: "w", sandboxed: true, state, undoable }, DEFAULT_CONFIG);
+    const asks = (command: string) => {
+      const d = decidePermission("Bash", { command }, { root, worktree: place, cwd: place, agentId: "w", sandboxed: true, state: { ...state, changed: [{ path: "a.ts", status: "A" }] } }, DEFAULT_CONFIG);
       return !d.allow && d.ask !== undefined;
     };
-    for (const command of ["rm a.ts", 'rm -- "$f"', "ls | xargs rm", "rm -f ./*.log", "rm a.ts; git commit --amend -m x"]) expect(ask(command, false), command).toBe(true);
-    for (const command of ["git commit --amend -m x", "rm a.ts; git commit --amend -m x", "git stash drop", "git branch -D x"]) expect(ask(command, true), command).toBe(true);
+    for (const command of ["rm a.ts", 'rm -- "$f"', "ls | xargs rm", "echo x > a.ts", "git commit --amend -m x", "git stash drop"]) expect(asks(command), command).toBe(true);
+    for (const command of ["rm b.ts", "rm -rf src", "rm -rf node_modules"]) expect(asks(command), command).toBe(false);
   });
 
   it("counts settings that let commands out of the sandbox, or can't be read, as no sandbox", () => {
@@ -264,12 +266,14 @@ describe("everyday lines through both checks, sandboxed (#598, #599)", () => {
       return out;
     };
     const user = path.join(home, ".claude", "settings.json");
-    expect(sandboxLoosened([place], {}, home, "linux")).toBe(false);
-    for (const ok of ["{}", '{"sandbox":{"enabled":true,"excludedCommands":[],"autoAllowBashIfSandboxed":true}}']) expect(loosened(user, ok), ok).toBe(false);
+    expect(sandboxLoosened([place], {}, home, "linux")).toEqual([]);
+    for (const ok of ["{}", "\uFEFF{}", '{"sandbox":{"enabled":false,"network":{"allowedDomains":["x.org"]}}}', '{"sandbox":{"enabled":true,"excludedCommands":[],"autoAllowBashIfSandboxed":true}}']) expect(loosened(user, ok), ok).toEqual([]);
     const out = '{"sandbox":{"excludedCommands":["docker *"]}}';
-    for (const bad of [out, '{"sandbox":{"allowUnsandboxedCommands":true}}', '{"sandbox":{"enabled":false}}', '{"sandbox":{"newKey":1}}', '{"sandbox":', '{"sandbox":null}']) expect(loosened(user, bad), bad).toBe(true);
-    for (const name of ["settings.json", "settings.local.json"]) expect(loosened(path.join(place, ".claude", name), out), name).toBe(true);
-    expect(loosened(path.join(home, "other", "settings.json"), out, { CLAUDE_CONFIG_DIR: path.join(home, "other") })).toBe(true);
+    for (const bad of [out, '{"sandbox":{"allowUnsandboxedCommands":true}}', '{"sandbox":{"network":{"allowAllUnixSockets":true}}}', '{"sandbox":{"newKey":1}}', '{"sandbox":', '{"sandbox":null}']) expect(loosened(user, bad).join(), bad).toMatch(user);
+    for (const name of ["settings.json", "settings.local.json"]) expect(loosened(path.join(place, ".claude", name), out).join(), name).toMatch(name);
+    expect(loosened(path.join(home, "other", "settings.json"), out, { CLAUDE_CONFIG_DIR: path.join(home, "other") }).join()).toMatch("excludedCommands");
+    // Orchid's own `enabled: true` is above every file but the managed ones.
+    expect(loosened(path.join(home, ".claude", "remote-settings.json"), '{"sandbox":{"enabled":false}}').join()).toMatch("sandbox.enabled");
   });
 });
 
@@ -308,17 +312,13 @@ describe.skipIf(!SANDBOX_HOST)("everyday lines through the live hook and supervi
   }
 
   it("runs run 3's refused lines, and says every problem of a bad one at once", async () => {
-    const { judge, place } = await session();
+    const { judge } = await session();
     const run3 = ALLOWED.filter(([, l]) => /git ls-files/.test(l) || l.startsWith("mkdir -p bin src &&"));
     expect(run3.length).toBeGreaterThan(3);
     for (const [who, l] of run3) for (const role of who === "both" ? (["worker", "orchestrator"] as const) : [who]) expect(await judge(role, l), `${role}: ${l}`).toBeUndefined();
     expect(await judge("worker", "GIT_DIR=x git status; sudo ls; echo x > /etc/x")).toMatch(/3 things to fix on this line: .*`sudo` is not allowed.*`> \/etc\/x` writes outside your worktree/s);
     expect(await judge("orchestrator", "npm test; echo x > a.txt")).toMatch(/2 things to fix on this line/);
     expect(await judge("worker", "git status; orchid stream merge s1")).toBeDefined();
-    // A delete the snapshot holds runs; with an ignored .env there, which it doesn't, the owner is asked.
-    expect(await judge("worker", 'f=a.ts; rm -- "$f"')).toBeUndefined();
-    writeFileSync(path.join(place, ".env"), "KEY=x\n");
-    expect(await judge("worker", 'f=a.ts; rm -- "$f"')).toMatch(/owner|question/i);
   });
 
   it("is as strict as restricted mode unless the OS sandbox holds every command", async () => {

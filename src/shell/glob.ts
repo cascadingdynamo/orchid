@@ -425,3 +425,7 @@ export function meetName(component: string, pattern: string): string | undefined
   };
   return meet(0, 0);
 }
+
+/** How to write a word that may become an option. `./` is wrong before a variable, which may hold a full path, and before a name xargs reads. */
+export const asFileAdvice = (word: string): string =>
+  word === "<stdin>" ? "Name the files on the line instead of piping them in." : /^[$`]/.test(word) ? `Put -- before ${word}.` : `Write ./${word} instead of ${word}, and put file names after --.`;

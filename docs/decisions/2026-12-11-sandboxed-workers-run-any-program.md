@@ -21,7 +21,7 @@ a command check there is only a first filter.
 | P and S, protected files and Orchid's state | kernel; the landing hold for tracked files in the worker's own worktree | No |
 | K and N, sockets and network | kernel | No |
 | T, the file tools | the file-tool checks, unchanged | No |
-| Destructive commands | the destructive check, and snapshots | No |
+| Destructive commands | the destructive check, unchanged but for `.env`, and snapshots | No |
 | A and L | restricted mode only | Yes, there, unchanged |
 
 ## What changed
@@ -32,9 +32,8 @@ a command check there is only a first filter.
   version and put reading commands beside git. `orchid run` starts project code in its sandbox, as before.
 - A write whose file Orchid can't tell (`patch`, `sed -f`, `> "$f"`) is left to the sandbox when the
   line names no protected file. A credential Orchid can't rule out is left to it too; one it finds is refused.
-- A sandboxed worker's delete doesn't ask the owner when the snapshot just taken holds every file:
-  the sandbox keeps the delete in the worktree, and the snapshot undoes it. It still asks when the
-  snapshot left a file out, when a `.env` file is at the worktree's top, and for history edits.
+- Deletes, discards and history edits ask the owner as before: a snapshot is a safety net, not
+  permission (owner, 2026-12-11). Deleting a `.env` file now asks too, at any depth.
 
 ## What stays refused
 
@@ -48,10 +47,10 @@ One test decides (`sandboxIsControl`, src/supervisor/permissions.ts), before eac
 - the session runs in the OS sandbox, off Windows;
 - no Claude Code settings file says anything about the sandbox that may let a command out of it or
   widen it (`excludedCommands` runs commands outside it), and each one can be read;
-- the owner took no program off the default `workerBash`. A narrowed list is the owner's choice.
+- the owner took no program off v0.6.2's default `workerBash`. A narrowed list is the owner's choice;
+  a config written by an older `orchid init` isn't one.
 
-Otherwise every check is as strict as before. When a later release adds a program to the default
-list, a project whose config holds the older list counts as narrowed until it is added there.
+Otherwise every check is as strict as before, and `orchid doctor` says why.
 
 Known limit, not new: a worker can write its own worktree's `.claude/settings.json` through a
 program it runs ([#186](https://github.com/cascadingdynamo/orchid/issues/186)).

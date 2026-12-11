@@ -462,10 +462,14 @@ What happens depends on the files:
 
 | Files | What happens |
 | --- | --- |
-| Ignored files, and the temp folder | Free |
+| Ignored files, and the temp folder | Free, apart from `.env` files |
+| A `.env` or `.env.*` file, at any depth, or a folder holding one | Asks you. A tracked `.env.example` doesn't count |
 | Tracked files in the main checkout | The archive flow, as before |
-| Uncommitted or untracked files (anything a snapshot shows changed) | A sandboxed worker in its own worktree: free when the snapshot just taken holds them all. Otherwise asks you |
+| Uncommitted or untracked files (anything a snapshot shows changed) | Asks you |
 | Anything outside the agent's worktree, the worktree itself, the project, or `.git` | Never |
+
+A `.env` under `node_modules` or `.git` isn't looked for, and neither is one overwritten by a
+program other than cp, mv or `>` (`tee .env`, a script).
 
 **Throwing away uncommitted work.** This covers:
 
@@ -475,11 +479,7 @@ What happens depends on the files:
 - `git stash drop` and `git stash clear`;
 - `git worktree remove --force`.
 
-These are free when nothing would be lost, and ask otherwise. For a sandboxed worker the snapshot
-just taken counts here too, except for `stash` and `worktree remove`.
-
-That snapshot counts only when it left nothing out: no file over `backups.maxFileMb`, no nested
-repository, and no `.env` file at the worktree's top. Ignored files are in no snapshot.
+These are free when nothing would be lost, and ask otherwise.
 
 **Rewriting history.** This covers:
 

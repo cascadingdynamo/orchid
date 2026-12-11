@@ -764,3 +764,9 @@ export function gateMode(config: Pick<OrchidConfig, "enforcement" | "gates">, ga
   if (gate && WARN_BY_DEFAULT.has(gate) && config.enforcement === "block") return "warn";
   return config.enforcement;
 }
+
+/** v0.6.2's default workerBash, which `orchid init` writes into a project's config. Fixed: a program a later default adds doesn't make an older config narrowed. */
+const FIRST_WORKER_BASH = ["git", "npm", "npx", "node", "pnpm", "yarn", "pytest", "python", "python3", "make"];
+
+/** The programs the owner took off workerBash: then the list is what workers run, in every mode. */
+export const narrowedWorkerBash = (config: Pick<OrchidConfig, "workerBash">): string[] => FIRST_WORKER_BASH.filter((p) => !config.workerBash.includes(p));

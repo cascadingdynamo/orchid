@@ -202,7 +202,7 @@ worker (the shell policy lets only a worker redirect, and only into its own plac
 | A redirect into the temp folder, or anywhere else outside its own place | Refused by the shell policy (src/supervisor/permissions.ts), even with a yes. The orchestrator's commands can't redirect into a file at all. | check |
 | Another program that writes (cp, mv, tee, `sort -o`, ln, touch, mkdir ...) | Refused by the shell policy: these aren't in the default `workerBash` (src/config.ts), and `sort` allows only its ordering options (probed on main, 2026-12-09). If you list the program in `workerBash`, it asks when it writes inside the place. | check; owner if you list it |
 | A write outside its own place and the temp folder by one of the programs row P lists, once you list it | Refused, even with a yes | check (`restrictedTier`'s "never" tier) |
-| Deleting files, throwing away uncommitted work, rewriting history | Asks, with an undo point. In sandboxed mode a worker's delete that the snapshot just taken holds runs without asking ([the agent sandbox](sandbox.md#destructive-commands)) | owner |
+| Deleting files, throwing away uncommitted work, rewriting history | Asks, in every mode, with an undo point ([the agent sandbox](sandbox.md#destructive-commands)) | owner |
 
 Known limits: writes inside the agent's place, through the edit tools and redirects, don't ask.
 The owner decision says "everything else requires authorization", so keeping them free would be an

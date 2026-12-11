@@ -5,7 +5,7 @@ import os from "node:os";
 import { normalizeCommand } from "../authority/approval.js";
 import { commandName, isOwnOrchid } from "../shell/command-name.js";
 import { assignedVariables, UNKNOWN, walkCommands, expandPath } from "../shell/walk.js";
-import { mayExpand, mayStartWith } from "../shell/glob.js";
+import { asFileAdvice, mayExpand, mayStartWith } from "../shell/glob.js";
 import { readOnlyProblem } from "./readonly.js";
 import { tryReal } from "../authority/real-path.js";
 import { execOption, gitSubcommand, isWatched, parseGitArgs } from "../authority/git-args.js";
@@ -264,7 +264,7 @@ export function restrictedTier(command: string, scope: RestrictedScope): Restric
       // read or a writer's target is judged only when bash leaves every word as it is.
       const rewritten = words.findIndex((w, k) => k > 0 && mayExpand(sources[k] ?? w));
       if (WRITERS.has(name) && rewritten > 0 && mayStartWith(sources[rewritten] ?? words[rewritten]!, "-")) {
-        never ??= `\`${words[rewritten]}\` may become an option once bash expands it, so Orchid cannot tell where ${name} writes. Write ./${words[rewritten]} instead of ${words[rewritten]}`;
+        never ??= `\`${words[rewritten]}\` may become an option once bash expands it, so Orchid cannot tell where ${name} writes. ${asFileAdvice(words[rewritten]!).slice(0, -1)}`;
       }
       if (WRITERS.has(name)) {
         const ops = words.slice(1).filter((w) => !w.startsWith("-"));
