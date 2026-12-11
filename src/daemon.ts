@@ -37,7 +37,7 @@ import { plainTimestamps, Supervisor } from "./supervisor/supervisor.js";
 import type { WorkerStart } from "./supervisor/workers.js";
 import type { IssueSource } from "./github/issues.js";
 import { formatRecordResult, recordOptions, syncGitHub, type ProjectBoard } from "./github/record.js";
-import { checkForUpdate, installIdentity, orchidRoot, planInstallUpdate, realShell, shellGit, writeUpdateState, type Shell } from "./update/update.js";
+import { checkForUpdate, installIdentity, installedVersion, orchidRoot, planInstallUpdate, realShell, shellGit, writeUpdateState, type Shell } from "./update/update.js";
 import { currentUpdateRecord } from "./update/record.js";
 import { approvedUpdate, offerUpdate } from "./update/offer.js";
 import { blockingDocFindings, checkDocs } from "./docs/docs.js";
@@ -809,8 +809,18 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         if (q) act(first, "updateOffer", `Orchid ${check.latest} is available; asked whether to update (question #${q}).`);
         const tag = approvedUpdate(first.project.ledger);
         if (!tag) return;
-        const plan = planInstallUpdate(shell, root, tag);
-        if (plan.upToDate) return;
+        // The answer is used up now, so every way out from here tells the owner (#603).
+        let plan;
+        try {
+          plan = planInstallUpdate(shell, root, tag);
+        } catch (err) {
+          alertAll(`Not updating Orchid to ${tag}: ${(err as Error).message} Run \`orchid update\` once that is fixed.`);
+          return;
+        }
+        if (plan.upToDate) {
+          alertAll(`Not updating Orchid: v${installedVersion(root) ?? "?"} is already installed.`);
+          return;
+        }
         writeUpdateState(
           { kind: plan.kind, root: installIdentity(plan.root), from: plan.from, to: plan.to, allowMigration: true, pluginOnly: plan.pluginOnly, requestedAt: new Date(now).toISOString(), status: "requested", announced: false },
           env,

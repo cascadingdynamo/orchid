@@ -1,8 +1,11 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { OWNER } from "../../src/authority/index.js";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/app.js";
+import { startDaemon } from "../../src/daemon.js";
+import { FakeChatClient } from "../../src/discord/fake.js";
+import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { approvedUpdate, offerUpdate } from "../../src/update/offer.js";
 import { applyUpdate, checkForUpdate, defaultUpdateRef, describePlan, planInstallUpdate, readUpdateCheck, realShell, remoteReleaseTags, type Shell } from "../../src/update/update.js";
 import { git, tempDir, tempRepo, testProject } from "../helpers.js";
@@ -68,6 +71,22 @@ describe("updates follow releases", () => {
     }
   });
 
+  it("refuses an older branch asked for by name the way it refuses an older release, and takes the one it runs (#603)", async () => {
+    const r = released([]);
+    git(r.origin, "branch", "release/v0.0.9", "HEAD~1");
+    git(r.root, "pull", "-q", "--ff-only");
+    const update = async (ref: string) => {
+      const out: string[] = [];
+      const code = await runCli(["update", "--ref", ref], { cwd: r.root, env: r.env, out: (t) => out.push(t), err: (t) => out.push(t), shell: realShell, orchidRoot: r.root });
+      return { code, out: out.join("\n") };
+    };
+    const older = await update("origin/release/v0.0.9");
+    expect(older).toEqual({ code: 1, out: "Not updating: Orchid is at v0.1.0, which is past origin/release/v0.0.9, and it only updates forwards." });
+    const own = await update("origin/main");
+    expect(own.code).toBe(0);
+    expect(own.out).toContain("Orchid is up to date");
+  });
+
   it("follows origin/main while there are no releases", () => {
     const r = released([]);
     expect(defaultUpdateRef(realShell, r.root)).toMatchObject({ ref: "origin/main", note: expect.stringMatching(/no releases yet/) });
@@ -126,5 +145,30 @@ describe("noticing a new release", () => {
     const q2 = offerUpdate(p.ledger, { ...check, latest: "v0.3.0" })!;
     p.ledger.answerQuestion(q2, "Rejected", OWNER);
     expect(approvedUpdate(p.ledger)).toBeUndefined();
+  });
+
+  it("answers the owner's yes in #alerts: updating, already installed, or why not (#603)", async () => {
+    const afterYes = async (before: (root: string) => void) => {
+      const r = released(["v0.2.0"]);
+      const client = new FakeChatClient({ inbox: "i", orchestrator: "o", alerts: "a", activity: "ac" }, ["tasks"]);
+      const daemon = await startDaemon({
+        projects: [{ name: "app", root: tempRepo() }],
+        runner: new FakeSessionRunner(), chat: { client, ownerId: "owner-1" }, env: r.env, shell: realShell, orchidRoot: r.root, pollMs: 0, watchMs: 0, log: () => {},
+      });
+      try {
+        daemon.offerUpdates();
+        const { ledger } = daemon.projects[0]!.project;
+        ledger.answerQuestion(ledger.listQuestions().find((q) => q.agent_id === "orchid-update:v0.2.0")!.id, "Approved", OWNER);
+        before(r.root);
+        daemon.offerUpdates();
+        await vi.waitFor(() => expect(client.inChannel("alerts").some((m) => m.content.includes("pdating Orchid"))).toBe(true));
+        return client.inChannel("alerts").map((m) => m.content).join("\n");
+      } finally {
+        await daemon.stop();
+      }
+    };
+    expect(await afterYes(() => {})).toContain("Updating Orchid to v0.2.0 at the next task boundary, as approved.");
+    expect(await afterYes((root) => git(root, "pull", "-q", "--ff-only"))).toContain("Not updating Orchid: v0.1.0 is already installed.");
+    expect(await afterYes((root) => git(root, "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "local work"))).toMatch(/Not updating Orchid to v0\.2\.0: .*has commits that v0\.2\.0 does not.* Run `orchid update` once that is fixed\./);
   });
 });

@@ -57,8 +57,9 @@ export function registerUpdateCommand(program, deps, setExit) {
         }
         const plan = planInstallUpdate(shell, root, ref);
         const running = `v${installedVersion(root) ?? "?"}`;
-        if (opts.ref && plan.upToDate && plan.tag && plan.tag !== running) {
-            deps.err(`Not updating: Orchid is at ${running}, which is past ${plan.tag}, and it only updates forwards.`);
+        // A release's own tag is behind main's merge of it: that one is up to date.
+        if (opts.ref && plan.upToDate && plan.to !== plan.from && plan.tag !== running) {
+            deps.err(`Not updating: Orchid is at ${running}, which is past ${opts.ref}, and it only updates forwards.`);
             setExit(1);
             return;
         }

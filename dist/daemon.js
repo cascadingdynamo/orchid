@@ -30,7 +30,7 @@ import { enterIdle, fixesAllowed } from "./actors/index.js";
 import { checkRoadmapDone, roadmapDoneLine } from "./streams/roadmap-done.js";
 import { plainTimestamps, Supervisor } from "./supervisor/supervisor.js";
 import { formatRecordResult, recordOptions, syncGitHub } from "./github/record.js";
-import { checkForUpdate, installIdentity, orchidRoot, planInstallUpdate, realShell, shellGit, writeUpdateState } from "./update/update.js";
+import { checkForUpdate, installIdentity, installedVersion, orchidRoot, planInstallUpdate, realShell, shellGit, writeUpdateState } from "./update/update.js";
 import { currentUpdateRecord } from "./update/record.js";
 import { approvedUpdate, offerUpdate } from "./update/offer.js";
 import { blockingDocFindings, checkDocs } from "./docs/docs.js";
@@ -772,9 +772,19 @@ export async function startDaemon(options) {
                 const tag = approvedUpdate(first.project.ledger);
                 if (!tag)
                     return;
-                const plan = planInstallUpdate(shell, root, tag);
-                if (plan.upToDate)
+                // The answer is used up now, so every way out from here tells the owner (#603).
+                let plan;
+                try {
+                    plan = planInstallUpdate(shell, root, tag);
+                }
+                catch (err) {
+                    alertAll(`Not updating Orchid to ${tag}: ${err.message} Run \`orchid update\` once that is fixed.`);
                     return;
+                }
+                if (plan.upToDate) {
+                    alertAll(`Not updating Orchid: v${installedVersion(root) ?? "?"} is already installed.`);
+                    return;
+                }
                 writeUpdateState({ kind: plan.kind, root: installIdentity(plan.root), from: plan.from, to: plan.to, allowMigration: true, pluginOnly: plan.pluginOnly, requestedAt: new Date(now).toISOString(), status: "requested", announced: false }, env);
                 trace(first.project.ledger, "updateOffer", `requested the update to ${tag}`, { yes: { at: new Date(now).toISOString() } });
                 alertAll(`Updating Orchid to ${tag} at the next task boundary, as approved.`);
