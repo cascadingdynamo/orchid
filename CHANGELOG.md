@@ -2,30 +2,61 @@
 
 ## 0.6.1 - 2026-12-11
 
-### Fixed
+A patch release with bug fixes only (prerelease). Known limitations and how this release was verified: [v0.6.1 release notes](https://github.com/cascadingdynamo/orchid/releases/tag/v0.6.1).
 
-- Resolve the base branch once instead of assuming main (#497) (#513) (fa9abd7)
-- **ledger:** Owner override yes counts only for the commit it was asked about (#477) (d1ea4dd)
-- **sandbox:** Hide the owner's sockets in the shared temp and runtime folders (#536) (#546) (266a7d9)
-- **sandbox:** The orchestrator can't reach workers' sockets in short projects (#482) (b63654e)
-- A watch-only daemon holds itself open until stopped (#515) (#528) (60cb426)
-- **ci:** Only the latest result of each check counts (#479) (b7ec731)
-- Owner decisions apply only for the owner's own authority; a forged one is put back whole (#506) (21b7550)
-- The /proc rule decides by name before the glob cap and link checks (#447) (#492) (2c158f1)
-- A part no runner took behind a joined check is rerun once, not CI failed (#527) (#530) (f9d4f57)
-- **streams:** Real-conflict detection reads the merge's own drivers and generated paths (#473, #475) (#486) (a08fd79)
-- A worker's temp folder always leaves room for the sandbox's sockets (#510) (540e140)
-- A cause in the machine holds work under one hold, not failed retries (#518) (ac5ff91)
-- Supervise keeps its running-dir record in its own user folder and never takes another Orchid's (#495) (#499) (661a46d)
-- **streams:** The place rule refuses a place holding another live stream's place (#410) (#485) (9c0ad93)
-- **ledger:** Lease waiters take turns, so a busy holder can't starve them (#549) (#555) (33055e7)
-- A repeated stop signal no longer kills supervise mid-stop (#517) (#523) (b320697)
-- **authority:** Protect the roadmap where the config puts it (#487) (ab6e3d4)
-- Read replaceable project files as regular files only (#514) (#522) (e49eaa5)
-- The terminal tells a no-Discord owner each question and how to answer it (#503) (c7b54eb)
-- The orchestrator prompt follows the owner's interface and the judge's own program lists (#505) (1b407e3)
-- **git:** An empty sandbox alternates placeholder no longer blocks git in clones (#537) (#573) (bb8bb87)
-- **backup:** Index copies keep their age, so git sees same-size edits (#586) (#587) (3ab43d8)
+### Before you upgrade
+
+- **Override questions asked before the upgrade are asked again.** An override question (selfcheck, finding test, close check) asked before you upgraded no longer counts. Orchid asks it again, once, the next time that gate runs. A yes now covers only the exact commit it was asked about (#451).
+- **Projects that already land on `main` stay on `main`.** Orchid now works out your base branch instead of assuming `main` (see below). If a project Orchid already manages (it has a ledger) lands on `main` but git now points at another branch, Orchid keeps `main` and tells you once how to switch (#497).
+- **`orchid plan apply` is owner-only.** Run it in your own terminal while Orchid is stopped. Run by an agent, or from another terminal while Orchid has agents running, it writes nothing and says that Orchid applies your answers itself within a minute (#506).
+- **The running-Orchid record moved.** It was at `~/.config/orchid/running-dir`; it now follows `XDG_CONFIG_HOME` (`%APPDATA%\orchid` on Windows). If your service sets `XDG_CONFIG_HOME` and your shell doesn't, `orchid dashboard` and `orchid doctor` in that shell won't find the running Orchid. Set the same value in both (#499).
+- **A task's implementer that ends without reporting done counts as a failed attempt** (#518).
+
+### Getting started and project setup
+
+- **Projects whose main branch isn't called `main` work.** Orchid reads your base branch from `merge.base`, then `release.branch`, then git itself (the remote's default branch, the only local branch, or the branch of the first commit), and remembers it in `.orchid/base-branch.json`. A plain `git init` repository on `master` now works, and `orchid setup` runs a plain `git init`, so your own `init.defaultBranch` setting is used. If the config names a branch the repository doesn't have, `orchid supervise` stops and tells you which setting to fix. (#497, PR #513)
+- **Workers run in projects with long paths.** A worker's temporary folder sat inside the project, so in a deeply nested project the sandbox's socket paths went over the 108-byte limit for a socket path and every command the worker ran failed. Temporary folders now live under the system temp folder (`orchid-tmp-<uid>/<project>/<agent>`). A sandbox that still fails to start ends the worker as failed, with the cause. Tested on a 166-character project path with spaces. (#498, PR #510)
+- **Two Orchids on one machine no longer overwrite each other's running record.** `orchid supervise` ignored `XDG_CONFIG_HOME` when saving where its private folder is, so two instances shared one record. Each now keeps its own, removes it on every normal stop (so `orchid doctor` no longer warns about a stale record after Ctrl-C), and only trusts a record that names its own folder and whose process is running `orchid supervise`. (part of #495, PR #499)
+
+### Using Orchid without Discord
+
+- **The supervise window shows your questions and how to answer them.** Without Discord, each question appears once, set apart and marked `>>`, with the exact command to answer it. Each start lists the questions still open, and `orchid question list` shows them too. Other lines that need you (halted, paused, alerts) also start with `>>`. The question Orchid asks when a worker's sandbox is on hold says what to do for that cause. When Orchid refuses an agent's command, the window shows one line and the full text goes to `supervise.log`. (part of #495, PR #503)
+- **The orchestrator's instructions match your setup.** Without Discord it no longer tells you to press buttons or read threads; it tells you to stop Orchid, answer, and start it again. Its list of allowed shell programs now comes from the same rules that check them, and when one of its shell lines is refused, it names the program that was refused and says that none of the line ran. (part of #495, PR #505)
+
+You still can't answer while Orchid runs in the terminal. See Known limitations.
+
+### Reliability
+
+- **Git works in sandboxed clones.** Claude Code's sandbox leaves an empty `.git/objects/info/alternates` file in each clone, and Orchid refused to run git there. Passing test runs were reported as a dirty tree, and a stream's commit never left its worktree. Orchid now accepts a missing or empty alternates file and still refuses any other content. (#537, PR #573)
+- **A broken worker sandbox gives you one hold and one question, not a retry loop.** The task is held with the cause shown and Orchid asks you one question. In the terminal that's one line ending in `orchid question answer N "Fixed, check again"`. Nothing starts the task again (no retry, 🔁, `orchid next` or fresh agent) until a re-check passes. A re-check runs when `orchid supervise` starts or after you answer. The held task keeps its worktree and its retry budget, and a sandbox failure doesn't count as a failed attempt. Orchid also no longer reports its own orchestrator worktree as an orphan. (#500, #521, PR #518; #498, PR #510)
+- **Backups no longer miss a same-size edit.** A backup could miss an edit that kept a file's size and happened in the same second as the previous snapshot. Clone mirrors have had this problem since v0.1.0. Snapshots would have had it only after the git sandbox change below (#573), and no release shipped that change without this fix, so released snapshots never had it. (#586, PR #587)
+- **Watch-only setups stay running.** `orchid supervise` with only watch-only projects (`"supervise": false`) used to exit straight away with "unsettled top-level await", and the keeper gave up after five restarts. It now runs until you stop it, and still exits with code 1 if it fails after starting. (#515, PR #528)
+- **Ctrl-C stops Orchid cleanly.** One Ctrl-C could reach the supervise process twice when it ran under the keeper. The second copy killed it partway through stopping, left its lock behind and got the session marked as crashed on the next start. Copies within one second now count as one press; a second deliberate press says "Still stopping…", and a third forces an exit. (#517, PR #523)
+- **Waiting for the ledger is first come, first served.** A process that released the ledger lease could take it back on its next call, before waiting processes got a turn, until their wait ran out with LEASE_WAIT. Waiters now queue in order, so a busy process can't starve them. (#549, PR #555)
+- **A file that isn't a regular file no longer hangs Orchid.** If ROADMAP.md, `orchid.config.json`, a plan or a notes file was a named pipe, Orchid hung at start or on its once-a-minute pass. If one is a folder, you now get a clear setup problem at start, or one notice while Orchid runs. (#514, PR #522)
+- **Conflict checks ignore your global merge drivers and your `generated` paths.** A merge driver in your global git config switched off conflict detection for every project, and files you declared as `generated` still counted as conflicts. Orchid's trial merges now run no merge driver and respect your `generated` paths. (#473, #475, PR #486)
+- **A dropped stream can't be brought back over another stream's folder.** If stream X was dropped and stream Y then took a folder inside X's, reopening X (`orchid stream update x --status open`, or the owner watch putting it back) used to revive it around Y. Adding, reopening and putting back a stream now all use the same check, which follows links and ignores letter case where the disk does. The refusal names the other stream and its folder. (#410, PR #485)
+- **Only the latest result of each CI check counts.** On GitHub, GitLab and Gitea, only the latest result of each check now counts. An old pass no longer outweighs a newer failure at the merge gate, and an old failure no longer outweighs a passing rerun in `orchid ci sync`. The merge gate, release gate, `orchid ci sync` and cancelled-run handling all use this rule. A rerun that no CI runner picked up after a failed run now reads "no runner took", not "failed", and gets the one automatic rerun. A part of a joined required check that no runner picked up is also rerun once; it used to fail the whole check, so the PR was treated as failed and never rerun. GitLab statuses are read up to 20 pages; past that the check counts as not green and says why. GitLab has one remaining gap; see Known limitations. (#446, PR #479; #527, PR #530)
+
+### Security and owner authority
+
+- **Agents can't make your decisions for you.** An agent running `orchid plan apply`, or answering a question as you, is now refused and writes nothing. Before, the orchestrator could set the purpose as if you had; Orchid then undid that change, and your own answer was lost ("Purpose: not set"). Answers you give in your own terminal (with Orchid stopped) or in Discord (while it runs) are kept across restarts and applied once, even if Orchid stops partway through applying one. If something other than Orchid writes a goal, purpose or plan entry straight into the ledger, Orchid puts back the original in full (for the purpose, its ROADMAP.md section too), so your real Accept still applies and the task under it isn't dropped. A task you accept while its goal still waits for you now waits with it instead of being dropped. Two gaps remain (#550, #563); see Known limitations. (#507, PR #506)
+- **A yes to an override can't be reused.** A worker could quote another commit's key in its reason and reuse your yes. An override yes now counts only for the exact commit it was asked about. (#451, PR #477)
+- **A roadmap kept outside the top folder is protected.** With a setting like `"roadmap": "docs/ROADMAP.md"`, an agent's shell could edit the file the orchestrator plans from, because the write rules only protected `ROADMAP.md` at the top level. All checks now read one list, and `roadmap` can only be set by you. An agent that edits the config also can't change where Orchid restores a purpose an agent changed. (#343, PR #487)
+- **Orchid's own git can't be pointed outside an agent's folder.** Every git command Orchid runs on an agent's folder (fetching its commits, snapshots, status, restore) now runs in a small sandbox that can see only that folder and has no network. An agent that swaps a folder for a link mid-read can no longer get Orchid to copy another repository, your `~/.ssh` or another worker's snapshot. A non-empty `alternates` file, a `commondir` file, grafts and links inside the git folder are refused. On Windows, which has no OS sandbox, Orchid copies the git files without following links and reads the copy. Each such git command takes about 15 ms longer; a snapshot with changes takes about 0.2 s. (#537, PR #573)
+- **Agents can't reach your terminal multiplexer (Linux).** A sandboxed agent could reach your tmux, screen or zellij server and type into your panes. Sockets you own in /tmp, /var/tmp, /dev/shm and /run, folders holding them, the sockets named in `TMUX` or `KITTY_LISTEN_ON`, and the multiplexers' own folders are now hidden from every agent sandbox. Sockets elsewhere in your home folder aren't searched; list those in `extraDenyRead`. Each sandbox setup takes about 0.1 s longer on a busy /tmp. (#536, PR #546)
+- **The orchestrator can't reach workers' sockets in short-path projects.** In projects with short paths, Orchid keeps sockets inside the project (`.orchid/run`), and there the orchestrator could reach a worker's sockets. One list of socket locations now decides both where sockets go and what is hidden. (#393, PR #482)
+- **`/proc` refusals give the same reason on every host.** The `/proc` rule now decides by name, before glob expansion and link checks. `Glob /proc/*/environ` used to be refused as "matches more than 512 entries" on a busy host, and `Read /proc/<pid>/cwd/x` as "holds the owner's credentials"; both now get the `/proc` reason. Five spellings that used to get through, such as `/pro[c]/self/environ` and `{/proc/self,/x}/environ`, are now refused. (#447, PR #492)
+- **Agents can't use your questions to get you to run a command.** An agent's question is refused if its text, options, recommendation, reason or "unblocks" field contains a command. Only Orchid's own fixed wording may quote one. (part of #495, PR #503)
+
+### Orchid's own CI and tests
+
+These don't change how Orchid behaves, but they make its releases more trustworthy:
+
+- A PR marked ready seconds after a push now gets its full CI checks. CI read the draft state and labels from the triggering event, which could be out of date. (#476, PR #478)
+- Windows tests run in three parts, so each stays within its time budget. (part of #336, PR #533)
+- A new test harness drives the real `orchid supervise --no-discord` in a terminal at two sizes on Linux, macOS and Windows, with only the AI model replaced. Known terminal problems are recorded as expected failures. (part of #544, PR #575)
+- Several tests that failed at random were fixed at the cause: a time limit in the regular-file tests, the module-load test (47 s down to 10 s), the lease tests, and an `orchid share` test whose random data looked like an archive in about 1 run in 4,000. The lease test now also says why a competing process failed. (PR #577; part of #421, PR #582; #583, PR #584; #511, part of #549, PR #553)
 
 ## 0.6.0 - 2026-12-10
 
