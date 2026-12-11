@@ -112,17 +112,16 @@ describe("a lease in the project's ledger between Orchid's processes (#324, #369
     // it is not shut out by it: its next claim takes it at once (and releases it), with no wait.
     const left = ledger.getSetting(KEY)!;
     expect(JSON.parse(left).pid).toBe(process.pid);
-    const t0 = performance.now();
-    expect(withLease(ledger, "backup", () => ledger.getSetting(KEY), { waitMs: 5_000 })).not.toBe(left);
-    expect(performance.now() - t0).toBeLessThan(1_000);
+    // With waitMs 0, a second poll would meet the deadline and throw LEASE_WAIT, so returning proves
+    // it took the lease on its first read, with no wall-clock limit to fail on a slow runner (#583).
+    expect(withLease(ledger, "backup", () => ledger.getSetting(KEY), { waitMs: 0 })).not.toBe(left);
     expect(ledger.getSetting(KEY)).toBeUndefined();
   });
 
   it("refuses at once a claim of a lease this process already holds (it would wait on itself)", () => {
     const ledger = fresh();
-    const t0 = performance.now();
-    expect(() => withLease(ledger, "backup", () => withLease(ledger, "backup", () => 1, { waitMs: 5_000 }))).toThrow(/already holds the backup lease in this process/);
-    expect(performance.now() - t0).toBeLessThan(1_000);
+    // Its own refusal, before any poll (waitMs 0 would turn a wait into LEASE_WAIT): no wall-clock limit (#583).
+    expect(() => withLease(ledger, "backup", () => withLease(ledger, "backup", () => 1, { waitMs: 0 }))).toThrow(/already holds the backup lease in this process/);
     expect(ledger.getSetting(KEY)).toBeUndefined();
     // Another lease is its own.
     expect(withLease(ledger, "backup", () => withLease(ledger, "other", () => 6))).toBe(6);
@@ -150,7 +149,9 @@ describe("a lease in the project's ledger between Orchid's processes (#324, #369
       expect((err as { code?: string }).code).toBe(LEASE_WAIT);
       expect((err as Error).message).toMatch(/waited 400 ms for the backup lease/);
       expect(took).toBeGreaterThanOrEqual(390);
-      expect(took).toBeLessThan(3_000);
+      // Endless would be the hour the clock stepped; 30 s tells a 400 ms wait from that on any
+      // runner, where 3 s did not (#583).
+      expect(took).toBeLessThan(30_000);
     }
   });
 
@@ -341,10 +342,10 @@ describe("a lease in the project's ledger between Orchid's processes (#324, #369
     for (const extra of [{ pid: process.ppid }, { pid: NO_SUCH_PID, host: "elsewhere" }]) {
       ledger.setSetting("lease-wait:backup:aa01", JSON.stringify({ host: os.hostname(), start: "", token: "aa01", ticket: 1, beat: 1, ...extra }));
       const t0 = performance.now();
-      expect(withLease(ledger, "backup", () => 8, { waitMs: 10_000, startOf: () => undefined })).toBe(8);
-      const took = performance.now() - t0;
-      expect(took).toBeGreaterThanOrEqual(PLACE_STALE_MS - 100);
-      expect(took).toBeLessThan(PLACE_STALE_MS + 3_000);
+      // Waiting out the line would throw LEASE_WAIT at 60 s, so returning proves the stale place was
+      // skipped; the lower bound proves it was not skipped before it went stale (#583).
+      expect(withLease(ledger, "backup", () => 8, { waitMs: 60_000, startOf: () => undefined })).toBe(8);
+      expect(performance.now() - t0).toBeGreaterThanOrEqual(PLACE_STALE_MS - 100);
       // The claim removed it.
       expect(ledger.settingsWithPrefix("lease-wait:")).toEqual([]);
     }
@@ -397,7 +398,6 @@ describe("a lease in the project's ledger between Orchid's processes (#324, #369
         advanceMs: 1_000,
         commit: "INSERT INTO events (ts, actor, kind, payload) VALUES ('', 'test', 'test', '{}')",
       });
-      const t0 = performance.now();
       let err: (Error & { code?: string }) | undefined;
       try {
         withLease(ledger, "backup", () => undefined, { waitMs: 0, startOf: () => undefined });
@@ -405,8 +405,9 @@ describe("a lease in the project's ledger between Orchid's processes (#324, #369
         err = e as Error & { code?: string };
       }
       expect(err?.code).toBe(LEASE_WAIT);
+      // The busy count is the proof the removal is bounded (unbounded, it meets LOCK_WAIT_WINDOWS
+      // busy attempts); a wall-clock limit on top only fails on slow runners (#583).
       expect(other.busy).toBeLessThanOrEqual(2);
-      expect(performance.now() - t0).toBeLessThanOrEqual(2_000);
       // Its place is left behind, naming this live process.
       const left = ledger.settingsWithPrefix("lease-wait:backup:");
       expect(left.map((r) => JSON.parse(r.value).pid)).toEqual([process.pid]);
