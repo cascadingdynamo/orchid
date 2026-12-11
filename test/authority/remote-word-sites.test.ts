@@ -18,7 +18,7 @@ const HELPER = /\blocalPathWords\(/;
 /** A call judged through a function its visitor hands the words to: that function must call the helper. */
 const VIA: { file: string; holds: string; via: string }[] = [
   { file: "authority/bash.ts", holds: "const problem = commandProblem(words, at,", via: "commandProblem" },
-  { file: "authority/destructive.ts", holds: "found.push(...commandVerdicts(words, at.dir, scope, sources));", via: "commandVerdicts" },
+  { file: "authority/destructive.ts", holds: "commandVerdicts(words, at.dir, now, sources)", via: "commandVerdicts" },
 ];
 
 /** A call whose visitor judges no command word as a path here, and why. */

@@ -51,6 +51,11 @@ and Seatbelt on macOS. Under `orchid supervise`, each worker runs in a session o
 - Every `orchid` call on its socket acts as that worker, whatever the call says it is.
 - The orchestrator starts only Explore and Plan subagents, for reading and planning; a worker's
   session starts none.
+- No session lists or messages your other Claude Code sessions: the tools for it (`ListAgents`,
+  `SendMessage` and `SendToProject`) are off, as are those for your cloud routines and claude.ai
+  Projects (`RemoteTrigger`, `Projects`), and their sockets are hidden from shell commands.
+  The orchestrator reaches a worker through its brief and the stream's notes, which Orchid keeps,
+  and a worker reaches the orchestrator with its last message (#602).
 
 Without `orchid supervise`, Orchid's workers are subagents of your session and share its sandbox.
 
@@ -149,10 +154,22 @@ The settings are built in `src/authority/sandbox.ts`:
   command tried to read or to write there (a redirect or `tee` target is a write). Other hidden
   paths are only recorded.
 - **Network:**
-  - Only the project's package registry is reachable. It is found from the lockfile, for example
-    `registry.npmjs.org` for package-lock.json. A package.json with no lockfile gets npm's; a
-    project with neither gets no host at all, and `orchid doctor` says so where the sandbox runs.
-  - Set allowedDomains under `agentSandbox` to change the list.
+  - Only the project's package registry is reachable. Orchid picks it from a fixed list by the
+    lockfiles and manifests at the top of the main checkout and of the worker's own worktree:
+    npm's for package.json or a JavaScript lockfile, PyPI for pyproject.toml or requirements.txt,
+    crates.io for Cargo.toml, Go's for go.mod. Only the file's name counts, so nothing written in
+    it names another host. A worker in a new, empty project writes the file, then installs.
+  - Anything else is refused, and the agent is told to ask you. The question's button says
+    "Let agents reach <host>". Press it and that one host opens for this project's agents, the
+    running ones too, with no restart. An agent's plain yes/no question that names a
+    host for its own use is refused when it is asked, since your yes would change nothing; a less
+    clear one is asked, and the agent is told about the button. A host you take back is closed before
+    an agent's next command; if that fails,
+    or Orchid can't work out the sandbox, the command is refused until it works. An approval you
+    already gave it stays good. `orchid network` lists the hosts you allowed;
+    `orchid network remove <host>` takes one back.
+  - Set `allowedDomains` under `agentSandbox` to choose the registries yourself (an empty list:
+    none). Hosts you allow one by one are added to it.
   - Forge hosts (GitHub, GitLab) are never on it by default. Pushes and PRs go through the daemon,
     which holds your login ([Agents act through the daemon](authority.md#agents-act-through-the-daemon)).
 - **The daemon socket** (`.orchid/run/agent.sock`) is reachable, so `orchid` commands work.
@@ -173,7 +190,7 @@ The settings are built in `src/authority/sandbox.ts`:
     zellij server, kitty's or wezterm's remote control (#536). So is a socket your environment names
     (`TMUX`, `KITTY_LISTEN_ON`) and what `TMUX_TMPDIR`, `SCREENDIR` or `ZELLIJ_SOCKET_DIR` point at.
     The orchestrator's sandbox is checked again before each of its commands; a worker's when it
-    starts. tmux's, screen's and zellij's own folders are hidden always, there or not yet, so their
+    starts. tmux's, screen's, zellij's and Claude Code's own folders are hidden always, there or not yet, so their
     servers started later are hidden too; another program's socket in a new folder made after a
     worker started is reachable to it until its next start (#545).
     A socket elsewhere in your home folder is not looked for: keep control sockets in those folders,
@@ -211,6 +228,12 @@ Orchid makes every clone:
 - A check's clone is made afresh each time.
 
 Agents commit in their clone. They can fetch from the main repository, which they can read.
+
+Claude Code's sandbox keeps shell commands from making some files in a session's folder
+(shell startup files, `.gitmodules`, editor settings and some Claude Code files) by putting a placeholder at each one that
+isn't there. Orchid tells git in the clone to ignore exactly those, so `git status` lists only the
+agent's own changes. One the agent really makes, with the Write tool, is listed and committed as usual (an
+empty file isn't: it looks the same as a placeholder).
 
 #### Orchid's own git in agents' clones
 
@@ -466,11 +489,11 @@ What happens depends on the files:
 | A `.env` or `.env.*` file, at any depth, or a folder holding one | Asks you. A tracked `.env.example` doesn't count |
 | Tracked files in the main checkout | The archive flow, as before |
 | Uncommitted or untracked files (anything a snapshot shows changed) | Asks you |
-| A worker's delete of files Orchid can't tell (`rm "$f"`, `rm *.log`, `xargs rm`) | Refused: the agent lists the files and names them |
+| A sandboxed worker's command whose loss Orchid can't see: files named only when the line runs (`rm "$f"`, `rm *.log`, `> "$f"`), a delete after an `mv`, or a program like `dd`, `patch` or `unzip` | Refused, with what to do instead. A program you listed in `workerBash` asks as before |
 | Anything outside the agent's worktree, the worktree itself, the project, or `.git` | Never |
 
-A `.env` under `node_modules` or `.git` isn't looked for, and neither is one overwritten by a
-program other than cp, mv or `>` (`tee .env`, a script).
+A `.env` under `node_modules` or `.git` isn't looked for. Orchid can't see what a script or an
+interpreter (`node`, `python`) deletes or writes; snapshots are what covers that.
 
 **Throwing away uncommitted work.** This covers:
 

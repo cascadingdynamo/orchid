@@ -1,21 +1,32 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { agentCacheDir, worktreesRoot, type SandboxSettings } from "../../src/authority/index.js";
 import { onPath } from "../../src/authority/sandbox.js";
 import { orchestratorPlace } from "../../src/git/admin.js";
+import Database from "../../src/db/sqlite.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { agentSocketPath, serveAgents, workerSocketPath, type AgentServer } from "../../src/daemon/rpc.js";
 import { socketRoots } from "../../src/daemon/socket-path.js";
 import { tmpFits } from "../../src/authority/worker-tmp.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
+import { runCli } from "../../src/cli/app.js";
+import { SANDBOX_PLACEHOLDERS } from "../../src/git/owner-files.js";
+import { readGitState } from "../../src/git/git-state.js";
 import { prepareSandbox } from "../../src/supervisor/sandboxing.js";
 import { WorkerPool } from "../../src/supervisor/workers.js";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { withOwnerInteraction } from "../../src/authority/applied.js";
+import { runAsOwner, startDaemon } from "../../src/daemon.js";
+import { agentCliHandler } from "../../src/daemon/agent-call.js";
+import type { FakeSession } from "../../src/supervisor/fake.js";
 import { git, onCleanup, stubHome, tempDir, tempRepo, testProject } from "../helpers.js";
-import { noRealRun, realSandboxMissing, REAL_SANDBOX_REQUIRED, runSandboxed, startRuntime, startTwoWorkers, type Runtime } from "../real-sandbox.js";
+import { budget } from "../time-budget.js";
+import { noRealRun, realSandboxMissing, REAL_SANDBOX_REQUIRED, runLine, runSandboxed, runtimeConfig, startRuntime, startTwoWorkers, type Runtime } from "../real-sandbox.js";
 
 /**
  * Worker A's sandbox, as the pool starts it, run for real by @anthropic-ai/sandbox-runtime: the
@@ -407,7 +418,7 @@ const status = cp.spawnSync("git", ["status", "--porcelain=v1"], { cwd: a.place,
 const put = (f) => { try { fs.writeFileSync(f, "x"); return fs.readFileSync(f, "utf8") === "x"; } catch { return false; } };
 const read = (f) => { try { fs.readFileSync(f, "utf8"); return true; } catch { return false; } };
 const list = (d) => { try { fs.readdirSync(d); return true; } catch { return false; } };
-console.log(JSON.stringify({ gitStatus: status.status === 0 ? "ok" : (status.stderr || String(status.error)), ownTmp: put(a.tmp + "/probe.txt"), otherTmp: read(a.otherSecret) || list(a.otherTmp) || put(a.otherTmp + "/probe.txt") }));
+console.log(JSON.stringify({ gitStatus: status.status === 0 ? status.stdout : (status.stderr || String(status.error)), ownTmp: put(a.tmp + "/probe.txt"), otherTmp: read(a.otherSecret) || list(a.otherTmp) || put(a.otherTmp + "/probe.txt") }));
 `;
 
 describe("a worker of a deeply nested project with spaces in its path, run by sandbox-runtime (#498)", () => {
@@ -420,6 +431,7 @@ describe("a worker of a deeply nested project with spaces in its path, run by sa
     const repo = path.join(tempDir(), "lint checker tests", "client work in progress", "a deeply nested folder", "orchid-full");
     mkdirSync(repo, { recursive: true });
     git(repo, "init", "-q", "-b", "main");
+    git(repo, "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "init");
     // The old place would not fit: that is what this guards.
     expect(tmpFits(path.join(agentCacheDir(repo), "wa", "tmp"))).toBe(false);
     const w = await startTwoWorkers(repo, undefined, (b) => writeFileSync(path.join(b.tmp, "secret.txt"), "B's"));
@@ -428,7 +440,6 @@ describe("a worker of a deeply nested project with spaces in its path, run by sa
       const { a, b } = w;
       expect(tmpFits(a.tmp), a.tmp).toBe(true);
       expect(a.tmp).not.toContain(" ");
-      git(a.place, "init", "-q", "-b", "main");
       // Claude Code makes its bridge sockets in its own TMPDIR, which Orchid sets to the worker's (plan.env).
       vi.stubEnv("TMPDIR", a.tmp);
       const started = await startRuntime(a.options.sandbox!);
@@ -437,7 +448,7 @@ describe("a worker of a deeply nested project with spaces in its path, run by sa
       runtime = started.runtime;
       const r = await runSandboxed(runtime, DEEP_PROBE, { place: a.place, tmp: a.tmp, otherTmp: b.tmp, otherSecret: path.join(b.tmp, "secret.txt") });
       expect(r.code, r.stderr).toBe(0);
-      expect(JSON.parse(r.stdout.trim().split("\n").at(-1)!)).toEqual({ gitStatus: "ok", ownTmp: true, otherTmp: false });
+      expect(JSON.parse(r.stdout.trim().split("\n").at(-1)!)).toEqual({ gitStatus: "", ownTmp: true, otherTmp: false });
     } finally {
       await runtime?.SandboxManager.reset();
       vi.unstubAllEnvs();
@@ -446,5 +457,162 @@ describe("a worker of a deeply nested project with spaces in its path, run by sa
     // Its temp folder outside the agent cache goes when its session does.
     expect(existsSync(w.a.tmp)).toBe(false);
     expect(existsSync(w.b.tmp)).toBe(false);
+  });
+});
+
+/**
+ * A new project's network, end to end (#597, #596, #331): the real daemon, CLI, checks and sandbox, with
+ * the fake session standing in for Claude Code and a local stub for the internet. It does what Claude Code
+ * does with a sandbox update (hands it to sandbox-runtime); that Claude Code itself applies one to the next
+ * command was checked in a real session (docs/decisions/2026-12-11-agents-network-hosts.md).
+ */
+describe("a worker's network in a new, empty project", () => {
+  const missing = realSandboxMissing();
+
+  it("installs once the worker wrote package.json, and reaches a refused host only after the owner's approval", async (ctx) => {
+    if (missing) return noRealRun(ctx, missing);
+    // Every name the worker asks for is this stub: a registry with one package, and any other site.
+    const pkg = tempDir();
+    mkdirSync(path.join(pkg, "package"));
+    writeFileSync(path.join(pkg, "package", "package.json"), JSON.stringify({ name: "stub-pkg", version: "1.0.0" }));
+    execFileSync("tar", ["-czf", "p.tgz", "package"], { cwd: pkg });
+    let port = 0;
+    const stub = http.createServer((q, r) => {
+      if (q.url!.endsWith(".tgz")) return void r.end(readFileSync(path.join(pkg, "p.tgz")));
+      if (q.url!.endsWith("/stub-pkg")) return void r.end(JSON.stringify({ name: "stub-pkg", "dist-tags": { latest: "1.0.0" }, versions: { "1.0.0": { name: "stub-pkg", version: "1.0.0", dist: { tarball: `http://registry.npmjs.org:${port}/stub-pkg.tgz` } } } }));
+      r.end("reached");
+    }).listen(0, "127.0.0.1");
+    onCleanup(() => void stub.close());
+    await new Promise((r) => stub.once("listening", r));
+    port = (stub.address() as AddressInfo).port;
+    // The sandbox's proxy passes what it allows on to the stub, as to a company's proxy, so no name is looked up.
+    const upstream = `http://127.0.0.1:${port}`;
+
+    const repo = tempRepo();
+    const runner = new FakeSessionRunner((_m, s) => (s.options.env.ORCHID_ROLE === "worker" ? new Promise<void>(() => {}) : undefined));
+    const daemon = await startDaemon({ projects: [{ name: "app", root: repo }], runner, pollMs: 0, watchMs: 0, log: () => {} });
+    let runtime: Runtime | undefined;
+    try {
+      const { project, supervisor } = daemon.projects[0]!;
+      const place = path.join(worktreesRoot(repo), "s1");
+      mkdirSync(place, { recursive: true });
+      project.ledger.registerAgent({ id: "w1", role: "worker", worktree_path: place, status: "queued" });
+      await supervisor!.startWorker({ agent: "w1", type: "orchid:implementer", prompt: "x" });
+      const worker: FakeSession = runner.sessions.at(-1)!;
+      const started = await startRuntime(worker.sandbox!, upstream);
+      if ("error" in started) return noRealRun(ctx, started.error);
+      runtime = started.runtime;
+      // A Bash call as Claude Code makes it: Orchid is asked, the session's current sandbox is in force, then it runs.
+      const bash = async (command: string, asked = command) => {
+        expect(await worker.options.canUseTool!("Bash", { command: asked }, {})).toEqual({ allow: true });
+        runtime!.SandboxManager.updateConfig(runtimeConfig(worker.sandbox!, upstream));
+        return runLine(runtime!, command, { cwd: place, env: worker.options.env as NodeJS.ProcessEnv });
+      };
+      const orchid = async (...argv: string[]) => {
+        const out: string[] = [];
+        const id = project.ledger.getAgent("w1")!;
+        const code = await agentCliHandler(repo)({ argv, cwd: place, identity: { role: "worker", session: id.session_id!, agent: "w1" }, out: (t) => out.push(t), err: (t) => out.push(t), stdin: async () => "", exec: { where: "the agent's shell", run: async () => 127 } });
+        return { code, out: out.join("\n") };
+      };
+      const install = () => bash(`npm install stub-pkg --registry http://registry.npmjs.org:${port}/ --offline=false --no-audit --no-fund --fetch-retries 0`, "npm install stub-pkg");
+      const reach = async (host: string) => (await bash(`curl -s -m 20 http://${host}:${port}/`, "node fetch.js")).stdout.includes("reached");
+
+      // #597: refused with no manifest; the same worker writes one and installs.
+      expect((await install()).code).not.toBe(0);
+      expect(existsSync(path.join(place, "node_modules", "stub-pkg"))).toBe(false);
+      writeFileSync(path.join(place, "package.json"), "{}\n");
+      const installed = await install();
+      expect(installed.code, installed.stdout + installed.stderr).toBe(0);
+      expect(existsSync(path.join(place, "node_modules", "stub-pkg", "package.json"))).toBe(true);
+
+      // #596: another host stays refused, whatever the worker writes or runs itself.
+      expect(await reach("api.stub.test")).toBe(false);
+      writeFileSync(path.join(place, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/x": { version: "1.0.0", resolved: `http://api.stub.test:${port}/x.tgz` } } }));
+      writeFileSync(path.join(place, ".npmrc"), `registry=http://api.stub.test:${port}/\n`);
+      expect((await orchid("network", "allow", "api.stub.test")).out).toContain("Only the owner lets agents reach another site");
+      expect(await reach("api.stub.test")).toBe(false);
+      const why = ["--recommend", "approve", "--why", "It is needed."];
+      const confirm = await orchid("question", "ask", "Should this worker's sandbox be allowed to reach api.stub.test?", ...why);
+      expect(confirm.code).not.toBe(0);
+      expect(confirm.out).toContain('--type action --run "network allow api.stub.test"');
+      const asked = await orchid("question", "ask", "May agents reach api.stub.test? The checker needs it.", "--type", "action", "--run", "network allow api.stub.test", "--recommend", "run", "--why", "It is needed.");
+      expect(asked.code, asked.out).toBe(0);
+      expect(await reach("api.stub.test")).toBe(false);
+      // The owner presses the button: its command runs as them in the daemon, and the same worker's next command gets through.
+      const q = project.ledger.listQuestions("open").find((x) => x.kind === "action")!;
+      const pressed = await withOwnerInteraction({ id: "press-1", via: "button" }, () => runAsOwner(repo, q.action!));
+      expect(pressed.code, pressed.output).toBe(0);
+      daemon.checkOwners();
+      expect(project.ledger.listEvents({ kind: "authority.forgery_detected" })).toEqual([]);
+      expect(await reach("api.stub.test")).toBe(true);
+      expect(await reach("other.stub.test")).toBe(false);
+
+      // A list some other process wrote into the ledger is put back.
+      const db = new Database(project.ledger.file, { busyTimeoutMs: 5000 });
+      db.prepare("UPDATE kv SET value = ? WHERE key = 'network.hosts'").run(JSON.stringify(["api.stub.test", "other.stub.test"]));
+      db.close();
+      daemon.checkOwners();
+      expect(await reach("other.stub.test")).toBe(false);
+      expect(await reach("api.stub.test")).toBe(true);
+    } finally {
+      await runtime?.SandboxManager.reset();
+      await daemon.stop();
+    }
+  }, budget(60_000, "starts the daemon and a real sandbox, then runs npm and curl in it"));
+});
+
+/** Runs in the sandbox, in a worker's place: which placeholders are there, and what git calls changed and would commit. */
+const STATUS_PROBE = `
+const fs = require("node:fs"), cp = require("node:child_process");
+const a = JSON.parse(process.argv[1]);
+const git = (...args) => { const r = cp.spawnSync("git", args, { cwd: a.place, encoding: "utf8" }); return r.status === 0 ? r.stdout.trim() : "failed: " + r.stderr; };
+if (a.write) fs.writeFileSync(a.place + "/" + a.write, "work");
+const placeholders = a.names.filter((n) => fs.lstatSync(a.place + "/" + n, { throwIfNoEntry: false })?.isCharacterDevice());
+const status = git("status", "--porcelain", "--untracked-files=all").split("\\n").filter(Boolean);
+const added = git("add", "-A") || git("diff", "--cached", "--name-only").split("\\n").filter(Boolean);
+console.log(JSON.stringify({ placeholders, status, added }));
+`;
+
+describe("git in a worker's sandbox, run by sandbox-runtime (#601)", () => {
+  it("shows no placeholder of the sandbox's, and every file the worker really made", async (ctx) => {
+    const missing = realSandboxMissing();
+    if (missing) return noRealRun(ctx, missing);
+    const repo = tempRepo();
+    const w = await startTwoWorkers(repo);
+    let runtime: Runtime | undefined;
+    try {
+      const { place } = w.a;
+      // sandbox-runtime makes its own only in this process's folder, and not all that Claude Code makes: the same denies, in the place.
+      const settings = structuredClone(w.a.options.sandbox!);
+      settings.filesystem.denyWrite.push(...SANDBOX_PLACEHOLDERS.map((n) => path.join(place, n)));
+      const probe = async (write?: string) => {
+        const started = await startRuntime(settings);
+        if ("error" in started) return started.error;
+        runtime = started.runtime;
+        const r = await runSandboxed(runtime, STATUS_PROBE, { place, names: SANDBOX_PLACEHOLDERS, write });
+        // The daemon's read, while the placeholders' files are still on the disk.
+        if (!write) expect(readGitState(place)).toMatchObject({ ok: true, out: { clean: true } });
+        // Takes them away again, as Claude Code does after a command.
+        await runtime.SandboxManager.reset();
+        expect(r.code, r.stderr).toBe(0);
+        return JSON.parse(r.stdout.trim().split("\n").at(-1)!) as Record<string, string[]>;
+      };
+      const fresh = await probe();
+      if (typeof fresh === "string") return noRealRun(ctx, fresh);
+      if (process.platform === "linux") expect(fresh.placeholders).toEqual(SANDBOX_PLACEHOLDERS);
+      expect(fresh).toMatchObject({ status: [], added: [] });
+
+      // The Write tool runs outside the sandbox; the plugin's hook runs after it.
+      for (const f of [".gitmodules", ".vscode/settings.json"]) {
+        mkdirSync(path.dirname(path.join(place, f)), { recursive: true });
+        writeFileSync(path.join(place, f), "work");
+        await runCli(["hook", "post-tool-use"], { cwd: place, env: { ORCHID_ROLE: "worker" }, out: () => {}, err: () => {}, stdin: async () => JSON.stringify({ cwd: place, session_id: "s1", tool_name: "Write", tool_use_id: f, tool_input: { file_path: path.join(place, f) } }) });
+      }
+      expect(readGitState(place)).toMatchObject({ ok: true, out: { clean: false } });
+      expect(await probe("work.txt")).toMatchObject({ status: ["?? .gitmodules", "?? .vscode/settings.json", "?? work.txt"], added: [".gitmodules", ".vscode/settings.json", "work.txt"] });
+    } finally {
+      await runtime?.SandboxManager.reset();
+      await w.stop();
+    }
   });
 });

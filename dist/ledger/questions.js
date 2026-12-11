@@ -1,6 +1,7 @@
 import { ownerAction } from "./owner-actions.js";
 import { LINE_BREAK } from "../text/lines.js";
 import { isReservedTag } from "../authority/actor.js";
+import { askForHost, hostProblem } from "../authority/network.js";
 /**
  * Question types (Marc: "clearly defined so agents aren't using different ways for me to
  * respond to every question"). The asker says only what kind of answer it needs. Orchid alone
@@ -107,6 +108,12 @@ export function normalizeQuestion(raw, now) {
     if (kind !== "action" && input.run)
         throw new Error("--run is for action questions.");
     const action = input.terminal ? [...input.terminal] : input.run ? ownerAction(input.run).argv : null;
+    // Orchid's own questions (a reserved tag, a terminal confirm) only quote; an agent's yes/no would change nothing (#596).
+    if (["confirm", "choose", "poll"].includes(kind) && !(input.agent_id !== undefined && isReservedTag(input.agent_id))) {
+        const network = asksForNetwork([input.text, ...options].join("\n"));
+        if (network?.sure)
+            throw new Error(`A ${kind} question can't open the network: the owner's yes would change nothing. Ask with a button that does: ${askForHost("orchid", network.host)}.`);
+    }
     let expires = null;
     if (kind === "poll") {
         const hours = input.expires_hours ?? 24;
@@ -241,6 +248,23 @@ export function asksToRunCommand(text) {
     const flag = /(?:^|\s)(--force\b[^.?!\n]*)/.exec(text);
     return flag ? flag[1].trim() : undefined;
 }
+/**
+ * Whether a question asks the owner to let agents reach the network, which only a question whose
+ * button runs `network allow` can do (#596). `sure`: it names a host and is plainly about the agents'
+ * own access, so a yes/no one is refused. Otherwise it may be about the product: only a hint.
+ */
+export function asksForNetwork(text) {
+    const host = (text.match(/\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b/gi) ?? []).map((h) => h.toLowerCase()).find((h) => !hostProblem(h) && !FILE_NAME.test(h));
+    const access = /\b(?:allow|permit|let|grant|approve)/i.test(text) && /\b(?:reach|access|connect)/i.test(text);
+    const own = access && /\b(?:this|my) (?:task|worker|session|agent)\b|\b(?:agent|worker)s?['’]s? sandbox\b/i.test(text);
+    const install = /\b(?:npm|pnpm|yarn|bun|pip3?|uv|cargo|go) (?:i|ci|install|add|get|sync|fetch)\b/i.test(text) && /\b(?:403|refused|blocked|denied)\b/i.test(text);
+    if (host && (own || install))
+        return { host, sure: true };
+    const maybe = host ? /\b(?:sandbox|allow[- ]?list|403|reach|access|connect|download|install|network)/i : /\ballowedDomains\b|\b(?:agents?|workers?|sandbox)\b.*\b(?:network|internet|registry)\b/i;
+    return maybe.test(text) ? { ...(host ? { host } : {}), sure: false } : undefined;
+}
+/** Names that read as a host but are files. */
+const FILE_NAME = /\.(?:json|jsonc|js|mjs|cjs|jsx|ts|mts|tsx|py|md|toml|ya?ml|lock|txt|sh|rs|rb|go|java|html?|css|env|cfg|ini|xml|sql|db|log)$/;
 // ---- Orchid's own words, and words it only quotes (#503) -------------------------------------
 /**
  * The "no commands in questions" rule has one kind of exemption: Orchid's own fixed words, such as

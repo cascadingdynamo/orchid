@@ -33,8 +33,13 @@ a command check there is only a first filter.
 - A write whose file Orchid can't tell (`patch`, `sed -f`, `> "$f"`) is left to the sandbox when the
   line names no protected file. A credential Orchid can't rule out is left to it too; one it finds is refused.
 - Deletes, discards and history edits ask the owner as before: a snapshot is a safety net, not
-  permission (owner, 2026-12-11). Deleting a `.env` file now asks too, at any depth. A worker
-  whose delete names no readable file (`rm "$f"`, `xargs rm`) is told to name them; the owner isn't asked.
+  permission (owner, 2026-12-11). Deleting a `.env` file now asks too, at any depth.
+- Where the check can't see what is lost, a sandboxed worker is refused with advice, as main refused
+  the program, and the owner isn't asked: a file named only when the line runs (`rm "$f"`,
+  `> "$f"`), a delete after an `mv` on its line, and `busybox`, `dd`, `install`, `ln -f`, `patch`,
+  `shred`, `truncate`, `unzip` and `tee` onto a file that exists.
+- Limit, the same on main: an interpreter (`node`, `python`) can delete anything in the worktree
+  with no check. Only snapshots cover that, and an ignored file, `.env` included, is in none.
 
 ## What stays refused
 

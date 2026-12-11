@@ -623,7 +623,7 @@ Agents run as your Unix user, and a worker may run node, npm and python, which c
 your user can: write the ledger file, or edit the config, past every check above. Orchid cannot
 stop that; it notices. The daemon applies your decisions itself and keeps a note of each one in
 its own memory, with a ledger event (`authority.owner_applied`) naming the Discord interaction.
-Every few seconds it compares your answers, Idle, the pause, spending freely, the purpose, the goals,
+Every few seconds it compares your answers, Idle, the pause, spending freely, the hosts agents may reach, the purpose, the goals,
 your applied answers about the intent (the purpose, the next release, what is out of scope), events labelled as your
 Discord decisions, and the owner keys of orchid.config.json with what it last saw. A change it did
 not make is put back, logged as `authority.forgery_detected`, reported once in #alerts (in the
@@ -696,7 +696,7 @@ of a protected file too big to keep a copy of (over 4 MB) is refused before it r
 
 The check needs the post-tool-use hook for the edit tools. A project set up with an older Orchid may
 lack it in `.claude/settings.json`: `orchid doctor` fails and names the missing hook, `orchid update`
-says so, and `orchid init` adds it (keeping your own hooks). Orchid's plugin runs its copy of a hook
+says so (except in Orchid's own install), and `orchid init` adds it (keeping your own hooks). Orchid's plugin runs its copy of a hook
 whenever the settings lack that group (src/hooks/hook-set.ts).
 
 ## At a glance
@@ -730,8 +730,8 @@ None of the checks above hold against an agent that sets out to get around them:
 and the process checks rest on /proc and cgroups, which it can step out of. The operating system
 sandbox ([issue #80](https://github.com/cascadingdynamo/orchid/issues/80)) closes most of that
 gap: agents' shell commands cannot write the ledger, the lock or the main checkout, read your
-logins, or reach sites past the project's package registry (none when Orchid finds no registry
-for the project; `orchid doctor` then says how to set `allowedDomains` under `agentSandbox`).
+logins, or reach sites past the project's package registry and the hosts you allowed
+([network](sandbox.md#the-operating-system-sandbox)).
 Acting through the daemon (above) keeps every `orchid` command working inside it. In every mode,
 deleting work and rewriting history ask you first, with an undo point. Where there is no sandbox (native Windows; WSL2 has one), Orchid starts
 no agents unless you choose restricted mode, and says so on every start.

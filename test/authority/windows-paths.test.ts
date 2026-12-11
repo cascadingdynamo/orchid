@@ -134,8 +134,8 @@ describe("the protected paths hold for every spelling (#180)", () => {
     const rm = (c: string) => destructiveCommand(c, { root, worktree: wt, cwd: wt, base: "main", state, tmp: "C:\\tmp" });
     expect(rm("rm '\\\\.\\C:\\proj-worktrees\\w1\\src\\new.ts'")).toMatchObject({ class: "ask", lost: ["src/new.ts (never committed)"] });
     expect(rm("rm -rf '\\\\.\\c:\\proj-worktrees\\w1\\.git'")).toMatchObject({ class: "never" });
-    // `?` reads as a glob, so a \\?\ path is refused before it can be resolved.
-    expect(rm("rm '\\\\?\\C:\\proj-worktrees\\w1\\src\\new.ts'")).toMatchObject({ class: "never" });
+    // `?` reads as a glob, so a \\?\ path is asked about before it can be resolved.
+    expect(rm("rm '\\\\?\\C:\\proj-worktrees\\w1\\src\\new.ts'")).toMatchObject({ class: "ask" });
   });
 });
 

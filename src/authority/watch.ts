@@ -74,6 +74,7 @@ const UNDO: Partial<Record<OwnerOnlyAction, string>> = {
   sandbox: "A stream's sandbox may have changed; set it back with `orchid sandbox set`.",
   "skills.toggle": "A skill may have been turned on or off; `orchid skills list` shows them.",
   pause: "Orchid may have been paused or resumed, stopping or starting agents; `orchid status` shows the state, and `orchid pause` or `orchid resume` sets it.",
+  network: "An agent may have reached a site you did not allow; Orchid put the list back, and `orchid network` shows it.",
   "usage.free": "Spending freely may have been on, so streams may have opened past pacing; Orchid put the setting back, and `orchid usage` shows the mode now.",
 };
 
@@ -113,6 +114,7 @@ export function plainSetting(key: string): string {
     "idle.hours.override": "your Resume outside working hours",
     paused: "the pause",
     "usage.free": "spending freely",
+    "network.hosts": "the sites agents may reach",
   };
   if (named[key]) return named[key]!;
   if (key.startsWith("goal:")) return `the release goal "${key.slice("goal:".length)}"`;

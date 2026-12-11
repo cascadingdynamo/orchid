@@ -747,7 +747,7 @@ function lockfileConflictCheck(root: string): Check[] {
 function networkCheck(o: DoctorOptions, root: string, config: OrchidConfig): Check[] {
   if (config.agentSandbox.allowedDomains !== undefined || defaultDomains(root).length) return [];
   if (!sandboxSupport(o.platform ?? process.platform, (n) => Boolean(which(o.shell, n, o.env))).supported) return [];
-  return [{ name: "Network", level: "warn", detail: "no package registry Orchid recognises is here, so sandboxed agents can reach no host", fix: `List the hosts your builds download from in ${CONFIG_FILE}: "agentSandbox": { "allowedDomains": ["<host>"] }.` }];
+  return [{ name: "Network", level: "warn", detail: "no package registry Orchid recognises is here yet; agents reach one once a worker writes package.json, pyproject.toml, Cargo.toml or go.mod", fix: `Nothing to do for those. Agents ask you before they reach any other host, or list hosts in ${CONFIG_FILE}: "agentSandbox": { "allowedDomains": ["<host>"] }.` }];
 }
 
 /** Every step `orchid doctor` runs: the machine's, then the project's when there is one. */

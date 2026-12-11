@@ -57,7 +57,8 @@ import { currentCatalog, justify } from "../reuse/guard.js";
 import { enforceFindings, formatFindings, PATTERN_PRESETS, runChecks } from "../checks/checks.js";
 import { draftPlan, roadmapPhase, taskFiles } from "../ledger/plans.js";
 import { postImage } from "../ledger/images.js";
-import { QUESTION_KINDS } from "../ledger/questions.js";
+import { asksForNetwork, QUESTION_KINDS } from "../ledger/questions.js";
+import { askForHost } from "../authority/network.js";
 import { approvalTag, checkMove, enforce, planPath, regressionTag, taskWorktree } from "../ledger/gates.js";
 import { refreshReview } from "../ledger/review.js";
 import { SEVERITIES, STREAM_STATUSES } from "../ledger/schema.js";
@@ -1057,7 +1058,7 @@ export async function runCli(argv, deps) {
             taskExit = 1;
             return;
         }
-        open().ledger.logEvent("task.promoted", { task: id, via: "cli" });
+        open().ledger.logEvent("task.promoted", { task: id, via: "cli" }, who().id);
         markPromoted(open().ledger, id, "cli");
         draftFor(id);
         const gh = issueSource();
@@ -1075,7 +1076,7 @@ export async function runCli(argv, deps) {
         .option("--reason <text>")
         .action((id, opts) => {
         const t = open().ledger.updateTask(id, { status: "dropped" });
-        open().ledger.logEvent("task.dropped", { task: id, reason: opts.reason ?? null });
+        open().ledger.logEvent("task.dropped", { task: id, reason: opts.reason ?? null }, who().id);
         deps.out(`${t.id}: dropped`);
         spikeFinished(t.stream_id);
         refresh();
@@ -1090,7 +1091,7 @@ export async function runCli(argv, deps) {
         if (!other)
             throw new Error(`No task with id ${opts.into}`);
         p.ledger.updateTask(id, { status: "dropped" });
-        p.ledger.logEvent("task.merged", { task: id, into: opts.into });
+        p.ledger.logEvent("task.merged", { task: id, into: opts.into }, who().id);
         refresh();
         deps.out(`${id}: merged into ${opts.into}`);
     });
@@ -2034,6 +2035,9 @@ export async function runCli(argv, deps) {
             deps.err(`Question #${r.question.id} already asks this ("${r.question.text}"); it is still open.`);
         if (r.outcome === "updated")
             deps.err(`Updated question #${r.question.id} instead of asking again: ${r.why}.`);
+        const network = ["confirm", "choose", "poll"].includes(r.question.kind) ? asksForNetwork([text, ...(opts.options ?? [])].join("\n")) : undefined;
+        if (network)
+            deps.err(`If this is about a host agents may reach, the answer to #${r.question.id} opens nothing. Withdraw it and ask with a button in its place: ${askForHost("orchid", network.host, r.question.id)}`);
         refresh();
         deps.out(String(r.question.id));
     });
@@ -3130,7 +3134,6 @@ export async function runCli(argv, deps) {
     }
     finally {
         // Every stop of supervise (a clean one, a failed start, a signal) takes its record away while it is still its own, so no later command trusts a folder no Orchid uses (#303, #495).
-        dropStopListeners?.();
         if (supervising)
             (await import("../setup/env.js")).clearRunningUserDir(deps.home, deps.env);
         project?.close();
@@ -3138,6 +3141,8 @@ export async function runCli(argv, deps) {
         // would otherwise keep this process up with nothing running. A clean stop has let it go already.
         if (startedDaemon?.held())
             await startedDaemon.stop().catch((err) => deps.err(`orchid: stopping after the failure: ${err.message}`));
+        // Last: without the handlers the next Ctrl+C ends the process there and then, so nothing may be left to clean up (#580).
+        dropStopListeners?.();
     }
 }
 /** The package version, plus the commit when Orchid runs from a git checkout (npm link). */

@@ -2,13 +2,12 @@ import { execFile } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { onPath, type SandboxSettings } from "../src/authority/sandbox.js";
-import { orchestratorPlace } from "../src/git/admin.js";
+import { addStreamWorktree, orchestratorPlace } from "../src/git/admin.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../src/config.js";
 import { agentSocketPath, serveAgents, type AgentServer } from "../src/daemon/rpc.js";
 import { FakeSessionRunner } from "../src/supervisor/fake.js";
 import type { StartOptions } from "../src/supervisor/session.js";
 import { WorkerPool } from "../src/supervisor/workers.js";
-import { worktreesRoot } from "../src/authority/index.js";
 import { testProject } from "./helpers.js";
 
 /**
@@ -65,7 +64,7 @@ export const CLAUDE_CODE_ONLY: Record<string, string> = {
  * starts is passed on as it is, exactly as the SDK passes it to Claude Code (#394: dropping it
  * would test a different sandbox from the one agents get).
  */
-export function runtimeConfig(s: SandboxSettings) {
+export function runtimeConfig(s: SandboxSettings, upstream?: string) {
   const lit = (ps: string[]) => ps.map((p) => ({ path: p, literal: true as const }));
   return {
     network: {
@@ -75,16 +74,18 @@ export function runtimeConfig(s: SandboxSettings) {
       allowLocalBinding: s.network.allowLocalBinding,
       allowUnixSockets: [...s.network.allowUnixSockets],
       allowAllUnixSockets: s.network.allowAllUnixSockets,
+      // A test's stub standing in for the internet: where the sandbox's proxy passes what it allows.
+      ...(upstream ? { parentProxy: { http: upstream, https: upstream, noProxy: "" } } : {}),
     },
     filesystem: { denyRead: lit(s.filesystem.denyRead), allowRead: lit(s.filesystem.allowRead), allowWrite: lit(s.filesystem.allowWrite), denyWrite: lit(s.filesystem.denyWrite) },
   };
 }
 
 /** Start sandbox-runtime with a session's settings; the error's text when it cannot start here. */
-export async function startRuntime(settings: SandboxSettings): Promise<{ runtime: Runtime } | { error: string }> {
+export async function startRuntime(settings: SandboxSettings, upstream?: string): Promise<{ runtime: Runtime } | { error: string }> {
   const runtime = await import("@anthropic-ai/sandbox-runtime");
   try {
-    await runtime.SandboxManager.initialize(runtimeConfig(settings));
+    await runtime.SandboxManager.initialize(runtimeConfig(settings, upstream));
     return { runtime };
   } catch (err) {
     await runtime.SandboxManager.reset().catch(() => {});
@@ -99,10 +100,14 @@ const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
  * (and a test's own stubs) run in this process and must answer meanwhile.
  */
 export async function runSandboxed(runtime: Runtime, script: string, args: unknown, timeout = 60_000): Promise<{ code: number; stdout: string; stderr: string }> {
-  const command = [process.execPath, "-e", script, JSON.stringify(args)].map(quote).join(" ");
+  return runLine(runtime, [process.execPath, "-e", script, JSON.stringify(args)].map(quote).join(" "), { timeout });
+}
+
+/** Run one shell line inside the sandbox, as a session's Bash tool does. */
+export async function runLine(runtime: Runtime, command: string, o: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number } = {}): Promise<{ code: number; stdout: string; stderr: string }> {
   const wrapped = await runtime.SandboxManager.wrapWithSandbox(command);
   return new Promise((resolve) =>
-    execFile("bash", ["-c", wrapped], { timeout, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout, stderr })),
+    execFile("bash", ["-c", wrapped], { timeout: o.timeout ?? 60_000, cwd: o.cwd, env: o.env, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout, stderr })),
   );
 }
 
@@ -140,11 +145,7 @@ export async function startTwoWorkers(repo: string, config: OrchidConfig = DEFAU
     serve: (socket, bound) => serveAgents(socket, async () => 0, { bound }),
     hooks: () => ({ canUseTool: async () => ({ allow: true }), onSkill: () => {}, afterBash: () => undefined }),
   });
-  const place = (n: string) => {
-    const d = path.join(worktreesRoot(repo), n);
-    mkdirSync(d, { recursive: true });
-    return d;
-  };
+  const place = (n: string) => addStreamWorktree(repo, n, `orchid/${n}`, "HEAD");
   project.ledger.registerAgent({ id: "wa", role: "worker", worktree_path: place("a"), status: "queued" });
   project.ledger.registerAgent({ id: "wb", role: "worker", worktree_path: place("b"), status: "queued" });
   // The shared socket, as the daemon serves it: a worker's sandbox must not reach it.

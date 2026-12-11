@@ -1,4 +1,4 @@
-import type { SandboxSupport } from "../authority/sandbox.js";
+import type { SandboxSettings, SandboxSupport } from "../authority/sandbox.js";
 import {
   AsyncQueue,
   type ContextUsage,
@@ -41,6 +41,7 @@ export class FakeSession implements OrchestratorSession {
     readonly options: StartOptions,
     private readonly script: FakeScript,
   ) {
+    this.sandbox = options.sandbox;
     this.queue.push({ type: "init", sessionId: options.sessionId, ...(FakeSession.claudeVersion ? { claudeVersion: FakeSession.claudeVersion } : {}), ...(FakeSession.loaded ? { loaded: FakeSession.loaded } : {}) });
     // As Claude Code does at init: the model it runs on, the one asked for or its default.
     options.onModel?.({ type: "running", model: options.model ?? FakeSession.defaultModel });
@@ -56,6 +57,12 @@ export class FakeSession implements OrchestratorSession {
     this.reloads.push(options);
     if (this.reloadResult === "busy") throw Object.assign(new Error("session busy"), { errorCode: "reload_plugins_busy" });
     return { held: this.reloadResult === "held" };
+  }
+
+  /** The sandbox the session runs in now: its start's, or the last update's. */
+  sandbox?: SandboxSettings;
+  async updateSandbox(settings: SandboxSettings): Promise<void> {
+    this.sandbox = settings;
   }
 
   emit(event: SessionEvent): void {
