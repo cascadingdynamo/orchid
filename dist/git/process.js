@@ -45,18 +45,29 @@ function settled(r, startedAt, group) {
     const left = stopLeftovers(r.pid, startedAt, group);
     return left.gone ? r : Object.assign(r, { leftover: left.note });
 }
+let jailer;
+export function setJailer(judge) {
+    jailer = judge;
+}
+/** The program and args a git run starts: git itself, or the jail with git after it. */
+function started(args, options) {
+    const jail = jailer?.(args, options.env, options.cwd);
+    return jail ? [jail[0], [...jail.slice(1), gitProgram(), ...args]] : [gitProgram(), args];
+}
 /** Start git, hardened args already built, and wait for it within its budget: node's spawnSync answer. */
 export function gitProcess(args, options) {
     const startedAt = Date.now();
     const group = ownGroup();
-    return settled(spawnSync(gitProgram(), args, timed(options, group)), startedAt, group);
+    const [program, words] = started(args, options);
+    return settled(spawnSync(program, words, timed(options, group)), startedAt, group);
 }
 /** The same, throwing node's error when git fails (execFileSync): its output on success. */
 export function gitProcessOut(args, options) {
     const startedAt = Date.now();
     const group = ownGroup();
+    const [program, words] = started(args, options);
     try {
-        return execFileSync(gitProgram(), args, timed(options, group));
+        return execFileSync(program, words, timed(options, group));
     }
     catch (err) {
         throw settled(err, startedAt, group);

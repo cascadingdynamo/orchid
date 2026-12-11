@@ -6,7 +6,7 @@ import { ALTERNATE_REFS_NONE, IN_PLACE, INTO_SUBMODULES, NO_PROGRAMS, safeGitCon
 import { adminOf, dropScratchRepo, scratchPin, scratchRepo } from "./scratch.js";
 import { fromGit } from "./reported-path.js";
 import { gitFolderProblem, REDIRECT_VARS } from "./alternates.js";
-import { copyGitFolder, type Jail, type JailDirs, jailWords, NO_JAIL, placeJail, readPlaceFile } from "../authority/place-jail.js";
+import { copyGitFolder, type Jail, type JailDirs, jailEnv, jailWords, NO_JAIL, placeJail, readPlaceFile } from "../authority/place-jail.js";
 import { OWNER_EXCLUDE_LINES } from "./owner-files.js";
 import { inodeText } from "../fs/identity.js";
 import { StampCache } from "../fs/stamp-cache.js";
@@ -17,7 +17,7 @@ import { parseGitArgs } from "../authority/git-args.js";
 import { GIT_OUTPUT } from "../text/lines.js";
 import { heldBase, passedBase, readKept } from "./base-kept.js";
 import { judgeRemoteName, judgeRewrite, judgeUrl, oneUrl, overNetwork, urlLines } from "./remote-url.js";
-import { budgetOf, failureOf, GitRefusal, gitProcess, gitProcessOut, gitProgram, helperBudget, UnbornHead, type Checked, type Failure } from "./process.js";
+import { budgetOf, failureOf, GitRefusal, gitProcess, gitProcessOut, gitProgram, helperBudget, setJailer, UnbornHead, type Checked, type Failure } from "./process.js";
 
 /**
  * Every git Orchid runs goes through here (a test refuses any other way to start git).
@@ -165,8 +165,12 @@ const otherSide = (cmd: string, extra: readonly string[] = TRANSPORT_CONFIG, jai
   `${repoEnvWords()} ${jailed(jail)}${shellGit()} ${[...agentRepoConfig(), ...extra].map((c) => `-c ${shq(c)}`).join(" ")} ${cmd}`;
 /** AGENT_REPO_ENV as the shell's assignments. */
 const repoEnvWords = () => Object.entries(AGENT_REPO_ENV).map(([k, v]) => `${k}=${shq(v)}`).join(" ");
-/** The jail's words in front of git, or none. */
-const jailed = (jail?: { jail: Jail; dirs: JailDirs }) => (jail ? `${jailWords(jail.jail, jail.dirs, gitProgram()).map(shq).join(" ")} ` : "");
+/**
+ * The jail's words in front of git, or none. The other side gets AGENT_REPO_ENV and a PATH of git's and the system's folders, and the
+ * protocol version git hands it (GIT_PROTOCOL, read by the shell that starts it), nothing else.
+ */
+const jailed = (jail?: { jail: Jail; dirs: JailDirs }) =>
+  jail ? `${jailWords(jail.jail, jail.dirs, gitProgram(), [["PATH", `${path.dirname(gitProgram())}:/usr/bin:/bin`], ...Object.entries(AGENT_REPO_ENV)]).map(shq).join(" ")} GIT_PROTOCOL="$GIT_PROTOCOL" ` : "";
 type Confined = { jail: Jail; places: string[] } | undefined;
 /** Only for a fetch from a repository of Orchid's or the owner's that needs a commit by name (makePlace). */
 const UPLOAD_PACK = (c?: Confined) => `--upload-pack=${otherSide("upload-pack", TRANSPORT_CONFIG, c && { jail: c.jail, dirs: { ro: c.places } })}`;
@@ -1171,6 +1175,113 @@ function hardenedTransport(inv: { args: string[]; env: NodeJS.ProcessEnv }, cwd:
   if (local.length < urls.length) throw new Error(`Orchid runs no git ${sub} whose URLs lead both to this machine and another (${[...new Set(urls)].join(", ")}): one invocation cannot be hardened for both (#317).`);
   return { args: [...inv.args.slice(0, at + 1), pack(), ...inv.args.slice(at + 1)], env: inv.env };
 }
+
+/**
+ * The work trees git run with `args` and `env` from `cwd` uses: its `--work-tree` options and
+ * GIT_WORK_TREE; with none named and no git folder named, the folder it runs in (-C applied), from
+ * which git finds its repository and work tree.
+ */
+function workTreesOf(args: string[], env: NodeJS.ProcessEnv | undefined, cwd: string): string[] {
+  const at = subcommandAt(args);
+  const head = at < 0 ? args : args.slice(0, at);
+  let dir = cwd;
+  let gitDir = Boolean(env?.GIT_DIR);
+  const trees: string[] = [];
+  for (let i = 0; i < head.length; i++) {
+    const a = head[i]!;
+    if (a === "-C" && head[i + 1] !== undefined) dir = join(dir, head[++i]!);
+    else if (a === "--work-tree" && head[i + 1] !== undefined) trees.push(join(dir, head[++i]!));
+    else if (a.startsWith("--work-tree=")) trees.push(join(dir, a.slice("--work-tree=".length)));
+    else if (a === "--git-dir") (gitDir = true), i++;
+    else if (a.startsWith("--git-dir=") || a === "--bare") gitDir = true;
+    else if (a === "-c" || a === "--config-env" || a === "--namespace" || a === "--attr-source" || a === "--shallow-file") i++;
+  }
+  if (env?.GIT_WORK_TREE) trees.push(join(dir, env.GIT_WORK_TREE));
+  return trees.length || gitDir ? trees : [dir];
+}
+
+/** The owner's global git config files that are there (globalFiles, and the ignore and attributes files beside the XDG one): a jailed git reads them as git outside would. */
+function globalConfigFiles(env: NodeJS.ProcessEnv | undefined): string[] {
+  const e = env ?? {};
+  const xdg = path.dirname(globalFiles({ ...e, GIT_CONFIG_GLOBAL: undefined })[0]!);
+  const files = [...globalFiles(e), path.join(xdg, "ignore"), path.join(xdg, "attributes")];
+  return files.filter((f) => {
+    try {
+      return statSync(f).isFile();
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * The jail of a git whose work tree is an agent's place (#537 review): the process layer asks this
+ * for every git it starts (setJailer below), so every read of a place's files, a snapshot's
+ * `add -A`, a status, a diff, the checks of a nested repository, runs inside the place jail. The place
+ * is bound read-only, so nothing git does writes into it; the git folders it names (a mirror,
+ * backup.git and its index, a linked worktree's admin folder and the main .git) are bound writable,
+ * the main repository's .git read-only (a mirror borrows its objects), and the owner's global config
+ * files read-only; nothing else of the owner's. A link the agent swaps in leads only to what is
+ * bound. Without a jail on this machine (native Windows, Linux without bubblewrap) git runs as
+ * before: the agent then runs unsandboxed, as the owner, and reads those files itself.
+ */
+function placeJailFor(args: string[], env: NodeJS.ProcessEnv | undefined, cwd: string): string[] | undefined {
+  const trees = workTreesOf(args, env, cwd).filter((t) => {
+    try {
+      return agentAreaOf(t) !== undefined;
+    } catch {
+      return true;
+    }
+  });
+  if (!trees.length) return undefined;
+  const jail = placeJail();
+  if (!jail) return undefined;
+  const places = trees.map((t) => {
+    let p: AgentPlace | undefined;
+    try {
+      p = agentPlaceOf(t);
+    } catch {
+      p = undefined;
+    }
+    if (!p) throw new GitRefusal(`Orchid runs no git with the work tree ${t}: it is in the agents' area but not a place Orchid made.`);
+    return p;
+  });
+  const at = subcommandAt(args);
+  const head = at < 0 ? args : args.slice(0, at);
+  let dir = cwd;
+  const rw: string[] = [];
+  for (let i = 0; i < head.length; i++) {
+    const a = head[i]!;
+    if (a === "-C" && head[i + 1] !== undefined) dir = join(dir, head[++i]!);
+    else if (a === "--git-dir" && head[i + 1] !== undefined) rw.push(join(dir, head[++i]!));
+    else if (a.startsWith("--git-dir=")) rw.push(join(dir, a.slice("--git-dir=".length)));
+    else if (a === "-c") i++;
+  }
+  for (const k of ["GIT_DIR", "GIT_COMMON_DIR"]) if (env?.[k]) rw.push(join(dir, env[k]!));
+  const indexDir = env?.GIT_INDEX_FILE ? [path.dirname(join(dir, env.GIT_INDEX_FILE))] : [];
+  // A git folder named inside an area would be the agent's own: only Orchid's own are bound.
+  const own = [...rw, ...indexDir].filter((d) => existsSync(d));
+  const stray = own.find((d) => {
+    try {
+      return agentAreaOf(d) !== undefined;
+    } catch {
+      return true;
+    }
+  });
+  if (stray) throw new GitRefusal(`Orchid runs no git with a work tree in a place and its git folder in the agents' area (${stray}).`);
+  const mainGit = [...new Set(places.map((p) => path.join(p.root, ".git")))].filter((g) => !own.some((d) => d === g) && existsSync(g));
+  const placeDirs = [...new Set(places.map((p) => p.place))];
+  const gitDirs = [...new Set(rw.filter((d) => existsSync(d)))];
+  const sub = at < 0 ? undefined : args[at];
+  // A git that writes the work tree (a restore's checkout-index) gets the place writable and its git
+  // folders read-only, the index's own folder aside: a link it meets leads to nothing it can write
+  // outside the place. Every other git gets the place read-only.
+  const writesTree = sub === "checkout-index" || (sub === "read-tree" && args.slice(at + 1).some((a) => a === "-u" || /^-[a-z]*u/.test(a)));
+  const dirs = writesTree ? { ro: [...gitDirs, ...mainGit, ...globalConfigFiles(env)], rw: [...placeDirs, ...indexDir.filter((d) => existsSync(d))] } : { ro: [...placeDirs, ...mainGit, ...globalConfigFiles(env)], rw: [...new Set(own)] };
+  return jailWords(jail, dirs, gitProgram(), jailEnv(env), dir);
+}
+
+setJailer(placeJailFor);
 
 function invocation(args: string[], cwd: string, env: NodeJS.ProcessEnv | undefined, options: Omit<GitOptions, "cwd">, agentRepo: boolean): { args: string[]; env: NodeJS.ProcessEnv } {
   placedCwd(cwd);

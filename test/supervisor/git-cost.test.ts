@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { addStreamWorktree } from "../../src/git/admin.js";
+import { forceJail } from "../../src/authority/place-jail.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { git, onCleanup, tempDir, tempRepo, testProject } from "../helpers.js";
 import { testSupervisor } from "../test-supervisor.js";
@@ -69,6 +70,7 @@ function clockAhead(): void {
 }
 
 afterEach(() => {
+  forceJail(undefined);
   vi.useRealTimers();
 });
 
@@ -85,6 +87,8 @@ describe("git processes per session launch and per judged command (#284, #193)",
   it("a judged command snapshots every place with two git each, and the commit check reads fresh", async () => {
     useTrace();
     clockAhead();
+    // Counted outside the place jail (#537): a jailed git can't write the trace file, and the jail changes no count.
+    forceJail(null);
     const t = setup();
     await t.supervisor.start();
     const places = ["s1", "s2"].map((n) => addStreamWorktree(t.repo, n, `feat/${n}`, "refs/heads/main"));

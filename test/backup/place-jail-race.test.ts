@@ -1,0 +1,133 @@
+import { spawn, spawnSync } from "node:child_process";
+import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { backupDir, backupNow, latestSnapshot, restoreFiles, worktreeKey } from "../../src/backup/index.js";
+import { forceJail, placeJail } from "../../src/authority/place-jail.js";
+import { addStreamWorktree, worktreesRoot } from "../../src/git/admin.js";
+import { git, rootLedger, tempDir, tempRepo } from "../helpers.js";
+import { budget } from "../time-budget.js";
+
+/**
+ * #537 re-review: a snapshot's `git add -A` and a restore's checkout-index read and write an agent's
+ * place. The agent swaps a folder `d/` of its place with a link to a folder it is denied, atomically
+ * (renameat2 RENAME_EXCHANGE), again and again. Outside the jail git followed the link on try 32 and
+ * stored the denied file in backup.git. Every git with a place as its work tree now runs in the place
+ * jail: the denied file never enters backup.git, and a restore never writes outside the place.
+ */
+
+afterEach(() => forceJail(undefined));
+
+const EXCHANGE = `import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+a, b, stop = (s.encode() for s in sys.argv[1:4])
+while not os.path.exists(sys.argv[3]):
+    libc.renameat2(-100, a, -100, b, 2)
+`;
+
+/** Why the exchange loop can't run here, or undefined. */
+function cantRace(): string | undefined {
+  if (process.platform !== "linux") return "renameat2 is Linux's";
+  if (spawnSync("python3", ["-c", "import ctypes; ctypes.CDLL(None).renameat2"]).status !== 0) return "python3 with ctypes and renameat2 is not here";
+  return undefined;
+}
+
+/** A place with `d/x` (the agent's own file) and `l`, a link to the denied folder whose `x` is SECRET. */
+function setUp() {
+  const root = tempRepo();
+  addStreamWorktree(root, "s1", "orchid/s1", "HEAD");
+  const place = path.join(worktreesRoot(root), "s1");
+  const denied = path.join(tempDir(), "denied");
+  mkdirSync(denied);
+  writeFileSync(path.join(denied, "x"), "SECRET the agent may not read\n");
+  mkdirSync(path.join(place, "d"));
+  writeFileSync(path.join(place, "d", "x"), "the agent's own\n");
+  symlinkSync(denied, path.join(place, "l"));
+  const secretBlob = git(root, "hash-object", path.join(denied, "x"));
+  return { root, place, denied, secretBlob };
+}
+
+function startExchanging(place: string) {
+  const stop = path.join(tempDir(), "stop");
+  const child = spawn("python3", ["-c", EXCHANGE, path.join(place, "d"), path.join(place, "l"), stop], { stdio: "ignore" });
+  return {
+    stop: async () => {
+      writeFileSync(stop, "");
+      await new Promise((resolve) => child.once("exit", resolve));
+    },
+  };
+}
+
+const holds = (gitdir: string, sha: string) => spawnSync("git", ["--git-dir", gitdir, "cat-file", "-e", sha], { stdio: "ignore" }).status === 0;
+
+describe("a folder swapped for a link mid-snapshot or mid-restore reaches nothing outside the place (#537 re-review)", () => {
+  it(
+    "snapshot: the denied file never enters backup.git inside the jail, and does without it (the control)",
+    async (ctx) => {
+      const why = cantRace() ?? (placeJail() ? undefined : "no jail on this machine");
+      if (why) return ctx.skip(why);
+      const { root, place, secretBlob } = setUp();
+      const ledger = rootLedger(root);
+      const exchanging = startExchanging(place);
+      let leakedUnjailed = false;
+      try {
+        for (let i = 0; i < 60; i++) {
+          writeFileSync(path.join(place, "tick"), String(i));
+          try {
+            backupNow(ledger, root, place);
+          } catch {
+            // A snapshot that fails is fine: nothing foreign may come in.
+          }
+          expect(holds(backupDir(root), secretBlob), `try ${i}: the denied file is in backup.git`).toBe(false);
+        }
+        // The control: the same loop with git outside the jail does take the denied file, so the race is live.
+        forceJail(null);
+        for (let i = 0; i < 300 && !leakedUnjailed; i++) {
+          writeFileSync(path.join(place, "tick"), `c${i}`);
+          try {
+            backupNow(ledger, root, place);
+          } catch {
+            // As above.
+          }
+          leakedUnjailed = holds(backupDir(root), secretBlob);
+        }
+      } finally {
+        await exchanging.stop();
+      }
+      expect(leakedUnjailed, "outside the jail the exchange never won: the test is not racing").toBe(true);
+    },
+    budget(60_000, "hundreds of snapshots of a place while a second process swaps a folder for a link"),
+  );
+
+  for (const mode of ["inside the jail", "with no jail (daemon-write)"] as const) {
+    it(
+      `restore writes nothing outside the place: ${mode}`,
+      async (ctx) => {
+        const why = cantRace() ?? (mode === "inside the jail" && !placeJail() ? "no jail on this machine" : undefined);
+        if (why) return ctx.skip(why);
+        const { root, place, denied } = setUp();
+        const ledger = rootLedger(root);
+        writeFileSync(path.join(place, "d", "x"), "written back\n");
+        writeFileSync(path.join(place, "d", "new"), "made by the restore\n");
+        backupNow(ledger, root, place);
+        const commit = latestSnapshot(root, worktreeKey(place))!.commit;
+        if (mode !== "inside the jail") forceJail(null);
+        const exchanging = startExchanging(place);
+        try {
+          for (let i = 0; i < 40; i++) {
+            try {
+              restoreFiles(ledger, root, commit, place);
+            } catch {
+              // A refused write is fine; one outside the place is not.
+            }
+            expect(readdirSync(denied).sort(), `try ${i}`).toEqual(["x"]);
+            expect(readFileSync(path.join(denied, "x"), "utf8")).toBe("SECRET the agent may not read\n");
+          }
+        } finally {
+          await exchanging.stop();
+        }
+      },
+      budget(60_000, "restores of a place while a second process swaps a folder for a link"),
+    );
+  }
+});

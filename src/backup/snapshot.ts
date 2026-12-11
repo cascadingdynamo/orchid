@@ -1,5 +1,9 @@
-import { agentPlaceOf, agentRepoGit, cloneProblem, execGit, HARDENED_FETCH, mirrorDir, syncMirror } from "../git/daemon-git.js";
-import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
+import { agentAreaOf, agentPlaceOf, agentRepoGit, cloneProblem, execGit, HARDENED_FETCH, mirrorDir, syncMirror } from "../git/daemon-git.js";
+import { PROJECT_FILE_MAX, readRegularBytes, readRegularFile } from "../fs/regular-file.js";
+import { randomBytes } from "node:crypto";
+import { placeJail } from "../authority/place-jail.js";
+import { readlinkSync, symlinkSync } from "node:fs";
+import { canWriteTreeAt, removeName, replaceFile, safeFolder, writeTreeAt } from "../fs/daemon-write.js";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { GIT_OUTPUT } from "../text/lines.js";
@@ -351,7 +355,7 @@ function snapshotLocked(root: string, worktree: string, options: SnapshotOptions
       .filter(Boolean);
     const skipped = candidates.filter((f) => {
       try {
-        const s = statSync(path.join(worktree, f));
+        const s = lstatSync(path.join(worktree, f));
         return s.isFile() && s.size > max;
       } catch {
         return false;
@@ -552,13 +556,62 @@ export function restoreFiles(ledger: Ledger, root: string, commit: string, workt
 
 function restoreFilesLocked(root: string, commit: string, worktree: string): number {
   mkdirSync(worktree, { recursive: true });
-  const index = path.join(backupDir(root), "orchid-index", `restore-${process.pid}`);
-  const work = { GIT_WORK_TREE: worktree, GIT_INDEX_FILE: index };
-  bgit(root, ["read-tree", commit], work);
-  // A snapshot from before #457 may hold .orchid/ (the ledger, backup.git's own files): never written back.
-  dropEntries(root, index);
-  bgit(root, ["checkout-index", "-a", "-f"], work);
-  return bgit(root, ["ls-files"], work).split(GIT_OUTPUT).filter(Boolean).length;
+  // The index in a folder of this restore's own (#537 review): in an agent's place checkout-index runs
+  // in the place jail with only the place and this folder writable, so a link in the place leads
+  // nowhere else it can write, other snapshots' indexes included.
+  const own = path.join(backupDir(root), "orchid-index", `restore-${process.pid}-${randomBytes(6).toString("hex")}`);
+  mkdirSync(own, { recursive: true });
+  try {
+    const index = path.join(own, "index");
+    const work = { GIT_WORK_TREE: worktree, GIT_INDEX_FILE: index };
+    bgit(root, ["read-tree", commit], work);
+    // A snapshot from before #457 may hold .orchid/ (the ledger, backup.git's own files): never written back.
+    dropEntries(root, index);
+    if (agentAreaOf(worktree) !== undefined && !placeJail()) restoreWithoutJail(root, worktree, own, index);
+    else bgit(root, ["checkout-index", "-a", "-f"], work);
+    return bgit(root, ["ls-files"], work).split(GIT_OUTPUT).filter(Boolean).length;
+  } finally {
+    rmSync(own, { recursive: true, force: true });
+  }
+}
+
+/**
+ * A restore into an agent's place on a machine with no jail (#537 re-review): git writes the
+ * snapshot's files into a folder of Orchid's own, and they go into the place through
+ * daemon-write.ts. On Linux (no bubblewrap) by writeTreeAt, which opens each folder from the one
+ * above it and never follows a link, so nothing is written outside the place, race or not. On
+ * native Windows, with no openat, by replaceFile, whose one narrow race is at its rename: there
+ * agents run in restricted mode, where a process racing it is a command the owner approved, and
+ * such a command could write those files itself.
+ */
+function restoreWithoutJail(root: string, worktree: string, own: string, index: string): void {
+  const files = path.join(own, "files");
+  mkdirSync(files);
+  bgit(root, ["checkout-index", "-a", "-f"], { GIT_WORK_TREE: files, GIT_INDEX_FILE: index });
+  if (canWriteTreeAt()) {
+    const failed = writeTreeAt(files, worktree);
+    if (failed.length) throw new Error(`Orchid restored ${worktree} except ${failed.length} name${failed.length === 1 ? "" : "s"} it found a link or a file in the way of (${failed.slice(0, 3).join(", ")}${failed.length > 3 ? ", ..." : ""}); it wrote nothing through them.`);
+    return;
+  }
+  writeTreeInto(files, worktree, worktree);
+}
+
+/** The largest file a restore writes back: a snapshot keeps none larger than its own limit. */
+const RESTORE_FILE_MAX = 4 * 1024 * 1024 * 1024;
+
+/** Write every file and link under `from` (Orchid's own) to the same name under `to`, inside the place `place`, through daemon-write. */
+function writeTreeInto(from: string, to: string, place: string): void {
+  for (const e of readdirSync(from, { withFileTypes: true })) {
+    const src = path.join(from, e.name);
+    const dst = path.join(to, e.name);
+    if (e.isDirectory()) {
+      safeFolder(dst, place);
+      writeTreeInto(src, dst, place);
+    } else if (e.isSymbolicLink()) {
+      removeName(dst, place);
+      symlinkSync(readlinkSync(src), dst);
+    } else if (e.isFile()) replaceFile(dst, readRegularBytes(src, RESTORE_FILE_MAX, { noFollow: true }), place, { mode: lstatSync(src).mode & 0o777 });
+  }
 }
 
 /** Saved tips of `ref` (refs/heads/x), oldest first, for restoring a rewritten or deleted branch. */

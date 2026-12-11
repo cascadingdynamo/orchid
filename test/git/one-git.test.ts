@@ -354,3 +354,46 @@ describe("no git reaches an agent's place without its git folder judged (#537 re
     expect(body("agentRepoGit")).toMatch(/invocation\(full, /);
   });
 });
+
+describe("every git with an agent's place as its work tree runs in the place jail (#537 re-review)", () => {
+  it("the process layer asks the jail of every git it starts, and daemon-git.ts gives it", () => {
+    expect(readFileSync(path.join(SRC, "git", "daemon-git.ts"), "utf8")).toMatch(/^setJailer\(placeJailFor\);$/m);
+    expect(readFileSync(path.join(SRC, "git", "process.ts"), "utf8")).toMatch(/const jail = jailer\?\.\(args, options\.env, options\.cwd\);/);
+  });
+
+  it("a status in a place, a snapshot and a restore of it each start git inside the jail", async (ctx) => {
+    if (process.platform === "win32") return ctx.skip("The recording jail is a shell script.");
+    const { forceJail } = await import("../../src/authority/place-jail.js");
+    const { backupNow, latestSnapshot, restoreFiles, worktreeKey } = await import("../../src/backup/index.js");
+    const { rootLedger } = await import("../helpers.js");
+    // A stand-in jail that records each start and runs what follows its `--`.
+    const log = path.join(tempDir(), "jailed.log");
+    const recorder = path.join(tempDir(), "jail.sh");
+    writeFileSync(recorder, `#!/bin/sh\necho "$*" >> '${log}'\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n`, { mode: 0o755 });
+    const repo = tempRepo();
+    addStreamWorktree(repo, "s1", "orchid/s1", "HEAD");
+    const place = path.join(worktreesRoot(repo), "s1");
+    writeFileSync(path.join(place, "work.txt"), "work\n");
+    forceJail({ kind: "bwrap", program: recorder });
+    try {
+      const starts = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
+      const seen = (what: string, run: () => void, word: RegExp) => {
+        const before = starts().length;
+        run();
+        const mine = starts().slice(before);
+        expect(mine.filter((l) => word.test(l)), what).not.toEqual([]);
+        // Each git of it has the place bound read-only, and nothing writes into it.
+        for (const l of mine.filter((m) => m.includes(place))) expect(l, what).toContain(`--ro-bind ${place} ${place}`);
+      };
+      seen("status", () => execGit(["-C", place, "status", "--porcelain"], { cwd: place, encoding: "utf8" }), / status /);
+      seen("snapshot", () => backupNow(rootLedger(repo), repo, place), / add -A /);
+      const commit = latestSnapshot(repo, worktreeKey(place))!.commit;
+      const before = starts().length;
+      restoreFiles(rootLedger(repo), repo, commit, place);
+      const restore = starts().slice(before);
+      expect(restore.some((l) => / checkout-index /.test(l) && l.includes(`--bind ${place} ${place}`))).toBe(true);
+    } finally {
+      forceJail(undefined);
+    }
+  });
+});

@@ -95,19 +95,40 @@ function settled<T extends { pid?: number; code?: string; error?: { code?: strin
   return left.gone ? r : Object.assign(r, { leftover: left.note });
 }
 
+/**
+ * The jail of a git run (#537 review): daemon-git.ts sets it when it loads. Given the args, the
+ * environment and the folder git runs in, it answers the place jail's words (src/authority/
+ * place-jail.ts, ending with the environment git gets) when git's work tree is an agent's place, so
+ * no git reads a place's files outside the jail, however it was started; undefined otherwise. It
+ * throws for a work tree it can't place.
+ */
+type Jailer = (args: string[], env: NodeJS.ProcessEnv | undefined, cwd: string) => string[] | undefined;
+let jailer: Jailer | undefined;
+export function setJailer(judge: Jailer): void {
+  jailer = judge;
+}
+
+/** The program and args a git run starts: git itself, or the jail with git after it. */
+function started(args: string[], options: { env?: NodeJS.ProcessEnv; cwd: string }): [string, string[]] {
+  const jail = jailer?.(args, options.env, options.cwd);
+  return jail ? [jail[0]!, [...jail.slice(1), gitProgram(), ...args]] : [gitProgram(), args];
+}
+
 /** Start git, hardened args already built, and wait for it within its budget: node's spawnSync answer. */
 export function gitProcess(args: string[], options: SpawnSyncOptions & { cwd: string }): SpawnSyncReturns<string> {
   const startedAt = Date.now();
   const group = ownGroup();
-  return settled(spawnSync(gitProgram(), args, timed(options, group)) as SpawnSyncReturns<string> & { error?: NodeJS.ErrnoException }, startedAt, group);
+  const [program, words] = started(args, options);
+  return settled(spawnSync(program, words, timed(options, group)) as SpawnSyncReturns<string> & { error?: NodeJS.ErrnoException }, startedAt, group);
 }
 
 /** The same, throwing node's error when git fails (execFileSync): its output on success. */
 export function gitProcessOut(args: string[], options: ExecFileSyncOptions & { cwd: string }): string | Buffer {
   const startedAt = Date.now();
   const group = ownGroup();
+  const [program, words] = started(args, options);
   try {
-    return execFileSync(gitProgram(), args, timed(options, group));
+    return execFileSync(program, words, timed(options, group));
   } catch (err) {
     throw settled(err as NodeJS.ErrnoException & { pid?: number }, startedAt, group);
   }

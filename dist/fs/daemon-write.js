@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, constants, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readlinkSync, realpathSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeSync } from "node:fs";
+import { readRegularBytes } from "./regular-file.js";
 import path from "node:path";
 const defaultRefusal = (folder, found) => (found === "link" ? `${folder} is a link; remove it.` : `${folder} is a file where a folder belongs; remove it.`);
 /** For tests only: runs right before the rename, to swap a folder in between (the race above). */
@@ -96,4 +97,84 @@ export function replaceFile(file, content, root, o = {}) {
 export function removeName(file, root, o = {}) {
     safeFolder(path.dirname(path.resolve(file)), root, { make: false, refusal: o.refusal });
     rmSync(file, { force: true });
+}
+/** A name inside the folder open on `fd`, looked up from that folder itself (Linux's /proc/self/fd): openat without Node having it. */
+const at = (fd, name) => `/proc/self/fd/${fd}/${name}`;
+/** Whether writeTreeAt can work here: Linux, whose /proc/self/fd names an open folder. */
+export function canWriteTreeAt() {
+    return process.platform === "linux" && existsSync("/proc/self/fd");
+}
+/**
+ * Write every folder, file and link under `from` (Orchid's own) to the same names under the folder
+ * `root` (an agent's place) with no race at all (#537 re-review): every folder is opened with
+ * O_DIRECTORY | O_NOFOLLOW, one name at a time, from the folder above it as it is open (at()), so a
+ * folder the agent swaps for a link, before or during, is refused, never followed; each file is made
+ * as a new name in its folder (O_CREAT | O_EXCL | O_NOFOLLOW) and renamed over its name within that
+ * open folder. Linux only (canWriteTreeAt). Names that can't be written are returned.
+ */
+export function writeTreeAt(from, root) {
+    const failed = [];
+    const dirFlags = constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0);
+    const top = openSync(root, dirFlags);
+    const walk = (src, fd, rel) => {
+        for (const e of readdirSync(src, { withFileTypes: true })) {
+            const name = e.name;
+            const shown = rel ? `${rel}/${name}` : name;
+            try {
+                if (e.isDirectory()) {
+                    try {
+                        mkdirSync(at(fd, name));
+                    }
+                    catch (err) {
+                        if (err.code !== "EEXIST")
+                            throw err;
+                    }
+                    const sub = openSync(at(fd, name), dirFlags);
+                    try {
+                        walk(path.join(src, name), sub, shown);
+                    }
+                    finally {
+                        closeSync(sub);
+                    }
+                    continue;
+                }
+                const tmp = `.${name}.orchid-${process.pid}-${randomBytes(6).toString("hex")}`;
+                if (e.isSymbolicLink())
+                    symlinkSync(readlinkSync(path.join(src, name)), at(fd, tmp));
+                else if (e.isFile()) {
+                    const mode = lstatSync(path.join(src, name)).mode & 0o777;
+                    const out = openSync(at(fd, tmp), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), mode);
+                    try {
+                        fchmodSync(out, mode);
+                        const bytes = readRegularBytes(path.join(src, name), 4 * 1024 * 1024 * 1024, { noFollow: true });
+                        for (let off = 0; off < bytes.length;)
+                            off += writeSync(out, bytes, off, bytes.length - off);
+                        fsyncSync(out);
+                    }
+                    finally {
+                        closeSync(out);
+                    }
+                }
+                else
+                    continue;
+                try {
+                    renameSync(at(fd, tmp), at(fd, name));
+                }
+                catch (err) {
+                    rmSync(at(fd, tmp), { force: true });
+                    throw err;
+                }
+            }
+            catch {
+                failed.push(shown);
+            }
+        }
+    };
+    try {
+        walk(from, top, "");
+    }
+    finally {
+        closeSync(top);
+    }
+    return failed;
 }
