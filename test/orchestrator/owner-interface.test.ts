@@ -4,6 +4,8 @@ import { OWNER } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG, loadConfig, type OrchidConfig } from "../../src/config.js";
 import { applyIntent, askIntent } from "../../src/direction/intent.js";
 import { proposeGoal } from "../../src/direction/plan-pieces.js";
+import { plainWord } from "../../src/ledger/answer-how.js";
+import { OWNER_VISIBLE } from "../../src/ledger/questions.js";
 import { buildOrchestratorPrompt, draftCommands, firstPlanSection } from "../../src/orchestrator/prompt.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { bashPrograms, decidePermission } from "../../src/supervisor/permissions.js";
@@ -20,6 +22,9 @@ const build = (discord: boolean, config?: OrchidConfig) => {
   const repo = tempRepo();
   return buildOrchestratorPrompt(testProject(repo), config ?? loadConfig(repo), { discord });
 };
+
+// How the prompt names each field the ledger checks for a command (OWNER_VISIBLE's stored names).
+const CHECKED_FLAG: Record<string, string> = { text: "text", options: "options", recommended: "--recommend", recommend_why: "--why", unblocks: "--unblocks" };
 
 // The Discord-mode lines about the owner, as they were before #495: they must not change.
 const DISCORD_OWNER_LINES = [
@@ -49,15 +54,32 @@ describe("the orchestrator prompt follows the owner's interface (#495)", () => {
     expect(text).toContain("the owner stops Orchid (Ctrl+C), runs the command, and starts it again with `orchid supervise --no-discord`");
   });
 
-  it("with Discord off, says a question that holds a command is refused, as the ledger refuses it (#503)", () => {
+  it("with Discord off, says a question that holds a command is refused, for every field the ledger checks (#503)", () => {
     const text = build(false);
     expect(text).toContain("Put no command in a question's text, options,\n  --recommend, --why or --unblocks: Orchid refuses that question");
+    // The fields the prompt names, and the ones the ledger checks (from its own list): the same set, so
+    // a field dropped from the checks, or added to them, fails here.
+    const named = text.match(/Put no command in a question's ([^:]*): Orchid refuses that question/)![1]!.replace(/\s+/g, " ").split(/, | or /);
+    const checked = Object.entries(OWNER_VISIBLE).filter(([, how]) => how === "checked").map(([field]) => field);
+    expect(checked.map((f) => CHECKED_FLAG[f] ?? `(${f} has no line in CHECKED_FLAG)`).sort()).toEqual([...named].sort());
+    // The --run rule as answer-how.ts prints it: plain words only (plainWord).
+    expect(text).toContain("each word starts with a letter, or is a number or a flag, and\n  has no space inside");
+    expect(["release", "minor", "--force"].every(plainWord)).toBe(true);
+    expect(["stream", "note", "web", "--text", "a sentence"].every(plainWord)).toBe(false);
     const ledger = testLedger(path.join(tempDir(), "orchid.db"));
-    const ask = (fields: Record<string, unknown>) => () => ledger.askQuestion({ text: "Ship the parser?", kind: "confirm", recommend: "approve", why: "it is ready", ...fields } as never);
-    for (const fields of [{ text: "Run `orchid release minor` to ship?" }, { why: "then type orchid release minor" }, { unblocks: "run git push --force" }]) {
-      expect(ask(fields)).toThrow(/^Refused: .* asks the owner to run a command/);
+    const ask = (fields: Record<string, unknown>) => () => ledger.askQuestion({ text: "Which way?", kind: "choose", options: ["ship", "wait"], recommend: "wait", why: "it is ready", ...fields } as never);
+    const command = "run orchid release minor";
+    const cases: Record<string, Record<string, unknown>> = {
+      text: { text: `Should we ${command}?` },
+      options: { options: [command, "wait"] },
+      recommended: { recommend: command },
+      recommend_why: { why: `then ${command}` },
+      unblocks: { unblocks: command },
+    };
+    for (const field of checked) {
+      expect(cases[field], `no refusal case for ${field}`).toBeDefined();
+      expect(ask(cases[field]!), field).toThrow(/^Refused: .* asks the owner to run a command/);
     }
-    expect(() => ledger.askQuestion({ text: "Which way?", kind: "choose", options: ["run orchid release minor", "wait"], recommend: "wait", why: "safer" })).toThrow(/^Refused: an option asks the owner to run a command/);
     expect(ask({})).not.toThrow();
   });
 
