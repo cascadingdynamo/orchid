@@ -450,7 +450,7 @@ export function destructiveCommand(command: string, scope: DestructiveScope): De
       const file = resolvePath(at.dir, r.target.text);
       // The session's own temp folder holds no work.
       const temp = /^\$\{?TMPDIR\}?\/[\w.-]+$/.test(r.target.text) && !/\bTMPDIR=/.test(command);
-      if (file === undefined && scope.unlisted && !temp) found.push(refuse(`Orchid can't tell which file \`> ${r.target.text}\` empties. Write its name in plain text.`));
+      if (file === undefined && scope.unlisted && !temp) found.push(refuse(`Orchid can't tell which file \`> ${r.target.text}\` empties. Write to \`"$TMPDIR/<name>"\`, or write its name in plain text.`));
       const boundary = place(scope.worktree ?? scope.root);
       if (file && file !== LOOP && boundary !== undefined && within(boundary, file)) {
         const relp = path.relative(boundary, file).split(path.sep).join("/");

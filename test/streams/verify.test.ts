@@ -4,9 +4,12 @@ import { FakeIssueSource } from "../../src/github/issues.js";
 import { syncGitHub } from "../../src/github/record.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { checkMove } from "../../src/ledger/gates.js";
-import { recordLanding } from "../../src/streams/work-state.js";
+import { nextWork, ROADMAP_MAY_BE_DONE } from "../../src/streams/next.js";
+import { ownerDecisions } from "../../src/supervisor/owner-decisions.js";
+import { clearLanding, recordLanding } from "../../src/streams/work-state.js";
 import { recordVerification } from "../../src/streams/verify.js";
 import {
+  awaitingVerification,
   bindChecker,
   CANT_REPRODUCE_LABEL,
   failsReproduction,
@@ -16,6 +19,7 @@ import {
   parseVerification,
   recordCantReproduce,
   recordReproduction,
+  retryUnclosed,
   taskChecklist,
   uncheckedPoints,
 } from "../../src/streams/verify.js";
@@ -106,6 +110,58 @@ describe("close: every point checked on the default branch", () => {
     expect(check("B", "- [ ] tabs count as one column")).toBe("planned");
     expect(check("C", "- [x] tabs count as one column =>")).toBe("done");
     expect(check("D", "- [x] tabs count as one column => seen")).toBe("done");
+  });
+
+  it("the third failed check asks the owner instead of planning the task again; their answer settles it, and other work goes on (#613 review)", () => {
+    const repo = tempRepo();
+    const ledger = testLedger(path.join(repo, ".orchid", "orchid.db"));
+    const owner = { id: "owner", kind: "owner" as const };
+    const runNext = () => {
+      const n = nextWork(ledger, DEFAULT_CONFIG, path.join(repo, ".orchid"), repo);
+      return n.action === "wait" ? n.reason : n.action;
+    };
+    const fail = (id: string) => {
+      ledger.updateTask(id, { status: "done" });
+      clearLanding(ledger, id);
+      recordLanding(ledger, id, { commit: "c1" });
+      recordVerification(ledger, ledger.getTask(id)!, { commit: "c1", ...parseVerification("## Proof\n- npm test => ran\n## Checklist\n- [ ] Tabs => they count as two\n"), actor: "v1" }, owner);
+      return ledger.getTask(id)!.status;
+    };
+    const asked = () => ledger.listQuestions("open").filter((q) => q.agent_id?.startsWith("closecheck:"));
+    for (const id of ["A", "B"]) {
+      ledger.addTask({ id, title: "Tabs", issue: id === "A" ? 7 : undefined });
+      expect([fail(id), fail(id)]).toEqual(["planned", "planned"]);
+      expect(asked()).toEqual([]);
+      expect(fail(id)).toBe("done");
+      const q = asked()[0]!;
+      expect(q.text).toMatch(/^Close [AB] \(Tabs\) anyway\? Its check on main failed 3 times\. What is still wrong: Tabs: they count as two/);
+      // No verifier is asked for meanwhile, the project is not finished, and other work goes on.
+      expect(awaitingVerification(ledger)).toEqual([]);
+      expect(runNext()).toContain(`${id} failed its check and waits for the owner's answer to question #${q.id}`);
+      ledger.addTask({ id: `${id}-next`, title: "Other work", status: "ready" });
+      expect(runNext()).toBe("open");
+      ledger.updateTask(`${id}-next`, { status: "dropped" });
+      expect(retryUnclosed(ledger)).toEqual([]);
+
+      // No, with their words: planned again, told to the orchestrator. The next failure asks again.
+      ledger.addQuestionNote(q.id, "Count a tab as one", 60_000);
+      ledger.answerQuestion(q.id, "Rejected", owner);
+      expect(retryUnclosed(ledger)).toEqual([{ task: id, question: q.id }]);
+      expect(retryUnclosed(ledger)).toEqual([]);
+      expect(ledger.getTask(id)!.status).toBe("planned");
+      expect(ownerDecisions(ledger, "orchid", 0, Date.now()).text).toContain(`The owner wants ${id} fixed, not closed as it is: "Count a tab as one"`);
+      expect(fail(id)).toBe("done");
+      const again = asked()[0]!;
+      expect(again.id).not.toBe(q.id);
+
+      // Yes: closed as it is. Nothing asks for a verifier again.
+      ledger.answerQuestion(again.id, "Approved", owner);
+      expect(retryUnclosed(ledger)).toEqual([]);
+      expect(ledger.getTask(id)!.status).toBe("done");
+      expect(awaitingVerification(ledger)).toEqual([]);
+      expect(asked()).toEqual([]);
+    }
+    expect(runNext()).toBe(ROADMAP_MAY_BE_DONE);
   });
 
   it("reads the verifier's report, and lists the points it has not checked", () => {

@@ -116,8 +116,16 @@ export function ownerDecisions(ledger, cmd, since, now) {
                 break;
             // Not the owner's, but it must reach the orchestrator the same way: work it thought was finished is not.
             case "task.verify_failed":
-                lines.push(`The verifier found that ${String(p.task)}, landed at ${String(p.commit).slice(0, 10)}, does not hold: ${(p.wrong ?? []).join("; ")}. ` +
-                    `It is planned again: put this in its plan, then have it fixed in a new stream. Ask \`${cmd} next\`.`);
+                if (p.retry) {
+                    const words = (p.words ?? []).map((w) => `"${w}"`).join(" ");
+                    lines.push(`The owner wants ${String(p.task)} fixed, not closed as it is${words ? `: ${words}` : ""}. It is planned again: put ${words ? "their words and " : ""}what failed in its plan (${(p.wrong ?? []).join("; ")}), then have it fixed in a new stream. Ask \`${cmd} next\`.`);
+                }
+                else if (p.question)
+                    lines.push(`The check of ${String(p.task)} failed again: ${(p.wrong ?? []).join("; ")}. Question #${String(p.question)} asks the owner whether to close it anyway. Leave it until they answer, and go on with other work.`);
+                else {
+                    lines.push(`The verifier found that ${String(p.task)}, landed at ${String(p.commit).slice(0, 10)}, does not hold: ${(p.wrong ?? []).join("; ")}. ` +
+                        `It is planned again: put this in its plan, then have it fixed in a new stream. Ask \`${cmd} next\`.`);
+                }
                 break;
             case "stream.not_now": {
                 // Not now (#86): the stream is dropped and its tasks are back in the inbox. Never an interrupt:

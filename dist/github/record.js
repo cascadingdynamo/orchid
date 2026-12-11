@@ -2,14 +2,14 @@ import { forgeLinks, projectForge } from "../forge/forge.js";
 import { baseOf, remoteOf } from "../streams/merge.js";
 import { gitWorkProbe, revertedBy, taskLanding, tasksInBranch } from "../streams/landed.js";
 import { landingProof, recordLanding, verification } from "../streams/work-state.js";
-import { CANT_REPRODUCE_LABEL, cantReproduce, failsReproduction, regressedBy, reopenForRegression, reproduction, taskChecklist, uncheckedPoints } from "../streams/verify.js";
+import { CANT_REPRODUCE_LABEL, cantReproduce, closecheckTag, closeQuestion, failsReproduction, regressedBy, reopenForRegression, reproduction, taskChecklist, uncheckedPoints } from "../streams/verify.js";
 import { baseHead } from "../streams/landed.js";
 import { evidenceLines, isPreMergeFix } from "../streams/blind-review.js";
+import { isYes } from "../ledger/answers.js";
 import { askOwnerOverride, ownerOverride } from "../ledger/override.js";
 import { markCreated } from "./issues.js";
 import { createHash } from "node:crypto";
 import { LINE_BREAK, readText } from "../text/lines.js";
-const closecheckTag = (task) => `closecheck:${task}`;
 /** One key per set of unchecked points, so a new verifier report asks again. */
 const closeKey = (points) => createHash("sha256").update(points.join("\n")).digest("hex").slice(0, 10);
 import { execRunner } from "../forge/cli.js";
@@ -360,14 +360,18 @@ export async function syncGitHub(ledger, config, source, options = {}) {
             // every point of the issue first. What is left keeps the issue open, said once.
             if (t.status === "done" && gateMode(config, "close_verify") !== "off" && issue?.state === "open") {
                 const left = uncheckedPoints(ledger, t, taskChecklist(ledger, t, issue.body));
+                // Its check failed often enough that the owner is asked already (verify.ts): that answer settles it.
+                const asked = closeQuestion(ledger, t);
+                if (asked && !left.length)
+                    left.push(...(verification(ledger, t.id)?.points ?? []).filter((p) => !p.ok).map((p) => p.text));
                 const mode = gateMode(config, "close_verify");
                 const key = closeKey(left);
                 // In block mode only the owner's yes closes it; the verifier's report saying a point does
                 // not hold is when they are asked, with Orchid's recommendation to keep it open.
                 const v = verification(ledger, t.id);
-                if (left.length && mode === "block" && v)
+                if (left.length && mode === "block" && v && !asked)
                     askOwnerOverride(ledger, closecheckTag(t.id), key, `Close issue #${t.issue} (${t.id}) with ${left.length} point(s) the verifier did not check: ${left.map((p) => `"${p}"`).join(", ")}?`, "reject", "Keep it open until the work does all of it.");
-                if (left.length && (mode === "warn" || ownerOverride(ledger, closecheckTag(t.id), key))) {
+                if (left.length && (mode === "warn" || (asked ? isYes(asked) : ownerOverride(ledger, closecheckTag(t.id), key)))) {
                     caveat = ` Closed with ${left.length} point(s) not verified on ${base}${mode === "warn" ? "" : " (the owner said yes)"}: ${left.map((p) => `"${p}"`).join(", ")}.`;
                 }
                 else if (left.length) {

@@ -125,7 +125,9 @@ twice. `orchid next` says when.
   a point does not hold, the owner is asked whether to close anyway (recommended: no), in one
   question per issue that is updated in place when the points left change; their yes
   closes it, and the closing comment names the points not verified. In `warn` it closes with that
-  comment; `off` closes on landing alone.
+  comment; `off` closes on landing alone. Each failed check
+  plans the task again; the third asks you whether to close it anyway instead. Yes closes it as it
+  is; no, with a note if you like, has it fixed again.
 - **After.** The reproducing test stays in the suite. When CI on the default branch fails in it
   (read from the failed checks' annotations), the task is planned again and the issue reopens,
   citing the run.

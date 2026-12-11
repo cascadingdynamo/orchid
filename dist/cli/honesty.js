@@ -11,7 +11,7 @@ import { blindBrief, finishBlindReview, reviewedFiles, pendingBlindReviews, reco
 import { baseOf, landedRef } from "../streams/landed.js";
 import { prRequired } from "../streams/merge.js";
 import { commitAt } from "../git/gate-read.js";
-import { awaitingVerification, CANT_REPRODUCE_LABEL, checkRecorderProblem, recordVerification, ownerFiled, parseVerification, recordCantReproduce, recordReproduction, reproduction, taskChecklist, uncheckedPoints } from "../streams/verify.js";
+import { awaitingVerification, CANT_REPRODUCE_LABEL, checkRecorderProblem, closeQuestion, recordVerification, ownerFiled, parseVerification, recordCantReproduce, recordReproduction, reproduction, taskChecklist, uncheckedPoints } from "../streams/verify.js";
 import { statusLabel } from "../streams/work-state.js";
 import { readText } from "../text/lines.js";
 /** Who runs the command (callerOf): a worker is named by its binding, its session record or its worktree, so independence holds. */
@@ -142,7 +142,7 @@ export function registerHonestyCommands(program, task, ctx) {
         recordVerification(p.ledger, t, { commit, proof: report.proof, points: report.points, actor: actorOf(deps, p) }, callerHere(deps, p));
         const left = uncheckedPoints(p.ledger, t, taskChecklist(p.ledger, t));
         ctx.refresh();
-        deps.out(left.length ? `${id}: checked on ${commit.slice(0, 10)}; ${left.length} point(s) left${t.issue ? ", so the issue stays open" : ""}: ${left.map((x) => `"${x}"`).join(", ")}.${p.ledger.getTask(id).status === "planned" ? " It is planned again, and the orchestrator has it fixed." : ""}` : `${id}: every point checked on ${commit.slice(0, 10)}.`);
+        deps.out(left.length ? `${id}: checked on ${commit.slice(0, 10)}; ${left.length} point(s) left${t.issue ? ", so the issue stays open" : ""}: ${left.map((x) => `"${x}"`).join(", ")}.${p.ledger.getTask(id).status === "planned" ? " It is planned again, and the orchestrator has it fixed." : closeQuestion(p.ledger, p.ledger.getTask(id))?.status === "open" ? " Its check failed too often to try again unasked: the owner is asked whether to close it anyway." : ""}` : `${id}: every point checked on ${commit.slice(0, 10)}.`);
         if (left.length)
             ctx.fail();
     });
