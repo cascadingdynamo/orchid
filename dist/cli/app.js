@@ -43,7 +43,7 @@ import { firstRunProblem } from "../git/first-run.js";
 import { describeFailedSetup, describeSetupTimeout, EXIT_SETUP_FAILED, prepareWorktree, streamWorktreeFor } from "../streams/prepare.js";
 import { HANDLERS } from "../hooks/handlers.js";
 import { initProject } from "../init.js";
-import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
+import { buildOrchestratorPrompt, ownerOnDiscord } from "../orchestrator/prompt.js";
 import { TEMPLATES } from "../templates.js";
 import { defaultJobsDbPath, JobQueue } from "../jobs/queue.js";
 import { categoryName, DEFAULT_CHANNELS, ledgerChannelStore, setupChannels } from "../discord/control.js";
@@ -2091,7 +2091,7 @@ export async function runCli(argv, deps) {
         .description("Print the prompt a fresh orchestrator would get.")
         .action(() => {
         const p = open();
-        deps.out(buildOrchestratorPrompt(p, loadConfig(p.paths.root)));
+        deps.out(buildOrchestratorPrompt(p, loadConfig(p.paths.root), { discord: ownerOnDiscord(p.paths.dir) }));
     });
     let hookExit = 0;
     /** Set when `orchid supervise` runs its daemon here: a setup problem then exits EXIT_CONFIG, which nothing restarts. */

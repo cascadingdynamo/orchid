@@ -18,7 +18,7 @@ function fixture(history = 200) {
   const clock = { t: Date.parse("2026-01-01T00:00:00Z") };
   const project = testProject(repo, LIVE, { now: () => new Date(clock.t) });
   const shape = buildHistory(project, repo, history, clock);
-  return { repo, project, shape, clock, prompt: () => buildOrchestratorPrompt(project, loadConfig(repo)) };
+  return { repo, project, shape, clock, prompt: () => buildOrchestratorPrompt(project, loadConfig(repo), { discord: true }) };
 }
 
 /** The ids in the prompt's task table. */

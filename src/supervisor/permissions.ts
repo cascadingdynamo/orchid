@@ -33,7 +33,7 @@ import { spawnModelRefusal } from "../models/pick.js";
  * `ask`: the command needs the owner's yes for this one run (src/authority/approval.ts); the
  * supervisor asks and waits, and fills in who runs it. Without a supervisor it is a refusal.
  */
-export type PermissionDecision = { allow: true } | { allow: false; reason: string; ask?: Omit<ApprovalAsk, "agent" | "cwd" | "stream" | "snapshot"> & { place: string } };
+export type PermissionDecision = { allow: true } | { allow: false; reason: string; /** A short line for the owner, where the agent's reason is long. */ alert?: string; ask?: Omit<ApprovalAsk, "agent" | "cwd" | "stream" | "snapshot"> & { place: string } };
 
 /** Tools that read or plan and never need asking. */
 const ALWAYS = new Set(["Read", "Glob", "Grep", "LS", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "WebSearch", "WebFetch"]);
@@ -59,7 +59,8 @@ export interface BashScope {
   remote?: string;
 }
 
-export type BashVerdict = { ok: true } | { ok: false; problem: string };
+/** `program`: set only when the refusal is a program that isn't allowed (the one case a config list fixes), never for its arguments or a redirect. */
+export type BashVerdict = { ok: true } | { ok: false; problem: string; program?: string };
 
 /** What to use instead of a program that is not allowed. */
 const INSTEAD: [string[], string][] = [
@@ -133,18 +134,19 @@ function redirectProblem(r: Redirect, scope: BashScope, cwd: string | undefined,
     : `\`${r.op} ${target}\` writes a file. Drop the redirect and read the output, or write the file with the Write tool.`;
 }
 
-function commandProblem(words: string[], piped: boolean, scope: BashScope, sources?: string[]): string | undefined {
+/** Why a command may not run; `program` is set only when the program itself isn't allowed (#495). */
+function commandProblem(words: string[], piped: boolean, scope: BashScope, sources?: string[]): { problem: string; program?: string } | undefined {
   const name = words[0];
-  if (!name) return "A redirect needs a command.";
-  if (/^[A-Za-z_]\w*=/.test(name)) return `\`${name}\` sets a variable for the command: drop it, or ask the human to set it in the environment.`;
+  if (!name) return { problem: "A redirect needs a command." };
+  if (/^[A-Za-z_]\w*=/.test(name)) return { problem: `\`${name}\` sets a variable for the command: drop it, or ask the human to set it in the environment.` };
   // A program the human allowed runs with any arguments, as before read-only programs existed.
   const configured = scope.prefixes.some((p) => startsWith(words, p));
   if (configured && !piped) return undefined;
   const ro = readOnlyProblem(words, sources);
   if (ro === undefined) return undefined;
-  if (configured) return `\`${name}\` would act on what is piped into it, which only read-only programs may (${READ_ONLY_NAMES.slice(0, 6).join(", ")} ...). Run it on its own.`;
-  if (ro) return `\`${words.join(" ").slice(0, 80)}\`: ${ro}`;
-  return `\`${name}\` is not allowed. ${instead(name) ?? ""}`.trim();
+  if (configured) return { problem: `\`${name}\` would act on what is piped into it, which only read-only programs may (${READ_ONLY_NAMES.slice(0, 6).join(", ")} ...). Run it on its own.` };
+  if (ro) return { problem: `\`${words.join(" ").slice(0, 80)}\`: ${ro}` };
+  return { problem: `\`${name}\` is not allowed. ${instead(name) ?? ""}`.trim(), program: name };
 }
 
 /**
@@ -186,8 +188,10 @@ export function judgeBash(command: string, scope: BashScope, worker = true): Bas
     }
     for (const [k, c] of commands.entries()) {
       if (c.words[0]?.text === "cd") return { ok: false, problem: "`cd` works only on its own, as in `cd <dir> && <command>`." };
-      const problem = commandProblem(words(c), k > 0, scope, c.words.map((w) => w.source)) ?? c.redirects.map((r) => redirectProblem(r, scope, cwd, disk)).find(Boolean);
-      if (problem) return { ok: false, problem };
+      const problem = commandProblem(words(c), k > 0, scope, c.words.map((w) => w.source));
+      if (problem) return { ok: false, ...problem };
+      const redirect = c.redirects.map((r) => redirectProblem(r, scope, cwd, disk)).find(Boolean);
+      if (redirect) return { ok: false, problem: redirect };
     }
     const placed = places.leave(pipeline, before, before);
     cwd = placed === UNKNOWN ? undefined : placed;
@@ -1276,6 +1280,15 @@ function beyondPolicy(command: string, worker: boolean, context: PermissionConte
 }
 
 /**
+ * The programs a role's Bash may run with any arguments: the judge's list, and the one the
+ * orchestrator's prompt states (src/orchestrator/prompt.ts), so the two cannot drift (#495).
+ * Read-only programs (READ_ONLY_NAMES) run beside these with safe arguments.
+ */
+export function bashPrograms(config: OrchidConfig, role: "worker" | "orchestrator", skill = false): string[] {
+  return [...new Set([config.hookCommand, "orchid", ...(role === "worker" ? config.workerBash : config.orchestratorBash), ...(skill ? (config.skillBash ?? []) : [])])];
+}
+
+/**
  * THE judgment of a Bash line (round 27), for a line the agent runs and for each command a runner on
  * it runs (find -exec, fd -x): the allowlist and the hook's checks (judgeBash), then credentials,
  * protected paths, the options Orchid judges, the owner's asks (beyondPolicy). A runner's command is
@@ -1286,19 +1299,27 @@ function bashDecision(command: string, context: PermissionContext, config: Orchi
   // Same rule as the PreToolUse hook, in case the project's hooks are not installed.
   const kind = gateMode(config, "unwrapped_run") === "block" ? unwrappedKind(command, config) : undefined;
   if (kind) return { allow: false, reason: wrapAdvice(command, kind, config.hookCommand) };
-  const prefixes = [...new Set([config.hookCommand, "orchid", ...(worker ? config.workerBash : config.orchestratorBash), ...(context.skill ? (config.skillBash ?? []) : [])])];
+  const prefixes = bashPrograms(config, worker ? "worker" : "orchestrator", !!context.skill);
   // Only a worker writes with redirects, and only in its own worktree; the orchestrator writes through the hook-guarded tools.
   const verdict = judgeBash(command, { prefixes, worktree: worker ? context.worktree : undefined, cwd: context.cwd, root: context.root, base: baseOf(config), remote: remoteOf(config) }, worker);
   // A credential path the line names is the reason shown, ahead of the policy's (a write's landing, an alternate data
   // stream). One a word only holds or may reach (a drive root, a path Orchid can't resolve) keeps the policy's reason.
   if (!verdict.ok) {
     const { named } = credentialHit(command, worker, context, config);
-    return (named !== undefined ? credentialRefusal(named) : undefined) ?? {
+    if (named !== undefined) return credentialRefusal(named);
+    const role = worker ? "worker" : "orchestrator";
+    const lists = `${context.skill ? "skillBash, for the commands skills run, or " : ""}${worker ? "workerBash" : "orchestratorBash"}`;
+    // One refused part stops the whole line (#495): say so. A program that isn't allowed is named, with the one
+    // config list that fixes it; a refused argument or redirect keeps its own short problem, which says what to change.
+    const ran = verdict.program ? `Orchid refused \`${verdict.program}\`, so none of this line ran` : "Orchid refused this line, so none of it ran";
+    const hint = verdict.program ? ` The owner can add programs in orchid.config.json (${lists}).` : "";
+    const shown = `${command.slice(0, 80)}${command.length > 80 ? "..." : ""}`;
+    return {
       allow: false,
       reason:
-        `Orchid denied this command for the ${worker ? "worker" : "orchestrator"}: \`${command.slice(0, 200)}\`. ${verdict.problem} ` +
-        `Allowed: ${prefixes.join(", ")}, and the read-only ${READ_ONLY_NAMES.join(", ")}; joined with &&, || or ;, and piped into read-only programs. ` +
-        `The human can add programs in orchid.config.json (${context.skill ? "skillBash, for the commands skills run, or " : ""}${worker ? "workerBash" : "orchestratorBash"}).`,
+        `${ran} (${role}): \`${command.slice(0, 200)}\`. ${verdict.problem} ` +
+        `Allowed: ${prefixes.join(", ")}, and the read-only ${READ_ONLY_NAMES.join(", ")}; joined with &&, || or ;, and piped into read-only programs.${hint}`,
+      alert: verdict.program ? `${ran} (${role}: \`${shown}\`).${hint}` : `${ran} (${role}: \`${shown}\`). ${verdict.problem}`,
     };
   }
   // A runner's commands first: one the owner would be asked about alone is refused, never asked about with the line.

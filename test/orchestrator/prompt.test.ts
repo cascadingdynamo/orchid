@@ -10,7 +10,7 @@ import type { Agent } from "../../src/ledger/ledger.js";
 import { git, tempRepo, testProject } from "../helpers.js";
 
 function prompt(repo: string): string {
-  return buildOrchestratorPrompt(testProject(repo), loadConfig(repo));
+  return buildOrchestratorPrompt(testProject(repo), loadConfig(repo), { discord: true });
 }
 
 describe("the orchestrator prompt teaches the shell forms Orchid allows (#226 round 12)", () => {

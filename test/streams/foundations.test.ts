@@ -172,7 +172,7 @@ describe("a change to a shared foundation is announced to the work it reaches wh
 describe("the planning prompt lands foundations first and batches by tier (#339 P7, P9)", () => {
   it("says a new shared foundation lands alone first, and tiers don't mix in a batch", () => {
     const r = tempRepo();
-    const text = buildOrchestratorPrompt(testProject(r), loadConfig(r));
+    const text = buildOrchestratorPrompt(testProject(r), loadConfig(r), { discord: true });
     expect(text).toContain("When a batch needs a new shared foundation, it lands as its own small PR first: add it with `--kind foundation` and make the batch's tasks `--depends` on it.");
     expect(text).toContain("Batch by tier: high-risk work shares a stream only with high-risk work of the same bug class (#317), and low-risk work goes in a stream of its own.");
   });

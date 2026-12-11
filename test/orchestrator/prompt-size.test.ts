@@ -18,8 +18,8 @@ function setup(history: number) {
   const shape = buildHistory(project, repo, history, clock);
   const config = loadConfig(repo);
   // Once to warm what a first call fills (module loads, reconcile's first records).
-  const prompt = buildOrchestratorPrompt(project, config);
-  return { project, shape, prompt, build: () => buildOrchestratorPrompt(project, config), snapshot: () => project.snapshot() };
+  const prompt = buildOrchestratorPrompt(project, config, { discord: true });
+  return { project, shape, prompt, build: () => buildOrchestratorPrompt(project, config, { discord: true }), snapshot: () => project.snapshot() };
 }
 
 /** The fastest of `runs` calls, in ms: the least disturbed by whatever else the machine runs. */

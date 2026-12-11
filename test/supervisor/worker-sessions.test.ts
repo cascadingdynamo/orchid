@@ -54,10 +54,10 @@ describe("workers in sessions of their own, under the supervisor (#106)", () => 
   it("tells the supervised orchestrator to start workers with orchid agent start, and a plain session to spawn them", () => {
     const repo = tempRepo();
     const project = testProject(repo);
-    const supervised = buildOrchestratorPrompt(project, DEFAULT_CONFIG, { workers: "sessions" });
+    const supervised = buildOrchestratorPrompt(project, DEFAULT_CONFIG, { workers: "sessions", discord: true });
     expect(supervised).toContain("orchid agent start <id> --type <type> --prompt - <<'EOF'");
     expect(supervised).not.toContain("[orchid:<id>]");
-    const plain = buildOrchestratorPrompt(project, DEFAULT_CONFIG);
+    const plain = buildOrchestratorPrompt(project, DEFAULT_CONFIG, { discord: true });
     expect(plain).toContain("[orchid:<id>]");
     expect(plain).not.toContain("orchid agent start");
   });
