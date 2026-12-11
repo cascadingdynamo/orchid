@@ -262,7 +262,7 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
   }
   const allowed = (t: Task) => !fixOnly || maintenanceWork(ledger, t);
   const tasks = ledger.listTasks();
-  const byRank = taskOrder(tasks);
+  const byRank = taskOrder(tasks, ledger);
   const pressure = integrationPressure(ledger, config);
 
   const openQuestions = ledger.listQuestions("open");
@@ -282,11 +282,11 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
     if (mine[0]) candidates.push({ stream, task: mine[0] });
   }
   // Under integration pressure, finishing comes first in any lane: a stream whose PR is open
-  // (a fix round) goes before one that has none, after critical work (#319).
+  // (a fix round) goes before one that has none, after critical work (#319). Otherwise the order
+  // is taskOrder's: critical, then interrupted work, in both cases.
   const finishing = (c: { stream: Stream }) => (pressure.on && savedPr(ledger, c.stream.id) ? 0 : 1);
   const crit = (c: { task: Task }) => (c.task.severity === "critical" ? 0 : 1);
-  // Without pressure the order is taskOrder's alone (interrupted work first).
-  candidates.sort((a, b) => (pressure.on ? crit(a) - crit(b) || finishing(a) - finishing(b) : 0) || byRank(a.task, b.task));
+  candidates.sort((a, b) => crit(a) - crit(b) || finishing(a) - finishing(b) || byRank(a.task, b.task));
   if (candidates[0]) {
     const { stream, task } = candidates[0];
     return { action: "continue", stream, task, resumed: task.status === "paused", notes: streamNotesPath(orchidDir, stream.id) };

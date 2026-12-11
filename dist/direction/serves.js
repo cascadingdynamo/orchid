@@ -2,7 +2,7 @@ import { issueAuthor } from "../streams/verify.js";
 import { evidenceIdentity, failureEvidence } from "./evidence.js";
 import { NEXT_RELEASE, getGoal } from "./goals.js";
 import { getPurpose, shortPurpose } from "./purpose.js";
-import { claimEvidence, noteFinding, recordServes, servesOf } from "./record.js";
+import { claimEvidence, noteFinding, PROMOTED_BY_OWNER, recordServes, servesOf } from "./record.js";
 /**
  * Every task names what it serves (owner, 2026-12-05, after the first self-run "worked on the
  * wrong things": hardening for its own sake, findings from file-size sweeps, follow-ups it gave
@@ -190,7 +190,7 @@ export function noteAgentFinding(ledger, title, actor, why) {
 export function markPromoted(ledger, taskId, via) {
     if (servesOf(ledger, taskId))
         return;
-    recordServes(ledger, taskId, { kind: "request", ref: `promoted by the owner (${via})` }, "owner");
+    recordServes(ledger, taskId, { kind: "request", ref: `${PROMOTED_BY_OWNER} (${via})` }, "owner");
 }
 // ---- why this, why now ------------------------------------------------------------------------
 /** One task's reason, for people: "release goal M2", "owner request #12", "added by the owner", "bug failed run #42 (exit 1)". */

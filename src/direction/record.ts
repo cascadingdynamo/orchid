@@ -22,6 +22,10 @@ export interface ServesRecord {
   observed?: string;
 }
 
+/** The `ref` markPromoted records: an improvement the owner promoted from the inbox, not their own request. */
+export const PROMOTED_BY_OWNER = "promoted by the owner";
+export const isPromoted = (rec: ServesRecord) => rec.kind === "request" && rec.ref.startsWith(PROMOTED_BY_OWNER);
+
 const KEY = (task: string) => `task.serves:${task}`;
 const FOUND = (task: string) => `task.found:${task}`;
 
