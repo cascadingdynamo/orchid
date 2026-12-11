@@ -164,14 +164,15 @@ socket in its temp folder, in a folder there or directly in it, while the temp f
 | All modes (tools) | None. WebFetch and WebSearch run without asking (`ALWAYS`, src/supervisor/permissions.ts). They run in Claude Code's own process, outside the sandbox, so `allowedDomains` doesn't limit them. | check: the PreToolUse hook refuses only Discord URLs and the dashboard's port (src/hooks/handlers.ts) | Any other host is reachable, and a WebFetch URL can carry data out. |
 | Daemon | The daemon talks to the forge and Discord with your login. | n/a | n/a |
 
-Tested today: test/supervisor/workers-sandbox.test.ts, in the same sandbox, follows a new project from a
-refused install to a working one, and a refused host to your approval and back. test/authority/guarantees-probe.test.ts, in a worker's real sandbox on Linux and macOS CI, with
+Tested today: test/authority/guarantees-probe.test.ts, in a worker's real sandbox on Linux and macOS CI, with
 `localhost` as the only allowed host: through the sandbox's proxy it reaches a local stub by that
 name (the control) and not the same stub by `127.0.0.1`, which is off the list; it can't connect to
 the stub's port past the proxy. Whether the bind succeeds is recorded apart: on macOS Seatbelt
 refuses it, and on Linux it succeeds and the host can't reach the server it serves. That last check
 can fail only where the bind succeeds (Linux, WSL2), so on macOS it can't fail. `scripts/sandbox-real-run.ts` (`curl example.com` must
-fail) needs a Claude login and isn't run in CI.
+fail) needs a Claude login and isn't run in CI. test/supervisor/workers-sandbox.test.ts,
+in the same sandbox, follows a new project from a refused install to a working one, and a refused
+host to your approval.
 
 ## T. Read, Grep and Glob tools
 

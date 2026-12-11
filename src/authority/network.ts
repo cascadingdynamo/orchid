@@ -66,16 +66,3 @@ export function refusedHosts(output: string): string[] {
   const hits = [...output.matchAll(/^deny network-outbound ([a-z0-9.-]+):\d+ \(host is not on the allow list\)/gim)].map((m) => m[1]!.toLowerCase());
   return [...new Set(hits)].filter((h) => !hostProblem(h)).slice(0, 5);
 }
-
-/**
- * Whether a question asks the owner to let agents reach the network. Only a question whose button
- * runs `network allow` changes anything, so a plain yes/no one is refused (#596).
- */
-export function asksForNetwork(text: string): { host?: string } | undefined {
-  // About the agents' own sandbox, not a feature of the project being built.
-  const ours = /\b(?:sandbox\w*|allow[- ]?list(?:ed)?|allowedDomains)\b|\b(?:agents?|workers?)\b[^.?!]{0,60}\b(?:reach|access|connect)/i.test(text);
-  const host = /\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b/i.exec(text.replace(/\borchid\.config\.json\b/gi, ""))?.[0].toLowerCase();
-  if (!ours || !/\b(?:reach|network|internet|download|allow[- ]?list\w*|allowedDomains|registry|hosts?)\b/i.test(text)) return undefined;
-  if (!host && !/\b(?:network|internet|allowedDomains|registry)\b/i.test(text)) return undefined;
-  return host && !hostProblem(host) ? { host } : {};
-}

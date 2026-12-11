@@ -555,5 +555,5 @@ describe("a worker's network in a new, empty project", () => {
       await runtime?.SandboxManager.reset();
       await daemon.stop();
     }
-  }, budget(120_000, "starts the daemon and a real sandbox, then runs npm and curl in it"));
+  }, budget(60_000, "starts the daemon and a real sandbox, then runs npm and curl in it"));
 });

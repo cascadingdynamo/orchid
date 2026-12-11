@@ -1,7 +1,7 @@
 import { ownerAction } from "./owner-actions.js";
 import { LINE_BREAK } from "../text/lines.js";
 import { isReservedTag } from "../authority/actor.js";
-import { asksForNetwork, askForHost } from "../authority/network.js";
+import { askForHost, hostProblem } from "../authority/network.js";
 /**
  * Question types (Marc: "clearly defined so agents aren't using different ways for me to
  * respond to every question"). The asker says only what kind of answer it needs. Orchid alone
@@ -247,6 +247,20 @@ export function asksToRunCommand(text) {
         return run[1].trim();
     const flag = /(?:^|\s)(--force\b[^.?!\n]*)/.exec(text);
     return flag ? flag[1].trim() : undefined;
+}
+/**
+ * Whether a question asks the owner to let agents reach the network. Only a question whose button
+ * runs `network allow` changes anything, so a plain yes/no one is refused (#596).
+ */
+export function asksForNetwork(text) {
+    // About the agents' own sandbox, not a feature of the project being built.
+    const ours = /\b(?:sandbox\w*|allow[- ]?list(?:ed)?|allowedDomains)\b|\b(?:agents?|workers?)\b[^.?!]{0,60}\b(?:reach|access|connect)/i.test(text);
+    const host = /\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b/i.exec(text.replace(/\borchid\.config\.json\b/gi, ""))?.[0].toLowerCase();
+    if (!ours || !/\b(?:reach|network|internet|download|allow[- ]?list\w*|allowedDomains|registry|hosts?)\b/i.test(text))
+        return undefined;
+    if (!host && !/\b(?:network|internet|allowedDomains|registry)\b/i.test(text))
+        return undefined;
+    return host && !hostProblem(host) ? { host } : {};
 }
 // ---- Orchid's own words, and words it only quotes (#503) -------------------------------------
 /**
