@@ -488,9 +488,7 @@ What happens depends on the files:
 
 | Files | What happens |
 | --- | --- |
-| Ignored files, and the temp folder | Free, apart from `.env` files. For a sandboxed worker this covers anything under `"$TMPDIR/..."` (when the line doesn't set TMPDIR) and under a folder `d=$(mktemp -d)` made on the line |
-| A plain name, for a sandboxed worker, from a folder Orchid can't place (after `cd "$TMPDIR"`, or a `cd` that may have failed) | Free when no changed file of its worktree, no `.env`, git's own files or the worktree itself ends with that name; refused otherwise. Not where you set `extraWrite`, which may hold your work |
-| A `.env` or `.env.*` file, at any depth, or a folder holding one | Asks you. A tracked `.env.example` doesn't count |
+| Ignored files, and the temp folder | Free, apart from `.env` files. For a sandboxed worker this covers anything under `"$TMPDIR/..."`, after `cd "$TMPDIR" &&`, and under a variable the line sets once to `$TMPDIR/...` or `$(mktemp -d)`; only while nothing on the line sets TMPDIR or PATH or may define mktemp another way |
 | Tracked files in the main checkout | The archive flow, as before |
 | Uncommitted or untracked files (anything a snapshot shows changed) | Asks you |
 | A sandboxed worker's command whose loss Orchid can't see: files named only when the line runs (`rm "$f"`, `rm *.log`, `> "$f"`), a delete after an `mv`, or a program like `dd`, `patch` or `unzip` | Refused, with what to do instead. A program you listed in `workerBash` asks as before |

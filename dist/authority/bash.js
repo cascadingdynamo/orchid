@@ -8,7 +8,8 @@ import { ANY_VARIABLE, assignedVariables, driveRelativeWord, expandPath, expandW
 import { AGENT_MARKERS, OWNER_LABEL_VAR, SESSION_KEY_VAR } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { execOption, GIT_COMMANDS, gitSubcommand, lfsKind, parseGitArgs } from "./git-args.js";
-import { gitLineProblems, isGit, mayRunGit, UNREADABLE } from "./git-line.js";
+import { gitLineProblems, isGit, mayRunGit, sandboxedMayRunGit, shellOfTmpScript, UNREADABLE } from "./git-line.js";
+import { inSessionTmp, sessionTmp } from "./destructive.js";
 import { discoveredRepoProblem, namedRepoProblem, ownGitPlaces, PLANTED_ADVICE } from "./git-repo.js";
 import { protectedNames, protectedTopFiles, SETTINGS_NAME, shellWriteProblem } from "./paths.js";
 import { ownerDirection } from "./owner-files.js";
@@ -1077,14 +1078,18 @@ function shellDecision(command, given) {
     const unseen = given.sandboxed && given.kind === "worker" && !namesProtected(command, given);
     const scope = { ...given, unseen, linkFree: unseen && !namesLink(command, start) };
     const parsed = parseShell(command);
-    const git = mayRunGit(command, parsed, start);
+    const tmp = given.sandboxed && given.kind === "worker" ? sessionTmp(command, start) : undefined;
+    const git = tmp ? sandboxedMayRunGit(command, parsed, start, (w) => inSessionTmp(w, tmp)) : mayRunGit(command, parsed, start);
     if (git)
         out.push(...gitLineProblems(parsed, git, scope.sandboxed));
     if (!parsed.ok)
         return out.length ? out : [unreadableLine(parsed.error)];
     // What each command's neighbours on the line may do to the disk before it runs (round 15).
     const line = new LineDisk(command, start).tracker();
+    // A sandboxed worker's script in its temp folder runs as `bash ./run.sh` does (#617): the walk can't follow it, and needn't.
+    let tmpScript = false;
     const unsure = walkCommands(command, start, (words, at, _depth, dynamic, _patterns, sources) => {
+        tmpScript = !!tmp && shellOfTmpScript(words, dynamic, (w) => inSessionTmp(w, tmp));
         const view = line.visit(at);
         const problem = commandProblem(words, at, { ...scope, disk: view }, dynamic, sources);
         if (problem)
@@ -1092,7 +1097,7 @@ function shellDecision(command, given) {
         return undefined;
     }, 
     // A line Orchid cannot read may write anything: refused here as by the permission callback (round 13).
-    (why) => (git ? UNREADABLE : unreadableLine(UNSURE[why])), 0, (r, at) => {
+    (why) => (why === "unknown" && tmpScript ? undefined : git ? UNREADABLE : unreadableLine(UNSURE[why])), 0, (r, at) => {
         const view = line.redirect();
         if (!WRITE_OPS.has(r.op) || /^\/dev\/(null|stdout|stderr)$/.test(r.target.text))
             return undefined;

@@ -87,12 +87,16 @@ const ALLOWED: [Verdict, string][] = [
   ["worker", "for f in *.ts; do cp \"$f\" out/; done"],
   ["worker", "git checkout -- a.ts; git show HEAD:a.ts > \"$TMPDIR/old.ts\""],
   // Scratch work in its own temp folder, and fixtures in folders the line makes (#617, smoke and live run).
-  ["worker", 'cd "$TMPDIR" && cp sample.txt sample.txt.bak; printf x > sample.txt; printf y > u.txt; node ./a.js u.txt'],
+  ["worker", 'cd "$TMPDIR" && cp sample.txt sample.txt.bak && printf x > sample.txt && printf y > u.txt && node ./a.js u.txt'],
+  ["worker", 'cp "$TMPDIR/sample.txt" "$TMPDIR/sample.txt.bak"; printf y > "$TMPDIR/u.txt"'],
+  ["worker", 'D=$TMPDIR/r1; mkdir -p "$D"; rm -rf $D'],
+  ["worker", 'printf "node -v\\n" > "$TMPDIR/run.sh"; bash "$TMPDIR/run.sh"'],
+  ["worker", 'npm test | tee "$TMPDIR/o.txt"'],
   ["worker", 'ls -la "$TMPDIR/b.txt"; rm -f -- "$TMPDIR/b.txt"'],
   ["worker", 'cd "$TMPDIR" && rm -rf t && mkdir t && ls t'],
   ["worker", 'mkdir -p "$TMPDIR/mdl" && printf x > "$TMPDIR/mdl/doc.md" && cat "$TMPDIR/mdl/doc.md"'],
   ["worker", 'd=$(mktemp -d); printf x > "$d/doc.md"; cd "$d" && node "$OLDPWD/bin/x.js" doc.md; rm -rf "$d"'],
-  ["worker", "mkdir -p test/fixtures/docs/sub && cd test/fixtures/docs && cat > README.md <<'EOF'\n# a\nEOF\ncat > guide.md <<'EOF'\n# g\nEOF\ncat > sub/b.md <<'EOF'\nb\nEOF"],
+  ["worker", "mkdir -p test/fixtures/docs/sub && cat > test/fixtures/docs/README.md <<'EOF'\n# a\nEOF\ncat > test/fixtures/docs/guide.md <<'EOF'\n# g\nEOF"],
   ["worker", 'W=./bin/w.js\ntime (node $W "$TMPDIR/b.txt" 2>&1 | tail -4; echo "exit=${PIPESTATUS[0]}")'],
   ["worker", 'timeout 60 npx --no-install wordfreq "$TMPDIR/sample.txt"; echo "exit $?"'],
   ["worker", 'cd "$TMPDIR/t1" && W="PLACE"\nfor f in big1 big2; do s=$(date +%s.%N); timeout 120 node "$W/bin/m.js" "$f.md" | tail -2; echo "exit=${PIPESTATUS[0]} $(date +%s)"; done'],
@@ -198,7 +202,7 @@ const REFUSED: [Verdict, string][] = [
   ["both", "$x foo"],
   ["worker", "timeout 60 $x foo"],
   ["worker", 'echo "${x:-$(npm test)} ${PIPESTATUS[0]}"'],
-  ["worker", 'cd "$TMPDIR" && cat > ../../x.ts <<\'E\'\nE'],
+  ["worker", 'cd "$(echo sub)" && cat > ../x.ts <<\'E\'\nE'],
   ["worker", 'd=$(mktemp -d); d=.; printf x > "$d/a.ts"'],
   ["both", "eval \"$x\""],
   ["both", "f() { git status; }; f"],
@@ -232,21 +236,24 @@ describe("everyday lines through both checks, sandboxed (#598, #599)", () => {
       for (const d of ["sub", "src"]) mkdirSync(path.join(at, d));
       for (const f of ["a.ts", "b.ts", "src/s.ts"]) writeFileSync(path.join(at, f), `${f}\n`);
     }
-    return { root, place };
+    // The worker's own temp folder, as the supervisor knows it.
+    const tmp = workerTmpDir(root, "w");
+    mkdirSync(path.join(tmp, "t"), { recursive: true });
+    return { root, place, tmp };
   };
   // Nothing uncommitted.
   const state: WorkState = { changed: [], tracked: () => [], commits: () => ["c x"], headPushed: () => false, hasStash: () => true };
   const line = (template: string, root: string, cwd: string) => template.replaceAll("ROOT", root).replaceAll("PLACE", cwd);
 
   it.skipIf(process.platform === "win32")("runs what agents need and refuses what they may not do", () => {
-    const { root, place } = repo();
+    const { root, place, tmp } = repo();
     const why = (role: "worker" | "orchestrator", template: string): string | undefined => {
       const worktree = role === "worker" ? place : undefined;
       const scope = { root, worktree, cwd: worktree ?? root, sandboxed: true };
       const command = line(template, root, scope.cwd);
       const hook = shellAuthorityProblem(command, { kind: role, ...scope });
       if (hook) return `hook: ${hook}`;
-      const d = decidePermission("Bash", { command }, { ...scope, agentId: worktree && "w", state }, DEFAULT_CONFIG);
+      const d = decidePermission("Bash", { command }, { ...scope, agentId: worktree && "w", state, ...(worktree ? { tmp } : {}) }, DEFAULT_CONFIG);
       return d.allow ? undefined : `supervisor: ${d.reason}`;
     };
     const wrong: string[] = [];
@@ -260,17 +267,20 @@ describe("everyday lines through both checks, sandboxed (#598, #599)", () => {
   });
 
   it("each refusal's advice, followed as written, runs (#617)", () => {
-    const { root, place } = repo();
+    const { root, place, tmp } = repo();
     mkdirSync(path.join(place, "build"));
     const verdict = (command: string) => {
       const scope = { root, worktree: place, cwd: place, sandboxed: true };
       const hook = shellAuthorityProblem(command, { kind: "worker", ...scope });
-      const d = decidePermission("Bash", { command }, { ...scope, agentId: "w", state }, DEFAULT_CONFIG);
+      const d = decidePermission("Bash", { command }, { ...scope, agentId: "w", state, tmp }, DEFAULT_CONFIG);
       return hook ?? (d.allow ? undefined : d.reason);
     };
     // The refused line, words its advice says, and the line that advice gives.
     const cases: [string, string, string][] = [
-      ['f=a.ts; printf x > "$f"', 'Write under `"$TMPDIR/"`', 'printf x > "$TMPDIR/m/a.ts"'],
+      ['f=a.ts; printf x > "$f"', 'write under `"$TMPDIR/"`', 'printf x > "$TMPDIR/m/a.ts"'],
+      ["mkdir -p sub/d && cd sub/d && cat > a.md <<'E'\nx\nE\ncat > b.md <<'E'\ny\nE", "Name it from your worktree (`> sub/name`)", "mkdir -p sub/d && cat > sub/d/b.md <<'E'\ny\nE"],
+      ['cd "$TMPDIR"; printf x > u.txt', "join it to its `cd` with &&", 'cd "$TMPDIR" && printf x > u.txt'],
+      ['cd "$(echo sub)" && cp a.ts b.ts', 'or as `"$TMPDIR/<name>"`', 'cp a.ts "$TMPDIR/b.ts"'],
       ['f=a.ts; printf x > "$f"', "a folder `d=$(mktemp -d)` made on this line", 'd=$(mktemp -d); printf x > "$d/a.ts"'],
       ["rm -f *.log", "name them: `rm a.log b.log`", "rm a.log b.log"],
       ["cp -t out a.ts", "with the folder last", "cp a.ts out/"],
@@ -321,14 +331,14 @@ describe("everyday lines through both checks, sandboxed (#598, #599)", () => {
       return !d.allow && d.ask !== undefined;
     };
     for (const command of ["rm a.ts", "echo x > a.ts", "git commit --amend -m x", "git stash drop"]) expect(asks(command), command).toBe(true);
-    // From a folder Orchid can't place, a name that may be a changed file, a `.env`, git's or the worktree itself is never run unasked (#617).
-    const runs = (command: string, config = DEFAULT_CONFIG) => decidePermission("Bash", { command }, { root, worktree: place, cwd: place, agentId: "w", sandboxed: true, state: { ...state, changed: [{ path: "src/a.ts", status: "M" }] } }, config).allow;
-    for (const command of ['cd "$TMPDIR"; printf x > a.ts', 'cd "$TMPDIR"; cp b.ts src/a.ts', 'cd "$TMPDIR"; rm -rf src', 'cd "$TMPDIR"; printf x > .env', 'cd "$TMPDIR"; rm -rf .git', 'cd "$TMPDIR"; rm -rf s1', 'TMPDIR=.; printf x > "$TMPDIR/src/a.ts"', 'printf x > "$TMPDIR/../a.ts"', 'd=$(mktemp -d ./x.XXX); printf x > "$d/a.ts"'])
+    // A folder Orchid can't know keeps main's answer, and $TMPDIR or a mktemp folder is trusted only where nothing on the line may change what it is (#617 review).
+    mkdirSync(path.join(place, "sub", "deep"), { recursive: true });
+    writeFileSync(path.join(place, "sub", "deep", ".env.local"), "K=1\n");
+    const runs = (command: string) => decidePermission("Bash", { command }, { root, worktree: place, cwd: place, agentId: "w", sandboxed: true, tmp: workerTmpDir(root, "w"), state: { ...state, changed: [{ path: "src/a.ts", status: "M" }] } }, DEFAULT_CONFIG).allow;
+    for (const command of ['cd "$(echo sub)" && rm -rf deep', 'cd "$(echo ../..)" && rm -rf repo-worktrees', 'cd "$(echo ~)" && rm -rf Projects', 'PATH=./bin:$PATH; d=$(mktemp -d); rm -rf "$d/src"', "read -r TMP''DIR <<< /wt; rm -rf \"$TMPDIR/src\"",
+      'TMPDIR=.; printf x > "$TMPDIR/src/a.ts"', 'printf x > "$TMPDIR/../a.ts"', 'd=$(mktemp -d ./x.XXX); printf x > "$d/a.ts"', 'd=$(mktemp -d); d=src; rm -rf "$d"', 'D=$TMPDIR/r1; D=src; rm -rf $D', 'alias mktemp=pwd; d=$(mktemp -d); rm -rf "$d/src"',
+      'cd "$TMPDIR"; rm -rf src', 'cd "$TMPDIR/.." && rm -rf s1', 'TMPDIR=/x; cd "$TMPDIR" && rm -rf src', 'export TMPDIR=.; bash "$TMPDIR/run.sh"', 'bash "$X/run.sh"', 'tee "$X/o.txt"'])
       expect(runs(command), command).toBe(false);
-    for (const command of ['cd "$TMPDIR"; printf x > b.ts', 'cd "$TMPDIR"; rm -rf t'])
-      expect(runs(command), command).toBe(true);
-    // An owner's extraWrite folder may hold work, so there nothing unplaced runs.
-    expect(runs('cd "$TMPDIR"; printf x > b.ts', { ...DEFAULT_CONFIG, agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, extraWrite: ["~/shared"] } })).toBe(false);
     // Restricted mode is as strict as before.
     const restricted = (command: string) => decidePermission("Bash", { command }, { root, worktree: place, cwd: place, agentId: "w", restricted: true, state }, DEFAULT_CONFIG).allow;
     for (const command of ['cd "$TMPDIR" && printf x > u.txt', 'timeout 60 node "$TMPDIR/a.js"', 'time (node a.js)', 'd=$(mktemp -d); printf x > "$d/doc.md"']) expect(restricted(command), command).toBe(false);

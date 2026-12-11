@@ -258,7 +258,7 @@ const FROM_STDIN = { text: "<stdin>", dynamic: true };
 const arg = (w) => ({ text: w.text, dynamic: w.expands || w.braces, pattern: w.pattern, source: w.source });
 /** A word's glob source; a word Orchid made (xargs' input) is read as written, its globs live. */
 const sourceOf = (a) => a.source ?? a.text;
-const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}) });
+const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}), ...(at.tmpdir ? { tmpdir: at.tmpdir } : {}) });
 /**
  * Calls `visit` on every view of every simple command in `command`: as written, then with each
  * wrapper peeled off (`env`, `timeout 60`, `xargs`, `flock`, `orchid run ... --`), and inside
@@ -268,7 +268,7 @@ const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: 
 export function walkCommands(command, cwd, visit, unsure, depth = 0, redirect, assign, options = {}) {
     // A command that names CDPATH anywhere (`CDPATH=~ cd .ssh`, `export CDPATH`) may set it.
     const cdpath = options.cdpath === true || command.includes("CDPATH");
-    return walkScript(command, { dir: cwd, env: {}, stack: [], ...(cdpath ? { cdpath } : {}) }, { visit, unsure, redirect, assign }, depth);
+    return walkScript(command, { dir: cwd, env: {}, stack: [], ...(cdpath ? { cdpath } : {}), ...(options.tmpdir ? { tmpdir: options.tmpdir } : {}) }, { visit, unsure, redirect, assign }, depth);
 }
 function walkScript(command, at, w, depth) {
     if (depth >= LIMIT)
@@ -476,17 +476,22 @@ function wrappedAt(name, words) {
         i++;
     return i;
 }
+/** The first word after a cd's options: the folder it names. */
+const a0 = (args) => cdOperands(args)?.[0];
 /** A `cd`, `pushd` or `popd`: moves `at`; true when it was one. */
 function moveDir(name, args, at) {
+    const tmp = a0(args) && at.tmpdir ? /^\$\{?TMPDIR\}?((?:\/[\w.@+-]+)*)\/?$/.exec(a0(args).text) : null;
     const named = (a) => a === undefined
         ? homedir()
-        : a.dynamic && !/^(~|\$HOME|\$\{HOME\})/.test(a.text)
-            ? UNKNOWN
-            : at.cdpath && searchesCdpath(a.text)
+        : tmp && a === a0(args) && !tmp[1].split("/").includes("..")
+            ? path.join(at.tmpdir, tmp[1])
+            : a.dynamic && !/^(~|\$HOME|\$\{HOME\})/.test(a.text)
                 ? UNKNOWN
-                : a.source === undefined
-                    ? expandPath(at.dir, a.text)
-                    : literalPlace(at.dir, a.source);
+                : at.cdpath && searchesCdpath(a.text)
+                    ? UNKNOWN
+                    : a.source === undefined
+                        ? expandPath(at.dir, a.text)
+                        : literalPlace(at.dir, a.source);
     const target = (a) => cdPlace(named(a));
     if (name === "cd") {
         // No operand, or only `--`, is HOME; more than one is an error in bash and a substitution in zsh.

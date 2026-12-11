@@ -1233,7 +1233,7 @@ function beyondPolicy(command, worker, context, config) {
         }
         : { allow: false, reason: `Orchid denied this command: ${readable(archive.sentence)}` };
     if (context.root && context.state) {
-        const d = destructiveCommand(command, { root: context.root, worktree: worker ? context.worktree : undefined, cwd, base: baseOf(config), state: context.state, unlisted: context.sandboxed && worker ? (p) => !config.workerBash.includes(p) : undefined, confined: !config.agentSandbox?.extraWrite?.length });
+        const d = destructiveCommand(command, { root: context.root, worktree: worker ? context.worktree : undefined, cwd, base: baseOf(config), state: context.state, unlisted: context.sandboxed && worker ? (p) => !config.workerBash.includes(p) : undefined, ownTmp: worker ? context.tmp : undefined });
         if (d?.class === "never")
             return { allow: false, reason: `Orchid denied this command: ${d.problem}` };
         if (d?.class === "archive") {

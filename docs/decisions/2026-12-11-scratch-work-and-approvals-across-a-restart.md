@@ -34,13 +34,24 @@ The question recommends Allow, and the carry-over above means one answer is enou
 Guarantee served: destructive commands lose no owner work. In the OS sandbox, a worker writes only
 its worktree, its temp folder and its cache, and only the worktree holds work.
 
-- `"$TMPDIR/<path>"` at any depth, and paths under a `d=$(mktemp -d)` the line sets once, are its own temp folder.
-- A plain name from a folder Orchid can't place runs when no changed file, `.env`, git's files or
-  the worktree itself ends with it. Not with `extraWrite`, which may hold the owner's work.
+- Its temp folder holds no work: `"$TMPDIR/<path>"` at any depth, a folder `cd "$TMPDIR" &&` lands
+  in (the supervisor knows the folder), and a variable the line sets once to `$TMPDIR/...` or to
+  `$(mktemp)` / `$(mktemp -d)`. Trusted only when the parsed line sets neither TMPDIR nor PATH
+  (`read`, `export`, prefixes and quoting included) and nothing on it may define mktemp another way
+  (a function, alias, hash, source or eval). Never from the raw text (review of the first version).
+- A folder Orchid can't know (`cd "$(...)"`, a `cd` that may have failed) keeps main's answer:
+  refused, with advice that works when followed (a test runs each advice form). A first version
+  let plain names there run; review showed `cd "$(echo sub)" && rm -rf deep` deleting an ignored
+  `.env.local`, and names reaching the worktree from above, so it was dropped.
 - A wrapper's words after the command it runs (`timeout 60 node "$f"`) are that command's, and
-  `time ( ... )` reads as the subshell. Neither hides git any more than the plain command.
-- `${PIPESTATUS[0]}` beside `$(date)` hides no command.
+  `time ( ... )` reads as the subshell. `${PIPESTATUS[0]}` beside `$(date)` hides no command.
+- For a sandboxed worker, git's rules apply only where git may run on a parsed line: a word that
+  is git, a command name the shell works out, `eval`, or a shell given a script by a variable
+  (a script in the temp folder aside, which runs as `bash ./run.sh` does).
 - Its file tools may write its own temp folder (`isWorkerTmpOf` holds the hook's TMPDIR to that agent's).
+
+Not done: arrays, functions and `for ((...))` still don't parse, so their lines are refused as
+before. Reading them is a parser change, larger than this fix.
 
 Restricted mode is unchanged: its grammar refuses all of these as before.
 

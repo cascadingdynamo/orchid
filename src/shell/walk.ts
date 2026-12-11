@@ -38,6 +38,8 @@ export interface Where {
    * CDPATH (round 10), or a caller asks.
    */
   cdpath?: boolean;
+  /** The session's own temp folder, where the caller knows `$TMPDIR` is it on this line (#617): `cd "$TMPDIR/x"` lands there. */
+  tmpdir?: string;
 }
 
 /** One word as the visitor sees it: its text, and whether it holds an expansion (its value is unknown). */
@@ -282,7 +284,7 @@ const arg = (w: Word): Arg => ({ text: w.text, dynamic: w.expands || w.braces, p
 
 /** A word's glob source; a word Orchid made (xargs' input) is read as written, its globs live. */
 const sourceOf = (a: Arg) => a.source ?? a.text;
-const clone = (at: Where): Where => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}) });
+const clone = (at: Where): Where => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}), ...(at.tmpdir ? { tmpdir: at.tmpdir } : {}) });
 
 /**
  * `patterns`: per word, whether bash expands a glob or `~` in it (unquoted); a word from a script
@@ -318,11 +320,11 @@ export function walkCommands<T>(
   depth = 0,
   redirect?: VisitRedirect<T>,
   assign?: VisitAssign<T>,
-  options: { cdpath?: boolean } = {},
+  options: { cdpath?: boolean; tmpdir?: string } = {},
 ): T | undefined {
   // A command that names CDPATH anywhere (`CDPATH=~ cd .ssh`, `export CDPATH`) may set it.
   const cdpath = options.cdpath === true || command.includes("CDPATH");
-  return walkScript(command, { dir: cwd, env: {}, stack: [], ...(cdpath ? { cdpath } : {}) }, { visit, unsure, redirect, assign }, depth);
+  return walkScript(command, { dir: cwd, env: {}, stack: [], ...(cdpath ? { cdpath } : {}), ...(options.tmpdir ? { tmpdir: options.tmpdir } : {}) }, { visit, unsure, redirect, assign }, depth);
 }
 
 function walkScript<T>(command: string, at: Where, w: Walk<T>, depth: number): T | undefined {
@@ -525,11 +527,17 @@ function wrappedAt(name: string, words: Arg[]): number {
   return i;
 }
 
+/** The first word after a cd's options: the folder it names. */
+const a0 = (args: Arg[]) => cdOperands(args)?.[0];
+
 /** A `cd`, `pushd` or `popd`: moves `at`; true when it was one. */
 function moveDir(name: string, args: Arg[], at: Where): boolean {
+  const tmp = a0(args) && at.tmpdir ? /^\$\{?TMPDIR\}?((?:\/[\w.@+-]+)*)\/?$/.exec(a0(args)!.text) : null;
   const named = (a: Arg | undefined) =>
     a === undefined
       ? homedir()
+      : tmp && a === a0(args) && !tmp[1]!.split("/").includes("..")
+        ? path.join(at.tmpdir!, tmp[1]!)
       : a.dynamic && !/^(~|\$HOME|\$\{HOME\})/.test(a.text)
         ? UNKNOWN
         : at.cdpath && searchesCdpath(a.text)
