@@ -38,6 +38,18 @@ describe("updates follow releases", () => {
     expect(describePlan(plan)).toMatch(/→ v0.10.0 \(2 commit/);
   });
 
+  it("is up to date on a checkout that already contains the release, and still refuses one that diverged", () => {
+    const r = released(["v0.2.0"]);
+    git(r.root, "pull", "-q", "--ff-only"); // main's tip, one commit past the tag
+    const plan = planInstallUpdate(realShell, r.root, "v0.2.0");
+    expect(plan).toMatchObject({ upToDate: true, commits: [], files: [] });
+    expect(describePlan(plan)).toBe("Orchid is up to date (v0.2.0).");
+
+    git(r.root, "reset", "-q", "--hard", "v0.2.0~1");
+    git(r.root, "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "local work");
+    expect(() => planInstallUpdate(realShell, r.root, "v0.2.0")).toThrow(/has commits that v0.2.0 does not/);
+  });
+
   it("follows origin/main while there are no releases", () => {
     const r = released([]);
     expect(defaultUpdateRef(realShell, r.root)).toMatchObject({ ref: "origin/main", note: expect.stringMatching(/no releases yet/) });
