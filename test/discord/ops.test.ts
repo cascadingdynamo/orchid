@@ -28,6 +28,8 @@ async function waitFor(cond: () => boolean, what = "condition", ms = 3000) {
 interface Options {
   supervised?: boolean;
   config?: Record<string, unknown>;
+  /** How often the supervisor passes on what the owner decided; default: never within a test. */
+  idleCheckMs?: number;
   runOwnerCommand?: (argv: string[]) => Promise<{ code: number; output: string }>;
 }
 
@@ -49,7 +51,7 @@ async function setup(o: Options = {}) {
     if (last.startsWith("fix:")) s.emit({ type: "text", text: `[edit-last] corrected: ${last.slice(4).trim()}` });
     else s.emit({ type: "text", text: `heard: ${last.slice(0, 60)}` });
   });
-  const supervisor = o.supervised ? testSupervisor({ project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500, idleCheckMs: 10_000 }) : undefined;
+  const supervisor = o.supervised ? testSupervisor({ project, config: DEFAULT_CONFIG, runner, checkpointTimeoutMs: 500, idleCheckMs: o.idleCheckMs ?? 10_000 }) : undefined;
   const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, pollMs: 0, typingMs: 5, runOwnerCommand: o.runOwnerCommand });
   await bot.start();
   if (supervisor) {
@@ -58,6 +60,9 @@ async function setup(o: Options = {}) {
   }
   return { repo, project, client, runner, supervisor, bot, ledger: project.ledger, hold, release: () => release?.() };
 }
+
+/** How often the orchestrator was told something with `words`. */
+const told = (t: Awaited<ReturnType<typeof setup>>, words: string) => t.runner.current!.received.filter((m) => m.includes(words)).length;
 
 const reactionsOn = (t: Awaited<ReturnType<typeof setup>>, id: string) => t.client.reactionsOn.get(id) ?? [];
 
@@ -279,7 +284,7 @@ describe("owner actions", () => {
   it("runs the command as the owner from a button, and keeps the card open when it fails", async () => {
     const runs: string[][] = [];
     let code = 1;
-    const t = await setup({ runOwnerCommand: async (argv) => (runs.push(argv), { code, output: code ? "Refused: no stream slot" : "web: open" }) });
+    const t = await setup({ supervised: true, idleCheckMs: 10, runOwnerCommand: async (argv) => (runs.push(argv), { code, output: code ? "Refused: no stream slot" : "web: open" }) });
     const q = t.ledger.askQuestion({ text: "Web is over the cap; opening it lets T7 start.", kind: "action", run: "stream open web --force", recommend: "run", why: "Test reason." });
     await t.bot.sync();
     const card = t.client.sent.find((m) => m.id === t.ledger.getQuestion(q.id)!.discord_message_id)!;
@@ -291,12 +296,18 @@ describe("owner actions", () => {
     expect(t.ledger.getQuestion(q.id)!.status).toBe("open");
     expect(card.content).toContain("⚠️ Last try failed: Refused: no stream slot");
     expect(t.client.replies.at(-1)!.text).toMatch(/^It did not run: Refused: no stream slot\./);
+    await waitFor(() => told(t, "it failed: Refused: no stream slot") === 1, "the orchestrator to hear why it failed");
     code = 0;
     await t.client.press(card.id, `q:${q.id}:run`, OWNER);
     expect(runs).toEqual([["stream", "open", "web", "--force"], ["stream", "open", "web", "--force"]]);
     expect(t.ledger.getQuestion(q.id)).toMatchObject({ status: "answered", answer: "Done: web: open" });
     expect(card.content).toMatch(/✅ Done: web: open$/);
     expect(card.content).not.toContain("Last try failed");
+    await waitFor(() => told(t, "Done: web: open") === 1, "the orchestrator to hear the result");
+    await new Promise((r) => setTimeout(r, 60));
+    expect(told(t, "Done: web: open")).toBe(1);
+    expect(told(t, "it failed")).toBe(1);
+    await t.supervisor!.stop();
   });
 });
 
@@ -306,6 +317,7 @@ describe("owner actions run once", () => {
     let finish: (() => void) | undefined;
     const t = await setup({
       supervised: true,
+      idleCheckMs: 10,
       runOwnerCommand: async (argv) => {
         runs.push(argv);
         await new Promise<void>((r) => (finish = r));
@@ -323,6 +335,7 @@ describe("owner actions run once", () => {
     await first;
     expect(runs).toHaveLength(1);
     expect(t.ledger.getQuestion(q.id)).toMatchObject({ status: "answered", answer: "Done: web: open" });
+    await waitFor(() => told(t, "Done: web: open") === 1, "the orchestrator to hear the result");
     // Change answer inside the window: the run button does not run it again.
     await t.client.press(card, `q:${q.id}:change`, OWNER);
     await t.client.press(card, `q:${q.id}:run`, OWNER);
@@ -330,8 +343,9 @@ describe("owner actions run once", () => {
     expect(t.client.replies.at(-1)!.text).toMatch(/already ran/);
     // Declining instead is a changed answer, which the orchestrator undoes.
     await t.client.press(card, `q:${q.id}:decline`, OWNER);
-    expect(t.ledger.listEvents({ kind: "question.answer_changed" }).at(-1)!.payload).toMatchObject({ outcome: "relay" });
-    await waitFor(() => t.runner.current!.received.some((m) => m.includes("changed their answer")), "undo request");
+    await waitFor(() => told(t, "changed their answer") === 1, "undo request");
+    await new Promise((r) => setTimeout(r, 60));
+    expect(told(t, "answered question #"), "the result told once").toBe(1);
     await t.supervisor!.stop();
   });
 });
@@ -362,12 +376,12 @@ describe("changing an answer and adding a note", () => {
   });
 
   it("sends a change after the answer was acted on to the orchestrator to undo the git way", async () => {
-    const t = await setup({ supervised: true });
+    const t = await setup({ supervised: true, idleCheckMs: 10 });
     const q = t.ledger.askQuestion({ text: "Merge parser?", recommend: "approve", why: "Test reason." });
     await t.bot.sync();
     const card = t.ledger.getQuestion(q.id)!.discord_message_id!;
     await t.client.press(card, `q:${q.id}:approve`, OWNER);
-    t.ledger.markActed(q.id); // the supervisor relayed it
+    await waitFor(() => told(t, `answered question #${q.id}`) === 1, "the answer relayed");
     await t.client.press(card, `q:${q.id}:change`, OWNER);
     await t.client.press(card, `q:${q.id}:reject`, OWNER);
     expect(t.ledger.getQuestion(q.id)!.answer).toBe("Rejected");

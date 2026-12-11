@@ -485,7 +485,7 @@ describe("ControlBot", () => {
   });
 
   it("puts inbox items in #inbox with Promote, Merge and Drop", async () => {
-    const t = await setup();
+    const t = await setup({ supervised: true });
     t.ledger.addTask({ id: "T1", title: "Handle empty config files" });
     t.ledger.addTask({ id: "T2", title: "Empty config files crash", status: "inbox", parent: "T1" });
     t.ledger.logEvent("inbox.duplicate", { task: "T2", like: "T1" });
@@ -506,10 +506,12 @@ describe("ControlBot", () => {
     expect(t.ledger.getTask("T3")!.status).toBe("inbox");
     await t.client.press(cards[1]!.id, "t:T3:promote", OWNER);
     expect(t.ledger.getTask("T3")!.status).toBe("planned");
-    expect(t.ledger.listEvents({ kind: "task.promoted" })[0]!.payload).toMatchObject({ task: "T3", via: "discord" });
+    const told = (words: string) => t.runner.current!.received.filter((m) => m.includes(words)).length;
+    await waitFor(() => told("The owner merged task T2") === 1 && told("The owner promoted task T3") === 1, "the orchestrator to hear both");
     expect(cards[1]!.content).toMatch(/✅ Promoted$/);
     // Only the stranger got a reply; the owner's presses are confirmed by the cards' badges.
     expect(t.client.replies.map((r) => r.text)).toEqual(["Orchid only takes answers from its owner."]);
+    await t.supervisor!.stop();
   });
 
   it("records an inbox click like a question answer: the owner's event, tied to the Discord interaction (#285 F7)", async () => {

@@ -1095,7 +1095,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         taskExit = 1;
         return;
       }
-      open().ledger.logEvent("task.promoted", { task: id, via: "cli" });
+      open().ledger.logEvent("task.promoted", { task: id, via: "cli" }, who().id);
       markPromoted(open().ledger, id, "cli");
       draftFor(id);
       const gh = issueSource();
@@ -1111,7 +1111,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--reason <text>")
     .action((id: string, opts: { reason?: string }) => {
       const t = open().ledger.updateTask(id, { status: "dropped" });
-      open().ledger.logEvent("task.dropped", { task: id, reason: opts.reason ?? null });
+      open().ledger.logEvent("task.dropped", { task: id, reason: opts.reason ?? null }, who().id);
       deps.out(`${t.id}: dropped`);
       spikeFinished(t.stream_id);
       refresh();
@@ -1126,7 +1126,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const other = p.ledger.getTask(opts.into);
       if (!other) throw new Error(`No task with id ${opts.into}`);
       p.ledger.updateTask(id, { status: "dropped" });
-      p.ledger.logEvent("task.merged", { task: id, into: opts.into });
+      p.ledger.logEvent("task.merged", { task: id, into: opts.into }, who().id);
       refresh();
       deps.out(`${id}: merged into ${opts.into}`);
     });

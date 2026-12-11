@@ -20,9 +20,8 @@ import { loadConfig, type ApiBudget } from "../config.js";
 import type { Project } from "../ledger/project.js";
 import type { ReconcileResult } from "../ledger/reconcile.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
-import { buildOrchestratorPrompt, draftCommands, firstPlanWaiting } from "../orchestrator/prompt.js";
-import { listGoals } from "../direction/goals.js";
-import { listPieces } from "../direction/plan-pieces.js";
+import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
+import { DELIVERED_KEY, DRAFT_NOTICE_KEY, ownerDecisions, tellingActs } from "./owner-decisions.js";
 import type { LoginKind } from "./auth.js";
 import { sessionStartOptions, type SessionHooks } from "./session-start.js";
 import { refuseWorker, supervisedSpawnProblem, WorkerPool, type WorkerEnd, type WorkerIdentity, type WorkerSessionInfo, type WorkerStart } from "./workers.js";
@@ -42,9 +41,6 @@ import { approve, backupTick, before, isSandboxFailure, planSandbox, prepareSand
 import { MODE_SETTING } from "../authority/sandbox.js";
 import type { SandboxPlan } from "../authority/index.js";
 import { oneLine } from "../ledger/answer-how.js";
-
-/** When the supervisor told the orchestrator to draft the first plan (#495): set once, so the notice goes once. */
-const DRAFT_NOTICE_KEY = "intent.draftNoticed";
 
 export type ClearReason = "task_boundary" | "compaction" | "context" | "manual" | "update";
 export type SupervisorState = "stopped" | "running" | "paused" | "clearing" | "halted" | "limited";
@@ -192,6 +188,8 @@ export interface SupervisorOptions {
   terminal?: boolean;
   /** How the sessions bill (billingKind in auth.ts). Only "api" checks the API budget (#142). Default subscription. */
   billing?: LoginKind;
+  /** The daemon's watch over owner decisions, run before any is passed on: a forged one is put back first (src/authority/watch.ts). */
+  checkOwner?: () => void;
   /** Serve a socket bound to one worker session (the daemon's agentCliHandler, #106). Without it workers have no socket. */
   serveWorker?: (socket: SocketPath, bound: BoundIdentity) => Promise<AgentServer>;
 }
@@ -297,6 +295,8 @@ export class Supervisor {
   /** The current turn answers the owner, so its last text goes back to them. */
   private replying = false;
   private replyText = "";
+  /** Owner decisions this turn reads, up to this event: delivered once it ends (src/supervisor/owner-decisions.ts). */
+  private decisionsRead?: number;
   private compactions = 0;
   private sessionStartEvent = 0;
   private lastText = "";
@@ -679,7 +679,9 @@ export class Supervisor {
       // Holds are kept whole after the answers healStreams acts on (#500).
       pending.push(
         this.healStreams().then(() => {
-          if (this.ledger.isOpen) this.envTick();
+          if (!this.ledger.isOpen) return;
+          this.relayDecisions();
+          this.envTick();
         }),
         this.reloadPluginIfChanged(),
       );
@@ -701,6 +703,7 @@ export class Supervisor {
       const row = this.ledger.db.prepare("SELECT MAX(id) AS id FROM events").get() as { id: number | null };
       this.ledger.setSetting("heal.lastEvent", String(row.id ?? 0));
     }
+    if (this.ledger.getSetting(DELIVERED_KEY) === undefined) this.ledger.setSetting(DELIVERED_KEY, this.ledger.getSetting("heal.lastEvent"));
     const stale = this.ledger.openSessions();
     for (const s of stale) this.endRecordedSession(s.id, "crash");
     if (stale.length) {
@@ -801,6 +804,9 @@ export class Supervisor {
     const id = randomUUID();
     // Who this session is, as the supervisor records it: what its own processes (hooks) are named from.
     const key = recordSession(this.ledger, { session: id, role: "orchestrator" });
+    // What the owner decided meanwhile is part of the first message, and delivered with it (#540).
+    this.decisionsRead = undefined;
+    const decisions = this.takeDecisions();
     const prompt = buildOrchestratorPrompt(project, config, { workers: "sessions", discord: !this.options.terminal });
     const session = runner.start(
       sessionStartOptions({
@@ -810,11 +816,13 @@ export class Supervisor {
         cwd: this.orchestratorCwd(),
         sessionId: id,
         systemPromptAppend: prompt,
-        firstMessage:
+        firstMessage: [
           firstMessage ??
-          (source === "startup"
-            ? "Orchid started you. Your current state is in the system prompt. Continue from the last checkpoint's next steps, or from the roadmap if there is none."
-            : `Orchid reloaded you after a ${source}. Your state is in the system prompt; continue from the last checkpoint's next steps.`),
+            (source === "startup"
+              ? "Orchid started you. Your current state is in the system prompt. Continue from the last checkpoint's next steps, or from the roadmap if there is none."
+              : `Orchid reloaded you after a ${source}. Your state is in the system prompt; continue from the last checkpoint's next steps.`),
+          ...(decisions ? [decisions] : []),
+        ].join("\n\n"),
         plan,
         env: { root: project.paths.root, orchidDir: project.paths.dir, extra: this.options.env, identity: { role: "orchestrator", session: id, socket: this.options.env?.[SOCKET_VAR], key } },
         pluginDir,
@@ -1127,6 +1135,7 @@ export class Supervisor {
     else answered?.done({ ok: event.ok, reply });
     this.replying = false;
     this.replyText = "";
+    this.decisionsDelivered(event);
     this.turnsThisSession++;
     if (event.rateLimited || this.lastLimit?.status === "rejected") {
       for (const w of this.turnWaiters.splice(0)) w(false);
@@ -1227,6 +1236,7 @@ export class Supervisor {
         await this.clear(reason);
         return;
       }
+      if (this.relayDecisions()) return;
       const next = this.outbox.shift();
       if (next !== undefined) this.deliver(next);
     } finally {
@@ -1506,6 +1516,62 @@ export class Supervisor {
       return true;
     };
     return { queued: !now, ...ticket, edit };
+  }
+
+  /**
+   * Tell an idle orchestrator what the owner decided since it was last told, which wakes it. Called by
+   * the daemon every few seconds, at each turn's end, and by the idle timer. Returns whether it sent.
+   */
+  relayDecisions(): boolean {
+    if (this._state !== "running" || this.turnActive || !this.session || !actorRuns(this.ledger, this.options.config, "supervisorTimer")) return false;
+    const text = this.takeDecisions();
+    if (text === undefined) return false;
+    this.sendFromHuman(text);
+    if (!this.turnActive) {
+      // The API budget stopped it: the next session's first message carries it, not the outbox too.
+      this.outbox = this.outbox.filter((m) => m.text !== text);
+      this.decisionsRead = undefined;
+    }
+    return true;
+  }
+
+  /** The message for what the owner decided and the orchestrator has not read, now being sent. */
+  private takeDecisions(): string | undefined {
+    // Sent to this session, in a turn that failed: it has it. A new session gets it again.
+    if (this.decisionsRead !== undefined) return undefined;
+    const { ledger } = this;
+    const since = Number(ledger.getSetting(DELIVERED_KEY) ?? "0");
+    const look = () => ownerDecisions(ledger, this.options.config.hookCommand, since);
+    let found = look();
+    if (found.text && this.options.checkOwner) {
+      // The watch puts back what the owner did not decide first, so nothing forged is relayed.
+      try {
+        this.options.checkOwner();
+      } catch (err) {
+        this.timerFailed("owner watch", err);
+        return undefined;
+      }
+      found = look();
+    }
+    if (!found.text) {
+      if (found.last > since) ledger.setSetting(DELIVERED_KEY, String(found.last));
+      return undefined;
+    }
+    this.decisionsRead = found.last;
+    if (found.draft) ledger.setSetting(DRAFT_NOTICE_KEY, new Date(this.now()).toISOString());
+    for (const q of found.answered) {
+      if (tellingActs(q)) consumeAnswer(ledger, q);
+      trace(ledger, "supervisorTimer", `passed your answer to #${q.id} to the orchestrator`, { to: "ledger" });
+    }
+    return found.text;
+  }
+
+  /** The turn that read the owner's decisions ended. Interrupted, or cut off by a usage limit: they are sent again. */
+  private decisionsDelivered(end: Extract<SessionEvent, { type: "turn_end" }>): void {
+    if (this.decisionsRead === undefined) return;
+    const read = end.ok && !end.rateLimited;
+    if (read) this.ledger.setSetting(DELIVERED_KEY, String(this.decisionsRead));
+    if (read || this.interrupting) this.decisionsRead = undefined;
   }
 
   /**
@@ -2066,7 +2132,6 @@ export class Supervisor {
     const cursor = Number(ledger.getSetting("heal.lastEvent") ?? "0");
     const events = ledger.eventsSince(cursor);
     const messages: string[] = [];
-    const applied: string[] = [];
     let interrupt = false;
     for (const e of events) {
       if (e.kind === "agent.updated") {
@@ -2090,7 +2155,7 @@ export class Supervisor {
         }
         interrupt = this.healOne(agent, to.status, messages) || interrupt;
       } else if (e.kind === "question.answered") {
-        // Answers reach the orchestrator whether they came from Discord, the CLI or the dashboard.
+        // What the owner decides reaches the orchestrator through relayDecisions.
         const q = ledger.getQuestion(Number(e.payload.id));
         // The owner's answer to a cause's question is Orchid's to act on (#500), not the orchestrator's.
         if (q && ENV_CAUSES.some((c) => q.agent_id === envTag(c)) && q.status === "answered" && !q.acted_at) {
@@ -2100,50 +2165,13 @@ export class Supervisor {
             if (first) messages.push(first);
           }
           // Any other answer leaves the work held: envTick asks again, so the hold always has an open question.
-          continue;
         }
-        if (q?.status === "answered" && q.agent_id !== "supervisor" && !q.acted_at) {
-          // The current answer (the owner may have changed it since), with their notes. From now
-          // on a change goes to the orchestrator as a new decision instead of replacing this.
-          const notes = q.notes.length ? ` Their note${q.notes.length === 1 ? "" : "s"}: ${q.notes.join(" / ")}` : "";
-          messages.push(`The human answered question #${q.id} ("${q.text}"): ${q.answer}.${notes}`);
-          consumeAnswer(ledger, q);
-          trace(ledger, "supervisorTimer", `passed your answer to #${q.id} to the orchestrator`, { to: "ledger" });
-        }
-      } else if (e.kind === "stream.merge_approved") {
-        const stream = ledger.getStream(String(e.payload.stream));
-        messages.push(
-          `The owner approved merging stream ${String(e.payload.stream)}${stream?.branch ? ` (branch ${stream.branch})` : ""}. Merge it into the main branch, ` +
-            `then \`${config.hookCommand} stream update ${String(e.payload.stream)} --status merged\`.`,
-        );
-      } else if (e.kind === "stream.not_now") {
-        // Not now (#86): the stream is dropped and its tasks are back in the inbox. Not an interrupt:
-        // that would end every stream's worker in the turn, not just this one.
-        const moved = (e.payload.moved ?? []) as string[];
-        messages.push(
-          `The owner pressed Not now on stream ${String(e.payload.stream)}. Stop its worker and send it no more work; its worktree and branch keep what it did. ` +
-            `${moved.length ? `Its tasks ${moved.join(", ")} are back in the inbox under Next release; ` : ""}do not work on them or reopen the stream until the owner promotes them. ` +
-            `Its branch ${String(e.payload.branch ?? "")} is kept${e.payload.archive ? ` (archived as ${String(e.payload.archive)})` : ""}. Ask \`${config.hookCommand} next\`.`,
-        );
-      } else if (e.kind === "task.retry_requested") {
-        messages.push(`The owner asked to retry ${String(e.payload.task)}; it is ready again. Ask \`${config.hookCommand} next\`.`);
-      } else if (e.kind === "intent.applied") {
-        applied.push(`${String(e.payload.kind)} (#${String(e.payload.question)}): ${String(e.payload.text)}`);
       } else if (e.kind === "handoff.requested") {
         messages.push(
           `Orchid: worker ${String(e.payload.agent)} in stream ${String(e.payload.stream ?? "?")} has compacted ${String(e.payload.compactions)} times, past its allowance. ` +
             "When it returns, do not send it more work: start a fresh agent for the stream's next step, pointed at HANDOFF.md.",
         );
       }
-    }
-    // The owner's intent answers, once Orchid applied them (#495): one short notice with the drafting commands, so the
-    // orchestrator acts on them now instead of rereading help. Each intent applies on its own, so it goes only once the
-    // prompt stops saying wait (no release answer still awaited), once, and only before any piece or goal of the plan exists.
-    if (applied.length && !firstPlanWaiting(ledger) && !ledger.getSetting(DRAFT_NOTICE_KEY) && !listGoals(ledger).length && !listPieces(ledger).length) {
-      ledger.setSetting(DRAFT_NOTICE_KEY, new Date(now).toISOString());
-      messages.push(
-        `Orchid applied the owner's answers: ${applied.join("; ")}. Draft the first plan now, each release goal first, then its tasks:\n${draftCommands(config.hookCommand).join("\n")}`,
-      );
     }
     if (events.length) ledger.setSetting("heal.lastEvent", String(events.at(-1)!.id));
     if (!messages.length) return;

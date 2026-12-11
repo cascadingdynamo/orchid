@@ -694,6 +694,10 @@ export class Ledger {
   ask(input: QuestionInput): { question: Question; outcome: AskOutcome; why?: string } {
     const q = normalizeQuestion(input, Date.parse(this.ts()));
     const asked = typeof input.text === "string" ? input.text : renderQuestionText(input.text);
+    if (q.action?.[0] === "task" && q.action[1] === "promote") {
+      const task = this.getTask(q.action[2] ?? "");
+      if (task && task.status !== "inbox") throw new Error(`${task.id} is already ${task.status}, so there is nothing to promote and nothing to ask.`);
+    }
     let refused: RepeatRefused | undefined;
     const planned = (): AskPlan | undefined => {
       try {
