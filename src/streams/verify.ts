@@ -226,7 +226,16 @@ const wantedKey = (task: string) => `verify.wanted:${task}`;
 
 /** The stream's work landed: its tasks without an issue are verified too, against their plan (#609). Set as it lands, so work from before the rule is not asked for again. */
 export function wantVerification(ledger: Ledger, stream: string): void {
-  for (const t of ledger.streamTasks(stream)) if (t.status === "done" && !t.issue && !isGeneratedId(ledger, t.id) && !isSpikeTask(ledger, t.id)) ledger.setSetting(wantedKey(t.id), "1");
+  for (const t of ledger.streamTasks(stream)) {
+    if (t.status !== "done" || t.issue || isGeneratedId(ledger, t.id) || isSpikeTask(ledger, t.id)) continue;
+    ledger.setSetting(wantedKey(t.id), "1");
+    // Objective work landing after its whole-request check passed: that check runs again on main (#620).
+    const root = t.parent ? undefined : objectiveOf(ledger, t)?.root;
+    if (root && root.id !== t.id && ledger.getSetting(verifiedKey(root.id))) {
+      ledger.setSetting(verifiedKey(root.id), "");
+      ledger.setSetting(wantedKey(root.id), "1");
+    }
+  }
 }
 
 /** Landed tasks whose verification is missing or incomplete: work for the verifier. Not one the owner is asked about, or said to close. */
@@ -241,7 +250,8 @@ export function awaitingVerification(ledger: Ledger): Task[] {
 function objectiveOpen(ledger: Ledger, task: Task): boolean {
   const o = task.issue || task.parent ? undefined : objectiveOf(ledger, task);
   if (!o || o.root.id !== task.id) return false;
-  return o.tasks.some((t) => t.id !== task.id && (t.status !== "done" || !["landed", "verified"].includes(workState(ledger, t) ?? "")));
+  // An unpromoted inbox task is not a commitment (owner, 2026-12-11): the check runs on what landed.
+  return o.tasks.some((t) => t.id !== task.id && t.status !== "inbox" && (t.status !== "done" || !["landed", "verified"].includes(workState(ledger, t) ?? "")));
 }
 
 /** Whether a CI failure is in the task's reproducing test. */

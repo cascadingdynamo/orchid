@@ -43,7 +43,9 @@ read (`ownerRequest`, src/direction/record.ts), so it survives restarts and clea
   the first filed. Each other task checks its own plan plus "adds nothing the request excludes".
   The root checks every line of the request (bullets and sentences: an exclusion in prose counts),
   and its verification waits until every task of the objective has landed, so the whole request is
-  checked once, against main, before completion. Lines about how to work ("work independently",
+  checked once, against main, before completion. An unpromoted inbox task is not a commitment and
+  does not hold it; Maintenance waits for the root's check to pass; objective work landing after it
+  passed runs it again. Lines about how to work ("work independently",
   "choose ... yourself") are context, shown and never checked. The verifier (and the blind
   reviewer's goal) see this; an unticked line is
   the existing failed check: the task is planned again for the orchestrator, no owner question until
@@ -73,7 +75,8 @@ flight lands and is checked. Wrap-up stays useful for stopping early with work i
 - Tasks verified before this change that serve a Discord request show as not verified until a
   verifier checks the request's lines.
 - "How to work" lines are told apart by a short word list (yourself, independently, ask me, my
-  input); a line it misses is checked like a requirement.
+  input), and a line that also states a constraint (never, must, don't, without, only, should,
+  outside its "ask me" clause) stays a requirement. A line the list misses is checked as one.
 - Follow-up tasks are checked against their own plan; the parent carries the request.
 - The roadmap and Maintenance texts elsewhere (status line, orchestrator brief) still say "the
   roadmap is done".
