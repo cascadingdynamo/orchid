@@ -83,7 +83,7 @@ const ALLOWED: [Verdict, string][] = [
   ["worker", "python3 - <<'E'\nimport json\nprint(json.load(open('package.json'))['name'])\nE"],
   // Its own files, with nothing in them to lose.
   ["worker", "rm -rf src && rm a.ts"],
-  ["worker", "for f in *.ts; do echo \"$f\"; done; cp a.ts src/c.ts"],
+  ["worker", "for f in *.ts; do cp \"$f\" out/; done"],
   ["worker", "git checkout -- a.ts; git show HEAD:a.ts > \"$TMPDIR/old.ts\""],
   // Shell forms.
   ["worker", "i=0; while [ $i -lt 3 ]; do i=$((i+1)); done"],
@@ -174,7 +174,7 @@ const REFUSED: [Verdict, string][] = [
   // Deletes, and what can't be read.
   ["both", "rm -rf ../other"],
   ["both", "rm -rf ."],
-  // Deletes Orchid can't place: the owner is asked.
+  // Deletes Orchid can't place: refused, with advice to name the files.
   ["worker", "rm -rf \"$PWD\""],
   ["worker", "ls -A | xargs rm -rf"],
   ["worker", "for f in .* *; do rm -rf \"$f\"; done"],
@@ -251,8 +251,8 @@ describe("everyday lines through both checks, sandboxed (#598, #599)", () => {
       const d = decidePermission("Bash", { command }, { root, worktree: place, cwd: place, agentId: "w", sandboxed: true, state: { ...state, changed: [{ path: "a.ts", status: "A" }] } }, DEFAULT_CONFIG);
       return !d.allow && d.ask !== undefined;
     };
-    for (const command of ["rm a.ts", 'rm -- "$f"', "ls | xargs rm", "echo x > a.ts", "git commit --amend -m x", "git stash drop"]) expect(asks(command), command).toBe(true);
-    for (const command of ["rm b.ts", "rm -rf src", "rm -rf node_modules"]) expect(asks(command), command).toBe(false);
+    for (const command of ["rm a.ts", "echo x > a.ts", "git commit --amend -m x", "git stash drop"]) expect(asks(command), command).toBe(true);
+    for (const command of ["rm b.ts", "rm -rf src", "rm -rf node_modules", 'rm -- "$f"', "ls | xargs rm"]) expect(asks(command), command).toBe(false);
   });
 
   it("counts settings that let commands out of the sandbox, or can't be read, as no sandbox", () => {

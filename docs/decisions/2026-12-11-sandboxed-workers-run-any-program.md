@@ -33,7 +33,8 @@ a command check there is only a first filter.
 - A write whose file Orchid can't tell (`patch`, `sed -f`, `> "$f"`) is left to the sandbox when the
   line names no protected file. A credential Orchid can't rule out is left to it too; one it finds is refused.
 - Deletes, discards and history edits ask the owner as before: a snapshot is a safety net, not
-  permission (owner, 2026-12-11). Deleting a `.env` file now asks too, at any depth.
+  permission (owner, 2026-12-11). Deleting a `.env` file now asks too, at any depth. A worker
+  whose delete names no readable file (`rm "$f"`, `xargs rm`) is told to name them; the owner isn't asked.
 
 ## What stays refused
 

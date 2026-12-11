@@ -466,6 +466,7 @@ What happens depends on the files:
 | A `.env` or `.env.*` file, at any depth, or a folder holding one | Asks you. A tracked `.env.example` doesn't count |
 | Tracked files in the main checkout | The archive flow, as before |
 | Uncommitted or untracked files (anything a snapshot shows changed) | Asks you |
+| A worker's delete of files Orchid can't tell (`rm "$f"`, `rm *.log`, `xargs rm`) | Refused: the agent lists the files and names them |
 | Anything outside the agent's worktree, the worktree itself, the project, or `.git` | Never |
 
 A `.env` under `node_modules` or `.git` isn't looked for, and neither is one overwritten by a

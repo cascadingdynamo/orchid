@@ -169,11 +169,11 @@ describe("a write through a glob is judged as every protected name it may be (#2
     }
   });
 
-  it("asks about a deleter whose word may become an option (`find . ?delete`)", () => {
+  it("refuses a deleter whose word may become an option (`find . ?delete`)", () => {
     const root = place();
     const state = { changed: [], tracked: () => [], commits: () => [], headPushed: () => true, hasStash: () => false };
     for (const command of ["find . ?delete", "rm ?f a.ts", "rsync -a ./ x/ ?-delete"]) {
-      expect(destructiveCommand(command, { root, worktree: root, cwd: root, base: "main", state }), command).toMatchObject({ class: "ask" });
+      expect(destructiveCommand(command, { root, worktree: root, cwd: root, base: "main", state }), command).toMatchObject({ class: "never" });
     }
   });
 });

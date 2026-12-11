@@ -135,12 +135,16 @@ function secretsAt(file: string, scope: DestructiveScope): string[] {
 
 const secretsAsk = (how: string, secrets: string[]): DestructiveVerdict => ({ class: "ask", kind: "delete", what: `${how}: ${secrets.join(", ")} may hold keys, and no snapshot keeps an ignored file`, lost: secrets, ownWork: false });
 
+/** A worker can write the names out, so a delete Orchid can't place is refused with that advice; the owner isn't asked. */
+const nameThem = (shown: string): DestructiveVerdict => ({ class: "never", kind: "delete", problem: `Orchid can't tell which files \`${shown.slice(0, 80)}\` deletes or writes over. List the files, then name them: \`rm a.log b.log\`.` });
+
 /**
  * What deleting (or overwriting) `file` loses. The boundary is the agent's worktree, or the main
  * checkout for the orchestrator: outside it, or the boundary itself, is never allowed.
  */
 function deleteVerdict(file: string | undefined, word: string, scope: DestructiveScope, how: string): DestructiveVerdict | undefined {
   if (file === undefined) {
+    if (scope.worktree) return nameThem(word === "<stdin>" ? `${how} (names piped in)` : `${how} ${word}`);
     return { class: "ask", kind: "delete", what: word === "<stdin>" ? `${how}: files named by what is piped into it` : `${how} ${word}: a path Orchid can't resolve before it runs`, lost: [word === "<stdin>" ? "whatever the piped list names" : `whatever ${word} names`], ownWork: false };
   }
   const boundary = place(scope.worktree ?? scope.root);
@@ -192,10 +196,13 @@ function commandVerdicts(words: string[], dir: string, scope: DestructiveScope, 
   const args = words.slice(1);
   const out: DestructiveVerdict[] = [];
   // A word bash may turn into an option (`find . ?delete` with a file named -delete there, round 12):
-  // what the program deletes is unknown, so it is asked about. The checks below read words as written.
+  // what the program deletes is unknown, so a worker is told to name the files and anyone else asks. The checks below read words as written.
   const hidden = DELETERS.has(name) ? args.findIndex((a, k) => mayExpand(sources[k + 1] ?? a) && mayStartWith(sources[k + 1] ?? a, "-")) : -1;
-  if (hidden >= 0) {
+  // A cp only receives, so it is judged by what its target holds, below.
+  const copies = hidden >= 0 && name === "cp" && Boolean(scope.worktree);
+  if (hidden >= 0 && !copies) {
     const word = args[hidden]!;
+    if (scope.worktree) return [nameThem(words.join(" "))];
     return [{ class: "ask", kind: "delete", what: `${name} ${word}: \`${word}\` may become an option once bash expands it, so Orchid can't tell what ${name} deletes`, lost: [`whatever \`${words.join(" ").slice(0, 80)}\` deletes`], ownWork: false }];
   }
   // A word on another host (`rsync --delete src/ host:x`) deletes there, not here (#317).
@@ -209,11 +216,8 @@ function commandVerdicts(words: string[], dir: string, scope: DestructiveScope, 
   else if (name === "truncate") for (const w of positional(args).filter((_, i, a) => a[i - 1] !== "-s")) del(w);
   else if (name === "find" && (args.includes("-delete") || args.some((a, i) => (a === "-exec" || a === "-execdir" || a === "-ok") && ["rm", "unlink", "shred"].includes(commandName(args[i + 1] ?? ""))))) {
     for (const w of args.slice(0, Math.max(1, args.findIndex((a) => a.startsWith("-")))).filter((a) => !a.startsWith("-"))) {
-      // `find . -name '*.orig' -delete` takes the files of that name, not the folder: asked, or undone.
-      const named = args.filter((_, i) => args[i - 1] === "-name" || args[i - 1] === "-iname");
-      const some = named.length > 0 && named.every((n) => /\.\w+$/.test(n) && !/git/i.test(n)) && Math.max(args.lastIndexOf("-name"), args.lastIndexOf("-iname")) < args.findIndex((a) => /^-(delete|exec|execdir|ok)$/.test(a)) && !args.some((a) => /^([!,()]|-o|-or|-not|-regex)$/.test(a));
-      const file = resolvePath(dir, w);
-      if (some && local(w) && file && file === place(scope.worktree ?? scope.root)) out.push({ class: "ask", kind: "delete", what: `find deletes every ${named.join(", ")} in ${w}`, lost: [named.join(", ")], ownWork: Boolean(scope.worktree) });
+      // `find . -name '*.orig' -delete` takes files of that name, not the folder.
+      if ((args.includes("-name") || args.includes("-iname")) && local(w) && resolvePath(dir, w) === place(scope.worktree ?? scope.root)) out.push(nameThem(words.join(" ")));
       else del(w, "find -delete in");
     }
   } else if (name === "rsync" && args.some((a) => a.startsWith("--delete") || a === "--remove-source-files")) {
@@ -228,6 +232,8 @@ function commandVerdicts(words: string[], dir: string, scope: DestructiveScope, 
       const tmp = place(scope.tmp ?? os.tmpdir());
       // Overwriting a file that holds uncommitted work loses it; a folder target only receives.
       const holdsWork = (f: string) => scope.state.changed.some((c) => c.status !== "D" && boundary !== undefined && place(path.join(boundary, c.path)) === f);
+      // Which names it copies is unknown: any file there may be written over.
+      if (copies && deleteVerdict(file, target, scope, "cp over")) return [nameThem(words.join(" "))];
       if (file === undefined || file === LOOP || boundary === undefined || holdsWork(file) || (existsSync(file) && !lstatSync(file).isDirectory() && secretsAt(file, scope).length)) del(target, `${name} over`);
       else if (!within(boundary, file) && !(tmp !== undefined && within(tmp, file))) del(target, `${name} over`);
     }

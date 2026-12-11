@@ -32,9 +32,23 @@ describe("destructive commands: permanent deletion", () => {
     }
     const s = state({ tracked: (r) => (r === "t/.env.example" ? [r] : []) });
     const judge = (command: string) => destructiveCommand(command, { root: repo, worktree: place, cwd: place, base: "main", state: s, tmp: "/tmp" })?.class;
-    for (const command of ["rm .env", "rm -f ./.env", "rm a/b/.env.local", "rm -rf a", "rm -rf ./a/b", "git clean -fdx", "git clean -fdX a", "find a -delete", "find . -name .env -delete", 'rm "$f"', "rm ./*", "unlink .env", "truncate -s 0 .env", "> .env", "cp a/x.txt .env", "mv -f a/x.txt .env", "cp c/.env a/b/../../", "rsync -a --delete dist/ a/", "cd a && rm -rf b"])
+    for (const command of ["rm .env", "rm -f ./.env", "rm a/b/.env.local", "rm -rf a", "rm -rf ./a/b", "git clean -fdx", "git clean -fdX a", "find a -delete", "unlink .env", "truncate -s 0 .env", "> .env", "cp a/x.txt .env", "mv -f a/x.txt .env", "cp c/.env a/b/../../", "rsync -a --delete dist/ a/", "cd a && rm -rf b"])
       expect(judge(command), command).toBe("ask");
     for (const command of ["rm a/x.txt", "rm -rf dist", "rm -rf t", "rm t/.env.example", "mv .env .env.bak", "echo x > a/new.txt", "cp .env .env.copy", "git clean -fd"]) expect(judge(command), command).toBeUndefined();
+  });
+  it("tells a worker to name the files when it can't tell which go, and doesn't ask the owner", () => {
+    const repo = tempRepo();
+    const place = addWorktree(repo, "w8");
+    for (const f of ["out/a.txt", "work/new.txt", "keys/.env"]) {
+      mkdirSync(path.dirname(path.join(place, f)), { recursive: true });
+      writeFileSync(path.join(place, f), "x\n");
+    }
+    const s = state({ changed: [{ path: "work/new.txt", status: "A" }] });
+    const judge = (command: string) => destructiveCommand(command, { root: repo, worktree: place, cwd: place, base: "main", state: s, tmp: "/tmp" });
+    for (const command of ['rm "$f"', "rm *.log", "rm ./*.log", "ls | xargs rm", "find . -name '*.orig' -delete", 'mv "$f" out/', 'cp "$f" work/', 'cp "$f" keys/', 'cp "$f" .', 'cp out/a.txt "$d"'])
+      expect(judge(command), command).toMatchObject({ class: "never", problem: expect.stringContaining("name them: `rm a.log b.log`") });
+    for (const command of ['cp "$f" out/', "cp *.txt out/", "rm out/a.txt"]) expect(judge(command), command).toBeUndefined();
+    expect(judge("rm work/new.txt")).toMatchObject({ class: "ask" });
   });
   it("never deletes the project, the worktree itself, git's files or anything outside", () => {
     expect(worker(`rm -rf ${bashPath(root)}`)).toMatchObject({ class: "never" });
