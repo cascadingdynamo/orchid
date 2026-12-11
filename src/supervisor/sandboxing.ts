@@ -1,11 +1,12 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { prepareSecretsFile } from "../setup/env.js";
-import { agentCacheDir, awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage, worktreesRoot, type ApprovalAsk, type SandboxPlan, type SandboxSupport, type SessionSandbox, type WorkState } from "../authority/index.js";
+import { agentCacheDir, ALLOW, approvalTag, awaitApproval, deniedMessage, gitWorkState, ownerAnswered, sandboxPlan, saveUndoPoint, waitingMessage, worktreesRoot, type ApprovalAsk, type SandboxPlan, type SandboxSupport, type SessionSandbox, type WorkState } from "../authority/index.js";
 import { backupDir, backupNow, clonePlaces, failureCategory, latestSnapshots, pruneBackups, snapshotChanges, snapshotWorktree, withBackupLease, worktreeBranch, worktreeHead, type FailureCategory } from "../backup/index.js";
 import { agentReach, projectWritable, type PlanInput } from "../authority/sandbox.js";
 import { prepareWorkerTmp, prepareWorkerTmpRoots, tmpFits, tmpLimit } from "../authority/worker-tmp.js";
 import { agentPlaceOf } from "../git/daemon-git.js";
+import { allowedHosts } from "../authority/network.js";
 import type { OrchidConfig } from "../config.js";
 import { ensureOrchestratorPlace } from "../git/admin.js";
 import { lastVerified } from "../authority/real-base.js";
@@ -23,12 +24,13 @@ import { readLoaded } from "../skills/skills.js";
 export { MODE_SETTING, modeBadge, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 
 /**
- * What every session's sandbox plan is made from (#317): the project, its config, and the plugin folders
- * the last session reported loading, shown to commands so a skill's scripts run (#264, #266).
+ * What every session's sandbox plan is made from (#317): the project, its config, the hosts the owner
+ * allowed (#596), and the plugin folders the session reported loading (`plugins`; before it has, the
+ * last session's), shown to commands so a skill's scripts run (#264, #266).
  */
-export function sandboxInput(root: string, config: OrchidConfig, support: SandboxSupport, ledger: Ledger | undefined, env: NodeJS.ProcessEnv = process.env): PlanInput {
-  const plugins = ledger ? readLoaded(ledger)?.plugins.map((p) => p.path) : undefined;
-  return { root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env, plugins };
+export function sandboxInput(root: string, config: OrchidConfig, support: SandboxSupport, ledger: Ledger | undefined, env: NodeJS.ProcessEnv = process.env, loaded?: string[]): PlanInput {
+  const plugins = loaded ?? (ledger ? readLoaded(ledger)?.plugins.map((p) => p.path) : undefined);
+  return { root, config: config.agentSandbox, base: baseOf(config), remote: remoteOf(config), support, orchidRoot: orchidRoot(), env, plugins, hosts: ledger ? allowedHosts(ledger) : [] };
 }
 
 /**
@@ -39,10 +41,10 @@ export function sandboxInput(root: string, config: OrchidConfig, support: Sandbo
  * sandboxInput, so none of them drops the loaded plugins (#296). Nothing else in src/ asks for a
  * plan: guards in test/setup/secrets-file-ready.test.ts and test/supervisor/session-start.test.ts.
  */
-export function planSandbox(root: string, config: OrchidConfig, support: SandboxSupport, ledger: Ledger | undefined, env: NodeJS.ProcessEnv = process.env, session?: SessionSandbox): SandboxPlan {
+export function planSandbox(root: string, config: OrchidConfig, support: SandboxSupport, ledger: Ledger | undefined, env: NodeJS.ProcessEnv = process.env, session?: SessionSandbox, plugins?: string[]): SandboxPlan {
   const extraWrite = config.agentSandbox.extraWrite ?? [];
   prepareSecretsFile(env, undefined, agentReach(root, projectWritable(root, extraWrite)));
-  return sandboxPlan({ ...sandboxInput(root, config, support, ledger, env), session });
+  return sandboxPlan({ ...sandboxInput(root, config, support, ledger, env, plugins), session });
 }
 
 /** Set the project up for a sandboxed session and say how agents will run. */
@@ -69,11 +71,16 @@ export function prepareSandbox(root: string, config: OrchidConfig, support: Sand
 export function workerSandbox(root: string, config: OrchidConfig, support: SandboxSupport, session: SessionSandbox, ledger: Ledger | undefined, env: NodeJS.ProcessEnv = process.env): SandboxPlan {
   prepareWorkerTmpRoots();
   prepareWorkerTmp(session.tmp);
-  // Through planSandbox like every other plan, so the secrets file is there before each worker's sandbox too.
-  const plan = planSandbox(root, config, support, ledger, env, session);
+  const plan = workerPlan(root, config, support, session, ledger, env);
   if (plan.mode !== "refused") for (const d of plan.mkdirs) mkdirSync(d, { recursive: true });
   if (plan.mode === "restricted") mkdirSync(session.tmp, { recursive: true });
-  return hideOtherCaches(plan, root, session.cache);
+  return plan;
+}
+
+/** A worker's plan alone, made again while it runs: its folders are already there, its temp folder in use. */
+export function workerPlan(root: string, config: OrchidConfig, support: SandboxSupport, session: SessionSandbox, ledger: Ledger | undefined, env: NodeJS.ProcessEnv = process.env, plugins?: string[]): SandboxPlan {
+  // Through planSandbox like every other plan, so the secrets file is there before each worker's sandbox too.
+  return hideOtherCaches(planSandbox(root, config, support, ledger, env, session, plugins), root, session.cache);
 }
 
 /**
@@ -239,12 +246,23 @@ export function before(root: string, place: string, config: OrchidConfig, ledger
 
 /**
  * Ask the owner about one command and wait. A yes to a destructive command saves an undo point
- * first; the returned message tells the agent how it went.
+ * first; the returned message tells the agent how it went. `ready` is asked after a yes, for why the
+ * command still may not run; the yes then stays good, in `kept`, for the same command run again.
  */
-export async function approve(ledger: Ledger, root: string, ask: ApprovalAsk & { place: string }, options: { waitMs?: number; pollMs?: number } = {}): Promise<{ allow: true } | { allow: false; message: string }> {
-  const state = await awaitApproval(ledger, ask, options);
+export async function approve(ledger: Ledger, root: string, ask: ApprovalAsk & { place: string }, options: { waitMs?: number; pollMs?: number; ready: () => Promise<string | undefined>; kept: Map<string, number> }): Promise<{ allow: true } | { allow: false; message: string }> {
+  const tag = approvalTag(ask);
+  const id = options.kept.get(tag);
+  // Taken before any wait, so two runs at once never share one yes.
+  options.kept.delete(tag);
+  const earlier = id === undefined ? undefined : ledger.getQuestion(id);
+  const state = earlier && ownerAnswered(earlier) && earlier.answer === ALLOW ? { status: "approved" as const, question: earlier } : await awaitApproval(ledger, ask, options);
   if (state.status === "pending") return { allow: false, message: waitingMessage(ask, state.question) };
   if (state.status === "denied") return { allow: false, message: deniedMessage(ask, state.question) };
+  const held = await options.ready();
+  if (held) {
+    options.kept.set(tag, state.question.id);
+    return { allow: false, message: held };
+  }
   if (ask.kind === "destructive") {
     const point = saveUndoPoint(ledger, root, { id: state.question.id, command: ask.command, cwd: ask.cwd, agent: ask.agent, place: ask.place });
     ledger.logEvent("approval.used", { question: state.question.id, undo: point.id }, "supervisor");

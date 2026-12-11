@@ -1,6 +1,7 @@
 import { repoRelative } from "../git/worktrees.js";
 import path from "node:path";
 import { callerOf, requireOwner } from "../authority/index.js";
+import { allowedHosts, setHostAllowed } from "../authority/network.js";
 import { Option, type Command } from "commander";
 import { applyApproved, listArchiveRequests, moveToArchive, checkPaths, requestArchive } from "../archive/archive.js";
 import { loadConfig } from "../config.js";
@@ -101,6 +102,30 @@ export function registerOpsCommands(program: Command, ctx: Ctx): void {
       const p = ctx.open();
       const now = Date.now();
       deps.out(opts.days ? workSummary(p.ledger, now - opts.days * 86_400_000, now) : takeSummary(p.ledger, now));
+    });
+
+  // ---- network ---------------------------------------------------------------
+  const network = program.command("network").description("The hosts agents' commands may reach, on top of the project's package registry.");
+  network
+    .command("list", { isDefault: true })
+    .description("The hosts the owner allowed one by one.")
+    .action(() => {
+      const hosts = allowedHosts(ctx.open().ledger);
+      deps.out(hosts.length ? hosts.join("\n") : "The owner has allowed no other host.");
+    });
+  network
+    .command("allow <host>")
+    .description("Let agents' commands reach one exact host, at once. Owner only: agents ask with an action question.")
+    .action((host: string) => {
+      const added = setHostAllowed(ctx.open().ledger, callerOf(deps), host, true);
+      deps.out(added ? `Agents' commands may now reach ${host}. A worker that is running can try again at once.` : `Agents' commands may already reach ${host}.`);
+    });
+  network
+    .command("remove <host>")
+    .description("Take back a host you allowed. Owner only.")
+    .action((host: string) => {
+      const removed = setHostAllowed(ctx.open().ledger, callerOf(deps), host, false);
+      deps.out(removed ? `Took back ${host}.` : `${host} was not on the list.`);
     });
 
   // ---- archive -----------------------------------------------------------------

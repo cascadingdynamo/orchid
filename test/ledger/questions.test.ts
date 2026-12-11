@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { OWNER } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
 import { asksToRunCommand, planAskInput, referencedQuestions, reminderPings } from "../../src/ledger/questions.js";
-import { ownerAction } from "../../src/ledger/owner-actions.js";
+import { actionLabel, ownerAction } from "../../src/ledger/owner-actions.js";
 import { tempRepo, testProject, testEnv } from "../helpers.js";
 
 function setup() {
@@ -74,6 +74,40 @@ describe("one question per decision", () => {
     const bad = await t.run(["question", "ask", "Delete it?", "--type", "action", "--run", "agent update w1 --status done", "--recommend", "run", "--why", "Test reason."]);
     expect(bad.err).toMatch(/is not an owner action/);
     expect(() => ownerAction("stream open web --force; rm -rf /")).toThrow(/one plain orchid command/);
+    // One exact public host, shown whole on the button (#596).
+    expect(actionLabel(ownerAction("network allow api.example.com").argv)).toBe("Let agents reach api.example.com");
+    const longest = `${"a".repeat(48)}.example.com`;
+    expect(actionLabel(ownerAction(`network allow ${longest}`).argv)).toContain(longest);
+    for (const host of ["*.example.com", "https://example.com", "example.com:443", "localhost", "x.localhost", "127.0.0.1", "127.0x1", "0x7f.0x0.0x0.0x1", "example", "EXAMPLE.com", "ex\u0430mple.com", `${"a".repeat(60)}.example.com`]) expect(() => ownerAction(`network allow ${host}`), host).toThrow(/is not an owner action/);
+    // A yes/no question about the agents' own access would change nothing; one about the product is asked, at most with a hint.
+    const ask = (text: string) => t.run(["question", "ask", text, "--recommend", "approve", "--why", "Test reason."]);
+    for (const text of ["Should this worker's sandbox be allowed to reach registry.npmjs.org?", "npm install gets 403 for registry.npmjs.org. Approve?", "Allow access to api.github.com for this task?"]) {
+      const r = await ask(text);
+      expect(r.code, text).not.toBe(0);
+      expect(r.err, text).toMatch(/--type action --run "network allow (registry\.npmjs\.org|api\.github\.com)"/);
+    }
+    for (const [text, hint] of [
+      ["Add registry.npmjs.org to the allow list?", true],
+      ["May the worker access the network?", true],
+      ["Should the checker reach api.example.com by default?", true],
+      ["Should the app show a 403 page when example.com is blocked?", true],
+      ["Add example.com to the CORS allowlist?", true],
+      ["Should the service worker access the network first or the cache first?", true],
+      ["Should the service read its allow list of hosts in config.json?", false],
+      ["Should workers in the pool restart on a crash?", false],
+      ["Use the sandbox environment of Stripe?", false],
+    ] as const) {
+      const r = await ask(text);
+      expect(r.code, text).toBe(0);
+      expect(r.err.includes("--type action --run"), text).toBe(hint);
+    }
+    // The hint's command puts the button in the posted question's place.
+    const posted = await ask("Should the uploader reach files.example.org by default?");
+    const hinted = /ask "(#\d+: [^"]+)" --type action --run "([^"]+)"/.exec(posted.err)!;
+    const asked = t.ledger.listQuestions("open").length;
+    await t.run(["question", "ask", hinted[1]!, "--type", "action", "--run", hinted[2]!, "--recommend", "run", "--why", "Test reason."]);
+    expect(t.ledger.listQuestions("open")).toHaveLength(asked);
+    expect(t.ledger.getQuestion(Number(posted.out.trim()))).toMatchObject({ kind: "action", action: ["network", "allow", "files.example.org"] });
     expect(referencedQuestions("Fixes #14 in the parser")).toEqual([]);
     expect(referencedQuestions("#14: how?")).toEqual([14]);
   });

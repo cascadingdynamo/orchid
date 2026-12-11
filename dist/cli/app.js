@@ -57,7 +57,8 @@ import { currentCatalog, justify } from "../reuse/guard.js";
 import { enforceFindings, formatFindings, PATTERN_PRESETS, runChecks } from "../checks/checks.js";
 import { draftPlan, roadmapPhase, taskFiles } from "../ledger/plans.js";
 import { postImage } from "../ledger/images.js";
-import { QUESTION_KINDS } from "../ledger/questions.js";
+import { asksForNetwork, QUESTION_KINDS } from "../ledger/questions.js";
+import { askForHost } from "../authority/network.js";
 import { approvalTag, checkMove, enforce, planPath, regressionTag, taskWorktree } from "../ledger/gates.js";
 import { refreshReview } from "../ledger/review.js";
 import { SEVERITIES, STREAM_STATUSES } from "../ledger/schema.js";
@@ -2034,6 +2035,9 @@ export async function runCli(argv, deps) {
             deps.err(`Question #${r.question.id} already asks this ("${r.question.text}"); it is still open.`);
         if (r.outcome === "updated")
             deps.err(`Updated question #${r.question.id} instead of asking again: ${r.why}.`);
+        const network = ["confirm", "choose", "poll"].includes(r.question.kind) ? asksForNetwork([text, ...(opts.options ?? [])].join("\n")) : undefined;
+        if (network)
+            deps.err(`If this is about a host agents may reach, the answer to #${r.question.id} opens nothing. Withdraw it and ask with a button in its place: ${askForHost("orchid", network.host, r.question.id)}`);
         refresh();
         deps.out(String(r.question.id));
     });
