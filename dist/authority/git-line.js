@@ -29,7 +29,7 @@ const SET_OPTIONS = new Set(["pipefail", "errexit", "nounset", "xtrace"]);
  * In a sandboxed session: the builtins (bash's and zsh's) that run code in this shell or change what a
  * later word on the line runs. Any other command is a program, which can't change the shell git runs in.
  */
-const CHANGES_SHELL = new Set("eval source . exec alias unalias trap enable disable hash rehash shopt setopt unsetopt emulate builtin mapfile readarray coproc function functions autoload zmodload fc bind complete".split(" "));
+const CHANGES_SHELL = new Set("eval let source . exec alias unalias trap enable disable hash rehash shopt setopt unsetopt emulate builtin mapfile readarray coproc function functions autoload zmodload fc bind complete".split(" "));
 /** Programs whose arguments are a command, or a script, to run. */
 const RUNS_ITS_WORDS = new Set("sh bash zsh dash ksh fish su env xargs parallel flock watch nohup stdbuf ionice nice timeout time sudo doas setsid strace ltrace unshare nsenter script busybox".split(" "));
 /** Variables git, the loader or the shell reads (any case: zsh ties `path` to PATH, curl reads `http_proxy`). */
@@ -190,7 +190,7 @@ function sandboxedProblem(all) {
     if (git)
         return [`\`${short(name)}\` is one of git's own programs; run it as \`git ${git[1]}\` so Orchid can judge it.`];
     const args = rest.map((w) => w.text);
-    if (CHANGES_SHELL.has(name) || (name === "command" && !/^-[vV]$/.test(args[0] ?? "") && args.length > 0) || (name === "set" && setProblem(args)))
+    if (CHANGES_SHELL.has(name) || (name === "command" && !/^-[vV]$/.test(args[0] ?? "") && args.length > 0) || (/^(declare|typeset|local)$/.test(name) && args.some((a) => /^-\w*n/.test(a))) || (name === "set" && setProblem(args)))
         return [`\`${short(name)}\` can change what git runs as on this line. Run it in a separate command.`];
     const tested = arithmeticTest(name, args);
     if (tested)

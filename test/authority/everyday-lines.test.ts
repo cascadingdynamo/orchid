@@ -141,6 +141,8 @@ const REFUSED: [Verdict, string][] = [
   ["both", "read HOME < a.ts; git status"],
   ["both", "X=1 git status"],
   ["both", "alias git=./evil; git status"],
+  ["both", "declare -n r; r=PATH; r=1; git status"],
+  ["both", "let PATH=1; git status"],
   ["both", "hash -p ./evil git; git status"],
   ["both", "source ./x; git status"],
   ["both", "G=git; $G -c core.pager=./evil log"],
