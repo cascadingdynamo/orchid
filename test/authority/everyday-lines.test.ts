@@ -91,6 +91,7 @@ const ALLOWED: [Verdict, string][] = [
   ["worker", 'cp "$TMPDIR/sample.txt" "$TMPDIR/sample.txt.bak"; printf y > "$TMPDIR/u.txt"'],
   ["worker", 'D=$TMPDIR/r1; mkdir -p "$D"; rm -rf $D'],
   ["worker", 'printf "node -v\\n" > "$TMPDIR/run.sh"; bash "$TMPDIR/run.sh"'],
+  ["worker", 'bash "$TMPDIR/run.sh" "$PWD"; sh -e "$TMPDIR/run.sh" -- "$f"'],
   ["worker", 'npm test | tee "$TMPDIR/o.txt"'],
   ["worker", 'ls -la "$TMPDIR/b.txt"; rm -f -- "$TMPDIR/b.txt"'],
   ["worker", 'cd "$TMPDIR" && rm -rf t && mkdir t && ls t'],
@@ -324,7 +325,7 @@ describe("everyday lines through both checks, sandboxed (#598, #599)", () => {
     for (const [, command] of PLAIN) for (const kind of ["worker", "orchestrator"] as const) expect(shellAuthorityProblem(command, { kind, root, worktree: kind === "worker" ? root : undefined, cwd: root }), `${kind}: ${command}`).toBeUndefined();
   });
 
-  it("asks before a worker loses uncommitted work or history, and lets it remove its other files", () => {
+  it.skipIf(process.platform === "win32")("asks before a worker loses uncommitted work or history, and lets it remove its other files", () => {
     const { root, place } = repo();
     const asks = (command: string) => {
       const d = decidePermission("Bash", { command }, { root, worktree: place, cwd: place, agentId: "w", sandboxed: true, state: { ...state, changed: [{ path: "a.ts", status: "A" }] } }, DEFAULT_CONFIG);
@@ -332,12 +333,15 @@ describe("everyday lines through both checks, sandboxed (#598, #599)", () => {
     };
     for (const command of ["rm a.ts", "echo x > a.ts", "git commit --amend -m x", "git stash drop"]) expect(asks(command), command).toBe(true);
     // A folder Orchid can't know keeps main's answer, and $TMPDIR or a mktemp folder is trusted only where nothing on the line may change what it is (#617 review).
+    // A link in the temp folder leads where it leads (#617 re-review).
+    symlinkSync(place, path.join(workerTmpDir(root, "w"), "w"));
     mkdirSync(path.join(place, "sub", "deep"), { recursive: true });
     writeFileSync(path.join(place, "sub", "deep", ".env.local"), "K=1\n");
     const runs = (command: string) => decidePermission("Bash", { command }, { root, worktree: place, cwd: place, agentId: "w", sandboxed: true, tmp: workerTmpDir(root, "w"), state: { ...state, changed: [{ path: "src/a.ts", status: "M" }] } }, DEFAULT_CONFIG).allow;
     for (const command of ['cd "$(echo sub)" && rm -rf deep', 'cd "$(echo ../..)" && rm -rf repo-worktrees', 'cd "$(echo ~)" && rm -rf Projects', 'PATH=./bin:$PATH; d=$(mktemp -d); rm -rf "$d/src"', "read -r TMP''DIR <<< /wt; rm -rf \"$TMPDIR/src\"",
       'TMPDIR=.; printf x > "$TMPDIR/src/a.ts"', 'printf x > "$TMPDIR/../a.ts"', 'd=$(mktemp -d ./x.XXX); printf x > "$d/a.ts"', 'd=$(mktemp -d); d=src; rm -rf "$d"', 'D=$TMPDIR/r1; D=src; rm -rf $D', 'alias mktemp=pwd; d=$(mktemp -d); rm -rf "$d/src"',
-      'cd "$TMPDIR"; rm -rf src', 'cd "$TMPDIR/.." && rm -rf s1', 'TMPDIR=/x; cd "$TMPDIR" && rm -rf src', 'export TMPDIR=.; bash "$TMPDIR/run.sh"', 'bash "$X/run.sh"', 'tee "$X/o.txt"'])
+      'cd "$TMPDIR"; rm -rf src', 'cd "$TMPDIR/.." && rm -rf s1', 'TMPDIR=/x; cd "$TMPDIR" && rm -rf src', 'export TMPDIR=.; bash "$TMPDIR/run.sh"', 'bash "$X/run.sh"', 'tee "$X/o.txt"',
+      'rm -rf "$TMPDIR/w/src"', 'printf x > "$TMPDIR/w/src/a.ts"', 'ln -s "$PWD" "$TMPDIR/v"; rm -rf "$TMPDIR/v/src"', 'bash -c "$TMPDIR/run.sh; git push"'])
       expect(runs(command), command).toBe(false);
     // Restricted mode is as strict as before.
     const restricted = (command: string) => decidePermission("Bash", { command }, { root, worktree: place, cwd: place, agentId: "w", restricted: true, state }, DEFAULT_CONFIG).allow;

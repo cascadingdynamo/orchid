@@ -107,8 +107,12 @@ export function sessionTmp(command, start) {
     };
     // A wrapper's or shell's words the walk can't follow run in a child process, which sets nothing here; a line it can't read may.
     const unsure = walkCommands(command, start, (words, at, _depth, dynamic) => {
-        if (["alias", "hash", "enable", "source", ".", "eval"].includes(commandName(words[0] ?? "")))
+        const name = commandName(words[0] ?? "");
+        if (["alias", "hash", "enable", "source", ".", "eval"].includes(name))
             redefines = shellSets = true;
+        // A link made on the line (`ln -s "$PWD" "$TMPDIR/w"`) isn't there to resolve before it runs.
+        if (name === "ln" || (name === "cp" && words.some((w) => /^-[a-zA-Z]*[sl]|^--(symbolic-)?link$/.test(w))))
+            shellSets = true;
         for (const n of assignedVariables(words, dynamic))
             note(n);
         // A prefix (`PATH=./bin mktemp`) sets these for that command, or bare ones before it.
@@ -139,6 +143,21 @@ export function inSessionTmp(word, scope) {
     if (!m || !scope.tmpdirKnown || m[2].split("/").includes(".."))
         return false;
     return m[1] === "TMPDIR" ? m[2] !== "" : (scope.tmpVars?.has(m[1]) ?? false);
+}
+/**
+ * Whether what `word` names may be lost freely: inSessionTmp, and a `$TMPDIR` path leads, links
+ * followed as `cd` follows them, into the worker's own temp folder (`$TMPDIR/w` may be a link into
+ * the worktree, #617 review). Without that folder from Orchid's records, nothing under `$TMPDIR` is.
+ */
+function tmpHoldsNoWork(word, scope) {
+    if (!inSessionTmp(word, scope))
+        return false;
+    const m = TMP_WORD.exec(word);
+    if (m[1] !== "TMPDIR")
+        return true;
+    const own = scope.ownTmp ? place(scope.ownTmp) : undefined;
+    const to = own && tryReal(path.join(own, m[2]));
+    return own !== undefined && to !== undefined && within(own, to) && to !== own;
 }
 const runAlone = (shown) => refuse(`\`${shown.slice(0, 80)}\` runs after a command that moves files, so Orchid can't tell what it loses. Run it as its own command.`);
 /** Programs that overwrite or delete files in ways nothing here reads: a worker runs them only where the owner listed them. */
@@ -230,7 +249,7 @@ function commandVerdicts(words, dir, scope, sources = []) {
         if (!local(w))
             return;
         const file = resolvePath(dir, w);
-        if (file === undefined && inSessionTmp(w, scope))
+        if (file === undefined && tmpHoldsNoWork(w, scope))
             return;
         // A glob alone still asks where the owner listed the program, as everywhere else.
         if (file === undefined && (unlisted || (scope.unlisted && /[$`]|^<stdin>$/.test(w)))) {
@@ -249,7 +268,7 @@ function commandVerdicts(words, dir, scope, sources = []) {
             const secrets = file && file !== LOOP && isFolder(file) === false ? secretsAt(file, scope) : [];
             if (secrets.length)
                 out.push(secretsAsk(`${name} ${w}`, secrets));
-            else if (unlisted && name === "tee" && !args.includes("-a") && !/^\/dev\//.test(w) && !inSessionTmp(w, scope) && (file === undefined || (file !== LOOP && existsSync(file) && within(place(scope.worktree ?? scope.root) ?? "", file))))
+            else if (unlisted && name === "tee" && !args.includes("-a") && !/^\/dev\//.test(w) && !tmpHoldsNoWork(w, scope) && (file === undefined || (file !== LOOP && existsSync(file) && within(place(scope.worktree ?? scope.root) ?? "", file))))
                 out.push(refuse(`\`tee ${w}\` may write over a file. Use the Edit tool, or \`tee -a\` to add to it.`));
             else if (scope.unlisted && file === undefined && /\.env/.test(w))
                 out.push(nameThem(`${name} ${w}`));
@@ -286,7 +305,7 @@ function commandVerdicts(words, dir, scope, sources = []) {
             // Which names land there is unknown: any file there may be written over.
             if (unlisted && args.some((a) => /^-[a-zA-Z]*t|^--target-directory/.test(a)))
                 return [refuse(`Write \`${name}\` with the folder last, not with -t, so Orchid can tell what it writes over.`)];
-            const over = file === undefined && inSessionTmp(target, scope) ? undefined : deleteVerdict(file, target, scope, "cp over");
+            const over = file === undefined && tmpHoldsNoWork(target, scope) ? undefined : deleteVerdict(file, target, scope, "cp over");
             if (unlisted && p.slice(0, -1).some((w) => resolvePath(dir, w) === undefined) && over)
                 return [nameThem(words.join(" "))];
             if (file === undefined || file === LOOP || boundary === undefined || holdsWork(file) || (existsSync(file) && !lstatSync(file).isDirectory() && secretsAt(file, scope).length))
@@ -480,7 +499,7 @@ export function destructiveCommand(command, scope) {
             return undefined;
         const file = resolvePath(at.dir, r.target.text);
         // The session's own temp folder holds no work.
-        const temp = inSessionTmp(r.target.text, now);
+        const temp = tmpHoldsNoWork(r.target.text, now);
         if (file === undefined && scope.unlisted && !temp)
             found.push(refuse(`Orchid can't tell which file \`> ${r.target.text}\` empties. Name it from your worktree (\`> sub/name\`) with no \`cd\` before it that may fail, join it to its \`cd\` with &&, or write under \`"$TMPDIR/"\` or a folder \`d=$(mktemp -d)\` made on this line.`));
         const boundary = place(scope.worktree ?? scope.root);

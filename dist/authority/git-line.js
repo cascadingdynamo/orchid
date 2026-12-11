@@ -123,7 +123,18 @@ export function mayRunGit(command, parsed, start) {
 const SCRIPT_SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
 /** `bash "$TMPDIR/run.sh"`: a shell whose only words the shell works out name a file in the session's temp folder (`tmp`), so it runs a script as `bash ./run.sh` does. */
 export function shellOfTmpScript(words, dynamic, tmp) {
-    return SCRIPT_SHELLS.has(words[0] ?? "") && words.slice(1).some((_, i) => dynamic[i + 1]) && words.slice(1).every((w, i) => !dynamic[i + 1] || tmp(w));
+    if (!SCRIPT_SHELLS.has(words[0] ?? ""))
+        return false;
+    // Plain options, never -c (a command string), then the script; its own arguments are the script's, as for `./x.sh "$PWD"`.
+    let i = 1;
+    while (i < words.length && !dynamic[i] && words[i].startsWith("-") && words[i] !== "--") {
+        if (/^-[a-zA-Z]*c|^--/.test(words[i]) && words[i] !== "--")
+            return false;
+        i++;
+    }
+    if (words[i] === "--")
+        i++;
+    return i < words.length && !!dynamic[i] && tmp(words[i]);
 }
 /**
  * For a sandboxed worker in its own worktree (#617 review): whether git may run on a line Orchid
