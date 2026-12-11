@@ -23,9 +23,9 @@ function isReal(file) {
         const st = lstatSync(file);
         return !(st.isFile() && st.size === 0);
     }
-    catch {
-        // Not there, or not reachable: `.claude` may be a file itself.
-        return false;
+    catch (err) {
+        // Not there, `.claude` being a file included. One that can't be looked at may be real, so it stays listed.
+        return !["ENOENT", "ENOTDIR"].includes(err.code ?? "");
     }
 }
 /** What git is told to ignore in `place`: the owner's files and, with a sandbox, each placeholder whose real file isn't there. */

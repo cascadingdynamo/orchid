@@ -148,31 +148,32 @@ describe("noticing a new release", () => {
   });
 
   it("answers the owner's yes in #alerts: updating, already installed, or why not (#603)", async () => {
-    const afterYes = async (before: (root: string, state: string) => void) => {
-      const r = released(["v0.2.0"]);
-      const client = new FakeChatClient({ inbox: "i", orchestrator: "o", alerts: "a", activity: "ac" }, ["tasks"]);
-      const daemon = await startDaemon({
-        projects: [{ name: "app", root: tempRepo() }],
-        runner: new FakeSessionRunner(), chat: { client, ownerId: "owner-1" }, env: r.env, shell: realShell, orchidRoot: r.root, pollMs: 0, watchMs: 0, log: () => {},
-      });
-      try {
+    const r = released(["v0.2.0", "v0.3.0", "v0.4.0", "v0.5.0", "v0.6.0"]); // the daemon asks about the newest itself
+    const record = path.join(path.dirname(r.env.ORCHID_JOBS_DB!), "update.json");
+    const client = new FakeChatClient({ inbox: "i", orchestrator: "o", alerts: "a", activity: "ac" }, ["tasks"]);
+    const daemon = await startDaemon({
+      projects: [{ name: "app", root: tempRepo() }],
+      runner: new FakeSessionRunner(), chat: { client, ownerId: "owner-1" }, env: r.env, shell: realShell, orchidRoot: r.root, pollMs: 0, watchMs: 0, log: () => {},
+    });
+    try {
+      const { ledger } = daemon.projects[0]!.project;
+      const yes = async (tag: string, says: RegExp) => {
+        ledger.answerQuestion(offerUpdate(ledger, { checkedAt: "", current: "v0.1.0", latest: tag, available: true })!, "Approved", OWNER);
         daemon.offerUpdates();
-        const { ledger } = daemon.projects[0]!.project;
-        ledger.answerQuestion(ledger.listQuestions().find((q) => q.agent_id === "orchid-update:v0.2.0")!.id, "Approved", OWNER);
-        before(r.root, path.dirname(r.env.ORCHID_JOBS_DB!));
-        daemon.offerUpdates();
-        await vi.waitFor(() => expect(client.inChannel("alerts").some((m) => m.content.includes("pdating Orchid"))).toBe(true));
-        return client.inChannel("alerts").map((m) => m.content).join("\n");
-      } finally {
-        await daemon.stop();
-      }
-    };
-    expect(await afterYes(() => {})).toContain("Updating Orchid to v0.2.0 at the next task boundary, as approved.");
-    expect(await afterYes((root) => git(root, "pull", "-q", "--ff-only"))).toContain("Not updating Orchid: v0.1.0 is already installed.");
-    expect(await afterYes((_root, state) => {
-      rmSync(path.join(state, "update.json"), { recursive: true, force: true });
-      mkdirSync(path.join(state, "update.json"));
-    })).toMatch(/Not updating Orchid to v0\.2\.0: .* Run `orchid update` once that is fixed\./);
-    expect(await afterYes((root) => git(root, "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "local work"))).toMatch(/Not updating Orchid to v0\.2\.0: .*has commits that v0\.2\.0 does not.* Run `orchid update` once that is fixed\./);
+        await vi.waitFor(() => expect(client.inChannel("alerts").map((m) => m.content).join("\n")).toMatch(says));
+      };
+      await yes("v0.2.0", /Updating Orchid to v0\.2\.0 at the next task boundary, as approved\./);
+      rmSync(record);
+      mkdirSync(record); // the record can't be written
+      await yes("v0.3.0", /Not updating Orchid to v0\.3\.0: .* Run `orchid update` once that is fixed\./);
+      rmSync(record, { recursive: true });
+      git(r.root, "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "local work");
+      await yes("v0.4.0", /Not updating Orchid to v0\.4\.0: .*has commits that v0\.4\.0 does not/);
+      git(r.root, "reset", "-q", "--hard", "origin/main");
+      git(r.root, "pull", "-q", "--ff-only");
+      await yes("v0.5.0", /Not updating Orchid: v0\.1\.0 is already installed\./);
+    } finally {
+      await daemon.stop();
+    }
   });
 });

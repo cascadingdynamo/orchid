@@ -26,9 +26,9 @@ function isReal(file: string): boolean {
   try {
     const st = lstatSync(file);
     return !(st.isFile() && st.size === 0);
-  } catch {
-    // Not there, or not reachable: `.claude` may be a file itself.
-    return false;
+  } catch (err) {
+    // Not there, `.claude` being a file included. One that can't be looked at may be real, so it stays listed.
+    return !["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "");
   }
 }
 
