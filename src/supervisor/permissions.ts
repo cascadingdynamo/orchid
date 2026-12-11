@@ -257,7 +257,7 @@ function sandboxedLine(command: string, scope: BashScope, say: (problem: string,
   const stray = (op: Redirect["op"], text: string, dir: string) => {
     const file = resolveTarget(text, dir === UNKNOWN ? undefined : dir);
     // A name only known when it runs, or the session's own folder: the sandbox decides.
-    if (scope.worktree && (!file || scope.writable?.some((w) => within(tryReal(file) ?? file, tryReal(w) ?? w)))) return;
+    if (scope.worktree && (!file || tryReal(file) === tryReal(scope.worktree) || scope.writable?.some((w) => within(tryReal(file) ?? file, tryReal(w) ?? w)))) return;
     const problem = redirectProblem({ op, target: { text } }, scope, dir === UNKNOWN ? undefined : dir, disk);
     if (problem) say(scope.worktree ? `${problem} For a scratch file, use "$TMPDIR/<name>".` : problem);
   };

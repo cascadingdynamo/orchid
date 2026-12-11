@@ -1,10 +1,16 @@
-import { assignmentWord, walkCommands } from "../shell/walk.js";
+import { ANY_VARIABLE, assignedVariables, assignmentWord, walkCommands } from "../shell/walk.js";
+import { mayStartWith } from "../shell/glob.js";
 /**
  * A line that runs git (#164 review, round 8). Rounds 5 to 7 denied the bash features that change
  * which git runs or what it reads, one at a time, and each review found more. So a line that runs
  * git, or may, is held to a small positive grammar instead, and anything outside it is refused:
  * every word is plain text after quote removal, no variable is set, and beside git there are only
  * the plain commands below. This closes the easy paths; the OS sandbox is the boundary (#106).
+ *
+ * In a sandboxed session (#598, #599) only what can change which git runs, or what it reads, is held
+ * to that: git's own words, variables git reads, and builtins that change this shell. A program
+ * beside git can't reach this shell, and a loop or a variable for a command that isn't git can't
+ * reach git.
  */
 /** The commands a git line may use beside git: none of them changes this shell or reads its words as code. */
 const BESIDE_GIT = new Set([
@@ -19,6 +25,22 @@ const KEYWORDS = new Set(["if", "then", "elif", "else", "while", "until", "do", 
 /** Builtins that set variables. */
 const ASSIGNS = new Set(["declare", "typeset", "local", "readonly", "export", "unset", "read", "mapfile", "readarray", "let", "getopts", "for", "select"]);
 const SET_OPTIONS = new Set(["pipefail", "errexit", "nounset", "xtrace"]);
+/**
+ * In a sandboxed session: the builtins (bash's and zsh's) that run code in this shell or change what a
+ * later word on the line runs. Any other command is a program, which can't change the shell git runs in.
+ */
+const CHANGES_SHELL = new Set("eval source . exec alias unalias trap enable disable hash rehash shopt setopt unsetopt emulate builtin mapfile readarray coproc function functions autoload zmodload fc bind complete".split(" "));
+/** Programs whose arguments are a command, or a script, to run. */
+const RUNS_ITS_WORDS = new Set("sh bash zsh dash ksh fish su env xargs parallel flock watch nohup stdbuf ionice nice timeout time sudo doas setsid strace ltrace unshare nsenter script busybox".split(" "));
+/** Variables git, the loader or the shell reads (any case: zsh ties `path` to PATH, curl reads `http_proxy`). */
+const GIT_READS = /^(GIT|ORCHID|LD|DYLD|SSH|XDG|BASH|ZSH|PERL|LESS|GNUPG|GPG|LC)(_?\w*)$|_PROXY$|^(PATH|HOME|USER|LOGNAME|IFS|ENV|SHELL|SHELLOPTS|CDPATH|FPATH|MANPATH|MODULE_PATH|FUNCTIONS|ALIASES|COMMANDS|PWD|OLDPWD|TMPDIR|PAGER|EDITOR|VISUAL|BROWSER|ZDOTDIR|EMAIL|LANG|PROMPT_COMMAND|PS[0-4]|OPTIND|POSIXLY_CORRECT)$/i;
+/** A git subcommand's operands that may be a glob or braces: it only reads them, or stages or commits what they match. */
+const TAKES_GLOBS = new Set(["add", "commit", "status", "diff", "log", "show", "ls-files", "blame", "grep"]);
+/** An expansion that only gives a value: `$x`, `${x}`, `${x%.ts}`, `$(...)` (its commands are judged on their own). Any other may assign or run code. */
+export const COMPLEX = /\$(?:\(\(|\[|\{(?![A-Za-z_]\w*(?:[%#]{1,2}[^$`{}[\]]*)?\}))/;
+/** Whether a variable changes which program a name runs, or what one loads. */
+export const steersShell = (name) => name === ANY_VARIABLE || GIT_READS.test(name);
+const READ_VARIABLE = (name) => `\`${name}\` is a variable git or the shell reads, so a line that runs git can't set it. Drop it.`;
 const SETS = "A line that runs git can't set variables; run that in a separate command.";
 const LOOP = " To work on several files, name them for git (`git add a.ts b.ts`) or give a pathspec (`git add '*.ts'`).";
 const UNREADABLE = "Orchid cannot read all of this line, and it may run git. Run git on a line of its own, with plain words beside it.";
@@ -55,7 +77,7 @@ function nameMayBeGit(name) {
 /** A word bash takes as it is written: no expansion, substitution, brace, glob or `~`. */
 const literal = (w) => !w.expands && !w.braces && !w.pattern && !w.opaque && w.substitutions.length === 0;
 /** Every item in `list`, its groups' and case arms' too, and those in the commands substituted into its words. */
-function* items(list) {
+export function* items(list) {
     for (const pl of list.pipelines) {
         for (const item of pl.items) {
             yield item;
@@ -96,21 +118,31 @@ export function mayRunGit(command, parsed, start) {
     }
     return undefined;
 }
-/** Why a line that may run git breaks the grammar, or undefined. Assumes mayRunGit; git's own options are judged elsewhere. */
-export function gitLineProblem(parsed, how) {
+/** Every way a line that may run git breaks the grammar. Assumes mayRunGit; git's own options are judged elsewhere. */
+export function gitLineProblems(parsed, how, sandboxed = false) {
     if (!parsed.ok)
-        return UNREADABLE;
+        return [UNREADABLE];
+    const out = [];
     const all = [...items(parsed.script.list)];
     for (const item of all) {
         if (item.kind === "subshell" && item.arith !== undefined)
-            return worked(`((${item.arith}))`);
+            out.push(worked(`((${item.arith}))`));
+        if (sandboxed) {
+            const words = item.kind === "command" ? item.words : item.kind === "case" ? [item.subject, ...item.patterns] : [];
+            const complex = [...words, ...item.redirects.map((r) => r.target)].find((w) => w.expands && COMPLEX.test(w.text));
+            if (complex)
+                out.push(worked(complex.text));
+            else if (item.kind === "command" && item.words.length)
+                out.push(...(sandboxedProblem(item.words) ?? []));
+            continue;
+        }
         if (item.kind === "case")
-            return beside("case");
+            out.push(beside("case"));
         for (const r of item.redirects) {
             if ((r.op === "<<" || r.op === "<<-") && r.target.expands)
-                return "A heredoc on a line that runs git takes a quoted delimiter (<<'EOF') or a body without $ and backticks, which the shell works out when the line runs.";
+                out.push("A heredoc on a line that runs git takes a quoted delimiter (<<'EOF') or a body without $ and backticks, which the shell works out when the line runs.");
             if (r.op !== "<<" && r.op !== "<<-" && !literal(r.target))
-                return worked(r.target.text);
+                out.push(worked(r.target.text));
         }
         if (item.kind !== "command")
             continue;
@@ -121,14 +153,65 @@ export function gitLineProblem(parsed, how) {
         // Alone, or where git is only an argument, "run it separately" would not help: say why git counts.
         if (problem?.startsWith(BESIDE) && (how === "argument" || all.length === 1) && words.slice(1).some((w) => literal(w) && isGit(w.text))) {
             const named = short(words[0].text);
-            return how === "argument"
+            out.push(how === "argument"
                 ? `\`${named}\` with a \`git\` argument can't be checked: Orchid treats it as running git, and it is not one of the plain commands allowed beside git. Run git directly, with its arguments written out.`
-                : `\`${named}\` runs git here, and Orchid judges git only when it runs directly. Run git directly, with its arguments written out.`;
+                : `\`${named}\` runs git here, and Orchid judges git only when it runs directly. Run git directly, with its arguments written out.`);
         }
-        if (problem)
-            return problem;
+        else if (problem)
+            out.push(problem);
     }
+    return out;
+}
+/** Why one command of a sandboxed session's git line may change which git runs or what it reads. */
+function sandboxedProblem(all) {
+    let words = all;
+    while (words.length && literal(words[0]) && KEYWORDS.has(words[0].text))
+        words = words.slice(1);
+    const prefix = [];
+    while (words.length && assignmentWord(words[0].text))
+        prefix.push(...assignedVariables([words[0].text], [words[0].expands])), (words = words.slice(1));
+    const set = [...prefix, ...assignedVariables(words.map((w) => w.text), words.map((w) => w.expands))];
+    const steers = set.find(steersShell);
+    if (steers)
+        return [steers === ANY_VARIABLE ? SETS : READ_VARIABLE(steers)];
+    const [first, ...rest] = words;
+    if (!first)
+        return undefined;
+    const name = first.text;
+    if (!literal(first) && nameMayBeGit(name))
+        return [`\`${short(name)}\` names a command only when the line runs, so it may be git. Name the program in plain text.`];
+    if (isGit(name)) {
+        // `X=1 git ...` hands X to git.
+        if (prefix.length)
+            return [SETS];
+        return gitWordsProblem(words);
+    }
+    const git = /^git-(.+)$/i.exec(name.split(/[\\/]/).at(-1));
+    if (git)
+        return [`\`${short(name)}\` is one of git's own programs; run it as \`git ${git[1]}\` so Orchid can judge it.`];
+    const args = rest.map((w) => w.text);
+    if (CHANGES_SHELL.has(name) || (name === "command" && !/^-[vV]$/.test(args[0] ?? "") && args.length > 0) || (name === "set" && setProblem(args)))
+        return [`\`${short(name)}\` can change what git runs as on this line. Run it in a separate command.`];
+    const tested = arithmeticTest(name, args);
+    if (tested)
+        return [tested];
+    const base = name.split(/[\\/]/).at(-1);
+    const runs = RUNS_ITS_WORDS.has(base) ? args.some((a) => /\bgit\b/i.test(a.replace(/[\\'"]/g, ""))) : !BESIDE_GIT.has(name) && !INERT.has(name) && rest.some((w) => literal(w) && isGit(w.text));
+    if (runs)
+        return [`\`${short(name)}\` runs git here, and Orchid judges git only when it runs directly. Run git directly, with its arguments written out.`];
     return undefined;
+}
+/** Git's own words in a sandboxed session: plain text, but for a quoted commit message and the files a reading subcommand, add or commit is given. */
+function gitWordsProblem(words) {
+    const sub = words[1]?.text ?? "";
+    const bad = words.find((w, i) => {
+        if (literal(w))
+            return false;
+        if (w.expands)
+            return !(sub === "commit" && w.single && !w.opaque && !COMPLEX.test(w.text) && /^(-a?m|--message)$/.test(words[i - 1].text));
+        return !(i > 1 && TAKES_GLOBS.has(sub) && !mayStartWith(w.source, "-") && !w.text.startsWith("~"));
+    });
+    return bad ? [worked(bad.text, sub === "commit")] : undefined;
 }
 /** A word worked out when the line runs. */
 const worked = (text, commit = false) => `\`${short(text)}\` is worked out by the shell when the line runs (a variable, substitution, glob, brace or ~), and a line that runs git takes only plain words. Write the value out, or run that part in a separate command.${commit ? " For a long commit message: git commit -F - <<'EOF'." : ""}`;
@@ -152,16 +235,24 @@ function commandProblem(words) {
             return beside("command");
         if (name === "set" && setProblem(args))
             return beside(`set ${args.join(" ")}`);
-        // `test -v 'a[PATH=1]'` evaluates the subscript as arithmetic, which assigns.
-        if ((name === "test" || name === "[" || name === "[[") && args.some((a) => /^-[vR]$/.test(a)))
-            return `\`${name} -v\` reads its operand as a variable, whose subscript can set variables. Run it in a separate command.`;
-        // `[[ x -eq 0 ]]` evaluates both sides as arithmetic, which reads and sets variables (test and [ do not).
-        const arith = (i) => /^-(eq|ne|lt|le|gt|ge)$/.test(args[i] ?? "") && !(/^[+-]?\d+$/.test(args[i - 1] ?? "") && /^[+-]?\d+$/.test(args[i + 1] ?? ""));
-        if (name === "[[" && args.some((_, i) => arith(i)))
-            return "`[[ a -eq b ]]` evaluates its operands as arithmetic, which can set variables; on a line that runs git give it plain numbers, or run it in a separate command.";
+        return arithmeticTest(name, args) ?? badWord(words);
     }
+    return badWord(words);
+}
+/** Why a test's operands may run as arithmetic, which can set variables or run commands. */
+export function arithmeticTest(name, args) {
+    // `test -v 'a[PATH=1]'` evaluates the subscript as arithmetic, which assigns.
+    if ((name === "test" || name === "[" || name === "[[") && args.some((a) => /^-[vR]$/.test(a)))
+        return `\`${name} -v\` reads its operand as a variable, whose subscript can set variables. Run it in a separate command.`;
+    // `[[ x -eq 0 ]]` evaluates both sides as arithmetic, which reads and sets variables (test and [ do not).
+    const arith = (i) => /^-(eq|ne|lt|le|gt|ge)$/.test(args[i] ?? "") && !(/^[+-]?\d+$/.test(args[i - 1] ?? "") && /^[+-]?\d+$/.test(args[i + 1] ?? ""));
+    if (name === "[[" && args.some((_, i) => arith(i)))
+        return "`[[ a -eq b ]]` evaluates its operands as arithmetic, which can set variables; on a line that runs git give it plain numbers, or run it in a separate command.";
+    return undefined;
+}
+function badWord(words) {
     const bad = words.find((w) => !literal(w));
-    return bad ? worked(bad.text, isGit(name) && args.includes("commit")) : undefined;
+    return bad ? worked(bad.text, isGit(words[0].text) && words.some((w) => w.text === "commit")) : undefined;
 }
 /** `set` with only -e, -u, -x and -o pipefail/errexit/nounset/xtrace. */
 function setProblem(args) {

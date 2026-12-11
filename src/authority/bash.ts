@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, statSync, lstatSync } from "node:fs";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
 import { braceWords, globEscape, globUnescape, hasGlob, LIT, mayExpand, mayExpandPastTilde, mayStartWith, meetName, unmarked } from "../shell/glob.js";
@@ -49,6 +49,8 @@ export interface ShellScope {
   sandboxed?: boolean;
   /** A sandboxed worker's line that names no protected file: a write Orchid can't place is the sandbox's, and the landing hold's, to judge. Set by shellDecision. */
   unseen?: boolean;
+  /** An `unseen` line that names no link and no `ln`: a file it copies or moves is not taken for a link. */
+  linkFree?: boolean;
   /** What the other commands of the line may do to the disk (line-disk.ts); set per command by shellAuthorityProblem. */
   disk?: DiskView;
 }
@@ -186,11 +188,11 @@ function writeProblem(word: string, dir: string, scope: ShellScope, asTree = fal
     // /proc/self/cwd and its kin: an irregular form, refused outright, never modelled (round 16).
     if (processPath(named, "write")) return processRefusal(word);
     const line = disk(scope).at(named, asTree);
-    if (line.linked) return `\`${word}\` may be a link another command on this line makes (or a path through one), which Orchid can't follow before it is there. Run the command that makes the link on a line of its own first.`;
+    if (line.linked && !scope.linkFree) return `\`${word}\` may be a link another command on this line makes (or a path through one), which Orchid can't follow before it is there. Run the command that makes the link on a line of its own first.`;
     // Links are no proof of safety where another command may change them: each spelling judged as written too.
     if (line.relinked) {
       for (const s of line.spellings) {
-        const problem = writtenAsNamed(s, scope, asTree);
+        const problem = writtenAsNamed(s, scope, asTree && !scope.unseen);
         if (problem) return problem;
       }
     }
@@ -206,7 +208,8 @@ function writeProblem(word: string, dir: string, scope: ShellScope, asTree = fal
   if (direct || !asTree) return direct;
   const settings = shellWriteProblem(path.join(file, SETTINGS_FILE), scope);
   // What a folder holds now is no proof where another command of the line may change it.
-  const steady = named === UNKNOWN || !disk(scope).at(named).relinked;
+  // (On an `unseen` line no command names a protected file, so none is taken to put one there.)
+  const steady = scope.unseen || named === UNKNOWN || !disk(scope).at(named).relinked;
   if (settings || !path.isAbsolute(file) || (steady && !existsSync(file))) return settings;
   // A directory (`git checkout -- .`) restores everything under it, the protected files too.
   for (const name of protectedTopFiles(ownerDirection(scope.root))) {
@@ -1013,29 +1016,33 @@ export function everyProblem(problems: readonly string[]): string | undefined {
   return all.length < 2 ? all[0] : `${all.length} things to fix on this line: ${all.map((p, i) => `(${i + 1}) ${p}`).join(" ")}`;
 }
 
-/** Whether `command` names a protected file or folder anywhere, quotes aside. */
+/** Whether `command` names a protected file or folder anywhere, quotes aside, or may enter one by a pattern (`cd .g?t`). */
 function namesProtected(command: string, scope: ShellScope): boolean {
   const flat = command.replace(/[\\'"]/g, "");
-  return protectedNames(ownerDirection(scope.root)).some((n) => new RegExp(`(?<![\\w.-])${n.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/\\s]*")}(?![\\w-])`, "i").test(flat));
+  return /\bcd\s+[^\s;&|]*[*?[{]/.test(flat) || protectedNames(ownerDirection(scope.root)).some((n) => new RegExp(`(?<![\\w.-])${n.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/\\s]*")}(?![\\w-])`, "i").test(flat));
+}
+
+/** Whether a word of `command` is `ln` or rsync (which makes links), or a link on disk. */
+function namesLink(command: string, dir: string): boolean {
+  return command.split(/[\s;&|()<>'"]+/).some((w) => /^(ln|rsync)$/.test(w) || (dir !== UNKNOWN && w !== "" && lstatSync(path.resolve(dir, w), { throwIfNoEntry: false })?.isSymbolicLink()));
 }
 
 function shellDecision(command: string, given: ShellScope): string[] {
-  const scope: ShellScope = { ...given, unseen: given.sandboxed && given.kind === "worker" && !namesProtected(command, given) };
   const out: string[] = [];
-  const start = scope.cwd ?? (scope.kind === "worker" ? (scope.worktree ?? UNKNOWN) : scope.root);
+  const start = given.cwd ?? (given.kind === "worker" ? (given.worktree ?? UNKNOWN) : given.root);
+  const unseen = given.sandboxed && given.kind === "worker" && !namesProtected(command, given);
+  const scope: ShellScope = { ...given, unseen, linkFree: unseen && !namesLink(command, start) };
   const parsed = parseShell(command);
   const git = mayRunGit(command, parsed, start);
   if (git) out.push(...gitLineProblems(parsed, git, scope.sandboxed));
   if (!parsed.ok) return out.length ? out : [unreadableLine(parsed.error)];
   // What each command's neighbours on the line may do to the disk before it runs (round 15).
   const line = new LineDisk(command, start).tracker();
-  // No command of an `unseen` line names a protected file, so none is judged by what another might do to one.
-  const seen = (view: DiskView) => (scope.unseen ? STEADY : view);
   const unsure = walkCommands<string | undefined>(
     command,
     start,
     (words, at, _depth, dynamic, _patterns, sources) => {
-      const view = seen(line.visit(at));
+      const view = line.visit(at);
       const problem = commandProblem(words, at, { ...scope, disk: view }, dynamic, sources);
       if (problem) out.push(view !== STEADY ? becauseOfLine(problem, view, words.join(" "), commandProblem(words, at, { ...scope, disk: STEADY }, dynamic, sources)) : problem);
       return undefined;
@@ -1044,7 +1051,7 @@ function shellDecision(command: string, given: ShellScope): string[] {
     (why) => (git ? "Orchid cannot read all of this line, and it may run git. Run git on a line of its own, with plain words beside it." : unreadableLine(UNSURE[why])),
     0,
     (r, at) => {
-      const view = seen(line.redirect());
+      const view = line.redirect();
       if (!WRITE_OPS.has(r.op) || /^\/dev\/(null|stdout|stderr)$/.test(r.target.text)) return undefined;
       // bash writes a redirect to the one name its glob matches (`> R*` with only ROADMAP.md there): judged as every name it may be.
       const target = { text: r.target.text, source: r.target.source ?? r.target.text };

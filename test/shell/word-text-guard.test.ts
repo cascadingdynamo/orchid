@@ -44,6 +44,22 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   ] as const).map(([file, holds]) => ({ file, holds, why: "skips a word on another host (remote.ts localPathWords), which counts one only when bash leaves it as written (mayExpand)" })),
   // Not a command word.
   { file: "shell/glob.ts", holds: "(-?\\d+|[A-Za-z])\\.\\.", why: "reads a brace sequence's body, inside the brace expander itself" },
+  // #598: the sandboxed grammar. A sandboxed line is a first filter; the OS sandbox is the control.
+  ...([
+    ["shell/shell.ts", "if (w.expands && !bareExpansion"],
+    ["supervisor/permissions.ts", "COMPLEX.test(w.text)"],
+    ["supervisor/permissions.ts", 'const body = item.redirects.find((r) => r.op.startsWith("<<")'],
+    ["authority/git-line.ts", "COMPLEX.test(w.text)"],
+    ["authority/git-line.ts", "name === ANY_VARIABLE || GIT_READS.test(name)"],
+  ] as const).map(([file, holds]) => ({ file, holds, why: "asks which expansions the word holds, from the parser's own reading, or a variable's name" })),
+  ...([
+    ["supervisor/permissions.ts", "const version = words.length === 2"],
+    ["supervisor/permissions.ts", "const syntax = SHELL_WORDS.has("],
+    ["authority/git-line.ts", "if (CHANGES_SHELL.has(name) ||"],
+  ] as const).map(([file, holds]) => ({ file, holds, why: "a word that expands never matches the plain text asked for, and falls to the refusal" })),
+  { file: "supervisor/permissions.ts", holds: "for (const w of writes) if (!w.made && !w.unplaced && local(", why: "skips a word on another host (remote.ts localPathWords); one bash makes is the OS sandbox's" },
+  { file: "authority/bash.ts", holds: "lstatSync(path.resolve(dir, w),", why: "finds a name written on the line; one bash makes is the OS sandbox's" },
+  { file: "authority/destructive.ts", holds: "a path Orchid can't resolve before it runs", why: "adds a note to an ask; the ask stands either way" },
   { file: "shell/glob.ts", holds: "const matchesDots", why: "reads a glob pattern's component, not a word" },
   { file: "shell/shell.ts", holds: "this.s.startsWith(word, this.pos)", why: "the parser reading the command text itself" },
   { file: "shell/walk.ts", holds: 'l.startsWith(name + ":")', why: "a line of /etc/passwd" },
@@ -292,7 +308,6 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["authority/git-line.ts", "if (name === \"command\" && !/^-[vV]$/.test(args[0] ?? \"\")) return beside("],
     ["authority/git-line.ts", "if ((name === \"test\" || name === \"[\" || name === \"[[\") && args.some((a) "],
     ["authority/git-line.ts", "const arith = (i: number) => /^-(eq|ne|lt|le|gt|ge)$/.test(args[i] ?? \"\""],
-    ["authority/git-line.ts", "return bad ? worked(bad.text, isGit(name) && args.includes(\"commit\")) : "],
     ["authority/git-line.ts", "else if (!/^[-+][euxo]+$/.test(a)) return true;"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "a line that may run git is held to git-line.ts first, which refuses it unless every word is literal (`worked`), in the hook and the permission callback alike" })),
   ...([

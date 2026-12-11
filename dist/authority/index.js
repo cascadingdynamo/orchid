@@ -9,7 +9,7 @@ export { ConfirmInDiscord, OWNER_ACTION_EVENT, OWNER_DECISIONS_REFUSED, OWNER_ON
 export { requireIdentityEdit, requireReviewRegistrar, sessionHolder } from "./review-gate.js";
 export { askerTag, ownerAnswered } from "./tags.js";
 export { AGENT_STATE, contentAfter, editProblem, OWNER_CONFIG_KEYS, PROTECTED_FILES, isProtectedPath, protectedChange, protectedUnder, real, shellWriteProblem, tryReal, UnresolvablePath } from "./paths.js";
-export { shellAuthorityProblem, unreadableLine } from "./bash.js";
+export { everyProblem, shellAuthorityProblem, shellAuthorityProblems, unreadableLine } from "./bash.js";
 export { DEFAULT_ROADMAP, ownerDirection, ownerFiles, roadmapPath, roadmapRel } from "./owner-files.js";
 export { checkAfterEdit, EDIT_RESTORED, KEEP_BEFORE_MAX, keepBeforeEdit } from "./after-edit.js";
 export { clearSupervisorLock, ensureSupervisorLock, LOCK_FILE, LOCK_SETTING, makeSupervisorLock, supervision, writeSupervisorLock } from "./supervised.js";

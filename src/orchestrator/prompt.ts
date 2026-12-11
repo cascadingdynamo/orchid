@@ -145,7 +145,7 @@ function bashLines(cmd: string, config: OrchidConfig): string[] {
     `  ${READ_ONLY_NAMES.join(", ")} (with safe arguments; find without -exec), joined with \`&&\` or \`;\` and piped into read-only`,
     "  programs. Orchid refuses a whole line for one word, and then none of it runs: run a command on its own when it might be refused.",
     `  Check for a tool with \`which <tool>\`; versions, builds and installs are a worker's job (\`${cmd} run <kind> --task <id> -- <command>\`).`,
-    "  No `$VAR`, `$( )`, subshells or loops. Put text that holds backticks or `$` in single quotes",
+    "  In the OS sandbox `$VAR`, `$( )`, loops and `node --version` run too, but git's own words stay plain. Put text that holds backticks or `$` in single quotes",
     "  (`stream note s 'use `name(args)`'`); in double quotes bash would run it.",
     "  Write file globs as `./*`, not `*`, and put `--` before file names (`grep -n foo -- ./*.ts`): bash puts each file a glob",
     "  matches in its place, so a file named -R or a jq program becomes an option or a script, and Orchid refuses it. Tell workers too.",

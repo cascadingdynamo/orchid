@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, statSync, lstatSync } from "node:fs";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
 import { braceWords, globEscape, globUnescape, hasGlob, LIT, mayExpand, mayExpandPastTilde, mayStartWith, meetName, unmarked } from "../shell/glob.js";
@@ -8,7 +8,7 @@ import { ANY_VARIABLE, assignedVariables, driveRelativeWord, expandPath, expandW
 import { AGENT_MARKERS, OWNER_LABEL_VAR, SESSION_KEY_VAR } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { execOption, GIT_COMMANDS, gitSubcommand, lfsKind, parseGitArgs } from "./git-args.js";
-import { gitLineProblem, isGit, mayRunGit } from "./git-line.js";
+import { gitLineProblems, isGit, mayRunGit } from "./git-line.js";
 import { discoveredRepoProblem, namedRepoProblem, ownGitPlaces, PLANTED_ADVICE } from "./git-repo.js";
 import { protectedNames, protectedTopFiles, SETTINGS_NAME, shellWriteProblem } from "./paths.js";
 import { ownerDirection } from "./owner-files.js";
@@ -144,12 +144,12 @@ function writeProblem(word, dir, scope, asTree = false) {
         if (processPath(named, "write"))
             return processRefusal(word);
         const line = disk(scope).at(named, asTree);
-        if (line.linked)
+        if (line.linked && !scope.linkFree)
             return `\`${word}\` may be a link another command on this line makes (or a path through one), which Orchid can't follow before it is there. Run the command that makes the link on a line of its own first.`;
         // Links are no proof of safety where another command may change them: each spelling judged as written too.
         if (line.relinked) {
             for (const s of line.spellings) {
-                const problem = writtenAsNamed(s, scope, asTree);
+                const problem = writtenAsNamed(s, scope, asTree && !scope.unseen);
                 if (problem)
                     return problem;
             }
@@ -169,7 +169,8 @@ function writeProblem(word, dir, scope, asTree = false) {
         return direct;
     const settings = shellWriteProblem(path.join(file, SETTINGS_FILE), scope);
     // What a folder holds now is no proof where another command of the line may change it.
-    const steady = named === UNKNOWN || !disk(scope).at(named).relinked;
+    // (On an `unseen` line no command names a protected file, so none is taken to put one there.)
+    const steady = scope.unseen || named === UNKNOWN || !disk(scope).at(named).relinked;
     if (settings || !path.isAbsolute(file) || (steady && !existsSync(file)))
         return settings;
     // A directory (`git checkout -- .`) restores everything under it, the protected files too.
@@ -286,7 +287,10 @@ function leaves(scope, dir, to) {
     const target = to === "-" ? UNKNOWN : expandPath(dir, to);
     if (insideDir(scope.worktree, target))
         return undefined;
-    return `\`${to}\` is outside your worktree (${scope.worktree}). Workers stay in their own worktree: Orchid tells agents apart by it.`;
+    // Where it lands is only known when it runs: the sandbox writes nowhere else, and the session's socket says who it is.
+    if (scope.sandboxed && target === UNKNOWN)
+        return undefined;
+    return `\`${to}\` is outside your worktree (${scope.worktree}). Workers stay in their own worktree: Orchid tells agents apart by it. To read files elsewhere, give their full path (\`cat /path/to/file\`) or use the Read tool.`;
 }
 /**
  * Why git working on `target` is refused (#131): its directory (`-C`, `cd X && git`), the
@@ -750,7 +754,7 @@ function writtenProblem(word, dir, scope, asTree = false, plantedIn) {
         const unplaced = unplaceable(text);
         if (unplaced)
             return unplaced;
-        if (expandPath(dir, text) === UNKNOWN)
+        if (expandPath(dir, text) === UNKNOWN && !scope.unseen)
             return refuse("is written from a folder Orchid can't place (a cd to a glob, a variable or braces before it)");
         return writeProblem(text, dir, scope, asTree);
     };
@@ -760,6 +764,8 @@ function writtenProblem(word, dir, scope, asTree = false, plantedIn) {
     if (alts === undefined)
         return refuse("makes too many names once bash expands its braces");
     for (const alt of alts) {
+        if (unmarked(alt, "$`") >= 0 && scope.unseen)
+            continue;
         if (unmarked(alt, "$`") >= 0)
             return refuse("holds a variable or command whose value Orchid can't see");
         const parts = alt.split("/");
@@ -772,6 +778,8 @@ function writtenProblem(word, dir, scope, asTree = false, plantedIn) {
         }
         const prefix = globUnescape(parts.slice(0, k).join("/"));
         const base = k === 0 ? dir : prefix === "" ? "/" : expandPath(dir, prefix);
+        if (base === UNKNOWN && scope.unseen)
+            continue;
         if (base === UNKNOWN)
             return refuse("is in a folder Orchid can't place before it runs");
         let candidates = [{ path: "", dotglob: false }];
@@ -988,7 +996,7 @@ function commandProblem(words, at, scope, dynamic, sources) {
     // The one table of what a program writes (src/authority/writes.ts), shared with the callback's read-only check.
     const writes = programWrites(name, argWords);
     if (typeof writes === "string")
-        return writes;
+        return scope.unseen ? undefined : writes;
     // A word that names another host (`host:file`) is no file here, on any host: the callback refuses it (round 20, remote.ts).
     // A write on another host (`rsync src/ host:x`) is the callback's to refuse; a remote source lands here as its remote path's name (writes.ts).
     const local = localPathWords(words, [words[0] ?? "", ...argWords.map((a) => a.source)]);
@@ -1039,23 +1047,45 @@ function becauseOfLine(problem, view, command, alone) {
  */
 export function shellAuthorityProblem(command, scope) {
     // One look at the disk for the whole decision (real-path.ts oneLook, #442).
+    return everyProblem(shellAuthorityProblems(command, scope));
+}
+/** Every reason an agent may not run `command` (#598): one refusal names them all. */
+export function shellAuthorityProblems(command, scope) {
     return oneLook(() => shellDecision(command, scope));
 }
-function shellDecision(command, scope) {
-    const start = scope.cwd ?? (scope.kind === "worker" ? (scope.worktree ?? UNKNOWN) : scope.root);
+/** Several refusals as one, numbered, so the agent fixes them all at once. */
+export function everyProblem(problems) {
+    const all = [...new Set(problems)];
+    return all.length < 2 ? all[0] : `${all.length} things to fix on this line: ${all.map((p, i) => `(${i + 1}) ${p}`).join(" ")}`;
+}
+/** Whether `command` names a protected file or folder anywhere, quotes aside, or may enter one by a pattern (`cd .g?t`). */
+function namesProtected(command, scope) {
+    const flat = command.replace(/[\\'"]/g, "");
+    return /\bcd\s+[^\s;&|]*[*?[{]/.test(flat) || protectedNames(ownerDirection(scope.root)).some((n) => new RegExp(`(?<![\\w.-])${n.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/\\s]*")}(?![\\w-])`, "i").test(flat));
+}
+/** Whether a word of `command` is `ln` or rsync (which makes links), or a link on disk. */
+function namesLink(command, dir) {
+    return command.split(/[\s;&|()<>'"]+/).some((w) => /^(ln|rsync)$/.test(w) || (dir !== UNKNOWN && w !== "" && lstatSync(path.resolve(dir, w), { throwIfNoEntry: false })?.isSymbolicLink()));
+}
+function shellDecision(command, given) {
+    const out = [];
+    const start = given.cwd ?? (given.kind === "worker" ? (given.worktree ?? UNKNOWN) : given.root);
+    const unseen = given.sandboxed && given.kind === "worker" && !namesProtected(command, given);
+    const scope = { ...given, unseen, linkFree: unseen && !namesLink(command, start) };
     const parsed = parseShell(command);
     const git = mayRunGit(command, parsed, start);
-    const grammar = git ? gitLineProblem(parsed, git) : undefined;
-    if (grammar)
-        return grammar;
+    if (git)
+        out.push(...gitLineProblems(parsed, git, scope.sandboxed));
     if (!parsed.ok)
-        return unreadableLine(parsed.error);
+        return out.length ? out : [unreadableLine(parsed.error)];
     // What each command's neighbours on the line may do to the disk before it runs (round 15).
     const line = new LineDisk(command, start).tracker();
-    return walkCommands(command, start, (words, at, _depth, dynamic, _patterns, sources) => {
+    const unsure = walkCommands(command, start, (words, at, _depth, dynamic, _patterns, sources) => {
         const view = line.visit(at);
         const problem = commandProblem(words, at, { ...scope, disk: view }, dynamic, sources);
-        return problem && view !== STEADY ? becauseOfLine(problem, view, words.join(" "), commandProblem(words, at, { ...scope, disk: STEADY }, dynamic, sources)) : problem;
+        if (problem)
+            out.push(view !== STEADY ? becauseOfLine(problem, view, words.join(" "), commandProblem(words, at, { ...scope, disk: STEADY }, dynamic, sources)) : problem);
+        return undefined;
     }, 
     // A line Orchid cannot read may write anything: refused here as by the permission callback (round 13).
     (why) => (git ? "Orchid cannot read all of this line, and it may run git. Run git on a line of its own, with plain words beside it." : unreadableLine(UNSURE[why])), 0, (r, at) => {
@@ -1066,6 +1096,12 @@ function shellDecision(command, scope) {
         const target = { text: r.target.text, source: r.target.source ?? r.target.text };
         const problem = writtenProblem(target, at.dir, { ...scope, disk: view });
         const said = problem ? `\`${r.op} ${r.target.text}\` writes a protected file: ${problem}` : undefined;
-        return said && view !== STEADY ? becauseOfLine(said, view, `${r.op} ${r.target.text}`, writtenProblem(target, at.dir, { ...scope, disk: STEADY })) : said;
+        if (said)
+            out.push(view !== STEADY ? becauseOfLine(said, view, `${r.op} ${r.target.text}`, writtenProblem(target, at.dir, { ...scope, disk: STEADY })) : said);
+        return undefined;
     });
+    // The walk stopped there: one reason is enough where the line already has one.
+    if (unsure && !out.length)
+        out.push(unsure);
+    return out;
 }

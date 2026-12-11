@@ -31,7 +31,7 @@ const positional = (args) => args.filter((a) => !a.startsWith("-"));
  */
 function resolvePath(dir, word) {
     const q = windowsPath(word.replace(/^~(?=\/|$)/, os.homedir()));
-    if (q.includes("$") || /[*?[\]{}]/.test(q) || driveRelative(q))
+    if (/[$`]/.test(q) || q === "<stdin>" || /[*?[\]{}]/.test(q) || driveRelative(q))
         return undefined;
     const abs = path.isAbsolute(q) ? q : dir === UNKNOWN ? undefined : dir + path.sep + q;
     return abs === undefined ? undefined : (tryReal(abs) ?? LOOP);
@@ -44,7 +44,7 @@ function mergeAsks(asks) {
     const a = asks;
     if (!a.length)
         return undefined;
-    return { class: "ask", kind: a[0].kind, what: a.map((x) => x.what).join("; "), lost: [...new Set(a.flatMap((x) => x.lost))], ownWork: a.every((x) => x.ownWork) };
+    return { class: "ask", kind: a[0].kind, what: a.map((x) => x.what).join("; "), lost: [...new Set(a.flatMap((x) => x.lost))], ownWork: a.every((x) => x.ownWork), ...(a.some((x) => x.unresolved) ? { unresolved: true } : {}) };
 }
 function mergeArchive(vs) {
     const paths = vs.flatMap((v) => (v.class === "archive" ? v.paths : []));
@@ -56,7 +56,7 @@ function mergeArchive(vs) {
  */
 function deleteVerdict(file, word, scope, how) {
     if (file === undefined) {
-        return { class: "ask", kind: "delete", what: `${how} ${word}: a path Orchid can't resolve before it runs`, lost: [`whatever ${word} names`], ownWork: false };
+        return { class: "ask", kind: "delete", what: `${how} ${word}: a path Orchid can't resolve before it runs`, lost: [`whatever ${word} names`], ownWork: false, ...(/[$`]/.test(word) || word === "<stdin>" ? { unresolved: true } : {}) };
     }
     const boundary = place(scope.worktree ?? scope.root);
     const root = place(scope.root);

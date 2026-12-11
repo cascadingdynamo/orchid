@@ -2,10 +2,11 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { worktreesRoot } from "../../src/authority/index.js";
+import { shellAuthorityProblem, worktreesRoot } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
-import { DEFAULT_CONFIG } from "../../src/config.js";
+import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { FakeSessionRunner, type FakeSession } from "../../src/supervisor/fake.js";
+import { decidePermission } from "../../src/supervisor/permissions.js";
 import type { StartOptions } from "../../src/supervisor/session.js";
 import { deal, SANDBOX_HOST, tempRepo, testProject } from "../helpers.js";
 import { testSupervisor } from "../test-supervisor.js";
@@ -18,6 +19,37 @@ import { testSupervisor } from "../test-supervisor.js";
  */
 type Verdict = "both" | "worker" | "orchestrator";
 
+/** Lines beside git that the strict grammar (restricted mode, Windows) passes too. */
+const PLAIN: [Verdict, string][] = [
+  ["worker", 'git add a.ts b.ts && git commit -m "msg"'],
+  ["worker", "git commit -F - <<'EOF'\nfix: the thing\n\nBody with $HOME and `ticks`.\nEOF"],
+  ["worker", "git commit -F - <<EOF\nplain body\nEOF"],
+  ["both", "cd sub && git status"],
+  ["both", "(cd sub && git status)"],
+  ["both", "git log --oneline | head -5"],
+  ["worker", "npm test && git push"],
+  ["both", "set -euo pipefail; git status"],
+  ["both", "set -e && set -o pipefail && set -x && git status"],
+  ["both", "if git diff --quiet; then echo clean; fi"],
+  ["both", "if git diff --quiet; then echo same; elif true; then git status; else git log; fi"],
+  ["both", "until git diff --quiet; do git status; done"],
+  ["both", "! git diff --quiet"],
+  ["both", "git status; ls"],
+  ["worker", "git status && make test"],
+  ["both", "command -v git >/dev/null && git --version"],
+  ["both", "if [ -d .git ]; then git status; fi"],
+  ["both", "git diff --quiet || echo changed"],
+  ["both", "git log HEAD~1 -- 'src/*.ts' && git show HEAD@{1}:README.md"],
+  ["worker", "git add '*.ts' && git diff --cached --stat > /dev/null 2>&1"],
+  ["worker", "mkdir -p out && git diff > out/d.patch"],
+  ["both", "{ git status; git log -1; }"],
+  ["both", "grep -rn git README.md"],
+  ["both", "which git"],
+  ["worker", "type git && man git"],
+  ["both", "[[ -d .git ]] && git status"],
+  ["both", "[[ -n x ]] && [[ 1 -lt 2 ]] && git status"],
+];
+
 /** Lines that must run, and for whom. A worker runs any program; the orchestrator inspects. */
 const ALLOWED: [Verdict, string][] = [
   // Looking around.
@@ -28,28 +60,8 @@ const ALLOWED: [Verdict, string][] = [
   ["worker", 'for f in $(git ls-files); do echo "== $f"; head -60 -- "$f"; done; npm config get registry; orchid run --help 2>&1 | head -30'], // run3
   ["both", "cat ROOT/.orchid/plans/t.md; git status --short; ls -la"],
   ["both", "cd PLACE && grep -n -i -e merge -e master -- package.json; ls -la -- package.json; cat a.ts"], // run2
-  ["both", "git log --oneline | head -5"],
   ["both", "git status --short && git diff --stat | tail -20"],
   ["both", "git diff src/*.ts | head -40; git log --oneline -3 -- './*.ts'"],
-  ["both", "git log HEAD~1 -- 'src/*.ts' && git show HEAD@{1}:README.md"],
-  ["both", "git status; ls"],
-  ["both", "cd sub && git status"],
-  ["both", "(cd sub && git status)"],
-  ["both", "{ git status; git log -1; }"],
-  ["both", "if git diff --quiet; then echo clean; fi"],
-  ["both", "if git diff --quiet; then echo same; elif true; then git status; else git log; fi"],
-  ["both", "until git diff --quiet; do git status; done"],
-  ["both", "! git diff --quiet"],
-  ["both", "git diff --quiet || echo changed"],
-  ["both", "if [ -d .git ]; then git status; fi"],
-  ["both", "[[ -d .git ]] && git status"],
-  ["both", "[[ -n x ]] && [[ 1 -lt 2 ]] && git status"],
-  ["both", "set -euo pipefail; git status"],
-  ["both", "set -e && set -o pipefail && set -x && git status"],
-  ["both", "command -v git >/dev/null && git --version"],
-  ["both", "grep -rn git README.md"],
-  ["both", "which git"],
-  ["worker", "type git && man git"],
   ["both", "find . -name '*.ts' -not -path './node_modules/*' | sort | head"],
   ["worker", "for f in a.ts b.ts; do wc -l \"$f\"; done"],
   ["both", "jq -r .name package.json; sed -n '1,5p' a.ts; grep -rn foo src | wc -l"],
@@ -58,9 +70,9 @@ const ALLOWED: [Verdict, string][] = [
   // Making and changing files.
   ["worker", "mkdir -p bin src test .github/workflows"],
   ["worker", "mkdir -p bin src && cat > src/x.js <<'E'\nconst a = `${b}`;\nE\nsed -i 's/a/b/; s|x|y|g' src/x.js && node --check src/x.js; ls -la src"],
-  ["worker", "mkdir -p out && git diff > out/d.patch"],
   ["worker", "cp a.ts src/a2.ts && mv src/a2.ts src/a3.ts && rm -f src/a3.ts"],
   ["worker", "cp -r src lib && touch lib/new.ts && chmod +x lib/new.ts"],
+  ["worker", "cp -r src lib; sed -i 's/a/b/' lib/s.ts && cp lib/s.ts . && mv lib lib2 && cp -R lib2/* sub/"],
   ["worker", "sed -i 's/a/b/' a.ts"],
   ["worker", "sed -i -E 's/^(import .*);$/\\1/' src/*.ts && git diff --stat"],
   ["worker", "echo hi > a.txt; printf '%s\\n' x >> a.txt; tee b.txt < a.txt > /dev/null"],
@@ -73,7 +85,6 @@ const ALLOWED: [Verdict, string][] = [
   ["worker", "npm init -y && npm install commander"],
   ["worker", "npm install mdast-util-gfm github-slugger 2>&1 | tail -5; cat package.json"], // run3
   ["worker", "npm ci && npm run build && npm test 2>&1 | tail -20"],
-  ["worker", "npm test && git push"],
   ["worker", "pnpm install --frozen-lockfile; yarn --version"],
   ["worker", "X=1 npm test"],
   ["worker", "CI=1 npx vitest run test/a.test.ts 2>&1 | tail -30"],
@@ -83,18 +94,13 @@ const ALLOWED: [Verdict, string][] = [
   ["worker", "cargo build && cargo test; cargo fmt"],
   ["worker", "go build ./... && go test ./... && gofmt -l ."],
   ["worker", "make && make test"],
-  ["worker", "git status && make test"],
   ["worker", "timeout 60 npm test; echo \"exit $?\"; git status --short"],
   ["worker", "orchid run test --task t --stream s1 -- npm test"],
   ["worker", "(node server.js & sleep 1; curl -s localhost:3000; kill %1)"],
   ["worker", "bash scripts/check.sh && git status"],
   // Committing the way Orchid expects.
-  ["worker", 'git add a.ts b.ts && git commit -m "msg"'],
   ["worker", "git add -A && git commit -m 'feat: x'"],
-  ["worker", "git add '*.ts' && git diff --cached --stat > /dev/null 2>&1"],
   ["worker", "git add src/*.ts && git commit -qm wip && git log --oneline -3"],
-  ["worker", "git commit -F - <<'EOF'\nfix: the thing\n\nBody with $HOME and `ticks`.\nEOF"],
-  ["worker", "git commit -F - <<EOF\nplain body\nEOF"],
   ["worker", "git commit -m \"$(cat <<'EOF'\nfeat: x\n\nbody\nEOF\n)\""],
   ["worker", "npm test && git add -A && git commit -m 'fix: y' && git status --short && orchid task show t"],
 ];
@@ -181,11 +187,12 @@ const REFUSED: [Verdict, string][] = [
 const SLICES = 8;
 
 describe.skipIf(!SANDBOX_HOST)("everyday lines through the hook and the supervisor, sandboxed (#598, #599)", () => {
-  async function session() {
+  async function session(config: OrchidConfig = DEFAULT_CONFIG) {
     const repo = tempRepo();
+    if (config !== DEFAULT_CONFIG) writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify(config));
     const project = testProject(repo);
     const runner = new FakeSessionRunner(() => undefined);
-    const supervisor = testSupervisor({ project, config: DEFAULT_CONFIG, runner, idleCheckMs: 60_000, pluginDir: path.resolve("plugin"), approvalWaitMs: 1, approvalPollMs: 1 });
+    const supervisor = testSupervisor({ project, config, runner, idleCheckMs: 60_000, pluginDir: path.resolve("plugin"), approvalWaitMs: 1, approvalPollMs: 1 });
     const place = path.join(worktreesRoot(repo), "s1");
     execFileSync("git", ["worktree", "add", "-q", "-b", "feat/s1", place], { cwd: repo });
     for (const at of [repo, place]) {
@@ -197,11 +204,11 @@ describe.skipIf(!SANDBOX_HOST)("everyday lines through the hook and the supervis
     await supervisor.startWorker({ agent: "w1", type: "orchid:implementer", prompt: "Do it." });
     const of = (worker: boolean) => runner.sessions.find((s: FakeSession) => (s.options.env.ORCHID_ROLE === "worker") === worker)!;
     /** Why the line doesn't run, or undefined. */
-    const judge = async (role: "worker" | "orchestrator", template: string): Promise<string | undefined> => {
+    const judge = async (role: "worker" | "orchestrator", template: string, how: { unsupervised?: boolean; input?: object } = {}): Promise<string | undefined> => {
       const cwd = role === "worker" ? place : repo;
       const command = template.replaceAll("ROOT", repo).replaceAll("PLACE", cwd);
       const out: string[] = [];
-      await runCli(["hook", "pre-tool-use"], { cwd, env: { ORCHID_ROLE: role, ORCHID_SUPERVISED: "1" }, out: (t) => out.push(t), err: () => {}, stdin: async () => JSON.stringify({ cwd, session_id: "s1", tool_name: "Bash", tool_input: { command } }) });
+      await runCli(["hook", "pre-tool-use"], { cwd, env: { ORCHID_ROLE: role, ...(how.unsupervised ? {} : { ORCHID_SUPERVISED: "1" }) }, out: (t) => out.push(t), err: () => {}, stdin: async () => JSON.stringify({ cwd, session_id: "s1", tool_name: "Bash", tool_input: { command, ...how.input } }) });
       const said = out.length ? (JSON.parse(out.join("\n")) as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string } }).hookSpecificOutput : undefined;
       if (said?.permissionDecision === "deny") return `hook: ${said.permissionDecisionReason}`;
       const can: NonNullable<StartOptions["canUseTool"]> = of(role === "worker").options.canUseTool!;
@@ -210,9 +217,41 @@ describe.skipIf(!SANDBOX_HOST)("everyday lines through the hook and the supervis
     };
     return { judge };
   }
+  it("passes the plain lines in restricted mode's strict grammar too", () => {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, "sub"));
+    for (const [, line] of PLAIN) for (const kind of ["worker", "orchestrator"] as const) expect(shellAuthorityProblem(line, { kind, root: repo, worktree: kind === "worker" ? repo : undefined, cwd: repo }), `${kind}: ${line}`).toBeUndefined();
+  });
+
+  it("names every problem in one refusal, the hook's and the supervisor's", async () => {
+    const { judge } = await session();
+    const why = await judge("worker", "GIT_DIR=x git status; sudo ls; echo x > /etc/x");
+    expect(why).toMatch(/^hook: .*3 things to fix on this line: .*`sudo` is not allowed.*`> \/etc\/x` writes outside your worktree/s);
+    expect(await judge("orchestrator", "npm test; echo x > a.txt")).toMatch(/2 things to fix on this line/);
+  });
+
+  it("judges as strictly as restricted mode unless the hook's session is surely sandboxed", async () => {
+    const line = "for f in a; do echo $f; done; git status";
+    const { judge } = await session();
+    expect(await judge("worker", line)).toBeUndefined();
+    expect(await judge("worker", line, { unsupervised: true })).toMatch(/^hook: /);
+    expect(await judge("worker", line, { input: { dangerouslyDisableSandbox: true } })).toMatch(/^hook: /);
+    const open = await session({ ...DEFAULT_CONFIG, agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, required: false } });
+    expect(await open.judge("worker", line)).toMatch(/^hook: /);
+  });
+
+  it("holds a worker to workerBash once the owner takes a program off it", () => {
+    const place = tempRepo();
+    const ctx = { agentId: "w", worktree: place, root: place, cwd: place, sandboxed: true };
+    const allow = (command: string, workerBash: string[]) => decidePermission("Bash", { command }, ctx, { ...DEFAULT_CONFIG, workerBash }).allow;
+    expect(allow("mkdir x", [...DEFAULT_CONFIG.workerBash, "extra"])).toBe(true);
+    expect(allow("mkdir x", ["git", "node"])).toBe(false);
+    expect(allow("node x.js; git status", ["git", "node"])).toBe(true);
+  });
+
   const roles = (v: Verdict) => (v === "both" ? (["worker", "orchestrator"] as const) : [v]);
 
-  const slices = deal([...ALLOWED.map((x) => [true, ...x] as const), ...REFUSED.map((x) => [false, ...x] as const)], SLICES);
+  const slices = deal([...[...PLAIN, ...ALLOWED].map((x) => [true, ...x] as const), ...REFUSED.map((x) => [false, ...x] as const)], SLICES);
   it.each(slices.map((s, i) => [i + 1, s] as const))("runs what agents need and refuses what they may not do (slice %i)", async (_, slice) => {
     const { judge } = await session();
     const wrong: string[] = [];
