@@ -13,7 +13,7 @@ The branch is the one git picks (your init.defaultBranch), and setup and `orchid
 branch Orchid will land work on and why, or ask you to set `merge.base` when they can't tell
 ([Merging](merging.md#required-checks)); neither writes a branch into your config.
 `orchid init` never commits. In a repository with no commits yet it ends with the commands to run
-(`git add -A`, then `git commit -m "chore: initial commit"`), and `orchid supervise` stops there
+(`git add -A`, then `git commit --allow-empty -m "chore: initial commit"`), and `orchid supervise` stops there
 with the same sentence until that first commit exists; with no git name and email it says to set
 them first (`git config user.name` and `user.email`, here or with `--global`). When the checkout's
 branch has no commits but another branch does, it says to switch to that one instead. Supervise stops before it reads
