@@ -1,12 +1,12 @@
-import { lstatSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { protectedHold, protectedFilesChanged, cleanUpMerged, markMerged } from "./land.js";
-import { baseOf, prRequired, streamTasks } from "./merge.js";
+import { baseOf, landsLocally, streamTasks } from "./merge.js";
 import { awaitingMerge } from "./next.js";
 import { preMergeHold } from "./pre-merge.js";
 import { spikeNeverLands } from "./spike.js";
 import { noteProtectedWrite } from "../authority/protected-write.js";
-import { runGit } from "../git/daemon-git.js";
+import { runGit, spawnGit } from "../git/daemon-git.js";
 import { blobAt, changedFiles, changes, commitAt, currentBranch, emptyTree, filteredFiles, isAncestor, mergedTree, mergeDrivers, mergeInputs, symbolicTarget, WORKTREE } from "../git/gate-read.js";
 import { openWarnings } from "../ledger/warnings.js";
 import { LINE_BREAK } from "../text/lines.js";
@@ -75,10 +75,10 @@ const unread = (r) => held("orchid", r.ok ? "" : `${r.why}. ${r.fix}`);
 const listed = (files) => `${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}`;
 /**
  * Merge `sha` of the stream into local main for the owner, then do what follows a merge. Safe to
- * run again: work already on main is only recorded. `terminal`: the owner runs it themselves, so
- * their yes covers the protected files too, as it does for a PR.
+ * run again: work already on main is only recorded. Neither the ✅ nor the command shows the
+ * protected files it changes, so those ask on their own.
  */
-export function landLocally(env, stream, sha, o = {}) {
+export function landLocally(env, stream, sha) {
     const { ledger, root, config } = env;
     const base = baseOf(config);
     const baseRef = `refs/heads/${base}`;
@@ -124,12 +124,15 @@ export function landLocally(env, stream, sha, o = {}) {
     const review = preMergeHold(ledger, root, config, stream, { headSha: sha, baseSha: before });
     if (review)
         return held(review.kind === "findings" ? "stream" : "orchid", review.text);
-    if (!o.terminal) {
-        const guarded = protectedHold(ledger, root, config, stream, { headSha: sha, baseSha: before });
-        // Its question is the owner's one notice.
-        if (guarded.hold)
-            return held("orchid", guarded.hold);
-    }
+    const guarded = protectedHold(ledger, root, config, stream, { headSha: sha, baseSha: before });
+    // Its question is the owner's one notice.
+    if (guarded.hold)
+        return held("orchid", guarded.hold);
+    const busy = gitUnderWay(root, base);
+    if (!busy.ok)
+        return unread(busy);
+    if (busy.out)
+        return held("owner", `You are in the middle of a Git ${busy.out}. Finish or abort it; Orchid then merges on its own.`);
     const target = mergeTarget(root, before, sha, `Merge ${s.branch}`);
     if ("hold" in target)
         return { merged: false, hold: target.hold };
@@ -146,13 +149,27 @@ export function landLocally(env, stream, sha, o = {}) {
     if (!at.ok)
         return unread(at);
     if (at.out === baseRef) {
-        const problem = overwrites(root, commit, files.out);
-        if (problem)
-            return { merged: false, hold: problem };
+        const mine = ownersWork(root, commit, files.out);
+        if (!mine.ok)
+            return unread(mine);
+        if (mine.out.clash.length)
+            return held("owner", inTheWay(mine.out.clash));
+        // Already what the merge writes (a merge cut short): git takes the file once the index says so.
+        for (const e of mine.out.same) {
+            const r = runGit(["-C", root, "update-index", "--add", "--cacheinfo", `${e.mode},${e.oid},${e.file}`], { cwd: root, what: "git update-index" });
+            if (!r.ok)
+                return held("orchid", `${r.why}.`);
+        }
         const protectedFiles = protectedFilesChanged(root, config, sha, before).files;
-        const m = runGit(["-C", root, "merge", "-q", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", commit], { cwd: root, what: "git merge" });
-        if (!m.ok)
-            return held("orchid", `${m.why}.`);
+        const m = spawnGit(["-C", root, "merge", "-q", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", commit], { cwd: root, encoding: "utf8" });
+        if (m.status !== 0) {
+            // git names what it would write over (staged, hidden or ignored work) one to a line, after a tab.
+            const lines = String(m.stderr ?? "").split(LINE_BREAK);
+            const named = lines.filter((l) => l.startsWith("\t")).map((l) => l.trim());
+            if (named.length)
+                return held("owner", inTheWay(named));
+            return held("orchid", `git merge failed: ${m.error?.message ?? lines.find((l) => l.trim() && !l.startsWith("hint:")) ?? `exit ${m.status}`}.`);
+        }
         // The owner's yes covered these: the watch over them takes the new text as Orchid's own write.
         for (const f of protectedFiles) {
             const text = blobAt(root, commit, f.path);
@@ -201,29 +218,75 @@ function mergeTarget(root, before, sha, message) {
     const made = runGit(["-C", root, "commit-tree", merged.out.tree, "-p", before, "-p", sha, "-m", message], { cwd: root, what: "git commit-tree" });
     return made.ok ? { commit: made.out.trim() } : { hold: { who: "owner", text: `${made.why}.` } };
 }
-/** The owner's uncommitted work the merge would write over, or undefined. Git refuses these too; this names them. */
-function overwrites(root, commit, files) {
-    const bad = (r) => ({ who: "orchid", text: r.ok ? "" : `${r.why}. ${r.fix}` });
+const inTheWay = (files) => `You have uncommitted work in ${listed(files)}, which it changes too. Commit or move ${files.length === 1 ? "that file" : "those files"}; Orchid then merges it on its own.`;
+/**
+ * The owner's uncommitted files the merge writes to: those it would write over (`clash`; git refuses
+ * most of them too, this names them), and those that already hold what it writes (`same`).
+ */
+function ownersWork(root, commit, files) {
     const dirty = changes(root, "HEAD", WORKTREE);
     if (!dirty.ok)
-        return bad(dirty);
+        return dirty;
+    const differs = changes(root, commit, WORKTREE);
+    if (!differs.ok)
+        return differs;
     const added = changes(root, "HEAD", commit, "A");
     if (!added.ok)
-        return bad(added);
+        return added;
     const touched = new Set(files);
+    // Tracked: dirty ones. Untracked: a file where it adds one; a folder there is git's to judge.
     const there = (f) => {
         try {
-            lstatSync(path.join(root, f));
-            return true;
+            return !lstatSync(path.join(root, f)).isDirectory();
         }
         catch {
             return false;
         }
     };
-    const clash = [...new Set([...dirty.out.filter((f) => touched.has(f)), ...added.out.filter(there)])].sort();
-    if (!clash.length)
-        return undefined;
-    return { who: "owner", text: `You have uncommitted work in ${listed(clash)}, which it changes too. Commit or move ${clash.length === 1 ? "that file" : "those files"}; Orchid then merges it on its own.` };
+    const tracked = dirty.out.filter((f) => touched.has(f));
+    const clash = new Set();
+    const same = [];
+    for (const file of new Set([...tracked, ...added.out.filter(there)])) {
+        const r = runGit(["--literal-pathspecs", "-C", root, "ls-tree", "-z", commit, "--", file], { cwd: root, what: "git ls-tree" });
+        if (!r.ok)
+            return r;
+        const [mode, , oid] = r.out.slice(0, Math.max(0, r.out.indexOf("\t"))).split(" ");
+        let holds = tracked.includes(file) && !differs.out.includes(file);
+        if (!holds && oid && mode !== "120000" && there(file) && !lstatSync(path.join(root, file)).isSymbolicLink()) {
+            const h = runGit(["-C", root, "hash-object", "--no-filters", "--", file], { cwd: root, what: "git hash-object" });
+            if (!h.ok)
+                return h;
+            holds = h.out.trim() === oid;
+        }
+        if (!holds)
+            clash.add(file);
+        else if (mode && oid)
+            same.push({ file, mode, oid });
+    }
+    return { ok: true, out: { clash: [...clash].sort(), same } };
+}
+/**
+ * What git is in the middle of in the main checkout, or in any other worktree that took `base` to
+ * rebase or bisect it: its HEAD is detached meanwhile, so `base` looks free to move and is not.
+ */
+function gitUnderWay(root, base) {
+    const r = runGit(["-C", root, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], { cwd: root, what: "git rev-parse" });
+    if (!r.ok)
+        return r;
+    const [own, common] = r.out.split(LINE_BREAK);
+    const marks = [["rebase-merge", "rebase"], ["rebase-apply", "rebase"], ["MERGE_HEAD", "merge"], ["CHERRY_PICK_HEAD", "cherry-pick"], ["REVERT_HEAD", "revert"], ["sequencer", "cherry-pick or revert"], ["BISECT_LOG", "bisect"]];
+    const here = marks.find(([f]) => existsSync(path.join(own, f)));
+    if (here)
+        return { ok: true, out: here[1] };
+    const linked = path.join(common, "worktrees");
+    for (const dir of [common, ...(existsSync(linked) ? readdirSync(linked).map((n) => path.join(linked, n)) : [])]) {
+        for (const [f, what, name] of [["rebase-merge/head-name", "rebase", `refs/heads/${base}`], ["rebase-apply/head-name", "rebase", `refs/heads/${base}`], ["BISECT_START", "bisect", base]]) {
+            const file = path.join(dir, f);
+            if (existsSync(file) && readFileSync(file, "utf8").trim() === name)
+                return { ok: true, out: `${what} of ${base} in another worktree` };
+        }
+    }
+    return { ok: true, out: undefined };
 }
 /** The worktree with `ref` checked out, or undefined. */
 function checkedOutAt(root, ref) {
@@ -242,5 +305,5 @@ function checkedOutAt(root, ref) {
 /** Whether a finished stream waits for the owner to say merge: no PR does it, and they have not said yes yet. */
 export function waitsForOwner(env, stream) {
     const s = env.ledger.getStream(stream);
-    return !!s?.branch && awaitingMerge(env.ledger, s) && !spikeNeverLands(env.ledger, stream) && streamTasks(env.ledger, stream).length > 0 && !env.ledger.getSetting(`${LAND_APPROVED_PREFIX}${stream}`) && !prRequired(env.root, env.config).on;
+    return !!s?.branch && awaitingMerge(env.ledger, s) && !spikeNeverLands(env.ledger, stream) && streamTasks(env.ledger, stream).length > 0 && !env.ledger.getSetting(`${LAND_APPROVED_PREFIX}${stream}`) && landsLocally(env.root, env.config);
 }

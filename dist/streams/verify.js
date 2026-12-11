@@ -233,10 +233,28 @@ export function parseVerification(text) {
     }
     return { proof, points };
 }
+/** What the last failed verification found wrong, for the plan of the fix. */
+export const verifyFailedKey = (task) => `task.verify_failed:${task}`;
+/**
+ * The verifier found landed work that does not hold (a point it left unticked, saying what is
+ * wrong): the task is planned again, as after a CI regression or a revert, so the orchestrator
+ * has it fixed without a question. A point the report only left out needs a verifier, not a fix.
+ */
+function reopenForFailedCheck(ledger, task, v) {
+    const wrong = v.points.filter((p) => !p.ok && p.evidence);
+    if (!wrong.length || workState(ledger, task) !== "landed")
+        return false;
+    ledger.setSetting(verifyFailedKey(task.id), JSON.stringify({ commit: v.commit, wrong }));
+    ledger.updateTask(task.id, { status: "planned", stream_id: null });
+    // The landing and this report go when it is done again (`orchid task done`).
+    ledger.logEvent("task.verify_failed", { task: task.id, commit: v.commit, wrong: wrong.map((p) => `${p.text}: ${p.evidence}`) }, v.actor);
+    return true;
+}
 /** Record the verifier's check of landed work: only through checkRecorderProblem's rule (#433). */
 export function recordVerification(ledger, task, v, who) {
     const full = { ...v, at: new Date().toISOString() };
     writeCheckRecord(ledger, task, who, "verify", verifiedKey(task.id), JSON.stringify(full));
     ledger.logEvent("task.verified", { task: task.id, commit: v.commit, ok: v.points.every((p) => p.ok), unchecked: v.points.filter((p) => !p.ok).map((p) => p.text) }, v.actor);
+    reopenForFailedCheck(ledger, ledger.getTask(task.id), full);
     return full;
 }

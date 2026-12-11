@@ -259,17 +259,20 @@ whose CI you don't want to wait on), streams land on local main without a PR (#6
 1. When a stream's last task is done, Orchid asks you in #orchestrator. Your **✅** is a yes to one
    commit, the one its checks passed on. Commits an agent adds later are not merged by it: when the
    next task in the stream is done, Orchid asks again. Without Discord the terminal prints what to
-   do: stop Orchid, run `orchid stream merge <stream>`, start it again.
+   do: stop Orchid, run `orchid stream merge <stream> --commit <sha>`, start it again.
 2. Orchid merges that commit into main itself. Neither you nor an agent runs Git, and an agent's
    `orchid stream merge` is refused. It runs no Git hook, merge driver or filter program from your
-   Git config (Git LFS excepted), and where main has moved it merges both without touching a file first.
+   Git config (a commit that changes Git LFS files waits for you to merge it), and where main has moved it merges both without touching a file first.
+   A project that names a forge lands this way only with `merge.requirePr` set to false.
 3. The stream is marked merged, its branch is cleaned up, its blind review is asked for, and each of
-   its tasks is verified on main, against its issue or, with none, its plan's Done when lines.
+   its tasks is verified on main, against its issue or, with none, its plan's Done when lines. A
+   point the verifier finds broken plans the task again, and the orchestrator has it fixed.
 
 Orchid holds the merge, says why once, and tries again every 5 minutes without another ✅:
 
 - **You have uncommitted work in a file it changes.** #alerts names the files. Commit or move them.
   Other uncommitted files, such as what `orchid init` left, don't matter.
+- **You are in the middle of a Git rebase, merge, cherry-pick, revert or bisect.** Finish or abort it.
 - **It conflicts with main**, or a review warning has no reason yet. The orchestrator has a worker
   fix it in the stream, and you are asked again for the new commit.
 - **It changes protected files**, or a critical area with no blind review yet: the same holds as for

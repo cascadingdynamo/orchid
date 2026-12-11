@@ -4,9 +4,9 @@ import { forgeProblem, projectForge, requireForge } from "./forge/forge.js";
 import { verifiedBase } from "./authority/real-base.js";
 import type { PullRequests } from "./forge/pulls.js";
 import type { CiSource } from "./github/ci.js";
-import { baseOf, prRequired, releaseGates, remoteOf } from "./streams/merge.js";
+import { baseOf, landsLocally, releaseGates, remoteOf } from "./streams/merge.js";
 import { awaitingMerge } from "./streams/next.js";
-import { landApproved, LAND_APPROVED_PREFIX, waitsForOwner } from "./streams/local-land.js";
+import { builtCommit, landApproved, LAND_APPROVED_PREFIX, waitsForOwner } from "./streams/local-land.js";
 import { landReady } from "./streams/land.js";
 import { LAND_PASS_MS, landPassDone } from "./streams/pressure.js";
 import { bringBackStreams } from "./streams/bring-back.js";
@@ -325,7 +325,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     for (const c of checks) c();
     if (!ledger.settingsWithPrefix(LAND_APPROVED_PREFIX).length) return;
     const cfg = configOf(r);
-    if (!cfg || prRequired(paths.root, cfg).on) return;
+    if (!cfg || !landsLocally(paths.root, cfg)) return;
     const say = (line: string) => {
       log(`[${r.entry.name}] ${line}`);
       trace(ledger, "autoLand", line, { to: "ledger" });
@@ -355,8 +355,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (!cfg) return;
       mergeTold.add(key);
       if (!waitsForOwner({ ledger, root: paths.root, config: cfg }, s.id)) continue;
-      const name = terminalSafe(s.id);
-      tell(`${NEEDS_YOU} [${r.entry.name}] Stream ${name} is finished. To merge it into main: ${r.supervisor ? "stop Orchid (Ctrl+C), " : ""}run \`orchid stream merge ${name}\`${r.supervisor ? `, then start Orchid again with \`${startCommand}\`` : ""}.`);
+      const sha = builtCommit(ledger, paths.root, s.id);
+      if (!sha) continue;
+      const name = `${terminalSafe(s.id)} --commit ${sha.slice(0, 10)}`;
+      tell(`${NEEDS_YOU} [${r.entry.name}] Stream ${terminalSafe(s.id)} is finished. To merge it into main: ${r.supervisor ? "stop Orchid (Ctrl+C), " : ""}run \`orchid stream merge ${name}\`${r.supervisor ? `, then start Orchid again with \`${startCommand}\`` : ""}.`);
     }
   };
   /** Log a line and leave it as the actor's trace (src/actors/registry.ts). */

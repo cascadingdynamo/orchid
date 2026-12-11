@@ -42,7 +42,7 @@ import { Links, linkingClient } from "./links.js";
 import { recordingClient, recordingNotifier } from "./record.js";
 import { archiveOldAttachments, attachmentLines, saveAttachments, tooBigReply, withAttachments, type SavedAttachment } from "./attachments.js";
 import { OUTSIDE_REPLY, ProjectScope, scopedClient, type DiscordProjects } from "./projects.js";
-import { prRequired } from "../streams/merge.js";
+import { landsLocally, prRequired } from "../streams/merge.js";
 import { approveLanding, builtCommit } from "../streams/local-land.js";
 import { notNow, notNowText, type NotNowResult } from "../direction/not-now.js";
 import { precision, precisionBadge } from "../direction/record.js";
@@ -481,12 +481,14 @@ export class ControlBot {
   }
 
   /** Whether finished streams land through PRs that Orchid opens and merges itself. */
-  private landsItself(): boolean {
+  /** How a finished stream reaches main: its PR, which Orchid merges; the owner's ✅; or a PR the orchestrator merges (a forge without CI). */
+  private landing(): "pr" | "local" | "hand" {
     try {
       const root = this.options.project.paths.root;
-      return prRequired(root, loadConfig(root)).on;
+      const config = loadConfig(root);
+      return prRequired(root, config).on ? "pr" : landsLocally(root, config) ? "local" : "hand";
     } catch {
-      return false;
+      return "hand";
     }
   }
 
@@ -1280,7 +1282,9 @@ export class ControlBot {
       const thread = this.ledger.getSetting(`forum:stream:${stream.id}`);
       const head = `Stream ${thread ? this.links.thread(stream.display_name, thread) : stream.display_name} has finished all its tasks and waits to be merged (branch ${stream.branch ?? "?"}${pr ? `, ${this.links.pr(pr.number)}` : ""}). Its slot is free.`;
       // Where streams land through PRs, Orchid merges them itself (src/streams/land.ts): nothing to ask.
-      if (this.landsItself()) await this.post("orchestrator", `${head} Orchid merges its PR once the checks are green.`);
+      const how = this.landing();
+      if (how === "pr") await this.post("orchestrator", `${head} Orchid merges its PR once the checks are green.`);
+      else if (how === "hand") await this.post("orchestrator", `${head} Orchid found no CI to wait for, so the orchestrator merges its PR. To merge on this machine without PRs, set merge.requirePr to false.`);
       else if (sha) await this.postWithShortcut(`${head} React ✅ and Orchid merges commit ${sha.slice(0, 7)} into main.`, "✅", { action: "merge", stream: stream.id, sha });
       else await this.post("orchestrator", `${head} Orchid can't merge it yet: it has no record of a commit whose checks passed, so a task in it has to be finished again.`);
       // After the post: one Discord did not take is offered again.

@@ -67,6 +67,14 @@ export function prRequired(root, config) {
         return { on: false, why: "no CI files" };
     return { on: true, why: `the ${remote} remote runs CI (${ci})` };
 }
+/**
+ * Whether finished work lands on local main, on the owner's yes (src/streams/local-land.ts): never
+ * in a project that names a forge, unless the owner set `merge.requirePr` to false. prRequired
+ * alone can't say: it looks for CI files in the checkout, and the owner's branch may have none.
+ */
+export function landsLocally(root, config) {
+    return !prRequired(root, config).on && (config.merge?.requirePr === false || !(config.github?.repo || config.forge));
+}
 /** The stream's tasks that still count (dropped ones don't). */
 export function streamTasks(ledger, stream) {
     return ledger.streamTasks(stream).filter((t) => t.status !== "dropped");

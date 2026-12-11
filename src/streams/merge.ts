@@ -78,6 +78,15 @@ export function prRequired(root: string, config: Omit<LandingConfig, "release"> 
   return { on: true, why: `the ${remote} remote runs CI (${ci})` };
 }
 
+/**
+ * Whether finished work lands on local main, on the owner's yes (src/streams/local-land.ts): never
+ * in a project that names a forge, unless the owner set `merge.requirePr` to false. prRequired
+ * alone can't say: it looks for CI files in the checkout, and the owner's branch may have none.
+ */
+export function landsLocally(root: string, config: Parameters<typeof prRequired>[1]): boolean {
+  return !prRequired(root, config).on && (config.merge?.requirePr === false || !(config.github?.repo || config.forge));
+}
+
 export interface PrLinks {
   closes: number[];
   plans: string[];

@@ -1,5 +1,6 @@
 import path from "node:path";
 import { linkAt, removeName, replaceFile as replaceUnder } from "../fs/daemon-write.js";
+import { toLf } from "../text/lines.js";
 /**
  * The one writer for the files the daemon's watch guards whole or in part: Claude Code's
  * `.claude/settings*.json` and orchid.config.json. Orchid itself writes them (a skill turned off
@@ -13,7 +14,7 @@ import { linkAt, removeName, replaceFile as replaceUnder } from "../fs/daemon-wr
  * replaced (a new file and a rename in its own folder), and a folder on the way down from the root
  * that is a link is refused (#333). Its doc comment says what race stays, since Node has no openat.
  */
-/** Per file, the texts this process wrote and the watch has not yet seen. */
+/** Per file, the texts this process wrote and the watch has not yet seen, their line ends as LF: git may check a merged one out with CRLF. */
 const notes = new Map();
 const key = (file) => path.resolve(file);
 const shown = (root, p) => path.relative(root, p).split(path.sep).join("/");
@@ -23,7 +24,7 @@ const refusalFor = (file, root, didNot) => (folder, found) => `${shown(root, fol
 export function noteProtectedWrite(file, text) {
     const k = key(file);
     const mine = notes.get(k) ?? new Set();
-    mine.add(text);
+    mine.add(toLf(text));
     notes.set(k, mine);
 }
 /**
@@ -42,7 +43,7 @@ export function writeProtected(file, text, root) {
 /** Whether this process wrote `text` to `file`; the file's notes are consumed when it did. */
 export function takeProtectedWrite(file, text) {
     const k = key(file);
-    if (!notes.get(k)?.has(text))
+    if (!notes.get(k)?.has(toLf(text)))
         return false;
     notes.delete(k);
     return true;

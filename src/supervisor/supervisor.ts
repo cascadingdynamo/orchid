@@ -2120,6 +2120,12 @@ export class Supervisor {
         }
       } else if (e.kind === "stream.merged_locally") {
         messages.push(`Orchid merged stream ${String(e.payload.stream)} into ${String(e.payload.base)}, with the owner's yes. Ask \`${config.hookCommand} next\`.`);
+      } else if (e.kind === "task.verify_failed") {
+        const wrong = (e.payload.wrong ?? []) as string[];
+        messages.push(
+          `The verifier found that ${String(e.payload.task)}, landed at ${String(e.payload.commit).slice(0, 10)}, does not hold: ${wrong.join("; ")}. ` +
+            `It is planned again: put this in its plan, then have it fixed in a new stream. Ask \`${config.hookCommand} next\`.`,
+        );
       } else if (e.kind === "stream.merge_held" && e.payload.who === "stream") {
         messages.push(
           `The owner said yes to merging stream ${String(e.payload.stream)}, but Orchid can't merge it: ${String(e.payload.why)} Add a task to that stream for a worker to fix it ` +

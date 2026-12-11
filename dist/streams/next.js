@@ -15,7 +15,7 @@ import { savedPr } from "./work-state.js";
 import { finishOffer } from "./finish.js";
 import { pendingBlindReviews } from "./blind-review.js";
 import { awaitingVerification } from "./verify.js";
-import { prRequired } from "./merge.js";
+import { landsLocally } from "./merge.js";
 import { tasksWithOpenQuestion } from "../ledger/questions.js";
 import { roadmapPath } from "../authority/owner-files.js";
 /**
@@ -366,7 +366,7 @@ export function nextWork(ledger, config, orchidDir, root, options = {}) {
         else if (t.status === "ready" && !ready.includes(t))
             parts.push(`${t.id} is ready${depsDone(ledger, t) ? "" : " and waits for the tasks it depends on"}`);
     }
-    const local = !!root && !prRequired(root, config).on;
+    const local = !!root && landsLocally(root, config);
     for (const s of ledger.listStreams()) {
         if (!awaitingMerge(ledger, s) || !ledger.streamTasks(s.id).some((t) => t.status === "done") || isSpikeStream(ledger, s))
             continue;

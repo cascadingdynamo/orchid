@@ -1,5 +1,6 @@
 import path from "node:path";
 import { linkAt, removeName, replaceFile as replaceUnder, type FolderRefusal, type ReplacedLink } from "../fs/daemon-write.js";
+import { toLf } from "../text/lines.js";
 
 export type { ReplacedLink };
 
@@ -17,7 +18,7 @@ export type { ReplacedLink };
  * that is a link is refused (#333). Its doc comment says what race stays, since Node has no openat.
  */
 
-/** Per file, the texts this process wrote and the watch has not yet seen. */
+/** Per file, the texts this process wrote and the watch has not yet seen, their line ends as LF: git may check a merged one out with CRLF. */
 const notes = new Map<string, Set<string>>();
 
 const key = (file: string) => path.resolve(file);
@@ -32,7 +33,7 @@ const refusalFor = (file: string, root: string, didNot: (file: string) => string
 export function noteProtectedWrite(file: string, text: string): void {
   const k = key(file);
   const mine = notes.get(k) ?? new Set<string>();
-  mine.add(text);
+  mine.add(toLf(text));
   notes.set(k, mine);
 }
 
@@ -52,7 +53,7 @@ export function writeProtected(file: string, text: string, root: string): Replac
 /** Whether this process wrote `text` to `file`; the file's notes are consumed when it did. */
 export function takeProtectedWrite(file: string, text: string): boolean {
   const k = key(file);
-  if (!notes.get(k)?.has(text)) return false;
+  if (!notes.get(k)?.has(toLf(text))) return false;
   notes.delete(k);
   return true;
 }

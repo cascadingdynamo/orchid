@@ -68,7 +68,7 @@ import { reservedIdReason } from "../ledger/task-ids.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge, takesNewWork, usageBudget } from "../streams/next.js";
 import { checkLane, streamLane, taskLane } from "../streams/lane.js";
 import { usageLines } from "../streams/usage.js";
-import { afterMerged, baseOf, branchOffBase, currentPr, landedProblem, mergeCallerProblem, openStreamPr, prLinksVerdict, prRequired, remoteOf } from "../streams/merge.js";
+import { afterMerged, baseOf, branchOffBase, currentPr, landedProblem, landsLocally, mergeCallerProblem, openStreamPr, prLinksVerdict, prRequired, remoteOf } from "../streams/merge.js";
 import { gitWorkProbe, landedRef, noteRunBase, streamStart } from "../streams/landed.js";
 import { clearLanding, landingProof, progressLine, statusLabel } from "../streams/work-state.js";
 import { landedOutcomes, refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
@@ -1789,7 +1789,8 @@ export async function runCli(argv, deps) {
     stream
         .command("merge <name>")
         .description("Merge the stream now, then mark it merged and clean up its branch. Through its PR on the forge, once its tasks are done, its review is clean and the required CI checks are green (Orchid also does this by itself); where streams land without PRs, into local main, which only the owner may do.")
-        .action(async (name) => {
+        .option("--commit <sha>", "where streams land without PRs: the commit you say yes to (the command names it when you leave this out)")
+        .action(async (name, opts) => {
         // The owner or the orchestrator, from the main checkout; never a worker. High-risk work
         // waits for the owner's yes unless the owner runs this themselves.
         const caller = mergeCallerProblem(open().paths.root, who(), deps.env.ORCHID_JOB_HELD === "1", deps.cwd);
@@ -1801,16 +1802,23 @@ export async function runCli(argv, deps) {
             throw new Error(`No stream ${name}.`);
         if (p.ledger.getStream(name).status === "merged")
             return deps.out(`${name}: merged`);
-        if (!prRequired(p.paths.root, config).on && !savedPr(p.ledger, name)) {
+        if (landsLocally(p.paths.root, config) && !savedPr(p.ledger, name)) {
             // Nothing but the owner's word stands between the work and main here (#609).
             if (who().kind !== "owner" && who().kind !== "unconfirmed")
                 throw new Error(`Refused: only the owner merges into ${baseOf(config)}. When ${name} is finished Orchid asks them, and merges it on their yes.`);
+            // An agent wrote a button's text, which shows no commit; the ✅ post does (#613 review).
+            if (deps.ownerGrant && !opts.commit)
+                throw new Error(`Refused: this does not say which commit of ${name} it merges. Once ${name} is finished, Orchid posts it in #orchestrator: react ✅ there.`);
             requireOwner(who(), "stream.merged");
             bringBackStreams(p.ledger, p.paths.root, baseOf(config), deps.err);
             const sha = builtCommit(p.ledger, p.paths.root, name);
-            const r = sha ? landLocally({ ledger: p.ledger, root: p.paths.root, config }, name, sha, { terminal: true }) : undefined;
+            if (sha && !opts.commit)
+                throw new Error(`${name} is ready to merge at commit ${sha.slice(0, 10)}. To merge it: orchid stream merge ${name} --commit ${sha.slice(0, 10)}`);
+            if (sha && !(opts.commit.length >= 7 && sha.startsWith(opts.commit)))
+                throw new Error(`Refused: ${name} is now at commit ${sha.slice(0, 10)}, not ${opts.commit}. To merge it: orchid stream merge ${name} --commit ${sha.slice(0, 10)}`);
+            const r = sha ? landLocally({ ledger: p.ledger, root: p.paths.root, config }, name, sha) : undefined;
             if (!r?.merged) {
-                deps.err(`Refused: ${name} is not merged. ${r ? r.hold.text : "Orchid has no record of the commit its checks passed on: finish a task in it first."}`);
+                deps.err(`Refused: ${name} is not merged. ${r ? r.hold.text.replace(/question #(\d+)\)\./, "question #$1). Answer it with `orchid question answer $1 approve`, then run this again.") : "Orchid has no record of the commit its checks passed on: finish a task in it first."}`);
                 taskExit = 1;
                 return;
             }

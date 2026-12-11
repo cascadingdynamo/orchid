@@ -6,7 +6,7 @@ import type { Project } from "../ledger/project.js";
 import { renderStateMarkdown } from "../ledger/state.js";
 import { roadmapRefs } from "../ledger/context.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
-import { prRequired } from "../streams/merge.js";
+import { landsLocally } from "../streams/merge.js";
 import { HOURS, idleState, idleStatus, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
 import { listGoals } from "../direction/goals.js";
 import { awaitedIntents, getIntent, intentTag, openSections, type IntentKind } from "../direction/intent.js";
@@ -177,7 +177,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
     "  stream to open when a slot is free, or why to wait. Work happens in streams: one branch in one worktree,",
     `  at most one editing agent at a time (\`${cmd} stream open|list|update|note\`). Each worker you start reads its`,
     "  stream's notes file and its task's plan first; tell it so, and tell it to add what it learns with",
-    `  \`${cmd} stream note <stream> "..."\`. ${landing(cmd, prRequired(root, config).on)}`,
+    `  \`${cmd} stream note <stream> "..."\`. ${landing(cmd, !landsLocally(root, config))}`,
     `- When \`${cmd} next\` says nothing can start, tell the owner its reason as given: it names what holds work back (a setting`,
     `  such as usage.mode "pace" and the usage reading, or a problem on this machine such as the worker sandbox not starting, with`,
     "  Orchid's own question about it) and what would change it. Don't ask about a held problem again. Don't promise to start a worker then (#241).",

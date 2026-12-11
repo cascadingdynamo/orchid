@@ -17,7 +17,7 @@ import { savedPr } from "./work-state.js";
 import { finishOffer } from "./finish.js";
 import { pendingBlindReviews } from "./blind-review.js";
 import { awaitingVerification } from "./verify.js";
-import { prRequired } from "./merge.js";
+import { landsLocally } from "./merge.js";
 import { tasksWithOpenQuestion } from "../ledger/questions.js";
 import { roadmapPath } from "../authority/owner-files.js";
 
@@ -377,7 +377,7 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
     else if (t.status === "running" || t.status === "paused") parts.push(`${t.id} is ${t.status}`);
     else if (t.status === "ready" && !ready.includes(t)) parts.push(`${t.id} is ready${depsDone(ledger, t) ? "" : " and waits for the tasks it depends on"}`);
   }
-  const local = !!root && !prRequired(root, config).on;
+  const local = !!root && landsLocally(root, config);
   for (const s of ledger.listStreams()) {
     if (!awaitingMerge(ledger, s) || !ledger.streamTasks(s.id).some((t) => t.status === "done") || isSpikeStream(ledger, s)) continue;
     parts.push(`stream ${s.id} is finished and waits to be merged${local ? ": the owner says yes with ✅ in Discord or `orchid stream merge " + s.id + "` in their terminal, and Orchid merges it" : ""}`);
