@@ -341,4 +341,26 @@ describe("the whole-request check after re-review (#620)", () => {
     expect(workState(t.ledger, t.ledger.getTask("link-checker")!)).toBe("landed");
     expect(awaitingVerification(t.ledger).map((x) => x.id)).toContain("link-checker");
   });
+
+  it("a root the owner closed anyway after failed checks is settled, and the notice names what is unverified", async () => {
+    const t = await briefed();
+    landed(t, PLAN.replace(/## Done when[\s\S]*/, ""));
+    finishBlindReview(t.ledger, "lc", "owner");
+    const json = "Provide human-readable output and an optional JSON output format.";
+    for (let i = 0; i < 3; i++) {
+      t.ledger.updateTask("link-checker", { status: "done", stream_id: "lc" });
+      const task = t.ledger.getTask("link-checker")!;
+      const points = taskChecklist(t.ledger, task).map((p) => (p === json ? { text: p, ok: false, evidence: "no JSON option" } : { text: p, ok: true, evidence: "ok" }));
+      recordVerification(t.ledger, task, { commit: "abc", proof: "p => ok", points, actor: "owner" }, OWNER_WHO);
+    }
+    const q = t.ledger.listQuestions("open").find((x) => x.agent_id === "closecheck:link-checker")!;
+    const check = () => checkRoadmapDone(t.ledger, DEFAULT_CONFIG, t.project.paths.dir, t.repo, undefined);
+    expect(await check(), "waits for the owner's answer").toEqual({});
+    t.ledger.answerQuestion(q.id, "Approved", { kind: "owner", id: "owner" });
+    const r = await check();
+    expect(r.changed).toBe("entered");
+    expect(r.say).toContain(`You closed it anyway with these requirements unverified: "${json}: no JSON option"`);
+    await t.bot.sync();
+    expect(t.client.inChannel("alerts").find((m) => m.content.includes("**Maintenance**"))!.content).toContain("you closed it anyway with these requirements unverified");
+  });
 });

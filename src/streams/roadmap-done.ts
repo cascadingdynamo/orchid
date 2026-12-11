@@ -6,7 +6,8 @@ import type { Ledger, Task } from "../ledger/ledger.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { roadmapRefs } from "../ledger/context.js";
 import { pendingBlindReviews } from "./blind-review.js";
-import { awaitingVerification } from "./verify.js";
+import { awaitingVerification, closeQuestion } from "./verify.js";
+import { isYes } from "../ledger/answers.js";
 import { objectiveOf } from "./checklist.js";
 import { workState } from "./work-state.js";
 import { nextWork, ROADMAP_MAY_BE_DONE } from "./next.js";
@@ -107,7 +108,10 @@ export async function checkRoadmapDone(ledger: Ledger, config: OrchidConfig, orc
   // Work that landed is not done until it is checked: in Idle nobody would be started to check it (#608).
   if (awaitingVerification(ledger).length || pendingBlindReviews(ledger).length) return {};
   // The whole request is checked on its objective's root (#620): not done until that check passed on main.
-  if (asked.some((t) => objectiveOf(ledger, t)?.root.id === t.id && workState(ledger, t) !== "verified")) return {};
+  // A root the owner closed anyway through the close question is settled, with what was left unverified named (#620).
+  const roots = asked.filter((t) => objectiveOf(ledger, t)?.root.id === t.id && workState(ledger, t) !== "verified");
+  if (roots.some((t) => !isYes(closeQuestion(ledger, t)))) return {};
+  const unverified = roots.flatMap((t) => (ledger.listEvents({ kind: "task.verify_failed", limit: 100_000 }).filter((e) => e.payload.task === t.id).at(-1)?.payload.wrong as string[] | undefined) ?? []);
   const signature = (roadmap ? tasks : asked)
     .map((t) => t.id)
     .sort()
@@ -136,8 +140,8 @@ export async function checkRoadmapDone(ledger: Ledger, config: OrchidConfig, orc
   }
   ledger.setSetting(UNCONFIRMED_KEY, undefined);
   ledger.setSetting(FIRED_KEY, signature);
-  if (!enterIdle(ledger, ROADMAP_DONE, now, roadmap ? undefined : { asked: asked.map((t) => t.title), inbox })) return {};
-  return roadmap ? { changed: "entered" } : { changed: "entered", say: requestDoneLine(asked.map((t) => t.title), inbox) };
+  if (!enterIdle(ledger, ROADMAP_DONE, now, roadmap ? undefined : { asked: asked.map((t) => t.title), inbox, unverified })) return {};
+  return roadmap ? { changed: "entered" } : { changed: "entered", say: requestDoneLine(asked.map((t) => t.title), inbox, unverified) };
 }
 
 /**
@@ -161,10 +165,14 @@ function planComing(ledger: Ledger): boolean {
 }
 
 /** What the owner is told once, when the work they asked for is done and Orchid settles into Maintenance (#621). */
-export function requestDoneLine(titles: string[], inbox = 0): string {
+export function requestDoneLine(titles: string[], inbox = 0, unverified: string[] = []): string {
   const named = titles.slice(0, 3).join("; ") + (titles.length > 3 ? `; and ${titles.length - 3} more` : "");
-  return `What you asked for is done: ${named}. It is merged, verified and reviewed, so Orchid is in Maintenance: reproduced bug and security fixes still run. A new request goes to your inbox, and promoting it, or Resume, starts development again.${inboxLine(inbox)}`;
+  const how = unverified.length ? `It is merged and reviewed. You closed it anyway with these requirements unverified: ${unverifiedList(unverified)}.` : "It is merged, verified and reviewed.";
+  return `What you asked for is done: ${named}. ${how} Orchid is in Maintenance: reproduced bug and security fixes still run. A new request goes to your inbox, and promoting it, or Resume, starts development again.${inboxLine(inbox)}`;
 }
+
+/** The requirements a closed-anyway check left, as the owner reads them. */
+export const unverifiedList = (wrong: string[]) => wrong.map((w) => `"${w}"`).join("; ");
 
 /** The inbox items still waiting for the owner, said with the completion (#621). */
 export const inboxLine = (n: number) => (n ? ` ${n} finding${n === 1 ? "" : "s"} in the inbox wait${n === 1 ? "s" : ""} for you to promote or drop.` : "");
