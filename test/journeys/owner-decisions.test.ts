@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { enterIdle, leaveIdle } from "../../src/actors/index.js";
 import { OWNER } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
 import { servesOf } from "../../src/direction/record.js";
@@ -9,6 +10,7 @@ import { startDaemon, type Daemon } from "../../src/daemon.js";
 import Database from "../../src/db/sqlite.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import type { Ledger } from "../../src/ledger/ledger.js";
+import { consumeAnswer } from "../../src/ledger/answers.js";
 import type { QuestionInput } from "../../src/ledger/questions.js";
 import { FakeSessionRunner, type FakeScript } from "../../src/supervisor/fake.js";
 import { OWNER_DECISION_EVENTS } from "../../src/supervisor/owner-decisions.js";
@@ -209,10 +211,11 @@ describe("nothing is lost, and nothing forged is passed on", () => {
   function alone(script: FakeScript = () => {}) {
     const project = testProject(tempRepo());
     const runner = new FakeSessionRunner(script);
-    const make = () => testSupervisor({ project, config: DEFAULT_CONFIG, runner, idleCheckMs: 60_000, restartDelayMs: 1 });
+    const clock = { ms: 0 };
+    const make = () => testSupervisor({ project, config: DEFAULT_CONFIG, runner, idleCheckMs: 60_000, restartDelayMs: 1, now: () => Date.now() + clock.ms });
     const ask = () => project.ledger.askQuestion({ agent_id: "orchestrator", text: "Ship it?", recommend: "approve", ...WHY });
     const heard = () => runner.sessions.map((s) => s.received.filter((m) => m.includes("answered question")).length);
-    return { project, ledger: project.ledger, runner, make, ask, heard };
+    return { project, ledger: project.ledger, runner, make, ask, heard, clock };
   }
   const idle = (s: { status(): { turnActive: boolean; state: string } }) => waitFor(() => !s.status().turnActive && s.status().state === "running", "idle");
 
@@ -246,23 +249,172 @@ describe("nothing is lost, and nothing forged is passed on", () => {
     expect(t.heard()).toEqual([1, 1]);
   });
 
-  it("a turn that failed is not retried in a loop, and the owner's next decision brings the first one with it", async () => {
-    let fail = true;
-    const t = alone((m, session) => {
-      if (fail && m.includes("answered question")) session.endTurn(false, "API error");
+  describe("a turn that failed (an API error) is sent again by itself", () => {
+    /** An answered question whose turns fail, the first already failed. */
+    async function failing() {
+      const state = { fail: true };
+      const t = alone((m, session) => {
+        if (state.fail && m.includes("answered question")) session.endTurn(false, "API Error: 529");
+      });
+      const s = t.make();
+      const alerts: string[] = [];
+      s.on({ alert: (text, o) => alerts.push(`${o?.kind}: ${text}`) });
+      await s.start();
+      await idle(s);
+      t.ledger.answerQuestion(t.ask().id, "Approved", OWNER);
+      s.relayDecisions();
+      await idle(s);
+      const total = () => t.heard().reduce((a, b) => a + b, 0);
+      const said = (kind: string) => alerts.filter((a) => a.startsWith(`${kind}: `));
+      /** The pass after this long: whether it sent them. */
+      const after = async (ms: number) => {
+        t.clock.ms += ms;
+        const sent = s.relayDecisions();
+        await idle(s);
+        return sent;
+      };
+      return { ...t, s, state, total, said, after };
+    }
+
+    it("after 30 s, 2 min and 8 min, then the owner is told once and it stops", async () => {
+      const t = await failing();
+      expect(await t.after(25_000)).toBe(false);
+      expect(await t.after(10_000)).toBe(true);
+      expect(await t.after(110_000)).toBe(false);
+      expect(await t.after(20_000)).toBe(true);
+      expect(await t.after(470_000)).toBe(false);
+      expect(t.said("decisionsNotHeard")).toEqual([]);
+      expect(await t.after(20_000)).toBe(true);
+      expect(await t.after(86_400_000)).toBe(false);
+      expect(t.total()).toBe(4);
+      expect(t.said("turnFailed")).toHaveLength(1);
+      expect(t.said("decisionsNotHeard")).toEqual([expect.stringMatching(/turn failed 4 times \(API Error: 529\)\. Your decision is kept/)]);
+      // The owner writes: it goes out again after their message.
+      t.state.fail = false;
+      t.s.sendFromHuman("Anything new?", true);
+      await waitFor(() => t.total() === 5, "the resend");
+      await idle(t.s);
+      expect(await t.after(86_400_000)).toBe(false);
     });
+
+    it("once heard, it stops, with no word to the owner", async () => {
+      const t = await failing();
+      t.state.fail = false;
+      expect(await t.after(31_000)).toBe(true);
+      expect(await t.after(86_400_000)).toBe(false);
+      expect(t.total()).toBe(2);
+      expect(t.said("decisionsNotHeard")).toEqual([]);
+    });
+
+    it("a new decision goes at once and brings it along", async () => {
+      const t = await failing();
+      t.state.fail = false;
+      t.ledger.logEvent("task.retry_requested", { task: "T5" }, "owner");
+      expect(await t.after(0)).toBe(true);
+      expect(t.runner.current!.received.at(-1)).toMatch(/answered question[\s\S]*retry T5/);
+    });
+
+    it("another turn's end never counts as hearing it: a manual clear tells the new session (#605)", async () => {
+      const t = await failing();
+      t.state.fail = false;
+      await t.s.clear("manual");
+      await idle(t.s);
+      expect(t.heard()).toEqual([1, 1]);
+      expect(await t.after(86_400_000)).toBe(false);
+    });
+
+    it("waits while paused and in Idle, and goes when that ends", async () => {
+      const t = await failing();
+      t.state.fail = false;
+      enterIdle(t.ledger, "owner");
+      expect(await t.after(60_000)).toBe(false);
+      leaveIdle(t.ledger, "owner");
+      await t.s.pause();
+      t.clock.ms += 60_000;
+      expect(t.s.relayDecisions()).toBe(false);
+      expect(t.total()).toBe(1);
+      await t.s.resume();
+      await idle(t.s);
+      expect(t.total()).toBe(2);
+    });
+
+    it("waits for the usage limit to reset, which is no failed try", async () => {
+      const t = alone((m, session) => {
+        if (m.includes("answered question") && t.runner.sessions.length === 1) session.emit({ type: "turn_end", ok: false, rateLimited: true });
+      });
+      const s = t.make();
+      await s.start();
+      await idle(s);
+      t.ledger.answerQuestion(t.ask().id, "Approved", OWNER);
+      s.relayDecisions();
+      await waitFor(() => s.status().state === "limited", "the limit");
+      t.clock.ms += 60_000;
+      expect(s.relayDecisions()).toBe(false);
+      await s.resume();
+      await idle(s);
+      expect(t.heard()).toEqual([1, 1]);
+    });
+
+    it("a restart tries again, and the owner is not told a second time", async () => {
+      const t = await failing();
+      for (const ms of [31_000, 121_000, 481_000]) await t.after(ms);
+      expect(t.said("decisionsNotHeard")).toHaveLength(1);
+      await t.s.stop();
+      const s = t.make();
+      const again: string[] = [];
+      s.on({ alert: (_, o) => again.push(String(o?.kind)) });
+      await s.start();
+      await idle(s);
+      for (const ms of [31_000, 121_000, 481_000, 86_400_000]) {
+        t.clock.ms += ms;
+        s.relayDecisions();
+        await idle(s);
+      }
+      expect(t.heard()).toEqual([4, 4]);
+      expect(again.filter((k) => k === "decisionsNotHeard")).toEqual([]);
+    });
+  });
+
+  it("a drop from a shell that may be an agent's is not told as the owner's", async () => {
+    const t = alone();
     const s = t.make();
     await s.start();
     await idle(s);
-    t.ledger.answerQuestion(t.ask().id, "Approved", OWNER);
-    s.relayDecisions();
-    await idle(s);
+    t.ledger.addTask({ id: "T5", title: "Parser" });
+    t.ledger.logEvent("task.dropped", { task: "T5" }, "terminal");
     expect(s.relayDecisions()).toBe(false);
-    fail = false;
-    t.ledger.logEvent("task.retry_requested", { task: "T5" }, "owner");
-    s.relayDecisions();
+  });
+
+  it("a note or a changed answer on an approval told but not used yet reaches the orchestrator", async () => {
+    const o = new Orchid();
+    const ledger = await o.start();
+    const q = ledger.askQuestion({ agent_id: "approval:0123", text: "Run it?", options: ["Allow", "Deny"], recommend: "Deny", ...WHY });
+    await o.sync();
+    const card = ledger.getQuestion(q.id)!.discord_message_id!;
+    await o.client.press(card, `q:${q.id}:o0`, ME);
+    // An approval's command gets a few seconds to take it first; this one is gone.
+    ledger.db.prepare("UPDATE questions SET answered_at = ? WHERE id = ?").run(new Date(Date.now() - 6000).toISOString(), q.id);
+    await waitFor(() => o.heard(`answered question #${q.id}`) === 1, "the answer");
+    await o.client.deliver({ authorId: ME, channelId: "c-inbox", replyToId: card, content: "Only on staging" });
+    await waitFor(() => o.heard("Only on staging") === 1, "the note");
+    await o.client.press(card, `q:${q.id}:change`, ME);
+    await o.client.press(card, `q:${q.id}:o1`, ME);
+    await waitFor(() => o.heard('from "Allow" to "Deny"') === 1, "the change");
+    expect(o.heard("revert PR")).toBe(0);
+    // The card is Orchid's own message: a link to it never stands for one the owner wrote (serves.ts).
+    expect(ledger.getSetting(`relay:${card}`)).toBeUndefined();
+  });
+
+  it("a command still waiting takes its approval before the orchestrator is woken for it", async () => {
+    const t = alone();
+    const s = t.make();
+    await s.start();
     await idle(s);
-    expect(t.runner.current!.received.at(-1)).toMatch(/answered question[\s\S]*retry T5/);
+    const a = t.ledger.askQuestion({ agent_id: "approval:0123", text: "Run it?", options: ["Allow", "Deny"], recommend: "Deny", ...WHY });
+    t.ledger.answerQuestion(a.id, "Allow", OWNER);
+    expect(s.relayDecisions()).toBe(false);
+    consumeAnswer(t.ledger, a.id);
+    t.clock.ms += 10_000;
     expect(s.relayDecisions()).toBe(false);
   });
 
@@ -292,6 +444,7 @@ describe("nothing is lost, and nothing forged is passed on", () => {
     t.ledger.markActed(q.id);
     const a = t.ledger.askQuestion({ agent_id: "approval:0123", text: "Run it?", options: ["Allow", "Deny"], recommend: "Deny", ...WHY });
     t.ledger.answerQuestion(a.id, "Allow", OWNER);
+    t.clock.ms += 6000;
     s.relayDecisions();
     await waitFor(() => t.heard()[0] === 1, "delivery");
     const told = t.runner.current!.received.at(-1)!;

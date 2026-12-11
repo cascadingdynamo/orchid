@@ -47,15 +47,18 @@ function notForOrchestrator(q, firstPlan) {
         return firstPlan;
     return asker === TERMINAL_ASKER && q.answer === "Declined";
 }
-/** The owner's, or a person's at a terminal: never an agent's own move. */
-const byOwner = (e) => e.actor === DISCORD_OWNER_LABEL || e.actor === "owner" || e.actor === "terminal";
-export function ownerDecisions(ledger, cmd, since) {
+/** The owner's own move. Not "terminal", which may be an agent that dropped its variables (src/authority/actor.ts). */
+const byOwner = (e) => e.actor === DISCORD_OWNER_LABEL || e.actor === "owner";
+/** How long a command still waiting on its approval has to take the answer itself (it looks every second) before the orchestrator is told. */
+const APPROVAL_GRACE_MS = 5000;
+export function ownerDecisions(ledger, cmd, since, now) {
     const events = ledger.eventsSince(since);
     const lines = [];
     const answered = [];
     const applied = [];
     const firstPlan = !ledger.getSetting(DRAFT_NOTICE_KEY) && !listGoals(ledger).length && !listPieces(ledger).length;
-    for (const e of events) {
+    let last = since;
+    read: for (const e of events) {
         const p = e.payload;
         const task = () => {
             const t = ledger.getTask(String(p.task));
@@ -64,6 +67,10 @@ export function ownerDecisions(ledger, cmd, since) {
         switch (e.kind) {
             case "question.answered": {
                 const q = ledger.getQuestion(Number(p.id));
+                const age = now - Date.parse(q?.answered_at ?? "");
+                // This and what follows it wait for the next look.
+                if (APPROVAL.test(q?.agent_id ?? "") && !q.acted_at && age >= 0 && age < APPROVAL_GRACE_MS)
+                    break read;
                 if (q?.status !== "answered" || answered.some((x) => x.id === q.id) || notForOrchestrator(q, firstPlan))
                     break;
                 // The current answer (the owner may have changed it since), with their notes.
@@ -116,6 +123,7 @@ export function ownerDecisions(ledger, cmd, since) {
                 applied.push(`${String(p.kind)} (#${String(p.question)}): ${String(p.text)}`);
                 break;
         }
+        last = e.id;
     }
     // The owner's intent answers, once Orchid applied them (#495): one short notice with the drafting commands, so the
     // orchestrator acts on them now instead of rereading help. Each intent applies on its own, so it goes only once the
@@ -125,5 +133,5 @@ export function ownerDecisions(ledger, cmd, since) {
         lines.push(`Orchid applied the owner's answers: ${applied.join("; ")}. Draft the first plan now, each release goal first, then its tasks:\n${draftCommands(cmd).join("\n")}`);
     if (lines.length)
         lines.push("Carry on from this now; the owner will not write again about it. If you already acted on any of it, do not repeat it.");
-    return { ...(lines.length ? { text: lines.join("\n\n") } : {}), last: events.at(-1)?.id ?? since, answered, draft };
+    return { ...(lines.length ? { text: lines.join("\n\n") } : {}), last, answered, draft };
 }

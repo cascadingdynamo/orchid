@@ -99,6 +99,7 @@ export const ALERT_KINDS = {
   permissionDenied: "information",
   credentialHidden: "information",
   turnFailed: "information",
+  decisionsNotHeard: "needs-you",
   orchestratorCrashed: "information",
   contextWindow: "information",
   checkpointMissing: "information",
@@ -214,6 +215,10 @@ const SKILL_WINDOW_MS = 10 * 60_000;
 const FORCED: ReadonlySet<ClearReason> = new Set(["compaction", "manual", "update"]);
 
 /** When Claude Code gives no reset time, wait 15, then 30, then 60 minutes between tries. */
+/** Waits before the owner's decisions are sent again after their turn failed; then the owner is told. */
+const RESEND_MS = [30_000, 2 * 60_000, 8 * 60_000];
+/** The decisions (as their delivered mark) the owner was told could not be passed on. */
+const UNHEARD_TOLD_KEY = "owner.unheardTold";
 const LIMIT_BACKOFF_MS = [LIMIT_RETRY_MS, 2 * LIMIT_RETRY_MS, 4 * LIMIT_RETRY_MS];
 export const RESUME_NOW = "Resume now (uses extra usage if your plan has it)";
 export const WAIT_FOR_RESET = "Wait for the reset";
@@ -297,6 +302,8 @@ export class Supervisor {
   private replyText = "";
   /** Owner decisions this turn reads, up to this event: delivered once it ends (src/supervisor/owner-decisions.ts). */
   private decisionsRead?: { last: number; draft: boolean };
+  /** Owner decisions whose turn failed: sent again at `at`, or (Infinity) only once the owner writes or a session starts. */
+  private unheard?: { last: number; tries: number; at: number };
   private compactions = 0;
   private sessionStartEvent = 0;
   private lastText = "";
@@ -806,6 +813,7 @@ export class Supervisor {
     const key = recordSession(this.ledger, { session: id, role: "orchestrator" });
     // What the owner decided meanwhile is part of the first message, and delivered with it (#540).
     this.decisionsRead = undefined;
+    this.unheard = undefined;
     const decisions = this.takeDecisions();
     const prompt = buildOrchestratorPrompt(project, config, { workers: "sessions", discord: !this.options.terminal });
     const session = runner.start(
@@ -1125,6 +1133,7 @@ export class Supervisor {
 
   /** A turn ended: record its spend, answer the owner, then stop for a limit or the budget, or go on. */
   private turnEnded(event: Extract<SessionEvent, { type: "turn_end" }>): void {
+    const retryFailed = this.decisionsDelivered(event);
     this.recordTurn(this.sessionId, event);
     const reply = this.replying && this.replyText.trim() ? this.replyText.trim() : undefined;
     if (reply) this.emit("reply", reply);
@@ -1135,7 +1144,6 @@ export class Supervisor {
     else answered?.done({ ok: event.ok, reply });
     this.replying = false;
     this.replyText = "";
-    this.decisionsDelivered(event);
     this.turnsThisSession++;
     if (event.rateLimited || this.lastLimit?.status === "rejected") {
       for (const w of this.turnWaiters.splice(0)) w(false);
@@ -1151,7 +1159,7 @@ export class Supervisor {
     }
     if (event.ok) this.lastLimitAttempts = 0;
     // A turn Orchid interrupted itself (to get a message through, pause or clear) ends with an error; that is expected.
-    if (!event.ok && !this.interrupting) this.alert("turnFailed", `Orchestrator turn failed: ${event.error ?? "unknown error"}`);
+    if (!event.ok && !this.interrupting && !retryFailed) this.alert("turnFailed", `Orchestrator turn failed: ${event.error ?? "unknown error"}`);
     this.interrupting = false;
     const waiters = this.turnWaiters.splice(0);
     for (const w of waiters) w(event.ok);
@@ -1507,6 +1515,11 @@ export class Supervisor {
       done: new Promise<TurnResult>((r) => (done = r)),
     };
     const msg: Pending = { text, owner, started, done };
+    if (owner && this.ledger.isOpen) {
+      // The owner is here: what their earlier decisions could not reach is tried again after this.
+      this.unheard = undefined;
+      this.ledger.setSetting(UNHEARD_TOLD_KEY, undefined);
+    }
     const now = this._state === "running" && !this.turnActive && !!this.session;
     if (now) this.deliver(msg);
     else this.outbox.push(msg);
@@ -1539,9 +1552,14 @@ export class Supervisor {
   private takeDecisions(): string | undefined {
     const { ledger } = this;
     const since = Number(ledger.getSetting(DELIVERED_KEY) ?? "0");
-    const look = (from = since) => ownerDecisions(ledger, this.options.config.hookCommand, from);
-    // Already sent to this session, in a turn that failed: sent again only with something new (or to the next session).
-    if (this.decisionsRead && !look(this.decisionsRead.last).text) return undefined;
+    const look = (from = since) => ownerDecisions(ledger, this.options.config.hookCommand, from, this.now());
+    if (this.decisionsRead) return undefined;
+    if (this.unheard) {
+      // Their turn failed: again when due, and not in Idle (the owner's or working hours'), or at once with something new.
+      const idle = idleState(ledger)?.by;
+      if (look(this.unheard.last).text) this.unheard = undefined;
+      else if (this.now() < this.unheard.at || (idle !== undefined && idle !== ROADMAP_DONE)) return undefined;
+    }
     let found = look();
     if (found.text && this.options.checkOwner) {
       // The watch puts back what the owner did not decide first, so nothing forged is relayed.
@@ -1565,15 +1583,41 @@ export class Supervisor {
     return found.text;
   }
 
-  /** The turn that read the owner's decisions ended. Interrupted, or cut off by a usage limit: they are sent again. */
-  private decisionsDelivered(end: Extract<SessionEvent, { type: "turn_end" }>): void {
-    if (!this.decisionsRead) return;
-    const read = end.ok && !end.rateLimited;
-    if (read) {
-      this.ledger.setSetting(DELIVERED_KEY, String(this.decisionsRead.last));
-      if (this.decisionsRead.draft) this.ledger.setSetting(DRAFT_NOTICE_KEY, new Date(this.now()).toISOString());
+  /** Whether the orchestrator has read, or is reading, the owner's answer to this question. */
+  heardAnswer(id: number): boolean {
+    const told = this.ledger.eventsSince(0, "question.answered").filter((e) => e.payload.id === id).at(-1);
+    return !!told && told.id <= Math.max(Number(this.ledger.getSetting(DELIVERED_KEY) ?? "0"), this.decisionsRead?.last ?? 0);
+  }
+
+  /**
+   * A turn ended. If it carried the owner's decisions, they are delivered, or sent again: at once if
+   * Orchid or a usage limit cut it off, else a few times with longer waits, then the owner is told
+   * once. Only their own turn counts, never a checkpoint's. Returns whether a resend failed, which
+   * needs no alert of its own.
+   */
+  private decisionsDelivered(end: Extract<SessionEvent, { type: "turn_end" }>): boolean {
+    const sent = this.decisionsRead;
+    if (!sent) return false;
+    const { ledger } = this;
+    if (end.ok && !end.rateLimited) {
+      ledger.setSetting(DELIVERED_KEY, String(sent.last));
+      if (sent.draft) ledger.setSetting(DRAFT_NOTICE_KEY, new Date(this.now()).toISOString());
+      ledger.setSetting(UNHEARD_TOLD_KEY, undefined);
+      this.unheard = undefined;
     }
-    if (read || this.interrupting) this.decisionsRead = undefined;
+    this.decisionsRead = undefined;
+    if (end.ok || end.rateLimited || this.interrupting) return false;
+    const tries = this.unheard?.tries ?? 0;
+    const wait = RESEND_MS[tries];
+    this.unheard = { last: sent.last, tries: tries + 1, at: this.now() + (wait ?? Infinity) };
+    // Once for these decisions, over restarts too (a restart tries again).
+    const cursor = ledger.getSetting(DELIVERED_KEY) ?? "0";
+    if (wait === undefined && ledger.getSetting(UNHEARD_TOLD_KEY) !== cursor) {
+      ledger.setSetting(UNHEARD_TOLD_KEY, cursor);
+      const how = this.options.terminal ? "stop Orchid and start it again" : "write to the orchestrator";
+      this.alert("decisionsNotHeard", `The orchestrator has not read what you decided: its turn failed ${tries + 1} times (${(end.error ?? "unknown error").slice(0, 300)}). Your decision is kept. To try again, ${how}.`);
+    }
+    return tries > 0;
   }
 
   /**

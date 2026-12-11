@@ -146,6 +146,7 @@ describe("ControlBot", () => {
       }),
       on: () => {},
       sendFromHuman: () => {},
+      heardAnswer: () => false,
       requestClear: () => {},
       pause: async () => {},
       resume: async () => {
@@ -177,6 +178,7 @@ describe("ControlBot", () => {
       budgetReason: "Still $12.40 of $10 this month. Raise apiBudget.monthlyUsd in orchid.config.json, then send /orchid resume.",
       on: () => {},
       sendFromHuman: () => {},
+      heardAnswer: () => false,
       requestClear: () => {},
       pause: async () => {},
       resume: async () => {},

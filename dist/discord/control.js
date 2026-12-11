@@ -634,11 +634,14 @@ export class ControlBot {
             return;
         const since = this.ledger.lastEventId();
         // Its link first, so a task filed for it can name the request it serves (#595). Never on a card's own text.
-        const url = m.channelId === this.ids.inbox ? undefined : this.links.messageUrl(m.channelId, m.id);
+        const card = m.channelId === this.ids.inbox;
+        const url = card ? undefined : this.links.messageUrl(m.channelId, m.id);
         const linked = (t) => (url ? `[Their message: ${url}. A task they ask for in it is filed with --serves "request:${url}".]\n${t}` : t);
         const ticket = sup.sendFromHuman(linked(text), true);
-        this.saveRelay(m.id, { channelId: m.channelId, text: original, done: false });
-        if (!restored)
+        // Never a question's card: its text is Orchid's, and a saved relay stands for the owner's own message (src/direction/serves.ts).
+        if (!card)
+            this.saveRelay(m.id, { channelId: m.channelId, text: original, done: false });
+        if (!restored && !card)
             this.ledger.setSetting(`relay.latest:${m.channelId}`, m.id);
         if (!ticket)
             return;
@@ -1577,6 +1580,10 @@ export class ControlBot {
                     "a published release is marked superseded and a new release reverts the change (never move a published tag), started work is stopped and its branch archived. " +
                     "Reply with what you changed or undid and link the revert, restore or release; if undoing is not safe, ask first.");
             }
+            else if (this.options.supervisor?.heardAnswer(q.id)) {
+                // Told but not used yet (an approval whose command has not run again): nothing to undo.
+                this.relayAboutCard(r.question, `The owner changed their answer to question #${q.id} ("${q.text}") from "${r.from}" to "${answer}". Go by the new answer.`);
+            }
             await this.redraw(this.ledger.getQuestion(q.id));
         }
         this.options.project.snapshot();
@@ -1609,7 +1616,7 @@ export class ControlBot {
         catch (err) {
             return err.message;
         }
-        if (noted.status === "answered" && noted.acted_at) {
+        if (noted.status === "answered" && (noted.acted_at || this.options.supervisor?.heardAnswer(id))) {
             this.relayAboutCard(noted, `The owner added a note to question #${id} ("${q.text}", answered "${q.answer}", ${this.links.messageUrl(this.ids.inbox, q.discord_message_id) ?? "in #inbox"}): ${note.trim()} Say what changes, if anything.`);
         }
         await this.redraw(noted);

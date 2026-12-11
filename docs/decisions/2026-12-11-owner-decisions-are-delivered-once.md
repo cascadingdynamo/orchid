@@ -18,15 +18,22 @@ events after it into one message, for answers, Run results, inbox decisions and 
 - The ledger is the queue. Nothing waits in memory, so a decision made while Orchid is stopped,
   paused, clearing or mid-turn is told when it can be: in a new session's first message, or at once
   to an idle one. The mark moves when the turn that read it ends well, so a crash repeats a decision
-  and never loses it.
+  and never loses it. Only the turn that carried it counts, never a checkpoint's or another's.
+- A turn that failed (an API error counts, though its SDK result says "success") sends it again after
+  30 s, 2 min and 8 min. Then the owner is told once and it stops, until they write, decide something
+  else, or a session starts. A usage limit is no failed try; pause and Idle hold the resend. The count
+  is in memory, since a start sends anyway; that the owner was told is in the ledger.
 - It runs in seconds: the daemon's pass at the owner watch's pace (3 s), and at each turn's end. The
   same pass applies what Orchid carries out from an answer (intent, plan pieces). The watch looks
   before anything is applied or told, so a forged answer is put back first.
 - Told: every answer, whether or not Orchid acts on it too, since the orchestrator may have been
   waiting on it. Not told: Orchid's own process (usage limit, its updates, scheduled jobs, a cause in
   the machine), an approval whose command already ran, and the first-plan answers (told once applied).
+  An approval waits 5 s first, so a command still waiting on it takes it without waking anyone. The
+  relay never uses an approval up. A drop or merge by actor `terminal` (maybe an agent) is not told.
 - Telling marks an answer acted on, as before, so a later change is an undo request. Not for an
-  approval, nor for an answer Orchid carries out: what uses those marks them.
+  approval, nor for an answer Orchid carries out: what uses those marks them. A note or change on one
+  told but not used yet goes to the orchestrator as it is, with nothing to undo.
 - `actors.supervisorTimer` off still stops the passes; the first message of a session always tells.
 
 Alternative: a `delivered_at` column on questions. It would not cover inbox decisions, failed runs

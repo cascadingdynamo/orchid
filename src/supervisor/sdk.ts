@@ -329,21 +329,22 @@ export class SdkSessionRunner implements SessionRunner {
  * includes its subagents, and an estimate rather than the invoice. Not checked against a live run.
  */
 export function resultEvent(
-  message: { subtype: string; usage?: unknown; total_cost_usd?: number },
+  message: { subtype: string; is_error?: boolean; result?: string; usage?: unknown; total_cost_usd?: number },
   rateLimited: boolean,
 ): Extract<SessionEvent, { type: "turn_end" }> {
   // Tokens the turn processed, cache reads left out (they cost little); a fallback measure for scheduled jobs.
   const u = message.usage as { input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number } | undefined;
   const tokens = u ? (u.input_tokens ?? 0) + (u.output_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) : undefined;
   const cost = typeof message.total_cost_usd === "number" && Number.isFinite(message.total_cost_usd) ? { costUsd: message.total_cost_usd } : {};
-  return message.subtype === "success" && !rateLimited
+  // A turn the API's own error ended (529, say) is a "success" with is_error, its text in `result`.
+  return message.subtype === "success" && !message.is_error && !rateLimited
     ? { type: "turn_end", ok: true, tokens, ...cost }
     : {
         type: "turn_end",
         ok: false,
         tokens,
         ...cost,
-        error: rateLimited ? "usage limit reached" : message.subtype,
+        error: rateLimited ? "usage limit reached" : message.is_error && message.result ? message.result : message.subtype,
         ...(rateLimited ? { rateLimited: true } : {}),
       };
 }
