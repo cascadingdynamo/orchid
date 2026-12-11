@@ -103,12 +103,14 @@ passes it on when nothing can start.
 
 ### What `orchid next` picks first
 
-Among work that can start: critical work, then interrupted work, then higher priority (a task
-another task depends on ranks at least as high), then work that serves your request or an
-accepted goal before improvements you promoted from the inbox and review findings, then the
-order tasks were added. A task your request depends on counts as serving it. Work that can't
-start doesn't hold anything back: while your request is blocked, an improvement still starts.
-An open stream continues its own task before a new stream opens.
+`orchid next` looks in steps: first an open stream continues its own task, then a stream opens
+for new work, then planned work gets planned. Within each step, it ranks critical work first, then
+interrupted work, then work that serves your request or an accepted goal, then higher priority,
+then the order tasks were added. Serving your request means you filed it, or it names your request
+or a goal and isn't a promoted inbox item or a review finding. A task it depends on, and the
+finish and merge-main tasks of its stream, count too. Priority orders work within each group, so
+an agent's priority never puts its improvement ahead of your request. Work that can't start
+doesn't hold anything back: while your request is blocked, an improvement still starts.
 
 ### Finish before starting
 

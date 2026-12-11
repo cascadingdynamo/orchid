@@ -11,10 +11,14 @@ Approved by the owner on 2026-12-11 as items 5 and 6 of the #107 scope. In the l
 priority an older promoted improvement or review finding went ahead of the owner's request.
 
 - **One more key, no scores.** `taskOrder` ranks critical, then interrupted (paused), then
-  effective priority, then objective work, then the order tasks were added. Objective work has a
-  `serves` record naming a goal or an owner request (or came from an issue), has no parent, and
-  wasn't promoted from the inbox (`serves` "promoted by the owner"). A task an objective task
-  depends on inherits it, like priority.
+  objective work, then effective priority, then the order tasks were added. The key sits before
+  priority because agents set priority freely: after it, an agent's priority 1 would beat the
+  owner's request. Priority still orders work within each group.
+- **What counts as objective.** The owner filed it; or it serves a goal or an owner request (or
+  came from an issue), has no parent and never went through the inbox (a `task.promoted` event or
+  a "promoted by the owner" `serves`), whatever an agent's `serves` says. A finish or merge-main
+  task of a stream holding objective work counts too: finishing authorized work is part of it
+  (#428). A task an objective task depends on inherits it, like priority.
 - **Only a sort.** Blocked work, or work waiting on its dependencies, isn't in the list it sorts,
   so an improvement still starts while the request is blocked. Step 1 of `orchid next` (an open
   stream continues its own task) still runs before any new stream opens, so productive work isn't

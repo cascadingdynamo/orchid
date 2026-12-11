@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { checksState } from "../../src/forge/pulls.js";
 import { markPromoted } from "../../src/direction/serves.js";
-import { recordServes } from "../../src/direction/record.js";
+import { recordServes, setFoundBy } from "../../src/direction/record.js";
 import type { Ledger, Task } from "../../src/ledger/ledger.js";
 import { Account, accountAllows, fairShares } from "../../src/streams/account.js";
 import { landReady } from "../../src/streams/land.js";
@@ -526,6 +526,39 @@ describe("work serving the owner's request before incidental improvements (#624)
     p.ledger.addTask({ id: "R1", title: "Request", status: "planned", lane: "feature", depends_on: ["D1"] });
     recordServes(p.ledger, "R1", { kind: "goal", ref: "M1" });
     expect(nextWork(p.ledger, p.config, p.dir)).toMatchObject({ action: "open", task: { id: "D1" } });
+  });
+
+  it("an agent's priority orders within a group, never above the owner's request", () => {
+    const p = setup({}, { priority: 1 });
+    expect(nextWork(p.ledger, p.config, p.dir)).toMatchObject({ action: "open", task: { id: "R1" } });
+  });
+
+  it("an inbox item the owner promoted is incidental, whatever goal its agent said it serves", () => {
+    const p = project(4);
+    p.ledger.addTask({ id: "A1", title: "Agent idea", status: "inbox", lane: "feature" });
+    setFoundBy(p.ledger, "A1", "orchid");
+    recordServes(p.ledger, "A1", { kind: "goal", ref: "M1" });
+    p.ledger.updateTask("A1", { status: "ready" });
+    p.ledger.logEvent("task.promoted", { task: "A1", via: "cli" }, "owner");
+    markPromoted(p.ledger, "A1", "cli");
+    p.ready("R1", ["src/r1.ts"]);
+    setFoundBy(p.ledger, "R1", "owner");
+    expect(nextWork(p.ledger, p.config, p.dir)).toMatchObject({ action: "open", task: { id: "R1" } });
+  });
+
+  it("a stream's finish and merge-main tasks rank with its objective work (#428)", () => {
+    for (const id of ["obj-sync-other", "obj-finish-0123456789ab"]) {
+      const p = project(4);
+      p.ledger.addStream({ id: "other", lane: "feature" });
+      p.ledger.addStream({ id: "obj", lane: "feature" });
+      p.ledger.addTask({ id: "R1", title: "Request", status: "done", lane: "feature", stream_id: "obj" });
+      recordServes(p.ledger, "R1", { kind: "request", ref: "added by the owner" });
+      p.ledger.addTask({ id, title: "Finish it", status: "ready", lane: "feature", stream_id: "obj", parent: "R1", priority: 1 });
+      p.ledger.addStream({ id: "imp", lane: "feature" });
+      p.ledger.addTask({ id: "I1", title: "Improvement", status: "ready", lane: "feature", stream_id: "imp", priority: 2 });
+      markPromoted(p.ledger, "I1", "cli");
+      expect(nextWork(p.ledger, p.config, p.dir)).toMatchObject({ action: "continue", task: { id } });
+    }
   });
 
   it("an open stream continuing its improvement isn't preempted by a new request", () => {
