@@ -15,20 +15,24 @@ import { copyFileSync, lstatSync, utimesSync, writeFileSync } from "node:fs";
  * seconds; an older stamp only makes more entries racy, which costs a content read and is never
  * wrong). The source is stamped before it is read: if it is rewritten in between, the copy holds the
  * newer bytes with the older stamp, again only more racy. A source that cannot be stamped gives the
- * copy the epoch: every entry is checked by content.
+ * copy 1 s after the epoch: every entry is checked by content. Never 0: git's racy check starts with
+ * `istate->timestamp.sec &&`, so an index stamped 0 turns the check off and trusts every entry.
  */
-/** Whole seconds of `file`'s mtime, read without following a link; 0 when it cannot be read. */
+/** The oldest stamp a copy gets: 1 s, since an index stamped 0 switches git's racy check off. */
+export const OLDEST_INDEX_AGE = 1;
+/** Whole seconds of `file`'s mtime, read without following a link; OLDEST_INDEX_AGE when it cannot be read. */
 export function indexAge(file) {
     try {
         return Number(lstatSync(file, { bigint: true }).mtimeNs / 1000000000n);
     }
     catch {
-        return 0;
+        return OLDEST_INDEX_AGE;
     }
 }
 /** Give `copy` an mtime no newer than `ageSeconds` (from indexAge, taken before the source was read). */
 export function keepIndexAge(copy, ageSeconds) {
-    utimesSync(copy, ageSeconds, ageSeconds);
+    const age = Math.max(OLDEST_INDEX_AGE, ageSeconds);
+    utimesSync(copy, age, age);
 }
 /** Copy the index `from` to `to` (a plain file Orchid owns), keeping git's racy-clean check. */
 export function copyIndex(from, to) {

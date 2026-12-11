@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { copyIndex, indexAge, writeIndexCopy } from "../../src/git/index-copy.js";
+import { copyIndex, indexAge, keepIndexAge, writeIndexCopy } from "../../src/git/index-copy.js";
 import { tempDir } from "../helpers.js";
 
 /**
@@ -22,8 +22,13 @@ describe("index copies keep git's racy-clean check", () => {
     expect(readFileSync(path.join(dir, "bytes"), "utf8")).toBe("DIRC");
   });
 
-  it("a source that cannot be stamped makes every entry racy (the epoch)", () => {
-    expect(indexAge(path.join(tempDir(), "missing"))).toBe(0);
+  it("a source that cannot be stamped makes every entry racy: 1 s, never 0, which turns git's check off", () => {
+    expect(indexAge(path.join(tempDir(), "missing"))).toBe(1);
+    // git's is_racy_stat starts with \`istate->timestamp.sec &&\`: an index stamped 0 trusts every entry.
+    const dir = tempDir();
+    writeFileSync(path.join(dir, "copy"), "DIRC");
+    keepIndexAge(path.join(dir, "copy"), 0);
+    expect(statSync(path.join(dir, "copy")).mtimeMs).toBe(1_000);
   });
 
   // The class guard: an index copied any other way would lose its age again.
