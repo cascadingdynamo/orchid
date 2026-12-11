@@ -1,6 +1,7 @@
 import { foundBy, isPromoted, servesOf } from "../direction/record.js";
 import type { Ledger, Task } from "./ledger.js";
 import { isGeneratedId } from "./task-ids.js";
+import { issueAuthor } from "../streams/verify.js";
 
 /**
  * Priority inheritance: a task that other unfinished tasks depend on ranks at least as
@@ -25,7 +26,7 @@ export function effectivePriorities(tasks: Task[]): Map<string, number> {
 
 /**
  * The unfinished tasks that serve the owner's request or an accepted goal directly (#624):
- * - the owner filed it; or
+ * - the owner filed it, in Orchid or as their own forge issue (issueAuthor: one Orchid filed is not); or
  * - its `serves` names a goal or an owner request (an issue it came from counts as one), it has no
  *   parent (a review finding or other follow-up) and never went through the inbox (promoted), whatever
  *   its `serves` says;
@@ -35,12 +36,17 @@ export function effectivePriorities(tasks: Task[]): Map<string, number> {
  */
 export function objectiveTasks(ledger: Ledger, tasks: Task[]): Set<string> {
   const open = new Map(tasks.filter((t) => t.status !== "done" && t.status !== "dropped").map((t) => [t.id, t]));
+  // Read once per call, not per task.
+  const promoted = new Set(
+    (ledger.db.prepare("SELECT json_extract(payload, '$.task') AS task FROM events WHERE kind = 'task.promoted' AND json_valid(payload)").all() as { task: unknown }[]).map((r) => r.task),
+  );
   const direct = (t: Task) => {
-    if (foundBy(ledger, t.id) === "owner") return true;
+    // The owner filed it, here or as their own forge issue (one Orchid filed is not theirs).
+    if (foundBy(ledger, t.id) === "owner" || (t.issue && issueAuthor(ledger, t.issue) === "owner")) return true;
     if (t.parent || t.status === "inbox") return false;
     const rec = servesOf(ledger, t.id);
     if (rec ? isPromoted(rec) || rec.kind === "bug" : !t.issue) return false;
-    return !ledger.listEvents({ kind: "task.promoted", task: t.id, limit: 1 }).length;
+    return !promoted.has(t.id);
   };
   const streams = new Map<string, boolean>();
   const objectiveStream = (s: string) => {

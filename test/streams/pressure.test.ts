@@ -546,6 +546,23 @@ describe("work serving the owner's request before incidental improvements (#624)
     expect(nextWork(p.ledger, p.config, p.dir)).toMatchObject({ action: "open", task: { id: "R1" } });
   });
 
+  it("the owner's own forge issue, promoted from the inbox, ranks as their request; an issue Orchid filed doesn't", () => {
+    for (const [created, first] of [[undefined, "G1"], ["orchid", "I1"]] as const) {
+      const p = project(4);
+      p.ledger.setSetting("github.access", JSON.stringify({ login: "owner-login" }));
+      p.ready("I1", ["src/i1.ts"]);
+      markPromoted(p.ledger, "I1", "cli");
+      // As issue sync files it: an inbox task with the issue's author on record, then promoted.
+      p.ready("G1", ["src/g1.ts"], { status: "inbox", issue: 7 });
+      p.ledger.setSetting("github.author:7", "owner-login");
+      if (created) p.ledger.setSetting("github.created:7", created);
+      p.ledger.updateTask("G1", { status: "ready" });
+      p.ledger.logEvent("task.promoted", { task: "G1", via: "github label" }, "github");
+      markPromoted(p.ledger, "G1", "github");
+      expect(nextWork(p.ledger, p.config, p.dir)).toMatchObject({ action: "open", task: { id: first } });
+    }
+  });
+
   it("a stream's finish and merge-main tasks rank with its objective work (#428)", () => {
     for (const id of ["obj-sync-other", "obj-finish-0123456789ab"]) {
       const p = project(4);

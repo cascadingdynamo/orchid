@@ -14,7 +14,8 @@ priority an older promoted improvement or review finding went ahead of the owner
   objective work, then effective priority, then the order tasks were added. The key sits before
   priority because agents set priority freely: after it, an agent's priority 1 would beat the
   owner's request. Priority still orders work within each group.
-- **What counts as objective.** The owner filed it; or it serves a goal or an owner request (or
+- **What counts as objective.** The owner filed it, in Orchid or as their own forge issue
+  (`issueAuthor`; an issue Orchid filed with the owner's login stays Orchid's); or it serves a goal or an owner request (or
   came from an issue), has no parent and never went through the inbox (a `task.promoted` event or
   a "promoted by the owner" `serves`), whatever an agent's `serves` says. A finish or merge-main
   task of a stream holding objective work counts too: finishing authorized work is part of it
