@@ -31,7 +31,7 @@ export interface Verification {
   /** The command or test it re-ran. */
   proof: string;
   /** Each point of the issue's checklist, and what showed it holds. */
-  points: { text: string; ok: boolean; evidence: string }[];
+  points: { text: string; ok: boolean; evidence: string; unticked?: true }[];
   actor: string;
   at: string;
 }

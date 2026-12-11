@@ -1,5 +1,5 @@
 import { HOOK_EVENTS, type HookName } from "./hook-set.js";
-import { isCheckerFor } from "../streams/verify.js";
+import { checking } from "../streams/blind-review.js";
 import { execGit } from "../git/daemon-git.js";
 import type { GateEventPayload } from "../ledger/gate-names.js";
 import { DASHBOARD_PORT_SETTING, dashboardPorts, targetsDashboard } from "./dashboard-guard.js";
@@ -7,6 +7,7 @@ import { isMainPlace, writeExclude } from "../git/admin.js";
 import { agentPlaceOf } from "../git/daemon-git.js";
 import { SANDBOX_PLACEHOLDERS } from "../git/owner-files.js";
 import { workerStartRefusal } from "../actors/index.js";
+import { bashPrograms, judgeBash, sandboxIsControl } from "../supervisor/permissions.js";
 import { checkAfterEdit, editProblem, isAgentEnv, keepBeforeEdit, shellAuthorityProblem, tagWorkerCommand, tryReal, type Actor, type EditRequest } from "../authority/index.js";
 import { getPurpose, purposeSection } from "../direction/purpose.js";
 import { commentsInText } from "../maintenance/comments.js";
@@ -29,6 +30,7 @@ import { unwrappedKind, wrapAdvice } from "../jobs/kinds.js";
 import { checkoutRoot, relPath, searchBeforeCreate } from "../reuse/guard.js";
 import { areasFor, docAreas } from "../docs/docs.js";
 import { checkEdit } from "../checks/checks.js";
+import { noteToolCall } from "../streams/worker-status.js";
 import { agentEnded, rowKind, rowKindsFor, supervisedSpawnProblem } from "../supervisor/workers.js";
 import { IMPLEMENTER_TYPE, spawnProblem } from "../supervisor/spawn.js";
 import { claimReviewerSession, isBoundReviewer } from "../streams/blind-review.js";
@@ -555,7 +557,7 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
 
   // A subagent's tool call is its heartbeat; the supervisor uses it to spot stalls.
   const beating = hookAgent(payload, ctx);
-  if (beating) ctx.project.ledger.setSetting(`heartbeat:${beating.id}`, new Date().toISOString());
+  if (beating) noteToolCall(ctx.project.ledger, beating.id, tool, input);
 
   // Every role: which skills get used (for retiring unused ones), and what they write (their residue).
   if (tool === "Skill") {
@@ -672,7 +674,17 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
       const role = hookRole(payload, ctx);
       const agent = hookAgent(payload, ctx);
       const worktree = role === "worker" ? (agent?.worktree_path ?? linkedWorktree(payload.cwd, ctx.project.paths.root)) : undefined;
-      const problem = shellAuthorityProblem(String(input.command ?? ""), { kind: role, root: ctx.project.paths.root, worktree, cwd: payload.cwd, base: baseOf(ctx.config), remote: remoteOf(ctx.config) });
+      const supervised = ctx.env.ORCHID_SUPERVISED === "1";
+      // With agentSandbox.required on, the supervisor starts no session outside the OS sandbox (sandboxPlan).
+      const sandboxed = supervised && !payload.agent_id && ctx.config.agentSandbox?.required === true && !input.dangerouslyDisableSandbox && sandboxIsControl(ctx.config, [worktree ?? payload.cwd ?? ctx.project.paths.root, ctx.project.paths.root], ctx.env);
+      const command = String(input.command ?? "");
+      const scope = { root: ctx.project.paths.root, worktree, cwd: payload.cwd, base: baseOf(ctx.config), remote: remoteOf(ctx.config), sandboxed };
+      let problem = shellAuthorityProblem(command, { kind: role, ...scope });
+      // The supervisor's own check comes after this one: what it would refuse is said now too (#598).
+      if (problem && supervised) {
+        const all = judgeBash(command, { ...scope, prefixes: bashPrograms(ctx.config, role), anyProgram: sandboxed && !!worktree }, role === "worker");
+        if (!all.ok) problem = all.problem;
+      }
       if (problem) {
         ctx.project.ledger.logEvent("guard.denied", { tool, rule: "shell_authority", command: String(input.command ?? "").slice(0, 300) }, "hook");
         return deny(`Orchid: ${problem}`);
@@ -793,7 +805,7 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
 
   // Idle: no new workers, even with no ledger entry required (spawnProblem holds a tagged one too).
   // When the roadmap is done, only a worker on fix work starts (the task its [orchid:<id>] tag names).
-  const idle = SPAWN_TOOLS.has(tool) ? workerStartRefusal(ctx.project.ledger, spawnTaskId(ctx.project.ledger, input), ctx.config, isCheckerFor(ctx.project.ledger, spawnAgent(ctx.project.ledger, input)?.id, spawnTaskId(ctx.project.ledger, input))) : undefined;
+  const idle = SPAWN_TOOLS.has(tool) ? workerStartRefusal(ctx.project.ledger, spawnTaskId(ctx.project.ledger, input), ctx.config, checking(ctx.project.ledger, spawnAgent(ctx.project.ledger, input)?.id, spawnTaskId(ctx.project.ledger, input))) : undefined;
   if (idle) {
     ctx.project.ledger.logEvent("idle.refused", { tool, via: "hook" }, "hook");
     return deny(idle);

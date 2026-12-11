@@ -3,7 +3,7 @@ import { modelsLine } from "../models/label.js";
 import { modelsInUse } from "../models/record.js";
 import { isGateName, GATE_NAMES, type GateEventPayload } from "../ledger/gate-names.js";
 import { execGit, spawnGit } from "../git/daemon-git.js";
-import { addStreamWorktree, baseStart, removeFreshStreamWorktree, streamPlaceName } from "../git/admin.js";
+import { addStreamWorktree, removeFreshStreamWorktree, streamPlaceName } from "../git/admin.js";
 import { readPlace } from "../ledger/stream-place.js";
 import { baseNames, haveCommit, realBase, verifiedBase } from "../authority/real-base.js";
 import { worktreesRoot } from "../authority/sandbox.js";
@@ -21,17 +21,20 @@ import { kindFor, recordPlanAsked, setTaskKind, SPEC_TEMPLATE, specTag, TASK_KIN
 import { decisionTopic, writeDecision } from "../docs/lean.js";
 import { reachLines } from "../docs/hits.js";
 import { forgeProblem, projectForge, requireForge } from "../forge/forge.js";
-import { checkRoadmapDone, roadmapDoneLine } from "../streams/roadmap-done.js";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { checkWorktree } from "../git/check-worktree.js";
-import { activeReview, bindReviewer, evidenceLines, isPreMergeFix } from "../streams/blind-review.js";
+import { activeReview, bindReviewer, blindReview, evidenceLines, isPreMergeFix } from "../streams/blind-review.js";
 import { classRoundBrief } from "../streams/pre-merge.js";
 import { fileURLToPath } from "node:url";
 import { Command, CommanderError, Option } from "commander";
 import { normalizePath, repoRelative, type WorktreeSource } from "../git/worktrees.js";
-import { gitState } from "../git/git-state.js";
+import { gitState, readGitState, type GitStateReader } from "../git/git-state.js";
+import { savedPr, workState } from "../streams/work-state.js";
+import { splitCommand } from "../ledger/owner-actions.js";
+import { bringBackStreams } from "../streams/bring-back.js";
+import { builtCommit, landLocally, noteBuilt } from "../streams/local-land.js";
 import { runTreeNote, type AgentPatch, type Ledger, type Question, type Run, type Task } from "../ledger/ledger.js";
 import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe, type ReconcileResult, type SessionProbe } from "../ledger/reconcile.js";
@@ -68,13 +71,14 @@ import { reservedIdReason } from "../ledger/task-ids.js";
 import { activeEditor, canOpen, nextWork, ownsPath, streamNotesPath, holdsSlot, awaitingMerge, takesNewWork, usageBudget } from "../streams/next.js";
 import { checkLane, streamLane, taskLane } from "../streams/lane.js";
 import { usageLines } from "../streams/usage.js";
-import { afterMerged, baseOf, branchOffBase, currentPr, landedProblem, mergeCallerProblem, openStreamPr, prLinksVerdict, prRequired, remoteOf } from "../streams/merge.js";
-import { gitWorkProbe, noteRunBase, streamStart } from "../streams/landed.js";
+import { afterMerged, baseOf, branchOffBase, currentPr, landedProblem, landsLocally, mergeCallerProblem, openStreamPr, prLinksVerdict, prRequired, remoteOf } from "../streams/merge.js";
+import { gitWorkProbe, landedRef, noteRunBase, streamStart } from "../streams/landed.js";
 import { clearLanding, landingProof, progressLine, statusLabel } from "../streams/work-state.js";
 import { landedOutcomes, refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
 import { fixDoneWhen, formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
 import { noteFoundationChange } from "../streams/foundations.js";
 import { askOwnerOverride } from "../ledger/override.js";
+import { workerLine, workerStatuses } from "../streams/worker-status.js";
 import { actor, agentPath, askerTag, sessionRecord, type Actor, type BoundCaller, type Where, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireIdentityEdit, requireOwner, requireReviewRegistrar, sessionHolder, supervision, UNCONFIRMED_VAR, withOwnerActionLog, type ProcessVerdict, type Supervision } from "../authority/index.js";
 import { confirmInDiscord } from "./owner-confirm.js";
 import { oneLine, pickChoices, questionList, shellArg, START_NO_DISCORD } from "../ledger/answer-how.js";
@@ -230,6 +234,12 @@ const proofNote = (ledger: Ledger, t: Task): string => {
 /** Rows per page of `orchid task list`: a page an agent can read without filling its context. */
 const TASK_PAGE = 100;
 const list = (value: string) => value.split(",").map((s) => s.trim()).filter(Boolean);
+
+/** "just now", "4 min ago", "2 h ago". */
+function ago(iso: string): string {
+  const min = Math.floor((Date.now() - Date.parse(iso)) / 60_000);
+  return min < 1 ? "just now" : min < 60 ? `${min} min ago` : `${Math.floor(min / 60)} h ago`;
+}
 
 function describeReconcile(r: ReconcileResult): string[] {
   const lines: string[] = [];
@@ -503,7 +513,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // Unreadable rows (#299), told to the owner once. --no-reconcile changes nothing, so it leaves them.
       const malformed = opts.reconcile && who().kind === "owner" ? p.ledger.takeMalformedNotes() : [];
       const models = modelsLine(modelsInUse(p.ledger));
-      const notes = [...(models ? [models] : []), ...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...pressureLines(integrationPressure(p.ledger, loadConfig(p.paths.root))), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
+      const notes = [...(models ? [models] : []), ...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...workerStatuses(p.ledger, (deps.supervision ?? supervision)(p.paths.dir).running).map((w) => `${workerLine(w, ago)}.`), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...pressureLines(integrationPressure(p.ledger, loadConfig(p.paths.root))), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
       if (notes.length) deps.out(notes.join("\n") + "\n");
       deps.out(renderStateMarkdown(snapshot));
     });
@@ -546,8 +556,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         // One rule for every checking agent, blind reviewer or verifier (#433): the owner or the orchestrator registers it.
         requireReviewRegistrar(who(), p.ledger.listAgents(), { id: opts.id, session: opts.session });
         const cfg = loadConfig(p.paths.root);
-        const landed = `refs/remotes/${remoteOf(cfg)}/${baseOf(cfg)}`;
+        const prs = prRequired(p.paths.root, cfg).on;
         if (!opts.review) spawnGit(["-C", p.paths.root, "fetch", "-q", remoteOf(cfg), baseOf(cfg)], { cwd: p.paths.root, stdio: "ignore" });
+        const landed = landedRef(p.paths.root, cfg, prs);
         const rev = opts.review ? (activeReview(p.ledger, opts.review)?.head ?? landed) : landed;
         const name = opts.review ? `review-${opts.review}` : opts.verify ? `verify-${opts.verify}` : `repro-${opts.reproduce}`;
         opts.worktree = checkWorktree(p.ledger, p.paths.root, name, rev);
@@ -558,8 +569,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
       // Set by Orchid, never by --kind: this command registers a checking agent for its task.
       const checker = !!(opts.verify ?? opts.reproduce);
+      const verifies = opts.verify ? p.ledger.getTask(opts.verify) : undefined;
+      const landedWork = opts.review ? blindReview(p.ledger, opts.review)?.status === "pending" : !!verifies && workState(p.ledger, verifies) === "landed";
       // When the roadmap is done, a worker still starts for fix work (its --task), as a failed fix gets a fresh agent.
-      const idle = opts.role === "worker" && who().kind !== "owner" ? workerStartRefusal(p.ledger, opts.task, loadConfig(p.paths.root), checker) : undefined;
+      const idle = opts.role === "worker" && who().kind !== "owner" ? workerStartRefusal(p.ledger, opts.task, loadConfig(p.paths.root), landedWork ? "landed" : checker) : undefined;
       if (idle) {
         p.ledger.logEvent("idle.refused", { what: "starting a worker" });
         deps.err(idle);
@@ -614,6 +627,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const holder = opts.session ? sessionHolder(p.ledger.listAgents(), opts.session, id) : undefined;
         if (holder) throw new Error(`--session ${opts.session} already belongs to ${holder.id}: each agent has a session of its own.`);
       }
+      // Abandoned closes a worker's session (#615): the orchestrator's or the owner's call, never another worker's.
+      if (opts.status === "abandoned") requireIdentityEdit(who());
       const patch: AgentPatch = {
         status: opts.status,
         task_id: opts.task,
@@ -692,7 +707,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     if (!task) throw new Error(`No task with id ${id}`);
     if (opts.force) requireOwner(who(), "force");
     if (to === "running" && idleHeld(`starting ${id}`, maintenanceWork(p.ledger, task))) return false;
-    const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root, config };
+    // The commit the gates judge: what a local landing may merge, whatever the branch holds later (#609).
+    let judged: { cwd: string; commit?: string } | undefined;
+    const git: GitStateReader = (cwd) => {
+      const r = readGitState(cwd);
+      if (r.ok) judged = { cwd, commit: r.out.commit };
+      return r;
+    };
+    const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root, config, git };
     const strict = effectiveMode(p.ledger, config, "review", task) === "strict";
     let result = checkMove(ctx, task, to, { promoted: opts.promoted, strict });
     // A high-risk plan asks the owner once, with its spec written, so one answer approves both;
@@ -786,6 +808,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return false;
     }
     if (outcome.warning) deps.err(outcome.warning);
+    // Before the move shows it finished. Not for a task already done: no gate judged it again.
+    const place = to === "done" && task.status !== "done" && task.stream_id ? p.ledger.getStream(task.stream_id)?.worktree : undefined;
+    if (place && judged?.commit && samePlace(judged.cwd, place)) noteBuilt(p.ledger, task.stream_id!, judged.commit);
     // The gate's patch field by field, never spread: every updateTask patch names its fields (#332 item 5).
     p.ledger.updateTask(id, { status: to, plan_path: result.patch?.plan_path, risk: result.patch?.risk });
     // Only a re-plan by the owner or the orchestrator replaces the fixed lines; a worker, or a caller that dropped its agent variables, keeps them.
@@ -1289,7 +1314,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   const issuesCommand = program.command("issues").description("Issues on the forge: read one, or sync them as intake (needs github.repo in orchid.config.json and a logged-in gh, glab or tea).");
   registerForgeShowCommands(program, issuesCommand, { deps, open });
-  registerHonestyCommands(program, task, { deps, open, refresh, fail: () => (taskExit = 1) });
+  registerHonestyCommands(program, task, { deps, open, refresh, fail: () => (taskExit = 1), stdin: deps.stdin ?? readStdin });
   issuesCommand
     .command("sync")
     .description("Pull issues labelled for Orchid in (queued, closes, retitles, milestones, priority:<n>), then file tasks as issues, keep milestones and epics, close finished issues with the PR linked, and update the Projects board.")
@@ -1566,7 +1591,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             taskExit = 1;
             return;
           }
-          let from = baseStart(p.paths.root, baseOf(config), remoteOf(config));
+          let from = landedRef(p.paths.root, config, false);
           if (pulls) {
             const real = await verifiedBase(p.paths.root, config, pulls, p.ledger);
             if ("problem" in real) {
@@ -1772,15 +1797,37 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   stream
     .command("merge <name>")
-    .description("Merge the stream's PR through the forge now, once its tasks are done, its review is clean and the required CI checks on its head are green; then mark the stream merged and clean up its branch. Orchid also does this by itself.")
-    .action(async (name: string) => {
+    .description("Merge the stream now, then mark it merged and clean up its branch. Through its PR on the forge, once its tasks are done, its review is clean and the required CI checks are green (Orchid also does this by itself); where streams land without PRs, into local main, which only the owner may do.")
+    .option("--commit <sha>", "where streams land without PRs: the commit you say yes to (the command names it when you leave this out)")
+    .action(async (name: string, opts: { commit?: string }) => {
       // The owner or the orchestrator, from the main checkout; never a worker. High-risk work
       // waits for the owner's yes unless the owner runs this themselves.
       const caller = mergeCallerProblem(open().paths.root, who(), deps.env.ORCHID_JOB_HELD === "1", deps.cwd);
       if (caller) throw new Error(`Refused: ${caller}. Open or update the PR with orchid stream pr ${name}; Orchid merges it once its checks are green.`);
-      const { p, env, ci } = mergeEnv();
+      const p = open();
+      const config = loadConfig(p.paths.root);
       if (!p.ledger.getStream(name)) throw new Error(`No stream ${name}.`);
       if (p.ledger.getStream(name)!.status === "merged") return deps.out(`${name}: merged`);
+      if (landsLocally(p.paths.root, config) && !savedPr(p.ledger, name)) {
+        // Nothing but the owner's word stands between the work and main here (#609).
+        if (who().kind !== "owner" && who().kind !== "unconfirmed") throw new Error(`Refused: only the owner merges into ${baseOf(config)}. When ${name} is finished Orchid asks them, and merges it on their yes.`);
+        // Which commit comes before the owner's yes: a yes that names none is never asked for (#613 review).
+        bringBackStreams(p.ledger, p.paths.root, baseOf(config), deps.err);
+        const sha = builtCommit(p.ledger, p.paths.root, name);
+        if (sha && !opts.commit) throw new Error(`${name} is ready to merge at commit ${sha.slice(0, 10)}. To merge it: orchid stream merge ${name} --commit ${sha.slice(0, 10)}`);
+        if (sha && !(opts.commit!.length >= 7 && sha.startsWith(opts.commit!))) throw new Error(`Refused: ${name} is now at commit ${sha.slice(0, 10)}, not ${opts.commit}. To merge it: orchid stream merge ${name} --commit ${sha.slice(0, 10)}`);
+        requireOwner(who(), "stream.merged");
+        const r = sha ? landLocally({ ledger: p.ledger, root: p.paths.root, config }, name, sha) : undefined;
+        if (!r?.merged) {
+          deps.err(`Refused: ${name} is not merged. ${r ? r.hold.text.replace(/question #(\d+)\)\./, "question #$1). Answer it with `orchid question answer $1 approve`, then run this again.") : "Orchid has no record of the commit its checks passed on: finish a task in it first."}`);
+          taskExit = 1;
+          return;
+        }
+        refresh();
+        for (const l of r.lines) deps.out(l);
+        return deps.out(`Merged ${name} into ${r.base}.`);
+      }
+      const { env, ci } = mergeEnv();
       const r = await landStream({ ...env, ci: ci() }, name, { owner: who().kind === "owner" });
       for (const w of r.warnings) deps.err(w);
       if (!r.merged) {
@@ -1890,16 +1937,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .command("next")
     .description("What to work on next: continue a stream, open a new one, or wait (and why).")
     .option("--json", "print JSON")
-    .action(async (opts: { json?: boolean }) => {
+    .action((opts: { json?: boolean }) => {
       const p = open();
       const config = loadConfig(p.paths.root);
-      // When the roadmap is done, Orchid goes idle by itself (#130); a new ROADMAP task resumes it.
-      const issues = deps.issues ?? projectForge(p.paths.root, config)?.issues();
-      const done = await checkRoadmapDone(p.ledger, config, p.paths.dir, p.paths.root, issues ? (n) => issues.get(n, { strict: true }) : undefined);
-      if (done.say) deps.err(done.say);
-      if (done.changed === "entered") deps.err(roadmapDoneLine(config.hookCommand));
-      if (done.changed === "left") deps.err("New work is queued: Idle (roadmap done) is off, and development continues.");
-      if (done.changed) refresh();
       const next = nextWork(p.ledger, config, p.paths.dir, p.paths.root);
       if (opts.json) return json(next);
       const cmd = config.hookCommand;
@@ -2017,7 +2057,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--recommend <answer>", "the answer you recommend: an option, approve|reject (confirm), run|decline (action); required except for text. Shown first with ⭐, never picked for the owner")
     .option("--why <reason>", "why you recommend it, in one line; required with --recommend")
     .option("--default <option>", "refused: questions have no default")
-    .action((text: string, opts) => {
+    .action(async (text: string, opts) => {
+      const asked = opts.run ? splitCommand(opts.run) : [];
+      if (asked[0] === "stream" && asked[1] === "merge") {
+        const p = open();
+        if (landsLocally(p.paths.root, loadConfig(p.paths.root)) && !savedPr(p.ledger, asked[2] ?? "")) {
+          throw new Error(`Refused: a button can't merge ${asked[2] ?? "a stream"} here, since it names no commit. Finish the stream's tasks (\`orchid task done\`): Orchid then asks the owner itself, and their ✅ merges it.`);
+        }
+      }
       const r = open().ledger.ask({
         text,
         // An agent's question carries its own identity; Orchid's tags ("selfcheck:T1") are refused.
@@ -2033,6 +2080,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         recommend: opts.recommend,
         why: opts.why,
       });
+      // A blocked task the question is about waits for its answer, then is offered again (#615).
+      {
+        const { askedAbout } = await import("../streams/worker-status.js");
+        const ledger = open().ledger;
+        const about = ledger.getTask(askedAbout(ledger, r.question) ?? "");
+        if (about?.status === "blocked") ledger.updateTask(about.id, { status: "paused" });
+      }
       if (r.outcome === "same") deps.err(`Question #${r.question.id} already asks this ("${r.question.text}"); it is still open.`);
       if (r.outcome === "updated") deps.err(`Updated question #${r.question.id} instead of asking again: ${r.why}.`);
       const network = ["confirm", "choose", "poll"].includes(r.question.kind) ? asksForNetwork([text, ...(opts.options ?? [])].join("\n")) : undefined;

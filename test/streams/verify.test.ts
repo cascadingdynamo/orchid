@@ -4,9 +4,12 @@ import { FakeIssueSource } from "../../src/github/issues.js";
 import { syncGitHub } from "../../src/github/record.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { checkMove } from "../../src/ledger/gates.js";
-import { recordLanding } from "../../src/streams/work-state.js";
+import { nextWork, ROADMAP_MAY_BE_DONE } from "../../src/streams/next.js";
+import { ownerDecisions } from "../../src/supervisor/owner-decisions.js";
+import { clearLanding, recordLanding } from "../../src/streams/work-state.js";
 import { recordVerification } from "../../src/streams/verify.js";
 import {
+  awaitingVerification,
   bindChecker,
   CANT_REPRODUCE_LABEL,
   failsReproduction,
@@ -16,13 +19,14 @@ import {
   parseVerification,
   recordCantReproduce,
   recordReproduction,
+  retryUnclosed,
   taskChecklist,
   uncheckedPoints,
 } from "../../src/streams/verify.js";
 import type { CiSource } from "../../src/github/ci.js";
-import { tempDir, tempRepo, testEnv } from "../helpers.js";
+import { tempDir, tempRepo, testEnv, testLedger } from "../helpers.js";
 import { runCli } from "../../src/cli/app.js";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const BODY = `The lexer drops tabs.
@@ -94,6 +98,111 @@ describe("close: every point checked on the default branch", () => {
     expect(issueChecklist("Just a sentence.", "Tabs")).toEqual(["Tabs"]);
   });
 
+  it("an unticked point plans the task again, with or without a reason; one only left out or with no evidence does not (#613 review)", () => {
+    const ledger = testLedger(path.join(tempRepo(), ".orchid", "orchid.db"));
+    const check = (id: string, checklist: string) => {
+      ledger.addTask({ id, title: "Tabs", status: "done" });
+      recordLanding(ledger, id, { commit: "c1" });
+      recordVerification(ledger, ledger.getTask(id)!, { commit: "c1", ...parseVerification(`## Proof\n- npm test => ran\n## Checklist\n${checklist}\n`), actor: "v1" }, { id: "owner", kind: "owner" });
+      return ledger.getTask(id)!.status;
+    };
+    expect(check("A", "- [ ] tabs count as one column => they count as two")).toBe("planned");
+    expect(check("B", "- [ ] tabs count as one column")).toBe("planned");
+    expect(check("C", "- [x] tabs count as one column =>")).toBe("done");
+    expect(check("D", "- [x] tabs count as one column => seen")).toBe("done");
+  });
+
+  it("the third failed check asks the owner instead of planning the task again; their answer settles it, and other work goes on (#613 review)", () => {
+    const repo = tempRepo();
+    const ledger = testLedger(path.join(repo, ".orchid", "orchid.db"));
+    const owner = { id: "owner", kind: "owner" as const };
+    const runNext = () => {
+      const n = nextWork(ledger, DEFAULT_CONFIG, path.join(repo, ".orchid"), repo);
+      return n.action === "wait" ? n.reason : n.action;
+    };
+    const fail = (id: string) => {
+      ledger.updateTask(id, { status: "done" });
+      clearLanding(ledger, id);
+      recordLanding(ledger, id, { commit: "c1" });
+      recordVerification(ledger, ledger.getTask(id)!, { commit: "c1", ...parseVerification("## Proof\n- npm test => ran\n## Checklist\n- [ ] Tabs => they count as two\n"), actor: "v1" }, owner);
+      return ledger.getTask(id)!.status;
+    };
+    const asked = () => ledger.listQuestions("open").filter((q) => q.agent_id?.startsWith("closecheck:"));
+    for (const id of ["A", "B"]) {
+      ledger.addTask({ id, title: "Tabs", issue: id === "A" ? 7 : undefined });
+      expect([fail(id), fail(id)]).toEqual(["planned", "planned"]);
+      expect(asked()).toEqual([]);
+      expect(fail(id)).toBe("done");
+      const q = asked()[0]!;
+      expect(q.text).toMatch(/^Close [AB] \(Tabs\) anyway\? Its check on main failed 3 times\. What is still wrong: Tabs: they count as two/);
+      // No verifier is asked for meanwhile, the project is not finished, and other work goes on.
+      expect(awaitingVerification(ledger)).toEqual([]);
+      expect(runNext()).toContain(`${id} failed its check and waits for the owner's answer to question #${q.id}`);
+      ledger.addTask({ id: `${id}-next`, title: "Other work", status: "ready" });
+      expect(runNext()).toBe("open");
+      ledger.updateTask(`${id}-next`, { status: "dropped" });
+      expect(retryUnclosed(ledger)).toEqual([]);
+
+      // No, with their words: planned again, told to the orchestrator. The next failure asks again.
+      ledger.addQuestionNote(q.id, "Count a tab as one", 60_000);
+      ledger.answerQuestion(q.id, "Rejected", owner);
+      expect(retryUnclosed(ledger)).toEqual([{ task: id, question: q.id }]);
+      expect(retryUnclosed(ledger)).toEqual([]);
+      expect(ledger.getTask(id)!.status).toBe("planned");
+      expect(ownerDecisions(ledger, "orchid", 0, Date.now()).text).toContain(`The owner wants ${id} fixed, not closed as it is: "Count a tab as one"`);
+      expect(fail(id)).toBe("done");
+      const again = asked()[0]!;
+      expect(again.id).not.toBe(q.id);
+
+      // Yes: closed as it is. Nothing asks for a verifier again.
+      ledger.answerQuestion(again.id, "Approved", owner);
+      expect(retryUnclosed(ledger)).toEqual([]);
+      expect(ledger.getTask(id)!.status).toBe("done");
+      expect(awaitingVerification(ledger)).toEqual([]);
+      expect(asked()).toEqual([]);
+    }
+    expect(runNext()).toBe(ROADMAP_MAY_BE_DONE);
+  });
+
+  it("a yes to closing anyway is to that landing: a later one gets a verifier, its own count, and keeps the issue open (#613 review)", async () => {
+    const ledger = testLedger(path.join(tempRepo(), ".orchid", "orchid.db"));
+    const owner = { id: "owner", kind: "owner" as const };
+    const gh = new FakeIssueSource();
+    const n = gh.add({ title: "Tabs", labels: ["orchid"], body: "- Tabs\n" }).number;
+    const config: OrchidConfig = { ...DEFAULT_CONFIG, github: { repo: "me/app", label: "orchid", roadmap: false } };
+    ledger.addTask({ id: "T1", title: "Tabs", issue: n });
+    const run = ledger.startRun({ task_id: "T1", kind: "test", command: "npm test", cwd: "/r", commit_sha: "c1", clean: true });
+    ledger.finishRun(run.id, 0, 1);
+    const land = (commit: string) => {
+      ledger.updateTask("T1", { status: "done" });
+      clearLanding(ledger, "T1"); // as `orchid task done` does
+      recordLanding(ledger, "T1", { commit });
+    };
+    const fail = (commit: string) => {
+      land(commit);
+      recordVerification(ledger, ledger.getTask("T1")!, { commit, ...parseVerification("## Proof\n- npm test => ran\n## Checklist\n- [ ] Tabs => two\n"), actor: "v1" }, owner);
+      return ledger.getTask("T1")!.status;
+    };
+    const waiting = () => awaitingVerification(ledger).map((t) => t.id);
+    expect(["c1", "c2", "c3"].map(fail)).toEqual(["planned", "planned", "done"]);
+    ledger.answerQuestion(ledger.listQuestions("open")[0]!.id, "yes", owner);
+    expect(waiting()).toEqual([]);
+    await syncGitHub(ledger, config, gh);
+    expect(gh.issues.get(n)!.state).toBe("closed");
+
+    // A regression: planned again, its issue reopened, and its fix lands.
+    ledger.updateTask("T1", { status: "planned", stream_id: null });
+    await syncGitHub(ledger, config, gh);
+    land("c4");
+    expect(waiting()).toEqual(["T1"]);
+    await syncGitHub(ledger, config, gh);
+    expect(gh.issues.get(n)!.state).toBe("open");
+    expect(["c4", "c5", "c6"].map(fail)).toEqual(["planned", "planned", "done"]);
+    expect(ledger.listQuestions("open")).toHaveLength(1);
+    await syncGitHub(ledger, config, gh);
+    expect(gh.issues.get(n)!.state).toBe("open");
+  });
+
   it("reads the verifier's report, and lists the points it has not checked", () => {
     const ledger = new Ledger(":memory:");
     const t = ledger.addTask({ id: "GH-7", title: "Tabs", status: "done", issue: 7 });
@@ -133,10 +242,10 @@ describe("after: CI failing in the reproducing test reopens the issue", () => {
 });
 
 describe("the verifier's commands", () => {
-  async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
+  async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, stdin = "") {
     const out: string[] = [];
     const err: string[] = [];
-    const code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t), echoRuns: false });
+    const code = await runCli(argv, { cwd, env: testEnv(env), out: (t) => out.push(t), err: (t) => err.push(t), echoRuns: false, stdin: async () => stdin });
     return { code, out: out.join("\n"), err: err.join("\n") };
   }
 
@@ -163,7 +272,8 @@ describe("the verifier's commands", () => {
     expect(partial.code).toBe(1);
     expect(partial.out).toMatch(/1 point\(s\) left, so the issue stays open: "errors name the column"/);
     writeFileSync(report, "## Proof\n- npm test => 3 passed\n## Checklist\n- [x] tabs count as one column => tab width test\n- [x] errors name the column => column test\n");
-    expect((await orchid(repo, ["task", "verify", "GH-7", "--file", report])).out).toMatch(/^GH-7: every point checked on [0-9a-f]{10}\.$/);
+    // On stdin too: a verifier leaves no file behind (#610).
+    expect((await orchid(repo, ["task", "verify", "GH-7", "--file", "-"], {}, readFileSync(report, "utf8"))).out).toMatch(/^GH-7: every point checked on [0-9a-f]{10}\.$/);
     expect((await orchid(repo, ["task", "show", "GH-7"])).out).toMatch(/Status verified/);
   });
 });

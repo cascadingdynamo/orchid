@@ -121,7 +121,7 @@ export function maintenanceWork(ledger, task) {
  * --verify for this task (isCheckerFor, src/streams/verify.ts).
  */
 export function maintenanceCheck(task, checker) {
-    return checker && maintenanceKeeps(task);
+    return checker === true && maintenanceKeeps(task);
 }
 /**
  * Whether Idle holds a development move. `fix` says the move serves fix work (a fix task, or a
@@ -138,6 +138,8 @@ export function idleHolds(ledger, fix = false) {
  * with no task, or a task the ledger does not have, does not. Private: workerStartHeld is the rule.
  */
 function workerIsFixWork(ledger, taskId, checker) {
+    if (checker === "landed")
+        return true;
     const task = taskId ? ledger.getTask(taskId) : undefined;
     return !!task && (maintenanceWork(ledger, task) || maintenanceCheck(task, checker));
 }
@@ -148,8 +150,8 @@ function workerIsFixWork(ledger, taskId, checker) {
  * workerStartRefusal or directly; none restates it (a test keeps it so). In Maintenance (the
  * roadmap-done variant) an implementer starts only for reproduced fix work (maintenanceWork), and a
  * checking agent Orchid registered for the task (`checker`: isCheckerFor, never the agent's
- * --kind) for any fix work (maintenanceCheck); in any other Idle, none starts. Every caller
- * passes `checker` (a test keeps it so).
+ * --kind) for any fix work (maintenanceCheck) or any landed work; in any other Idle, none starts.
+ * Every caller passes `checker` (a test keeps it so).
  */
 export function workerStartHeld(ledger, taskId, checker) {
     return idleHolds(ledger, workerIsFixWork(ledger, taskId, checker));

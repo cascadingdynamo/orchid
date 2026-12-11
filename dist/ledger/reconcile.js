@@ -1,4 +1,5 @@
 import { placeKey } from "../git/worktrees.js";
+import { sessionRecord } from "../authority/session-record.js";
 import { orchestratorPlace } from "../git/admin.js";
 import { AGENT_STATUSES, TERMINAL_AGENT_STATUSES } from "./schema.js";
 /**
@@ -82,7 +83,8 @@ export function reconcile(ledger, worktrees, sessions) {
                 if (live === "dead") {
                     stalled.push(ledger.updateAgent(agent.id, { status: "stalled" }, ACTOR));
                 }
-                else if (live === "unknown") {
+                else if (live === "unknown" && !(agent.session_id && sessionRecord(ledger, agent.session_id))) {
+                    // A worker Orchid runs in a session of its own has no pid, and Orchid watches it itself (#600).
                     unchecked.push(agent);
                 }
             }

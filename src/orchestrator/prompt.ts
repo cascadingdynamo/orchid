@@ -7,7 +7,7 @@ import type { Project } from "../ledger/project.js";
 import { renderStateMarkdown } from "../ledger/state.js";
 import { roadmapRefs } from "../ledger/context.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
-import { prRequired } from "../streams/merge.js";
+import { landsLocally } from "../streams/merge.js";
 import { HOURS, idleState, idleStatus, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
 import { listGoals } from "../direction/goals.js";
 import { awaitedIntents, getIntent, intentTag, openSections, type IntentKind } from "../direction/intent.js";
@@ -50,7 +50,7 @@ export function mechanismRules(cmd = "orchid"): string[] {
 }
 
 function landing(cmd: string, viaPr: boolean): string {
-  if (!viaPr) return `Mark a stream merged with \`${cmd} stream update <s> --status merged\`.`;
+  if (!viaPr) return `When a stream's tasks are done, Orchid asks the owner and merges it into main itself on their yes: never merge to main yourself, and don't ask the owner to.`;
   return (
     `Streams reach main only as a PR with green CI: \`${cmd} stream pr <s>\` pushes the branch and opens its PR. Orchid merges a finished ` +
     `stream's PR itself once CI is green and the review is clean; \`${cmd} stream merge <s>\` does it now. Don't ask the owner to merge: ` +
@@ -147,7 +147,7 @@ function bashLines(cmd: string, config: OrchidConfig): string[] {
     `  ${READ_ONLY_NAMES.join(", ")} (with safe arguments; find without -exec), joined with \`&&\` or \`;\` and piped into read-only`,
     "  programs. Orchid refuses a whole line for one word, and then none of it runs: run a command on its own when it might be refused.",
     `  Check for a tool with \`which <tool>\`; versions, builds and installs are a worker's job (\`${cmd} run <kind> --task <id> -- <command>\`).`,
-    "  No `$VAR`, `$( )`, subshells or loops. Put text that holds backticks or `$` in single quotes",
+    "  No `$VAR`, `$( )`, subshells or loops (a sandboxed worker may use them); `node --version` runs. Put text that holds backticks or `$` in single quotes",
     "  (`stream note s 'use `name(args)`'`); in double quotes bash would run it.",
     "  Write file globs as `./*`, not `*`, and put `--` before file names (`grep -n foo -- ./*.ts`): bash puts each file a glob",
     "  matches in its place, so a file named -R or a jq program becomes an option or a script, and Orchid refuses it. Tell workers too.",
@@ -179,7 +179,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
     "  stream to open when a slot is free, or why to wait. Work happens in streams: one branch in one worktree,",
     `  at most one editing agent at a time (\`${cmd} stream open|list|update|note\`). Each worker you start reads its`,
     "  stream's notes file and its task's plan first; tell it so, and tell it to add what it learns with",
-    `  \`${cmd} stream note <stream> "..."\`. ${landing(cmd, prRequired(root, config).on)}`,
+    `  \`${cmd} stream note <stream> "..."\`. ${landing(cmd, !landsLocally(root, config))}`,
     `- When \`${cmd} next\` says nothing can start, tell the owner its reason as given: it names what holds work back (a setting`,
     `  such as usage.mode "pace" and the usage reading, or a problem on this machine such as the worker sandbox not starting, with`,
     "  Orchid's own question about it) and what would change it. Don't ask about a held problem again. Don't promise to start a worker then (#241).",

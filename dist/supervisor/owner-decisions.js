@@ -5,6 +5,7 @@ import { DISCORD_OWNER_LABEL } from "../authority/applied.js";
 import { ORCHID_SUPERVISOR_ASKER } from "../authority/index.js";
 import { TERMINAL_ASKER } from "../ledger/answer-how.js";
 import { draftCommands, firstPlanWaiting } from "../orchestrator/prompt.js";
+import { askedAbout, questionAgent, taskWaitsFor } from "../streams/worker-status.js";
 import { ENV_CAUSES, envTag } from "../streams/env-hold.js";
 /**
  * What the owner decided that the orchestrator has not been told. "Delivered" is one durable fact,
@@ -16,10 +17,10 @@ import { ENV_CAUSES, envTag } from "../streams/env-hold.js";
 export const DELIVERED_KEY = "owner.delivered";
 /** The first-plan draft notice went out (#495). */
 export const DRAFT_NOTICE_KEY = "intent.draftNoticed";
-/** Every event by which an owner's decision is told, and who tells it. A new one the owner causes goes here. */
+/** Every event told this way: an owner's decision, what came of it, and landed work that failed its check. A new one the owner causes goes here. */
 export const OWNER_DECISION_EVENTS = [
     "question.answered", "owner.action", "task.promoted", "task.dropped", "task.merged",
-    "task.retry_requested", "stream.merge_approved", "stream.not_now", "intent.applied",
+    "task.retry_requested", "stream.merged_locally", "stream.merge_held", "stream.not_now", "intent.applied", "task.verify_failed",
 ];
 /** Orchid's own questions whose answer it carries out itself; the orchestrator hears it so as to carry on. */
 const ORCHID_APPLIES = /^(piece|archive|skill-proposal|decision-merge|release|land):/;
@@ -76,7 +77,10 @@ export function ownerDecisions(ledger, cmd, since, now) {
                 // The current answer (the owner may have changed it since), with their notes.
                 const notes = q.notes.length ? ` Their note${q.notes.length === 1 ? "" : "s"}: ${q.notes.join(" / ")}` : "";
                 const applies = ORCHID_APPLIES.test(q.agent_id ?? "") ? " Orchid carries this out itself." : "";
-                lines.push(`The human answered question #${q.id} ("${q.text}"): ${q.answer}.${notes}${applies}`);
+                // The worker that asked has ended, and its task can go on now (#615).
+                const waited = ledger.getTask(askedAbout(ledger, q) ?? questionAgent(ledger, q)?.task_id ?? "");
+                const goesOn = waited?.status === "paused" && !taskWaitsFor(ledger, waited).length ? ` ${waited.id} waited for this and its worker has ended: start a new one with \`${cmd} next\`.` : "";
+                lines.push(`The human answered question #${q.id} ("${q.text}"): ${q.answer}.${notes}${applies}${goesOn}`);
                 answered.push(q);
                 break;
             }
@@ -104,12 +108,29 @@ export function ownerDecisions(ledger, cmd, since, now) {
             case "task.retry_requested":
                 lines.push(`The owner asked to retry ${String(p.task)}; it is ready again. Ask \`${cmd} next\`.`);
                 break;
-            case "stream.merge_approved": {
-                const stream = ledger.getStream(String(p.stream));
-                lines.push(`The owner approved merging stream ${String(p.stream)}${stream?.branch ? ` (branch ${stream.branch})` : ""}. Merge it into the main branch, ` +
-                    `then \`${cmd} stream update ${String(p.stream)} --status merged\`.`);
+            // The owner's ✅ on a finished stream: Orchid merges it itself, and this is what came of it (#609).
+            case "stream.merged_locally":
+                lines.push(`Orchid merged stream ${String(p.stream)} into ${String(p.base)}, with the owner's yes. Ask \`${cmd} next\`.`);
                 break;
-            }
+            case "stream.merge_held":
+                if (p.who === "stream") {
+                    lines.push(`The owner said yes to merging stream ${String(p.stream)}, but Orchid can't merge it: ${String(p.why)} Add a task to that stream for a worker to fix it ` +
+                        `(for a conflict: fetch main from origin in its worktree and merge it in). Once it is done Orchid asks the owner again.`);
+                }
+                break;
+            // Not the owner's, but it must reach the orchestrator the same way: work it thought was finished is not.
+            case "task.verify_failed":
+                if (p.retry) {
+                    const words = (p.words ?? []).map((w) => `"${w}"`).join(" ");
+                    lines.push(`The owner wants ${String(p.task)} fixed, not closed as it is${words ? `: ${words}` : ""}. It is planned again: put ${words ? "their words and " : ""}what failed in its plan (${(p.wrong ?? []).join("; ")}), then have it fixed in a new stream. Ask \`${cmd} next\`.`);
+                }
+                else if (p.question)
+                    lines.push(`The check of ${String(p.task)} failed again: ${(p.wrong ?? []).join("; ")}. Question #${String(p.question)} asks the owner whether to close it anyway. Leave it until they answer, and go on with other work.`);
+                else {
+                    lines.push(`The verifier found that ${String(p.task)}, landed at ${String(p.commit).slice(0, 10)}, does not hold: ${(p.wrong ?? []).join("; ")}. ` +
+                        `It is planned again: put this in its plan, then have it fixed in a new stream. Ask \`${cmd} next\`.`);
+                }
+                break;
             case "stream.not_now": {
                 // Not now (#86): the stream is dropped and its tasks are back in the inbox. Never an interrupt:
                 // that would end every stream's worker in the turn, not just this one.

@@ -50,7 +50,7 @@ logged as `claim.checked`.
 ## The done self-check
 
 The last check at done (gate `selfcheck`) wants the worker's self-check,
-recorded with `orchid task selfcheck <id> --file <file>` (an agent's file lies in its worktree:
+recorded with `orchid task selfcheck <id> --file <file>`, or `--file -` to read it from stdin (an agent's file lies in its worktree:
 Orchid reads agents' files only inside the project and its worktrees). `--template` prints one with the task's
 "Done when" lines (from its plan's `## Done when` section and its issue) and changed docs filled in:
 
@@ -112,19 +112,22 @@ twice. `orchid next` says when.
 - **Before closing.** The issue body is split into a checklist (bullets, numbered points, "Done
   when" lines, and the plan's Done when lines). `orchid task checklist <id>` prints it with the
   proof to re-run; the verifier checks each point on the default branch and records
-  `orchid task verify <id> --file <report>`. Only that verifier, registered with
+  `orchid task verify <id> --file <report>` (`-` reads stdin). Only that verifier, registered with
   `--verify <id>`, or you may record it (#433). Verifiers and reproducers are registered under the
   same rule as blind reviewers: only you or the orchestrator registers one, and only you pass
   `--session`. Nobody who worked on the task (its owner, the
   agents registered for it other than its checkers, its stream's implementers, by agent or
   session) may reproduce or verify it,
   and a checked line must name its point: an empty claim, or one of a few letters, covers
-  nothing. Until every point is checked, the issue stays open
+  nothing. A task with no issue is checked the same way against its title and its plan's Done when
+  lines, once its stream lands (#609). Until every point is checked, the issue stays open
   with one comment listing what is left (gate `close_verify`). When the verifier's report says
   a point does not hold, the owner is asked whether to close anyway (recommended: no), in one
   question per issue that is updated in place when the points left change; their yes
   closes it, and the closing comment names the points not verified. In `warn` it closes with that
-  comment; `off` closes on landing alone.
+  comment; `off` closes on landing alone. Each failed check
+  plans the task again; the third asks you whether to close it anyway instead. Yes closes it as it
+  is; no, with a note if you like, has it fixed again.
 - **After.** The reproducing test stays in the suite. When CI on the default branch fails in it
   (read from the failed checks' annotations), the task is planned again and the issue reopens,
   citing the run.

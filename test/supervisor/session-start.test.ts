@@ -129,7 +129,8 @@ describe("one way to start a session (#317)", () => {
       const project = testProject(repo);
       const runner = new FakeSessionRunner((_m, s) => (isWorker(s) ? new Promise(() => {}) : undefined));
       const got = { version };
-      const supervisor = testSupervisor({ project, config: { ...DEFAULT_CONFIG, claudeCode: { minVersion: "2.0.0" }, skillBash: ["ruby"] }, runner, idleCheckMs: 60_000, pluginDir: path.resolve("plugin"), claudeVersion: () => got.version });
+      const supervisor = testSupervisor({ project, config: { ...DEFAULT_CONFIG, claudeCode: { minVersion: "2.0.0" }, // Without pnpm the list is narrowed, so a sandboxed worker is held to it too (#598).
+        workerBash: DEFAULT_CONFIG.workerBash.filter((p) => p !== "pnpm"), skillBash: ["ruby"] }, runner, idleCheckMs: 60_000, pluginDir: path.resolve("plugin"), claudeVersion: () => got.version });
       const place = path.join(worktreesRoot(repo), "s1");
       mkdirSync(place, { recursive: true });
       project.ledger.registerAgent({ id: "w1", role: "worker", worktree_path: place, status: "queued" });

@@ -153,6 +153,7 @@ describe("decidePermission", () => {
     expect(decidePermission("Agent", spawn, { root, env }, config)).toEqual({ allow: true });
   });
 
+  // Where there is no OS sandbox. In it, a worker may run most of these (test/authority/everyday-lines.test.ts).
   it("names the allowed alternative in every refusal", () => {
     const reason = (d: ReturnType<typeof orch>) => (d.allow ? "" : d.reason);
     expect(reason(orch("Bash", { command: "gh issue view 17 --repo o/r" }))).toContain("orchid issues show <n>");

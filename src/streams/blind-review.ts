@@ -1,10 +1,11 @@
 import { changedFiles, commitAt, type Checked } from "../git/gate-read.js";
+import type { Checking } from "../actors/idle.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { runsIn, type Actor } from "../authority/actor.js";
 import { requireOwner } from "../authority/owner-only.js";
 import { streamStart } from "./landed.js";
-import { savedPr } from "./work-state.js";
-import { taskChecklist } from "./verify.js";
+import { savedPr, workState } from "./work-state.js";
+import { isCheckerFor, taskChecklist } from "./verify.js";
 import { isSpikeStream } from "./spike.js";
 
 /**
@@ -121,6 +122,15 @@ export function bindReviewer(ledger: Ledger, agent: string, stream: string): voi
 
 /** Whether `agent` is a bound reviewer (its identity is frozen). */
 export const isBoundReviewer = (ledger: Ledger, agent: string) => !!binding(ledger, agent);
+
+/** What Orchid registered `agent` to check, for the rule on starting a worker in Idle (src/actors/idle.ts). */
+export function checking(ledger: Ledger, agent: string | null | undefined, taskId: string | null | undefined): Checking {
+  const review = agent ? binding(ledger, agent) : undefined;
+  if (review && ledger.getAgent(agent!)?.kind === "reviewer" && blindReview(ledger, review.stream)?.status === "pending") return "landed";
+  if (!isCheckerFor(ledger, agent, taskId)) return false;
+  const task = ledger.getTask(taskId!);
+  return task && workState(ledger, task) === "landed" ? "landed" : true;
+}
 
 /**
  * The reviewer's session, taken once from Claude Code's SubagentStart for the spawn of it

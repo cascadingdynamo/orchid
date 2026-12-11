@@ -4,7 +4,10 @@ import { forgeProblem, projectForge, requireForge } from "./forge/forge.js";
 import { verifiedBase } from "./authority/real-base.js";
 import type { PullRequests } from "./forge/pulls.js";
 import type { CiSource } from "./github/ci.js";
-import { baseOf, releaseGates, remoteOf } from "./streams/merge.js";
+import { baseOf, landsLocally, releaseGates, remoteOf } from "./streams/merge.js";
+import { retryUnclosed } from "./streams/verify.js";
+import { awaitingMerge } from "./streams/next.js";
+import { builtCommit, landApproved, LAND_APPROVED_PREFIX, waitsForOwner } from "./streams/local-land.js";
 import { landReady } from "./streams/land.js";
 import { LAND_PASS_MS, landPassDone } from "./streams/pressure.js";
 import { bringBackStreams } from "./streams/bring-back.js";
@@ -31,7 +34,7 @@ import { makeProcessGitSafe } from "./git/safe.js";
 import { ownerGlobalConfig } from "./git/daemon-git.js";
 import { OwnerWatch, type Forgery } from "./authority/watch.js";
 import { enterIdle, fixesAllowed } from "./actors/index.js";
-import { checkRoadmapDone, roadmapDoneLine } from "./streams/roadmap-done.js";
+import { checkRoadmapDone, roadmapDoneLine, type IssueLookup } from "./streams/roadmap-done.js";
 import type { SessionRunner } from "./supervisor/session.js";
 import { plainTimestamps, Supervisor } from "./supervisor/supervisor.js";
 import type { WorkerStart } from "./supervisor/workers.js";
@@ -197,6 +200,8 @@ export interface Daemon {
   schedules(now?: number): void;
   /** Enter or leave the working-hours Idle where idle.hours says so (also every minute, and once at start). */
   workingHours(now?: Date): void;
+  /** Where no issue sync does it: turn Idle on or off as the roadmap is done or has new work (also every minute). */
+  roadmap(): Promise<void>;
   /** Act on what the owner approved: archive requests, skill proposals, decision merges; ask about unused skills (also every hour). */
   approvals(now?: Date): void;
   /** Merge finished streams whose PRs may land (also every 5 minutes). */
@@ -310,6 +315,52 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         say(hold ? `${problem} ${hold}` : problem);
       } else if (hold) say(hold);
       return undefined;
+    }
+  };
+  /**
+   * Merge what the owner said yes to into local main, where streams land without PRs (#609). Their
+   * press is the authority, so it runs through Idle and a pause. A yes the daemon did not write is
+   * put back first, so a forged one never lands anything.
+   */
+  const landOwned = (r: Pick<RunningProject, "entry" | "project" | "bot">) => {
+    const { ledger, paths } = r.project;
+    for (const c of checks) c();
+    if (!ledger.settingsWithPrefix(LAND_APPROVED_PREFIX).length) return;
+    const cfg = configOf(r);
+    if (!cfg || !landsLocally(paths.root, cfg)) return;
+    const say = (line: string) => {
+      log(`[${r.entry.name}] ${line}`);
+      trace(ledger, "autoLand", line, { to: "ledger" });
+    };
+    bringBackStreams(ledger, paths.root, baseOf(cfg), say);
+    for (const { stream, landing } of landApproved({ ledger, root: paths.root, config: cfg })) {
+      say(landing.merged ? `Merged stream ${stream} into ${landing.base}. ${landing.lines.join(" ")}`.trim() : `Stream ${stream} is not merged yet. ${landing.hold.text}`);
+    }
+  };
+  /** See whether the roadmap is done, or has new work, and turn Idle on or off for it (#130, #608). */
+  const roadmapPass = async (r: Pick<RunningProject, "entry" | "project" | "supervisor">, cfg: OrchidConfig, lookup: IssueLookup | undefined) => {
+    const done = await checkRoadmapDone(r.project.ledger, cfg, r.project.paths.dir, r.project.paths.root, lookup);
+    if (done.say) log(`[${r.entry.name}] ${done.say}`);
+    if (done.changed === "entered") log(`[${r.entry.name}] ${roadmapDoneLine(cfg.hookCommand)}`);
+    if (done.changed === "left") log(`[${r.entry.name}] new work is queued: Idle (roadmap done) is off, and development continues.`);
+    if (done.changed) r.supervisor?.noticeIdle();
+  };
+  /** Without Discord: each finished stream that waits for the owner's yes, once per commit, with how they give it (#609). */
+  const mergeTold = new Set<string>();
+  const tellMerges = (r: Pick<RunningProject, "entry" | "project" | "supervisor">) => {
+    const { ledger, paths } = r.project;
+    for (const s of ledger.listStreams()) {
+      if (!awaitingMerge(ledger, s)) continue;
+      const key = `${r.entry.name} ${s.id} ${ledger.getSetting(`stream.built:${s.id}`) ?? ""}`;
+      if (mergeTold.has(key)) continue;
+      const cfg = configOf(r);
+      if (!cfg) return;
+      mergeTold.add(key);
+      if (!waitsForOwner({ ledger, root: paths.root, config: cfg }, s.id)) continue;
+      const sha = builtCommit(ledger, paths.root, s.id);
+      if (!sha) continue;
+      const name = `${terminalSafe(s.id)} --commit ${sha.slice(0, 10)}`;
+      tell(`${NEEDS_YOU} [${r.entry.name}] Stream ${terminalSafe(s.id)} is finished. To merge it into main: ${r.supervisor ? "stop Orchid (Ctrl+C), " : ""}run \`orchid stream merge ${name}\`${r.supervisor ? `, then start Orchid again with \`${startCommand}\`` : ""}.`);
     }
   };
   /** Log a line and leave it as the actor's trace (src/actors/registry.ts). */
@@ -459,6 +510,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             await supervisor?.noticePause();
             return result;
           },
+          onMergeApproved: () => {
+            try {
+              landOwned({ entry, project, bot });
+            } catch (err) {
+              log(`[${entry.name}] landing failed, and is tried again: ${(err as Error).message}`);
+            }
+          },
           projects: discordProjects,
         });
         starting.bot = bot;
@@ -544,11 +602,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             if (changed) trace(project.ledger, "githubSync", syncSummary(r));
             lastSkipped = skipped;
             // The sync is where closed issues and new ROADMAP tasks arrive: check whether the roadmap is done (#130).
-            const done = await checkRoadmapDone(project.ledger, cfg, project.paths.dir, project.paths.root, (n) => source.get(n, { strict: true }));
-            if (done.say) log(`[${entry.name}] ${done.say}`);
-            if (done.changed === "entered") log(`[${entry.name}] ${roadmapDoneLine(cfg.hookCommand)}`);
-            if (done.changed === "left") log(`[${entry.name}] new work is queued: Idle (roadmap done) is off, and development continues.`);
-            if (done.changed) supervisor?.noticeIdle();
+            await roadmapPass({ entry, project, supervisor }, cfg, (n) => source.get(n, { strict: true }));
           } catch (err) {
             log(`[${entry.name}] GitHub sync failed: ${(err as Error).message}`);
           } finally {
@@ -572,6 +626,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (!options.chat) {
         const block = openQuestionsBlock(entry.name, project.ledger.listQuestions("open").map((q) => project.ledger.withRevision(q)), { running: !!supervisor, start: startCommand });
         if (block) tell(block);
+        tellMerges({ entry, project, supervisor });
         told.set(project, project.ledger.lastEventId());
       }
     }
@@ -908,6 +963,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             }
             for (const p of applyProposals(ledger, root, now, by)) act(r, "approvals", `Skill ${p.extends ?? p.name} ${p.extends ? "updated" : "added"}`, { yes: yesTo(ledger, p.question) });
             for (const m of applyMerges(ledger, root, cfg.docs, now, by)) act(r, "approvals", `Decisions ${m.supersedes.join(", ")} merged into ${m.file}`, { yes: yesTo(ledger, m.question) });
+            for (const t of retryUnclosed(ledger)) act(r, "approvals", `Planned ${t.task} again, after your answer to #${t.question}`);
             // The owner's intent and the plan's pieces (#97): one answer applies to one piece. This
             // pass, in the daemon's own process, is where the owner's answers become owner decisions:
             // its writes are noted for the watch (applied.ts), so it carries the owner's authority (#495).
@@ -956,6 +1012,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             const cfg = configOf(r);
             if (!cfg) continue;
             const root = r.project.paths.root;
+            landOwned(r);
             // Two actors share this pass: auto-land, and the releases actor finishing a release that
             // waits on its PR (issue #55), only when one does. Both are development, so Idle holds both.
             const landOn = actorRuns(r.project.ledger, cfg, "autoLand");
@@ -1050,6 +1107,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             if (!seen.has(id)) seen.set(id, true);
           }
         }
+        tellMerges(r);
         for (const [id, updated] of seen) {
           const q = r.project.ledger.getQuestion(id);
           if (q?.status === "open") tell(questionBlock(r.entry.name, r.project.ledger.withRevision(q), { running: !!r.supervisor, start: startCommand, updated }));
@@ -1059,6 +1117,19 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     };
     if (!options.chat && (options.questionMs ?? 2000) > 0) timers.push(everyTick("daemon terminal questions", tellOwner, options.questionMs ?? 2000, { live, onError: onError("daemon terminal questions") }));
 
+    const roadmapTick = async () => {
+      for (const r of running) {
+        const cfg = configOf(r);
+        // Where issues sync, the sync's own pass asks, with the forge's answers.
+        if (!cfg || (r.syncIssues && actorRuns(r.project.ledger, cfg, "githubSync"))) continue;
+        try {
+          const issues = options.issues && cfg.github ? options.issues(cfg.github.repo) : projectForge(r.project.paths.root, cfg)?.issues();
+          await roadmapPass(r, cfg, issues ? (n) => issues.get(n, { strict: true }) : undefined);
+        } catch (err) {
+          log(`[${r.entry.name}] could not check whether the roadmap is done: ${(err as Error).message}`);
+        }
+      }
+    };
     // What the owner decides reaches the orchestrator in seconds: the watch first, so nothing forged is
     // applied or passed on, then what Orchid applies itself, then the orchestrator's own message.
     const decided = new Map<RunningProject, number>();
@@ -1080,6 +1151,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
 
     timers.push(everyTick("daemon schedules", () => {
       hoursTick();
+      void roadmapTick();
       schedules();
       approvals();
     }, 60_000, { live, onError: onError("daemon schedules") }));
@@ -1105,6 +1177,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       offerUpdates,
       schedules,
       workingHours: hoursTick,
+      roadmap: roadmapTick,
       approvals,
       land,
       tidyBranches: tidy,

@@ -134,9 +134,9 @@ describe("a refused Bash line says none of it ran and names the word (#495)", ()
     const d = decidePermission("Bash", { command: line }, {}, DEFAULT_CONFIG);
     expect(d.allow).toBe(false);
     if (d.allow) return;
-    expect(d.reason).toMatch(/^Orchid refused `node`, so none of this line ran \(orchestrator\)/);
+    expect(d.reason).toMatch(/^Orchid refused `node`, `npm`, so none of this line ran \(orchestrator\)/);
     expect(d.reason).toContain("The owner can add programs in orchid.config.json (orchestratorBash).");
-    expect(d.alert).toMatch(/^Orchid refused `node`, so none of this line ran \(orchestrator: `git status; ls; node --version/);
+    expect(d.alert).toMatch(/^Orchid refused `node`, `npm`, so none of this line ran \(orchestrator: `git status; ls; node --version/);
     expect(d.alert).toContain("orchestratorBash");
     expect(d.alert).not.toContain("Allowed:");
     expect(d.alert!.length).toBeLessThan(250);

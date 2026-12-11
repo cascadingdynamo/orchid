@@ -551,7 +551,7 @@ describe("nothing is lost, and nothing forged is passed on", () => {
   it("every event the owner causes in Discord is one the relay tells (a new one fails here until it is)", () => {
     const dir = path.resolve("src/discord");
     const kinds = readdirSync(dir).flatMap((f) => [...readFileSync(path.join(dir, f), "utf8").matchAll(/logEvent\("([a-z_.]+)",.*(?:"owner"|DISCORD_OWNER_LABEL)\)/g)].map((m) => m[1]!));
-    expect(new Set(kinds)).toEqual(new Set(["owner.action", "task.promoted", "task.merged", "task.dropped", "task.retry_requested", "stream.merge_approved"]));
+    expect(new Set(kinds)).toEqual(new Set(["owner.action", "task.promoted", "task.merged", "task.dropped", "task.retry_requested"]));
     for (const k of kinds) expect(OWNER_DECISION_EVENTS).toContain(k);
   });
 
@@ -560,7 +560,9 @@ describe("nothing is lost, and nothing forged is passed on", () => {
     const s = t.make();
     await s.start();
     await idle(s);
-    t.ledger.logEvent("stream.merge_approved", { stream: "web" }, "owner");
+    t.ledger.logEvent("stream.merged_locally", { stream: "web", base: "main" }, "supervisor");
+    t.ledger.logEvent("stream.merge_held", { stream: "ui", who: "stream", why: "It conflicts with main in a.txt." }, "supervisor");
+    t.ledger.logEvent("task.verify_failed", { task: "T7", commit: "abc1234", wrong: ["The page loads: it is blank"] }, "v1");
     t.ledger.logEvent("stream.not_now", { stream: "api", moved: ["T4"], branch: "api" }, "owner");
     t.ledger.logEvent("task.retry_requested", { task: "T5" }, "owner");
     t.ledger.addTask({ id: "T6", title: "From GitHub" });
@@ -568,6 +570,6 @@ describe("nothing is lost, and nothing forged is passed on", () => {
     s.relayDecisions();
     await idle(s);
     const told = t.runner.current!.received.at(-1)!;
-    for (const w of ["approved merging stream web", "Not now on stream api", "retry T5", "promoted task T6"]) expect(told).toContain(w);
+    for (const w of ["merged stream web into main", "conflicts with main in a.txt", "The page loads: it is blank", "Not now on stream api", "retry T5", "promoted task T6"]) expect(told).toContain(w);
   });
 });

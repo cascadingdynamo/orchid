@@ -2,6 +2,8 @@ import { existsSync } from "node:fs";
 import { enterIdle, fixesAllowed, HOURS, idleState, leaveIdleOf, maintenanceKeeps, ROADMAP_DONE } from "../actors/index.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { roadmapRefs } from "../ledger/context.js";
+import { pendingBlindReviews } from "./blind-review.js";
+import { awaitingVerification } from "./verify.js";
 import { nextWork, ROADMAP_MAY_BE_DONE } from "./next.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 import { roadmapPath } from "../authority/owner-files.js";
@@ -54,6 +56,9 @@ export async function checkRoadmapDone(ledger, config, orchidDir, root, lookup, 
     if (ledger.listStreams().some((s) => s.status === "open" || s.status === "review"))
         return {};
     if (ledger.listTasks().some((t) => t.status !== "done" && t.status !== "dropped"))
+        return {};
+    // Work that landed is not done until it is checked: in Idle nobody would be started to check it (#608).
+    if (awaitingVerification(ledger).length || pendingBlindReviews(ledger).length)
         return {};
     const signature = tasks
         .map((t) => t.id)

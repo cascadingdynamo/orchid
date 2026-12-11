@@ -10,6 +10,7 @@ import { eventGate, gatesReport, reviewSlotLines } from "../ledger/gates-report.
 import { changeable, noteable, pollAnswer, recommendationLine, tasksWithOpenQuestion, widgetFor } from "../ledger/questions.js";
 import { OwnerQueue } from "./owner-queue.js";
 import { MessageAcks, DONE, FAILED } from "./acks.js";
+import { blockedReason, taskWaitsFor, workerLine, workerStatuses } from "../streams/worker-status.js";
 import { progressLine, statusLabel } from "../streams/work-state.js";
 import { taskHold } from "../streams/env-hold.js";
 import { endedByEnvironment } from "../streams/heal.js";
@@ -22,11 +23,11 @@ import { FORUM_TAGS, streamState, streamTags, tagIdsFor, taskTags, tasksWaitingO
 import { answerBadge, answerFromReply, fromSelectValue, questionButtons, questionText, selectOptions } from "./question-view.js";
 import { SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from "./waiting.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
-import { activeEditor, nextWork, usageBudget, holdsSlot, awaitingMerge } from "../streams/next.js";
+import { activeEditor, idleWork, nextWork, usageBudget, holdsSlot, awaitingMerge } from "../streams/next.js";
 import { integrationPressure, pressureLines, waitLabel } from "../streams/pressure.js";
 import { holdLines, holdReason, modeLine, usageLines } from "../streams/usage-hold.js";
 import { warningLine } from "../ledger/warnings.js";
-import { DISCORD_ERRORS, discordError, splitMessage } from "./chat.js";
+import { cantEdit, DISCORD_ERRORS, discordError, splitMessage } from "./chat.js";
 import path from "node:path";
 import { listSkills, readLoaded, skillsEmbeds } from "../skills/skills.js";
 import { describeStreamModes, effectiveMode } from "../ledger/modes.js";
@@ -36,7 +37,8 @@ import { Links, linkingClient } from "./links.js";
 import { recordingClient, recordingNotifier } from "./record.js";
 import { archiveOldAttachments, attachmentLines, saveAttachments, tooBigReply, withAttachments } from "./attachments.js";
 import { OUTSIDE_REPLY, ProjectScope, scopedClient } from "./projects.js";
-import { prRequired } from "../streams/merge.js";
+import { landsLocally, prRequired } from "../streams/merge.js";
+import { approveLanding, builtCommit } from "../streams/local-land.js";
 import { notNow, notNowText } from "../direction/not-now.js";
 import { precision, precisionBadge } from "../direction/record.js";
 import { markPromoted, whyLine } from "../direction/serves.js";
@@ -51,6 +53,10 @@ import { LINE_BREAK } from "../text/lines.js";
 import { SENT_EVENTS } from "../measure/ledger.js";
 /** The message under a stream's post that carries its Not now button (#86). */
 const NOT_NOW_OFFER = "Not for now? Not now moves this stream's open tasks to Next release and stops it. Its branch is kept.";
+/** How often the board is edited for what workers are doing; a change of state shows at once. */
+const BOARD_EDIT_MS = 15_000;
+/** How long nothing runs before the board says Orchid is idle with work to do. */
+const IDLE_MS = 30_000;
 /** How long an archived, locked or forbidden forum post is left before tagging it again. */
 const TAG_BACKOFF_MS = 60 * 60_000;
 /** How long a top-tier decline holds the work below it (#256), for a thread line; empty when it holds nothing. */
@@ -341,13 +347,15 @@ export class ControlBot {
         return tasksWithOpenQuestion(this.ledger.listQuestions("open"), (a) => this.ledger.getAgent(a)?.task_id).has(taskId);
     }
     /** Whether finished streams land through PRs that Orchid opens and merges itself. */
-    landsItself() {
+    /** How a finished stream reaches main: its PR, which Orchid merges; the owner's ✅; or a PR the orchestrator merges (a forge without CI). */
+    landing() {
         try {
             const root = this.options.project.paths.root;
-            return prRequired(root, loadConfig(root)).on;
+            const config = loadConfig(root);
+            return prRequired(root, config).on ? "pr" : landsLocally(root, config) ? "local" : "hand";
         }
         catch {
-            return false;
+            return "hand";
         }
     }
     get ledger() {
@@ -816,6 +824,7 @@ export class ControlBot {
             await this.handleEvent(event);
             this.ledger.setSetting("discord.lastEvent", String(event.id));
         }
+        await this.offerMerges();
         await this.postInboxCards();
         await this.postUnsentQuestions();
         await this.closeDuePolls();
@@ -892,6 +901,17 @@ export class ControlBot {
             case "stream.pr_merged":
                 await this.streamLine(String(p.stream), `Merged PR #${String(p.pr)}${p.base ? ` into ${String(p.base)}` : ""}.`);
                 break;
+            case "stream.merged_locally":
+                await this.post("orchestrator", `Merged stream ${this.streamName(String(p.stream))} into ${String(p.base)}.`);
+                break;
+            case "stream.merge_held": {
+                const line = `Stream ${this.streamName(String(p.stream))} is not merged yet. ${String(p.why)}`;
+                if (p.who === "owner")
+                    await this.post("alerts", line);
+                else
+                    await this.streamLine(String(p.stream), p.who === "stream" ? `${line} The orchestrator has it fixed, then Orchid asks you again.` : line);
+                break;
+            }
             case "stream.land_waiting": {
                 const why = (p.why ?? []);
                 await this.streamLine(String(p.stream), `${p.pr ? `PR #${String(p.pr)}` : "The PR"} waits to merge: ${why.join(" ")}`);
@@ -989,7 +1009,7 @@ export class ControlBot {
             const said = to.last_summary ?? agent.last_summary;
             const line = {
                 running: `started ${agent.task_id ?? ""}`.trim() + ".",
-                done: `finished ${agent.task_id ?? ""}${said ? `: ${said}` : "."}`,
+                done: `${agent.task_id && this.ledger.getTask(agent.task_id)?.status?.match(/^(paused|blocked)$/) ? "stopped before finishing" : "finished"} ${agent.task_id ?? ""}${said ? `: ${said}` : "."}`,
                 blocked: `is blocked${said ? `: ${said}` : "."}`,
                 stalled: `stalled${said ? `: ${said}` : "."}`,
                 failed: `failed${said ? `: ${said}` : "."}`,
@@ -1028,7 +1048,9 @@ export class ControlBot {
                     await this.post("alerts", `${id} failed${summary}`);
                 break;
             case "abandoned":
-                await this.post("alerts", `${id} was abandoned${summary}`);
+                // A restart or a pause: the task goes on, and its own line says so.
+                if (!text?.startsWith("Interrupted by "))
+                    await this.post("alerts", `${id} was abandoned${summary}`);
                 break;
         }
     }
@@ -1109,6 +1131,9 @@ export class ControlBot {
         }
     }
     // ---- #orchestrator: the feed and the board --------------------------------------------
+    streamName(id) {
+        return this.ledger.getStream(id)?.display_name || id;
+    }
     /** A task by name, for people: "**Add sum.js** (M1)". */
     taskName(t) {
         return `**${t.title}** (${t.issue ? this.links.issue(t.issue, t.id) : t.id})`;
@@ -1120,7 +1145,7 @@ export class ControlBot {
      */
     async feedLine(task, status) {
         // A task blocked with its own open question has one notice: that question's card (#285 F6).
-        if (status === "blocked" && this.escalated(task.id))
+        if ((status === "blocked" && this.escalated(task.id)) || taskWaitsFor(this.ledger, task).length)
             return;
         // A task a cause in the machine holds has one notice for the cause (its question) and shows the
         // cause on its own thread and the board: no feed line, and no 🔁 that would start into it (#500).
@@ -1146,23 +1171,41 @@ export class ControlBot {
             await this.postWithShortcut(`${text} React 🔁 to retry it.`, "🔁", { action: "retry", task: task.id });
         else
             await this.post("orchestrator", text);
-        if (status === "done" && task.stream_id) {
-            const stream = this.ledger.getStream(task.stream_id);
-            if (stream && awaitingMerge(this.ledger, stream)) {
-                const pr = JSON.parse(this.ledger.getSetting(`pr:${stream.id}`) ?? "null");
-                const thread = this.ledger.getSetting(`forum:stream:${stream.id}`);
-                const head = `Stream ${thread ? this.links.thread(stream.display_name, thread) : stream.display_name} has finished all its tasks and waits to be merged (branch ${stream.branch ?? "?"}${pr ? `, ${this.links.pr(pr.number)}` : ""}). Its slot is free.`;
-                // Where streams land through PRs, Orchid merges them itself (src/streams/land.ts): nothing to ask.
-                if (this.landsItself())
-                    await this.post("orchestrator", `${head} Orchid merges its PR once the checks are green.`);
-                else
-                    await this.postWithShortcut(`${head} React ✅ to have the orchestrator merge it.`, "✅", { action: "merge", stream: stream.id });
-            }
+    }
+    /**
+     * Each finished stream's one post in #orchestrator: Orchid merges its PR, or asks the owner. Read
+     * from the ledger as it stands, not from the event that finished it: the worker's turn may
+     * outlast its last task, and the stream waits for a merge only once its editor is gone (#609).
+     * The owner's ✅ says yes to the commit named, which its checks passed on, and to no later one.
+     */
+    async offerMerges() {
+        for (const stream of this.ledger.listStreams()) {
+            if (!awaitingMerge(this.ledger, stream) || isSpikeStream(this.ledger, stream) || !this.ledger.streamTasks(stream.id).some((t) => t.status === "done"))
+                continue;
+            const sha = builtCommit(this.ledger, this.options.project.paths.root, stream.id);
+            const offered = `merge.offered:${stream.id}`;
+            if (this.ledger.getSetting(offered) === (sha ?? "none"))
+                continue;
+            const pr = JSON.parse(this.ledger.getSetting(`pr:${stream.id}`) ?? "null");
+            const thread = this.ledger.getSetting(`forum:stream:${stream.id}`);
+            const head = `Stream ${thread ? this.links.thread(stream.display_name, thread) : stream.display_name} has finished all its tasks and waits to be merged (branch ${stream.branch ?? "?"}${pr ? `, ${this.links.pr(pr.number)}` : ""}). Its slot is free.`;
+            // Where streams land through PRs, Orchid merges them itself (src/streams/land.ts): nothing to ask.
+            const how = this.landing();
+            if (how === "pr")
+                await this.post("orchestrator", `${head} Orchid merges its PR once the checks are green.`);
+            else if (how === "hand")
+                await this.post("orchestrator", `${head} Orchid found no CI to wait for, so the orchestrator merges its PR. To merge on this machine without PRs, set merge.requirePr to false.`);
+            else if (sha)
+                await this.postWithShortcut(`${head} React ✅ and Orchid merges commit ${sha.slice(0, 7)} into main.`, "✅", { action: "merge", stream: stream.id, sha });
+            else
+                await this.post("orchestrator", `${head} Orchid can't merge it yet: it has no record of a commit whose checks passed, so a task in it has to be finished again.`);
+            // After the post: one Discord did not take is offered again.
+            this.ledger.setSetting(offered, sha ?? "none");
         }
     }
     /**
      * Reactions are never a way to answer questions; they are two fixed shortcuts on Orchid's own
-     * posts: ✅ on "waits to be merged" asks the orchestrator to merge, 🔁 on "Blocked"/"Paused"
+     * posts: ✅ on "waits to be merged" has Orchid merge it into main, 🔁 on "Blocked"/"Paused"
      * puts the task back to ready. Orchid adds the emoji itself, so it is one tap.
      */
     async postWithShortcut(text, emoji, shortcut) {
@@ -1190,9 +1233,18 @@ export class ControlBot {
         // The post's own edit is the confirmation; nothing new is posted.
         let badge;
         if (shortcut.action === "merge") {
-            this.ledger.logEvent("stream.merge_approved", { stream: shortcut.stream, via: "discord" }, "owner");
             this.ledger.setSetting(SETTING_MERGE_POST(shortcut.stream), undefined);
-            badge = "✅ Merge approved. The orchestrator merges it next.";
+            const stream = this.ledger.getStream(shortcut.stream);
+            if (!stream || stream.status === "merged" || stream.status === "dropped")
+                return;
+            // The stream went on since this post, or the post is from before posts named a commit: the newer post asks.
+            if (!shortcut.sha || builtCommit(this.ledger, this.options.project.paths.root, stream.id) !== shortcut.sha) {
+                if (shortcut.text)
+                    await this.client.editMessage(this.ids.orchestrator, r.messageId, `${shortcut.text}\n\nNot merged: the stream has newer work. React on its newer post instead.`).catch(() => { });
+                return;
+            }
+            approveLanding(this.ledger, stream.id, shortcut.sha);
+            badge = "✅ Approved. Orchid merges it into main.";
         }
         else {
             const task = this.ledger.getTask(shortcut.task);
@@ -1212,6 +1264,8 @@ export class ControlBot {
         }
         if (shortcut.text)
             await this.client.editMessage(this.ids.orchestrator, r.messageId, `${shortcut.text}\n\n${badge}`).catch(() => { });
+        if (shortcut.action === "merge")
+            this.options.onMergeApproved?.();
         await this.sync();
     }
     /** A stream's state tag (src/discord/forum-tags.ts). */
@@ -1279,8 +1333,11 @@ export class ControlBot {
             return "orchid";
         }
     }
-    /** The board: one message in #orchestrator, edited in place (and pinned when the bot may). */
-    boardText() {
+    /**
+     * The board: one message in #orchestrator, edited in place (and pinned when the bot may).
+     * `live` false leaves out what each worker is doing this minute.
+     */
+    boardText(live = true) {
         const config = loadConfig(this.options.project.paths.root);
         const tasks = this.ledger.listTasks();
         const streams = this.ledger.listStreams().filter((x) => x.status !== "merged" && x.status !== "dropped");
@@ -1288,6 +1345,14 @@ export class ControlBot {
         const holding = streams.filter((x) => holdsSlot(this.ledger, x)).length;
         // What holds work back, and the spend-freely switch while it is on, in the shared words (usage-hold.ts, #232).
         const lines = [`**Orchid board**${this.label}`, `Stream slots: ${holding} of ${budget.cap} in use${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`, ...holdLines(budget, config.usage, config.hookCommand), ...pressureLines(integrationPressure(this.ledger, config))];
+        const idle = this.idleLine(config);
+        if (idle)
+            lines.push(idle);
+        const workers = workerStatuses(this.ledger);
+        const worker = (w) => {
+            const said = live ? w : { ...w, detail: w.state === "working" ? undefined : w.detail };
+            return `- ${workerLine(said, (at) => (live || w.state !== "working" ? `<t:${Math.floor(Date.parse(at) / 1000)}:R>` : ""), (id) => this.links.message(`#${id}`, this.ids.inbox, this.ledger.getQuestion(id)?.discord_message_id))}`;
+        };
         for (const x of streams) {
             const mine = tasks.filter((t) => t.stream_id === x.id && t.status !== "dropped");
             const current = mine.find((t) => t.status === "running" || t.status === "verifying") ?? mine.find((t) => t.status === "blocked" || t.status === "paused");
@@ -1302,8 +1367,9 @@ export class ControlBot {
                             : "idle";
             // The model as a badge (#256), only while something works in the stream.
             const model = streamModel(this.ledger, x.id);
-            lines.push(`- **${x.display_name}**${model ? ` \`${modelLabel(model.model)}\`` : ""}: ${state}. ${progressLine(this.ledger, mine)}.`);
+            lines.push(`- **${x.display_name}**${model ? ` \`${modelLabel(model.model)}\`` : ""}: ${state}. ${progressLine(this.ledger, mine)}.`, ...workers.filter((w) => w.agent.stream_id === x.id).map((w) => `  ${worker(w)}`));
         }
+        lines.push(...workers.filter((w) => !streams.some((x) => x.id === w.agent.stream_id)).map(worker));
         if (!streams.length)
             lines.push("- No streams open.");
         const loose = tasks.filter((t) => !t.stream_id);
@@ -1327,11 +1393,35 @@ export class ControlBot {
             lines.push(`Orchid-found work: ${aim}`);
         return lines.join("\n");
     }
+    /** Since when nothing has run, and what the board says of it (worked out every IDLE_MS, as it reads git and the account). */
+    idleNow;
+    /** The board's line while the orchestrator is idle with approved work to do, and has not asked the owner something. */
+    idleLine(config) {
+        const sup = this.options.supervisor?.status();
+        const asked = () => this.ledger.listQuestions("open").some((q) => !q.agent_id?.includes(":") && this.ledger.getAgent(q.agent_id ?? "")?.role !== "worker");
+        const works = () => this.ledger.listAgents({ active: true }).some((a) => a.role === "worker" && a.status === "running");
+        if (sup?.state !== "running" || sup.turnActive || sup.queuedMessages || works() || asked())
+            return void (this.idleNow = undefined);
+        const now = Date.now();
+        const idle = (this.idleNow ??= { since: now });
+        if (now - idle.since >= IDLE_MS && now - (idle.looked ?? 0) >= IDLE_MS) {
+            const work = idleWork(this.ledger, config, this.options.project.paths.dir, this.options.project.paths.root);
+            idle.looked = now;
+            idle.line = work && `**Orchid is idle, and approved work waits**: ${"task" in work ? this.taskName(work.task) : `stream ${work.stream.display_name}`}.`;
+        }
+        return idle.line;
+    }
+    /** The board last posted, without what each worker is doing, and when. */
+    boardSettled;
     async updateBoard() {
         const text = this.boardText();
         if (this.ledger.getSetting("discord.boardText") === text)
             return;
         const id = this.ledger.getSetting("discord.boardMessage");
+        // Workers act every few seconds: that alone edits the board only every BOARD_EDIT_MS, well inside Discord's rate limit.
+        const settled = this.boardText(false);
+        if (id && this.boardSettled?.text === settled && Date.now() - this.boardSettled.at < BOARD_EDIT_MS)
+            return;
         const stamped = `${text}\n-# Updated <t:${Math.floor(Date.now() / 1000)}:R>`;
         try {
             if (id) {
@@ -1343,10 +1433,11 @@ export class ControlBot {
                 await this.client.pinMessage?.(this.ids.orchestrator, msg.id).catch(() => { });
             }
             this.ledger.setSetting("discord.boardText", text);
+            this.boardSettled = { text: settled, at: Date.now() };
         }
         catch (err) {
-            // The board message was deleted: post a new one next time.
-            if (id)
+            // Posted anew next time only once this one can't be edited; after any other failure it is edited again.
+            if (id && cantEdit(err))
                 this.ledger.setSetting("discord.boardMessage", undefined);
             console.error("updating the board failed:", err.message);
         }
@@ -1785,7 +1876,8 @@ export class ControlBot {
         for (const id of due)
             this.ledger.setSetting(SETTING_REMINDED(id), "1");
         const items = waitingItems(this.ledger, this.links, this.ids.inbox, this.ids.orchestrator);
-        const text = waitingText(items, this.label);
+        const blocked = items.length ? [] : workerStatuses(this.ledger).filter((w) => w.state === "stopped" && this.ledger.getTask(w.agent.task_id ?? "")?.status === "blocked").map((w) => `${this.taskName(this.ledger.getTask(w.agent.task_id))} is blocked${blockedReason(w.agent)}.`);
+        const text = waitingText(items, this.label, blocked);
         const id = this.ledger.getSetting("discord.waitingMessage");
         if (this.ledger.getSetting("discord.waitingText") !== text || !id) {
             try {
@@ -1799,9 +1891,9 @@ export class ControlBot {
                 this.ledger.setSetting("discord.waitingText", text);
             }
             catch (err) {
-                // Only a deleted message is forgotten (a new one is posted next time). Anything else
+                // Only one that can't be edited is forgotten (a new one is posted next time). Anything else
                 // (network, rate limit, outage) keeps it, to edit on a later sync instead of reposting.
-                if (id && discordError(err).code === DISCORD_ERRORS.unknownMessage)
+                if (id && cantEdit(err))
                     this.ledger.setSetting("discord.waitingMessage", undefined);
                 console.error("updating Waiting on you failed:", err.message);
             }

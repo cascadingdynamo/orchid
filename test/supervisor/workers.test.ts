@@ -202,7 +202,7 @@ describe("the worker pool (#106)", () => {
   it("sends a task to be checked only when its worker reported done (#500)", () => {
     const t = setup();
     agentEnded(t.project, t.ledger.getAgent("wa")!, { summary: "ended", implementer: true }, "hook");
-    expect(t.ledger.getTask("T1")!.status).toBe("running");
+    expect(t.ledger.getTask("T1")!.status).toBe("paused");
     t.ledger.updateTask("T1", { status: "running" });
     t.ledger.registerAgent({ id: "wc", role: "worker", task_id: "T1", worktree_path: t.place("c"), status: "running" });
     t.ledger.updateAgent("wc", { status: "done" }, "wc");

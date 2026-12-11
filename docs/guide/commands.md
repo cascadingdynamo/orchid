@@ -29,7 +29,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid task review <id>`: Record a review of the task's head commit (the orchid:reviewer subagent runs this). A strict task needs a clean adversarial one to be done; gaming flagged by a review counts as a failed attempt.
 - `orchid task selfcheck <id>`: Record the done self-check: each Done when line with the test that proves it, the likely ways the change fails, in proportion to it, with their tests, and each changed doc's promises with theirs.
 - `orchid task repro <id>`: The verifier's proof that an issue's problem exists (needed before the task is ready), or that it could not reproduce it. A bug or security fix with no issue takes a proof too: in Maintenance its fix starts only once reproduced.
-- `orchid task checklist <id>`: What the verifier checks before the task's issue closes: each point of the issue and the plan's Done when lines, and the proof to re-run.
+- `orchid task checklist <id>`: What the verifier checks once the task has landed (its issue closes only after): each point of the issue and the plan's Done when lines, and the proof to re-run.
 - `orchid task verify <id>`: Record the verifier's check of landed work on the default branch: the proof it re-ran and each checklist point. The issue closes only when every point is checked.
 - `orchid task spike <id>`: Mark a task as a spike: short exploration whose code never lands on main (no push, no PR, no merge); it skips the ratchets.
 - `orchid spec`: Specs for features, foundations and large tasks.
@@ -62,7 +62,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid stream setup <name>`: Run the project's worktreeSetup commands (such as npm ci) in the stream's worktree again, after a failure or a change.
 - `orchid stream update <name>`: Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream. A --worktree that is, lies inside or holds the main checkout, the orchestrator's place or another live stream's place is refused, and so is bringing a merged or dropped stream back while another live stream has its branch or such a place, and a --branch or --worktree that leaves the stream recording a branch its place does not have checked out.
 - `orchid stream pr <name>`: Push the stream's branch (never forced) and open its PR, or update it: Closes, Plan and Decision lines for its tasks.
-- `orchid stream merge <name>`: Merge the stream's PR through the forge now, once its tasks are done, its review is clean and the required CI checks on its head are green; then mark the stream merged and clean up its branch. Orchid also does this by itself.
+- `orchid stream merge <name>`: Merge the stream now, then mark it merged and clean up its branch. Through its PR on the forge, once its tasks are done, its review is clean and the required CI checks are green (Orchid also does this by itself); where streams land without PRs, into local main, which only the owner may do.
 - `orchid stream revert <name>`: Undo a merged stream: open a PR that reverts what its PR brought into main. It lands like any stream, once its checks are green; nothing is pushed to main.
 - `orchid stream note <name> <text>`: Add a line to the stream's notes, which every fresh agent in it reads.
 - `orchid stream notes <name>`: Print the stream's notes.

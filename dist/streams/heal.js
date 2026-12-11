@@ -11,7 +11,7 @@ import { LINE_BREAK } from "../text/lines.js";
  * failing, the task stops and the owner is asked.
  */
 /** Summaries that mark an agent stopped by Orchid itself, which do not count as failed attempts. */
-const NOT_A_FAILURE = /Interrupted by the usage limit|flaky test, not counted/;
+const NOT_A_FAILURE = /^Interrupted by (the usage limit|the API budget stop|the owner's pause|Orchid restarting)|flaky test, not counted/;
 export function handoffPath(orchidDir, streamId) {
     return path.join(orchidDir, "streams", streamId, "HANDOFF.md");
 }

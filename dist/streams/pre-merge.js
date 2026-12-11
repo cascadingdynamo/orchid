@@ -173,12 +173,13 @@ function reviewOfNewHead(ledger, root, config, stream, known, pr) {
  * review of the head before still certainly covers it (rereview.ts, #339 P6).
  */
 export function preMergeHold(ledger, root, config, stream, pr) {
+    const label = pr.number ? `PR #${pr.number}` : `stream ${stream}`;
     const touched = criticalAreasTouched(root, config, pr.headSha, pr.baseSha);
     if (touched.problem) {
         // A project whose map at the base names no before-merge area has no critical areas to speak of.
         const map = mapAt(root, pr.baseSha);
         const what = !map.problem && !map.areas.some((a) => a.review === "before-merge") ? "what it changes" : "whether it changes a critical area";
-        return { kind: "setup", text: `PR #${pr.number} waits: Orchid can't tell ${what}, because ${touched.problem}. ${touched.fix ?? REFETCH}` };
+        return { kind: "setup", text: `${label} waits: Orchid can't tell ${what}, because ${touched.problem}. ${touched.fix ?? REFETCH}` };
     }
     if (!touched.areas.length)
         return undefined;
@@ -190,7 +191,7 @@ export function preMergeHold(ledger, root, config, stream, pr) {
     const toldKey = `review.premerge.told:${stream}`;
     if (rounds > ROUNDS_TO_TELL && !ledger.getSetting(toldKey)) {
         ledger.setSetting(toldKey, String(rounds));
-        ledger.logEvent("stream.premerge_rounds", { stream, rounds, pr: pr.number }, "supervisor");
+        ledger.logEvent("stream.premerge_rounds", { stream, rounds, pr: pr.number ?? null }, "supervisor");
     }
     const told = ledger.getSetting(toldKey) === String(rounds);
     const cls = told ? streamClass(ledger, root, stream) : undefined;
@@ -198,8 +199,8 @@ export function preMergeHold(ledger, root, config, stream, pr) {
     const named = cls ? `Its plan says the class is ${codeSpan(cls.replace(/[\p{Cc}\p{Cf}]/gu, ""))} (the plan's words).` : `Its plan names no class yet, so its fixes from round ${ROUNDS_TO_TELL} on ask for the class analysis.`;
     const tell = told ? ` Owner: this is pre-merge review round ${rounds} for ${stream}; the reviews go on, but you may want to look. ${named}` : "";
     if (r.status === "pending")
-        return { kind: "review-pending", text: `It changes critical areas (${list}), so PR #${pr.number} waits for a blind review of ${pr.headSha.slice(0, 7)} before it merges.${tell}` };
+        return { kind: "review-pending", text: `It changes critical areas (${list}), so ${label} waits for a blind review of ${pr.headSha.slice(0, 7)} before it merges.${tell}` };
     if (r.verdict === "issues")
-        return { kind: "findings", text: `The blind review of PR #${pr.number} before merge found ${r.findings.length} problem(s) for the stream to fix: ${r.findings.join(", ")}.${tell}` };
+        return { kind: "findings", text: `The blind review of ${label} before merge found ${r.findings.length} problem(s) for the stream to fix: ${r.findings.join(", ")}.${tell}` };
     return undefined;
 }

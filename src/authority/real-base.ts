@@ -119,8 +119,15 @@ export function baseProblem(root: string, names: BaseNames, real: string, o: { l
   if (!out.length) return undefined;
   // Without PRs streams land on local main, so main ahead of the forge is landed work: it goes up,
   // never back (a reset would throw it away).
-  if (o.localLanding) return `${out.join(". ")}. Streams land on local ${names.base} here (merge.requirePr is off), so this is landed work the forge doesn't have yet. Orchid won't sync, release or start streams until it is on the forge: push ${names.base} to the forge (git push ${names.remote} ${names.base}). Orchid never moves local ${names.base} or your work back itself`;
+  if (o.localLanding) return `${out.join(". ")}. Streams land on local ${names.base} here without PRs, so this is landed work the forge doesn't have yet. Orchid won't sync, release or start streams until it is on the forge: push ${names.base} to the forge (git push ${names.remote} ${names.base}). Orchid never moves local ${names.base} or your work back itself`;
   return `${out.join(". ")}. Orchid won't land, merge, sync, release or start streams until this is resolved: reset it to the forge's ${names.base} (git fetch ${names.remote} ${names.base}, then move the ref to ${real.slice(0, 7)}), or land that work through a PR. Orchid never moves local main or your work back itself`;
+}
+
+/** Whether local `base` is where Orchid's own last merge put it (src/streams/local-land.ts): landed work, whatever the config says. */
+function landedHere(root: string, base: string, ledger?: Ledger): boolean {
+  const commit = ledger?.listEvents({ kind: "stream.merged_locally", limit: 100_000 }).at(-1)?.payload.commit;
+  const at = commit ? commitAt(root, `refs/heads/${base}`) : undefined;
+  return !!at?.ok && at.out === commit;
 }
 
 /**
@@ -137,7 +144,7 @@ export async function verifiedBase(root: string, config: Config, pulls: PullRequ
   if ("problem" in real) problem = real.problem;
   else {
     const missing = haveCommit(root, names, real.sha);
-    problem = missing ? `Orchid can't check ${names.base}: ${missing}` : baseProblem(root, names, real.sha, { localLanding: config.merge?.requirePr === false });
+    problem = missing ? `Orchid can't check ${names.base}: ${missing}` : baseProblem(root, names, real.sha, { localLanding: config.merge?.requirePr === false || landedHere(root, names.base, ledger) });
     kind = missing ? "unknown" : `ahead:${[...(problem ?? "").matchAll(/(refs\/\S+) is at/g)].map((m) => m[1]).join(",")}`;
   }
   if (problem) {

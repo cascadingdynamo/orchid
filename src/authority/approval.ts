@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { consumeAnswer } from "../ledger/answers.js";
 import type { Ledger, Question } from "../ledger/ledger.js";
 import { own, quotedCommand, renderQuestionText, type QuestionPart } from "../ledger/questions.js";
+import { sessionOpen } from "./session-record.js";
 import { ownerAnswered } from "./tags.js";
 
 /**
@@ -82,6 +83,28 @@ export function approvalQuestionParts(a: ApprovalAsk): QuestionPart[] {
 
 export type ApprovalState = { status: "approved"; question: Question } | { status: "denied"; question: Question } | { status: "pending"; question: Question };
 
+/** Everything the owner's yes was given for, but who asks and the latest snapshot: the exact command, its folder, what it does and what it would lose. */
+function askDigest(a: ApprovalAsk): string {
+  return createHash("sha256").update(JSON.stringify([a.kind, a.command, a.cwd, a.stream ?? null, a.what, a.risk, a.lost ?? []])).digest("hex");
+}
+
+/**
+ * The question an ended worker asked for this same command, open or with its answer unused: it
+ * stands for the worker that took its place (#615). By the supervisor's own records of which task and
+ * folder each worker was started for, never the agents' rows, which agents can change. The last such
+ * question only: one used or withdrawn since is asked again.
+ */
+function fromEndedWorker(ledger: Ledger, ask: ApprovalAsk): Question | undefined {
+  const started = ledger.eventsSince(0, "worker.started").map((e) => e.payload as { agent?: string; task?: string; place?: string; session?: string });
+  const me = started.filter((s) => s.agent === ask.agent).at(-1);
+  if (!me?.task) return undefined;
+  const ended = new Set(started.filter((s) => s.agent !== ask.agent && s.task === me.task && s.place === me.place && !sessionOpen(ledger, String(s.session))).map((s) => s.agent));
+  const about = askDigest(ask);
+  const last = ledger.eventsSince(0, "approval.asked").filter((e) => e.payload.about === about && (e.payload.agent === ask.agent || ended.has(String(e.payload.agent)))).at(-1);
+  const q = last && ledger.getQuestion(Number(last.payload.question));
+  return q && (q.status === "open" || (ownerAnswered(q) && !q.acted_at)) ? q : undefined;
+}
+
 /**
  * Where this exact invocation stands: an owner answer not used yet (approved or denied, and now
  * used), an open question (pending), or a new question when there is neither.
@@ -95,6 +118,12 @@ export function requestApproval(ledger: Ledger, ask: ApprovalAsk): ApprovalState
     return { status: q.answer === ALLOW ? "approved" : "denied", question: q };
   }
   const open = mine.find((q) => q.status === "open");
+  const before = open ? undefined : fromEndedWorker(ledger, ask);
+  if (before?.status === "answered") {
+    const q = consumeAnswer(ledger, before)!;
+    return { status: q.answer === ALLOW ? "approved" : "denied", question: q };
+  }
+  if (before) return { status: "pending", question: before };
   if (open) return { status: "pending", question: open };
   const question = ledger.askQuestion({
     agent_id: tag,
@@ -105,7 +134,7 @@ export function requestApproval(ledger: Ledger, ask: ApprovalAsk): ApprovalState
     why: ask.why,
     unblocks: [ask.agent, own`'s command: `, quotedCommand(normalizeCommand(ask.command).slice(0, 80), true)],
   });
-  ledger.logEvent("approval.asked", { question: question.id, kind: ask.kind, command: ask.command.slice(0, 500), cwd: ask.cwd, agent: ask.agent }, "supervisor");
+  ledger.logEvent("approval.asked", { question: question.id, kind: ask.kind, command: ask.command.slice(0, 500), cwd: ask.cwd, agent: ask.agent, about: askDigest(ask) }, "supervisor");
   return { status: "pending", question };
 }
 

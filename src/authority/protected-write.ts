@@ -1,5 +1,6 @@
 import path from "node:path";
 import { linkAt, removeName, replaceFile as replaceUnder, type FolderRefusal, type ReplacedLink } from "../fs/daemon-write.js";
+import { toLf } from "../text/lines.js";
 
 export type { ReplacedLink };
 
@@ -17,7 +18,7 @@ export type { ReplacedLink };
  * that is a link is refused (#333). Its doc comment says what race stays, since Node has no openat.
  */
 
-/** Per file, the texts this process wrote and the watch has not yet seen. */
+/** Per file, the texts this process wrote and the watch has not yet seen, their line ends as LF: git may check a merged one out with CRLF. */
 const notes = new Map<string, Set<string>>();
 
 const key = (file: string) => path.resolve(file);
@@ -28,6 +29,14 @@ const shown = (root: string, p: string) => path.relative(root, p).split(path.sep
 const refusalFor = (file: string, root: string, didNot: (file: string) => string): FolderRefusal => (folder, found) =>
   `${shown(root, folder)} is ${found === "link" ? "a link" : "a file where a folder belongs"}, so Orchid ${didNot(shown(root, file))}; check that folder`;
 
+/** Note `text` as this process's own write to `file`: what the owner let a merge put there (src/streams/local-land.ts). */
+export function noteProtectedWrite(file: string, text: string): void {
+  const k = key(file);
+  const mine = notes.get(k) ?? new Set<string>();
+  mine.add(toLf(text));
+  notes.set(k, mine);
+}
+
 /**
  * Write a guarded file under `root` (the project root), noting the write for the watch. The owner
  * started it (init, adopt, the wizard, attribution, a skill or plugin turned off), but agents may
@@ -35,10 +44,7 @@ const refusalFor = (file: string, root: string, didNot: (file: string) => string
  * When it was a link, the owner is told once, here; the link's target is not touched.
  */
 export function writeProtected(file: string, text: string, root: string): ReplacedLink | undefined {
-  const k = key(file);
-  const mine = notes.get(k) ?? new Set<string>();
-  mine.add(text);
-  notes.set(k, mine);
+  noteProtectedWrite(file, text);
   const replaced = replaceUnder(file, text, root, { refusal: refusalFor(file, root, (f) => `did not write ${f} through it`) });
   if (replaced) console.warn(`orchid: ${replacedLinkNotice(shown(root, file), replaced)}`);
   return replaced;
@@ -47,7 +53,7 @@ export function writeProtected(file: string, text: string, root: string): Replac
 /** Whether this process wrote `text` to `file`; the file's notes are consumed when it did. */
 export function takeProtectedWrite(file: string, text: string): boolean {
   const k = key(file);
-  if (!notes.get(k)?.has(text)) return false;
+  if (!notes.get(k)?.has(toLf(text))) return false;
   notes.delete(k);
   return true;
 }

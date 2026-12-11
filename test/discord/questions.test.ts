@@ -4,6 +4,7 @@ import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { DISCORD_DIRECT } from "../../src/hooks/handlers.js";
 import { normalizeQuestion, pollAnswer, widgetFor } from "../../src/ledger/questions.js";
+import { noteBuilt } from "../../src/streams/local-land.js";
 import { tempRepo, testProject, testEnv } from "../helpers.js";
 
 const OWNER = "owner-1";
@@ -116,12 +117,13 @@ describe("question types", () => {
 });
 
 describe("reaction shortcuts and forum tags", () => {
-  it("✅ on 'waits to be merged' tells the orchestrator to merge, 🔁 on 'Blocked' makes the task ready", async () => {
+  it("✅ on 'waits to be merged' approves merging the commit it names, 🔁 on 'Blocked' makes the task ready", async () => {
     const t = await setup();
     t.ledger.addStream({ id: "math", lane: "feature", owned_paths: ["src/math/"], branch: "feat/math" });
     t.ledger.addTask({ id: "M1", title: "Add sum.js", status: "running", stream_id: "math" });
     t.ledger.addTask({ id: "M2", title: "Add product.js", status: "running" });
     await t.bot.sync();
+    noteBuilt(t.ledger, "math", "abc1234def");
     t.ledger.updateTask("M1", { status: "done" });
     t.ledger.updateTask("M2", { status: "blocked" });
     await t.bot.sync();
@@ -136,7 +138,8 @@ describe("reaction shortcuts and forum tags", () => {
     await t.client.react(merge.id, "✅", "someone-else"); // only the owner
     expect(t.ledger.listEvents({ kind: "stream.merge_approved" })).toHaveLength(0);
     await t.client.react(merge.id, "✅", OWNER);
-    expect(t.ledger.listEvents({ kind: "stream.merge_approved" })[0]!.payload).toMatchObject({ stream: "math" });
+    expect(t.ledger.listEvents({ kind: "stream.merge_approved" })[0]!.payload).toMatchObject({ stream: "math", sha: "abc1234def" });
+    expect(t.client.inChannel("orchestrator").find((m) => m.id === merge.id)!.content).toContain("✅ Approved. Orchid merges it into main.");
     await t.client.react(blocked.id, "🔁", OWNER);
     expect(t.ledger.getTask("M2")!.status).toBe("ready");
   });

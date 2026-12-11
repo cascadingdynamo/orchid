@@ -15,6 +15,7 @@ import { awaitingMerge, holdsSlot } from "./next.js";
 import { isSpikeStream, spikeNeverLands } from "./spike.js";
 import { afterRevertLanded, baseOf, gitWorkProbe, remoteOf, tasksInBranch } from "./landed.js";
 import { savedPr } from "./work-state.js";
+import { wantVerification } from "./verify.js";
 import { requestBlindReview } from "./blind-review.js";
 import { clearWait, type Wait } from "./pressure.js";
 import type { Actor } from "../authority/actor.js";
@@ -63,7 +64,7 @@ export { baseOf, remoteOf };
  * Whether streams must land through a PR: `merge.requirePr` when set, else on when the
  * repository has a remote, a forge and CI, since only then is there CI a local merge skips.
  */
-export function prRequired(root: string, config: LandingConfig): { on: boolean; why: string } {
+export function prRequired(root: string, config: Omit<LandingConfig, "release"> & Parameters<typeof remoteOf>[0]): { on: boolean; why: string } {
   const set = config.merge?.requirePr;
   if (typeof set === "boolean") return { on: set, why: `merge.requirePr is ${set}` };
   const remote = remoteOf(config);
@@ -75,6 +76,15 @@ export function prRequired(root: string, config: LandingConfig): { on: boolean; 
   const ci = ciFiles(root);
   if (!ci) return { on: false, why: "no CI files" };
   return { on: true, why: `the ${remote} remote runs CI (${ci})` };
+}
+
+/**
+ * Whether finished work lands on local main, on the owner's yes (src/streams/local-land.ts): never
+ * in a project that names a forge, unless the owner set `merge.requirePr` to false. prRequired
+ * alone can't say: it looks for CI files in the checkout, and the owner's branch may have none.
+ */
+export function landsLocally(root: string, config: Parameters<typeof prRequired>[1]): boolean {
+  return !prRequired(root, config).on && (config.merge?.requirePr === false || !(config.github?.repo || config.forge));
 }
 
 export interface PrLinks {
@@ -515,6 +525,7 @@ export function afterMerged(ledger: Ledger, name: string, root?: string): void {
   // Every landed stream gets a blind adversarial review (blind-review.ts); the diff is pinned now,
   // before cleanup can delete the branch.
   requestBlindReview(ledger, name, root);
+  wantVerification(ledger, name);
   for (const other of ledger.listStreams()) {
     if (other.id === name) continue;
     if (other.status === "waiting" && other.depends_on.every((d) => ledger.getStream(d)?.status === "merged")) ledger.updateStream(other.id, { status: "open" });

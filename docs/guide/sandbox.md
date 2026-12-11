@@ -485,10 +485,15 @@ What happens depends on the files:
 
 | Files | What happens |
 | --- | --- |
-| Ignored files, and the temp folder | Free |
+| Ignored files, and the temp folder | Free, apart from `.env` files |
+| A `.env` or `.env.*` file, at any depth, or a folder holding one | Asks you. A tracked `.env.example` doesn't count |
 | Tracked files in the main checkout | The archive flow, as before |
 | Uncommitted or untracked files (anything a snapshot shows changed) | Asks you |
+| A sandboxed worker's command whose loss Orchid can't see: files named only when the line runs (`rm "$f"`, `rm *.log`, `> "$f"`), a delete after an `mv`, or a program like `dd`, `patch` or `unzip` | Refused, with what to do instead. A program you listed in `workerBash` asks as before |
 | Anything outside the agent's worktree, the worktree itself, the project, or `.git` | Never |
+
+A `.env` under `node_modules` or `.git` isn't looked for. Orchid can't see what a script or an
+interpreter (`node`, `python`) deletes or writes; snapshots are what covers that.
 
 **Throwing away uncommitted work.** This covers:
 

@@ -27,7 +27,7 @@
  * no check on its program text could be sound. sed is, because its check reads the script as sed
  * does and allows only commands that print (sedOnlyPrints).
  */
-import { globUnescape, mayExpand, mayExpandPastTilde, mayStartWith, unmarked } from "../shell/glob.js";
+import { asFileAdvice, globUnescape, mayExpand, mayExpandPastTilde, mayStartWith, unmarked } from "../shell/glob.js";
 import { literalWord, maySet, optionTables, optionText, programName, readings } from "../shell/options.js";
 import { programWrites } from "../authority/writes.js";
 const anyArgs = () => undefined;
@@ -101,7 +101,7 @@ export function expandAdvice(program, word, place, option) {
     const reach = "which may reach anything, including the owner's credentials";
     switch (place) {
         case "option":
-            return `\`${word}\` in a ${program} command may become an option: ${names}, and ${program} reads a name that starts with - (a file named -R or -L, say) as an option, ${reach}. Write ./${word} instead of ${word}, and put file names after --.`;
+            return `\`${word}\` in a ${program} command may become an option: ${names}, and ${program} reads a name that starts with - (a file named -R or -L, say) as an option, ${reach}. ${asFileAdvice(word)}`;
         case "value":
             return `\`${word}\` is the value of ${option === undefined ? `a ${program} option` : `${program}'s ${option} option`}: ${names}, so ${program} may take the first name as the value and read the rest as more options or files, ${reach}. Write the value out in quotes.`;
         case "expression":

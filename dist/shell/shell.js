@@ -315,6 +315,7 @@ class Parser {
         const start = this.pos;
         // Where the first unquoted `[` is in the word's source: a glob if any `]` follows it in the word.
         let bracket = -1;
+        let bareExpansion = false;
         while (!this.done()) {
             const c = this.peek();
             if (isBreak(c))
@@ -341,9 +342,9 @@ class Parser {
                 this.readDouble(w, false);
             }
             else if (c === "`")
-                this.readBacktick(w);
+                (bareExpansion = true), this.readBacktick(w);
             else if (c === "$")
-                this.readDollar(w, false);
+                (bareExpansion = true), this.readDollar(w, false);
             else {
                 if (c === "{" && /^\{[^\s{}]*(,|\.\.)[^\s{}]*\}/.test(this.s.slice(this.pos)))
                     w.braces = true;
@@ -366,6 +367,8 @@ class Parser {
         }
         if (bracket >= 0 && w.source.indexOf("]", bracket) >= 0)
             w.pattern = true;
+        if (w.expands && !bareExpansion && !w.braces && !w.pattern && !/\$(?:[@]|\{[^}]*@)/.test(w.text))
+            w.single = true;
         return w;
     }
     /** Double-quoted text up to the closing quote; with `toEnd`, a heredoc body to its end. */

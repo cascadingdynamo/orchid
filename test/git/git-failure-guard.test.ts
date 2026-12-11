@@ -156,6 +156,7 @@ const RAW_OK: Record<string, { names: string[]; why: string }> = {
   "src/archive/archive.ts": { names: ["execGit"], why: "`git mv` when archiving a tracked path (a write); git refusing it moves the file on disk instead, which the index then shows as a delete and an add" },
   "src/archive/referrers.ts": { names: ["execGit"], why: "projectFiles(): the files searched for links to an archived path; a list git can't give is replaced by a walk of the folder (more files, never none)" },
   "src/cli/docs.ts": { names: ["execGit"], why: "gitRoot(): the folder `orchid docs` works in; one git can't place is the folder itself, whose files the docs check then reads (its own tracked-file read throws where .git exists)" },
+  "src/streams/local-land.ts": { names: ["runGit", "spawnGit"], why: "the owner-approved merge into local main: merge --ff-only, update-index, commit-tree and update-ref (writes), each held when git refuses, with main read back through gate-read before it counts as merged; and the worktree list, the git folder, ls-tree and hash-object, whose failure holds the merge" },
   "src/direction/not-now.ts": { names: ["archiveBranch"], why: "parks a stream's branch (a write); its reads go through gate-read and throw when they fail" },
   "src/measure/run.ts": { names: ["execGit"], why: "the measuring run's own scratch repository; a failed git throws and stops the measure" },
   "src/setup/adopt.ts": { names: ["execGit"], why: "adopt's draft of the project (tags, commit count, origin) for the owner to review; a failed read leaves that line out of the draft, and nothing is gated on it" },
@@ -488,6 +489,7 @@ const PROCESS = "src/git/process.ts";
 
 /** `<file>` -> why it may hand a checked git result on as an empty answer when the read failed. */
 const CHECKED_EMPTY_OK: Record<string, string> = {
+  "src/docs/docs.ts": "staleDocs(): advice on which docs fell behind their code; a log git can't read counts no commits and holds nothing",
   "src/docs/hits.ts": "checkHits(): a tracked list git can't give inside a checkout throws first; outside a checkout there is nothing tracked, and the doc map is checked against the folder",
 };
 
