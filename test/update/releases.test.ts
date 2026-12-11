@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { OWNER } from "../../src/authority/index.js";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { runCli } from "../../src/cli/app.js";
 import { approvedUpdate, offerUpdate } from "../../src/update/offer.js";
 import { applyUpdate, checkForUpdate, defaultUpdateRef, describePlan, planInstallUpdate, readUpdateCheck, realShell, remoteReleaseTags, type Shell } from "../../src/update/update.js";
 import { git, tempDir, tempRepo, testProject } from "../helpers.js";
@@ -48,6 +49,23 @@ describe("updates follow releases", () => {
     git(r.root, "reset", "-q", "--hard", "v0.2.0~1");
     git(r.root, "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "local work");
     expect(() => planInstallUpdate(realShell, r.root, "v0.2.0")).toThrow(/has commits that v0.2.0 does not/);
+  });
+
+  it("refuses an older release asked for by name, for a checkout and an npm install, instead of saying it is up to date", async () => {
+    const r = released(["v0.0.9", "v0.1.0"]); // package.json says 0.1.0
+    git(r.root, "pull", "-q", "--ff-only");
+    const npmRoot = tempDir();
+    writeFileSync(path.join(npmRoot, "package.json"), JSON.stringify({ version: "0.1.0" }));
+    for (const root of [r.root, npmRoot]) {
+      const out: string[] = [];
+      const err: string[] = [];
+      const deps = { cwd: root, env: r.env, out: (t: string) => out.push(t), err: (t: string) => err.push(t), shell: realShell, orchidRoot: root };
+      expect(await runCli(["update", "--ref", "v0.0.9"], deps)).toBe(1);
+      expect(err.join("\n")).toContain("Orchid is at v0.1.0, which is past v0.0.9, and it only updates forwards.");
+      expect(out.join("\n")).not.toContain("up to date");
+      expect(await runCli(["update", "--ref", "v0.1.0"], deps)).toBe(0);
+      expect(out.join("\n")).toContain("Orchid is up to date (v0.1.0).");
+    }
   });
 
   it("follows origin/main while there are no releases", () => {
