@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { copyGitFolder, forceJail, jailWords, placeJail } from "../../src/authority/place-jail.js";
@@ -186,6 +186,36 @@ describe("with no OS sandbox (native Windows, Linux without bubblewrap)", () => 
     git(place, ...ID, "commit", "-q", "--allow-empty", "-m", "more");
     syncMirror(p, true);
     expect(git(repo, "--git-dir", mirror, "rev-parse", "refs/heads/orchid/s1")).toBe(git(place, "rev-parse", "HEAD"));
+  });
+
+  // The mirror's index is a copy of the clone's: it keeps the clone's index time, or git's racy-clean
+  // check is lost and a same-size edit made in the second the agent's git wrote its index reads as
+  // unchanged (src/git/index-copy.ts).
+  it("a mirror sees a same-size edit made in the second the clone's index was written (racy git)", () => {
+    forceJail(null);
+    const sec = (ms: number) => Math.floor(ms / 1000);
+    const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    const repo = tempRepo();
+    for (let attempt = 0; ; attempt++) {
+      const place = makePlace(repo, "worktrees", `r${attempt}`, { branch: `orchid/r${attempt}`, from: "HEAD" });
+      const file = path.join(place, "work.txt");
+      // Just past the top of a second (the file system's clock runs a tick behind Date.now()).
+      pause(1050 - (Date.now() % 1000));
+      writeFileSync(file, "one\n");
+      const one = statSync(file);
+      git(place, "add", "work.txt");
+      writeFileSync(file, "two\n");
+      const s = statSync(file);
+      const stamps = [one.ctimeMs, one.mtimeMs, s.ctimeMs, s.mtimeMs, statSync(path.join(place, ".git", "index")).mtimeMs].map(sec);
+      if (new Set(stamps).size !== 1) {
+        if (attempt < 8) continue;
+        throw new Error("could not make a write, an add and an edit in one second");
+      }
+      pause(1100 - (Date.now() % 1000));
+      const mirror = syncMirror(agentPlaceOf(place)!, true);
+      expect(git(repo, "--git-dir", mirror, "--work-tree", place, "ls-files", "-m")).toBe("work.txt");
+      return;
+    }
   });
 
   it("historyCopy reads a repository through a checked copy", () => {

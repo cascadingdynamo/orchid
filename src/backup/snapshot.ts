@@ -1,7 +1,8 @@
 import { agentAreaOf, agentPlaceOf, agentRepoGit, cloneProblem, execGit, HARDENED_FETCH, mirrorDir, syncMirror } from "../git/daemon-git.js";
 import { PROJECT_FILE_MAX, readRegularBytes, readRegularFile } from "../fs/regular-file.js";
 import { copyIntoPlace, dropJailScratch, jailScratch, placeJail } from "../authority/place-jail.js";
-import { copyFileSync, readlinkSync, renameSync, symlinkSync } from "node:fs";
+import { readlinkSync, renameSync, symlinkSync } from "node:fs";
+import { copyIndex } from "../git/index-copy.js";
 import { canWriteTreeAt, removeName, replaceFile, safeFolder, writeTreeAt } from "../fs/daemon-write.js";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -494,8 +495,10 @@ function scratchFor(root: string, index: string) {
   writeFileSync(path.join(dir, "config"), readIfExists(path.join(backup, "config")));
   writeFileSync(path.join(dir, "info", "exclude"), readIfExists(path.join(backup, "info", "exclude")));
   const own = path.join(dir, "index");
-  // A copy, not a link: a link would change the index's stamp, and every cache keyed on it.
-  if (existsSync(index)) copyFileSync(index, own);
+  // A copy, not a link: a link would change the index's stamp, and every cache keyed on it. A copy
+  // that keeps the index's age: git checks a racily clean entry by content only while the index is
+  // not newer than it (src/git/index-copy.ts).
+  if (existsSync(index)) copyIndex(index, own);
   return {
     dir,
     work: (worktree: string) => ({ GIT_DIR: dir, GIT_WORK_TREE: worktree, GIT_INDEX_FILE: own }),

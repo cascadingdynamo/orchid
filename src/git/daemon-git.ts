@@ -1,4 +1,5 @@
 import type { ExecFileSyncOptions, SpawnSyncOptions, SpawnSyncReturns } from "node:child_process";
+import { indexAge, writeIndexCopy } from "./index-copy.js";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
@@ -797,6 +798,9 @@ export function syncMirror(p: AgentPlace, force = false): string {
   const fromClone = (args: string[]) => agentRepoGit(["--git-dir", mirror, ...HARDENED_FETCH, "fetch", "-q", "--update-head-ok", "--no-tags", "--no-write-fetch-head", ...args], { cwd: p.root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   // HEAD and the index are read as data, inside the jail too, in one entry (readPlaceFiles), before
   // the fetch: a detached HEAD's commit comes in with the branches, in one jailed fetch.
+  // The index's age is taken before it is read, and the mirror's copy keeps it: git's racy-clean
+  // check must see the clone's index time, not the copy's (src/git/index-copy.ts).
+  const indexAgeSeconds = indexAge(path.join(gitdir, "index"));
   const [headBytes, index] = readPlaceFiles(p.root, p.place, [
     { file: path.join(gitdir, "HEAD"), max: 4096 },
     { file: path.join(gitdir, "index"), max: INDEX_MAX },
@@ -818,7 +822,7 @@ export function syncMirror(p: AgentPlace, force = false): string {
   if (mainLine.length) plain(["--git-dir", mirror, ...HARDENED_FETCH, "fetch", "-q", "--update-head-ok", "--no-tags", "--no-write-fetch-head", path.join(p.root, ".git"), ...mainLine.map((r) => `+${r}:${r}`)], p.root);
   if (ref) plain(["--git-dir", mirror, "symbolic-ref", "HEAD", ref[1]!], p.root);
   else if (sha) plain(["--git-dir", mirror, "update-ref", "--no-deref", "HEAD", sha[1]!], p.root);
-  if (index) writeFileSync(path.join(mirror, "index"), index);
+  if (index) writeIndexCopy(path.join(mirror, "index"), index, indexAgeSeconds);
   else rmSync(path.join(mirror, "index"), { force: true });
   writeFileSync(stampFile, print);
   return mirror;
