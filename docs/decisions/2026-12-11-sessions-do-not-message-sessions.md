@@ -1,7 +1,10 @@
 ---
 description: Why Claude Code's tools for listing and messaging other sessions are off in every Orchid session, and how the orchestrator reaches a worker instead.
+topic: ListAgents SendMessage other sessions sockets worker message
+areas: src/supervisor/session-start.ts, src/supervisor/permissions.ts, src/authority/sandbox.ts
+status: active
 ---
-# Sessions don't message sessions (2026-12-11, #602)
+# 2026-12-11: Sessions don't message sessions (#602)
 
 Claude Code's `ListAgents` showed agents your other projects' sessions, and `SendMessage` could reach
 them. Claude Code runs both without asking Orchid.

@@ -1,7 +1,10 @@
 ---
 description: Why git in an agent's clone ignores the sandbox's placeholder files by name, but only while no real file of that name is there.
+topic: sandbox placeholder git status untracked exclude clean tree
+areas: src/git/owner-files.ts, src/git/admin.ts, src/git/daemon-git.ts, src/hooks/handlers.ts
+status: active
 ---
-# The sandbox's placeholders stay out of git status (2026-12-11, #601)
+# 2026-12-11: The sandbox's placeholders stay out of git status (#601)
 
 Inside Claude Code's Linux sandbox, 21 protected paths that don't exist (`.gitmodules`, `.vscode`, ...) show as
 untracked files. Git can't tell them from real ones: it goes by the folder listing, which calls them
