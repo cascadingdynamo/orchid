@@ -7,6 +7,8 @@ import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { roadmapRefs } from "../ledger/context.js";
 import { pendingBlindReviews } from "./blind-review.js";
 import { awaitingVerification } from "./verify.js";
+import { objectiveOf } from "./checklist.js";
+import { workState } from "./work-state.js";
 import { nextWork, ROADMAP_MAY_BE_DONE } from "./next.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 import { roadmapPath } from "../authority/owner-files.js";
@@ -104,6 +106,8 @@ export async function checkRoadmapDone(ledger: Ledger, config: OrchidConfig, orc
   const inbox = ledger.listTasks().filter((t) => t.status === "inbox").length;
   // Work that landed is not done until it is checked: in Idle nobody would be started to check it (#608).
   if (awaitingVerification(ledger).length || pendingBlindReviews(ledger).length) return {};
+  // The whole request is checked on its objective's root (#620): not done until that check passed on main.
+  if (asked.some((t) => objectiveOf(ledger, t)?.root.id === t.id && workState(ledger, t) !== "verified")) return {};
   const signature = (roadmap ? tasks : asked)
     .map((t) => t.id)
     .sort()

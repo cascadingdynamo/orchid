@@ -24,6 +24,10 @@ export function issueChecklist(body, title) {
 }
 /** A line about how to work ("work independently", "choose the language yourself"): context for the work, not a pass/fail point. */
 const HOW_TO_WORK = /\b(yourself|independently|ask me|my input|your (own )?(choice|judg))/i;
+/** Words that put a constraint on the result: a line with one is a requirement ("never add dependencies without my input"). */
+const CONSTRAINT = /\b(never|must|don'?t|do not|without|only|should)\b/i;
+/** Only clearly process-only lines are context: the "ask me" clause itself is not a constraint on the result. */
+const processOnly = (l) => HOW_TO_WORK.test(l) && !CONSTRAINT.test(l.replace(/\b(?:and )?(?:only )?ask me\b[^,.;]*/gi, ""));
 /** The owner's request message as lines, outside code blocks, bullet marks gone, less a lead-in that ends with ":". */
 function requestLines(text) {
     const lines = text
@@ -39,11 +43,11 @@ function requestLines(text) {
  * context (requestContext), neither failed nor ticked.
  */
 export function requestChecklist(text) {
-    return requestLines(text).filter((l) => !HOW_TO_WORK.test(l));
+    return requestLines(text).filter((l) => !processOnly(l));
 }
 /** The request's lines about how to work: shown to the verifier as context, never checked. */
 export function requestContext(text) {
-    return requestLines(text).filter((l) => HOW_TO_WORK.test(l));
+    return requestLines(text).filter(processOnly);
 }
 /** Each task that serves a request checks this point; the whole request is checked once, on the objective's root (#620). */
 export const ADDS_NOTHING_EXCLUDED = "Adds nothing the owner's request excludes";

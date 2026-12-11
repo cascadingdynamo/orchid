@@ -12,7 +12,7 @@ import { afterMerged } from "../../src/streams/merge.js";
 import { nextWork } from "../../src/streams/next.js";
 import { checkRoadmapDone } from "../../src/streams/roadmap-done.js";
 import { awaitingVerification, recordVerification, taskChecklist } from "../../src/streams/verify.js";
-import { ADDS_NOTHING_EXCLUDED } from "../../src/streams/checklist.js";
+import { ADDS_NOTHING_EXCLUDED, requestChecklist, requestContext } from "../../src/streams/checklist.js";
 import { OwnerQueue } from "../../src/discord/owner-queue.js";
 import { workState } from "../../src/streams/work-state.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
@@ -285,6 +285,8 @@ describe("the request is checked at two levels when the work is split (#620)", (
     expect(root).toContain("Provide human-readable output and an optional JSON output format.");
     // How to work is context, neither failed nor ticked.
     expect(root.some((p) => p.startsWith("Work independently"))).toBe(false);
+    // Promoted by the owner: now a commitment the whole-request check waits for.
+    t.ledger.updateTask("json-output", { status: "ready" });
     landed(t, PLAN.replace(/## Done when[\s\S]*/, ""));
     expect(awaitingVerification(t.ledger).map((x) => x.id), "the root waits for its sibling").not.toContain("link-checker");
     t.ledger.addStream({ id: "js", lane: "feature", owned_paths: [], branch: "feat/js" });
@@ -294,5 +296,49 @@ describe("the request is checked at two levels when the work is split (#620)", (
     expect(awaitingVerification(t.ledger).map((x) => x.id)).toEqual(expect.arrayContaining(["link-checker", "json-output"]));
     const out = (await orchid(t.repo, ORCH, "task", "checklist", "link-checker")).out;
     expect(out).toContain('Context about how to work, not checked: "Work independently');
+  });
+});
+
+describe("the whole-request check after re-review (#620)", () => {
+  const verifyAll = (t: Awaited<ReturnType<typeof briefed>>, id: string) => {
+    const task = t.ledger.getTask(id)!;
+    recordVerification(t.ledger, task, { commit: "abc", proof: "p => ok", points: taskChecklist(t.ledger, task).map((p) => ({ text: p, ok: true, evidence: "ok" })), actor: "owner" }, OWNER_WHO);
+  };
+  const fileSibling = async (t: Awaited<ReturnType<typeof briefed>>) => {
+    const ref = t.ledger.listEvents({ kind: "task.serves" }).map((e) => String(e.payload.ref)).find((r) => r.startsWith("https://"))!;
+    expect((await orchid(t.repo, ORCH, "task", "add", "json-output", "JSON output format", "--kind", "feature", "--serves", `request:${ref}`)).code).toBe(0);
+  };
+
+  it("an unpromoted inbox sibling neither holds the whole-request check nor lets Maintenance skip it", async () => {
+    const t = await briefed();
+    await fileSibling(t);
+    expect(t.ledger.getTask("json-output")!.status).toBe("inbox");
+    landed(t, PLAN.replace(/## Done when[\s\S]*/, ""));
+    finishBlindReview(t.ledger, "lc", "owner");
+    expect(awaitingVerification(t.ledger).map((x) => x.id)).toContain("link-checker");
+    const check = () => checkRoadmapDone(t.ledger, DEFAULT_CONFIG, t.project.paths.dir, t.repo, undefined);
+    expect(await check(), "the whole-request check is pending").toEqual({});
+    verifyAll(t, "link-checker");
+    expect((await check()).changed).toBe("entered");
+  });
+
+  it("a constraint keeps a line a requirement; only process lines are context", () => {
+    const text = "Never add dependencies without my input.\nWork independently and only ask me questions when a decision genuinely requires my input.\nChoose an appropriate language yourself.";
+    expect(requestChecklist(text)).toEqual(["Never add dependencies without my input."]);
+    expect(requestContext(text)).toHaveLength(2);
+  });
+
+  it("objective work that lands after the whole-request check passed is checked again", async () => {
+    const t = await briefed();
+    await fileSibling(t);
+    landed(t, PLAN.replace(/## Done when[\s\S]*/, ""));
+    verifyAll(t, "link-checker");
+    expect(workState(t.ledger, t.ledger.getTask("link-checker")!)).toBe("verified");
+    t.ledger.addStream({ id: "js", lane: "feature", owned_paths: [], branch: "feat/js" });
+    t.ledger.updateTask("json-output", { status: "done", stream_id: "js" });
+    t.ledger.updateStream("js", { status: "merged" });
+    afterMerged(t.ledger, "js", t.repo);
+    expect(workState(t.ledger, t.ledger.getTask("link-checker")!)).toBe("landed");
+    expect(awaitingVerification(t.ledger).map((x) => x.id)).toContain("link-checker");
   });
 });
