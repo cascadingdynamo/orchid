@@ -18,7 +18,7 @@ describe("review before merge for critical areas (#110)", () => {
     expect((await w.orchid("agent", "register", "--role", "worker", "--kind", "implementer", "--stream", "parser", "--session", "wk-1")).code).toBe(0);
     const worker = await runAs(w, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "wk-1" }, "review", "done", "parser");
     expect(worker).toMatchObject({ code: 1, err: expect.stringContaining("Only a reviewer registered for parser") });
-    const orch = await runAs(w, { ORCHID_ROLE: "orchestrator" }, "review", "finding", "parser", "--title", "x", "--scenario", "s", "--evidence", "e");
+    const orch = await runAs(w, { ORCHID_ROLE: "orchestrator" }, "review", "finding", "parser", "--title", "x", "--scenario", "s", "--evidence", "e", "--relevance", "plan", "--impact", "i", "--cause", "c");
     expect(orch).toMatchObject({ code: 1, err: expect.stringContaining("Only a reviewer registered for parser") });
     // A worker can't register a reviewer for itself either.
     expect(await runAs(w, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "wk-1" }, "agent", "register", "--role", "worker", "--review", "parser")).toMatchObject({ code: 1, err: expect.stringContaining("Only the owner or the orchestrator registers a checking agent") });
@@ -41,7 +41,7 @@ describe("review before merge for critical areas (#110)", () => {
     expect(preMergeReview(env.ledger, "parser")).toMatchObject({ status: "pending", head: w.head(), round: 2 });
     const stale = await rev1.as("review", "done", "parser");
     expect(stale).toMatchObject({ code: 1, err: expect.stringContaining(`registered for ${first.slice(0, 10)}`) });
-    const finding = await rev1.as("review", "finding", "parser", "--title", "x", "--scenario", "s", "--evidence", "e");
+    const finding = await rev1.as("review", "finding", "parser", "--title", "x", "--scenario", "s", "--evidence", "e", "--relevance", "plan", "--impact", "i", "--cause", "c");
     expect(finding.code).toBe(1);
     expect(preMergeReview(env.ledger, "parser")!.status).toBe("pending");
     expect(w.pulls.prs[0]!.merged).toBe(false);
@@ -70,7 +70,7 @@ describe("review before merge for critical areas (#110)", () => {
     expect(await runAs(w, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: "rev-1" }, "review", "done", "parser")).toMatchObject({ code: 1, err: expect.stringContaining("Only a reviewer registered for parser") });
     // Its id as the session, even in its worktree.
     expect(await runIn(w, rev.place, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: rev.id }, "review", "done", "parser")).toMatchObject({ code: 1, err: expect.stringContaining("Only a reviewer registered for parser") });
-    expect(await runIn(w, rev.place, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: rev.id }, "review", "finding", "parser", "--title", "x", "--scenario", "s", "--evidence", "e")).toMatchObject({ code: 1 });
+    expect(await runIn(w, rev.place, { ORCHID_ROLE: "worker", ORCHID_SESSION_ID: rev.id }, "review", "finding", "parser", "--title", "x", "--scenario", "s", "--evidence", "e", "--relevance", "plan", "--impact", "i", "--cause", "c")).toMatchObject({ code: 1 });
     expect(preMergeReview(env.ledger, "parser")).toMatchObject({ status: "pending", findings: [] });
     expect((await rev.as("review", "done", "parser")).code).toBe(0);
   });
@@ -124,7 +124,7 @@ describe("review before merge for critical areas (#110)", () => {
     env.ledger.updateAgent(wk.id, { session_id: "junk" });
     expect((await runAs(w, orch, "agent", "update", rev.id, "--session", "wk-1")).code).toBe(0);
     expect(await wk.as("review", "done", "parser")).toMatchObject({ code: 1, err: expect.stringContaining("Only a reviewer registered for parser") });
-    expect(await wk.as("review", "finding", "parser", "--title", "x", "--scenario", "s", "--evidence", "e")).toMatchObject({ code: 1 });
+    expect(await wk.as("review", "finding", "parser", "--title", "x", "--scenario", "s", "--evidence", "e", "--relevance", "plan", "--impact", "i", "--cause", "c")).toMatchObject({ code: 1 });
     expect(preMergeReview(env.ledger, "parser")).toMatchObject({ status: "pending", findings: [] });
     expect((await rev.as("review", "done", "parser")).code).toBe(0);
   });

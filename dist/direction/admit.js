@@ -14,7 +14,7 @@ export function fileTask(ledger, input) {
     const judge = (dry) => {
         const t = input.task;
         const claim = input.serves ?? (t.milestone ? `goal:${t.milestone}` : undefined);
-        return admitAgentTask(ledger, ctx, { task: t.id, serves: claim, repro: input.repro, observed: input.observed, wanted: t.status ?? "inbox", milestone: t.milestone, parent: t.parent, kind: input.kind ?? "normal", stream: t.stream_id, hold: input.hold, dry });
+        return admitAgentTask(ledger, ctx, { task: t.id, serves: claim, repro: input.repro, observed: input.observed, wanted: t.status ?? "inbox", milestone: t.milestone, parent: t.parent, kind: input.kind ?? "normal", stream: t.stream_id, hold: input.hold, reviewed: input.reviewed, dry });
     };
     if (input.by.agent)
         judge(true);
@@ -23,7 +23,7 @@ export function fileTask(ledger, input) {
         const t = input.task;
         if (ledger.getTask(t.id))
             throw new Error(`Task ${t.id} already exists`);
-        const reserved = reservedIdReason(ledger, t.id);
+        const reserved = input.generated ? undefined : reservedIdReason(ledger, t.id);
         if (reserved)
             throw new Error(`Refused: ${reserved}.`);
         let status = t.status;
@@ -44,6 +44,9 @@ export function fileTask(ledger, input) {
             // An admitted fix is worked where the failure is.
             if (admitted)
                 stream = admitted.stream;
+            // A review's correction that was not admitted waits for the owner outside the stream it was found in.
+            else if (input.reviewed)
+                stream = undefined;
         }
         else if (input.serves) {
             const v = judgeServes(ledger, { serves: input.serves, repro: input.repro, observed: input.observed }, true);
@@ -72,7 +75,8 @@ export function fileTask(ledger, input) {
 /** A feature that has collected `cap` open follow-ups pauses for the owner's review: the question asked, if this add reached it. */
 function followUpCap(ledger, parentId, cap) {
     const parent = ledger.getTask(parentId);
-    if (!parent || !cap)
+    // A done parent has nothing to pause; its findings wait in the inbox one by one.
+    if (!parent || !cap || parent.status === "done")
         return undefined;
     const children = ledger.listTasks().filter((t) => t.parent === parentId && t.status !== "done" && t.status !== "dropped");
     if (children.length < cap || parent.status === "blocked")

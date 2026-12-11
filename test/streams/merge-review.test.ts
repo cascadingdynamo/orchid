@@ -34,7 +34,7 @@ describe("review before merge for critical areas (#110)", () => {
     expect(w.pulls.prs[0]!.merged).toBe(false);
 
     // A fake reviewer (no real agent) reproduces a problem: a fix task in the stream, not an issue.
-    const fix = recordFinding(env.ledger, "parser", { title: "Grant skips the owner check", scenario: "A worker grants itself merge.", evidence: "$ orchid grant w1 merge\ngranted" }, "rev-1");
+    const fix = recordFinding(env.ledger, "parser", { title: "Grant skips the owner check", scenario: "A worker grants itself merge.", evidence: "$ orchid grant w1 merge\ngranted", relevance: "security", impact: "a worker merges its own PR", cause: "grant skips requireOwner" }, "rev-1", undefined, env);
     expect(fix).toMatchObject({ id: "PRE-parser-1", status: "ready", lane: "fix", stream_id: "parser" });
     expect(finishBlindReview(env.ledger, "parser", "rev-1")).toMatchObject({ when: "before-merge", verdict: "issues", flaggedApproved: false });
     expect(await landReady(env)).toEqual([]);
@@ -82,8 +82,8 @@ describe("review before merge for critical areas (#110)", () => {
   it("refuses a finding once the pre-merge review is done, instead of opening a review of a stream that has not landed", async () => {
     const { w, env } = await heldForReview();
     expect((await w.orchid("review", "done", "parser")).code).toBe(0);
-    expect(() => recordFinding(env.ledger, "parser", { title: "late", scenario: "s", evidence: "e" }, "rev-1")).toThrow(/no blind review waiting/);
-    expect(await w.orchid("review", "finding", "parser", "--title", "late", "--scenario", "s", "--evidence", "e")).toMatchObject({ code: 1, err: expect.stringContaining("no blind review waiting") });
+    expect(() => recordFinding(env.ledger, "parser", { title: "late", scenario: "s", evidence: "e", relevance: "plan", impact: "i", cause: "c" }, "rev-1", undefined, env)).toThrow(/no blind review waiting/);
+    expect(await w.orchid("review", "finding", "parser", "--title", "late", "--scenario", "s", "--evidence", "e", "--relevance", "plan", "--impact", "i", "--cause", "c")).toMatchObject({ code: 1, err: expect.stringContaining("no blind review waiting") });
     expect(blindReview(env.ledger, "parser")).toBeUndefined();
     expect(env.ledger.listTasks().map((t) => t.id)).not.toContain("REV-parser-1");
   });
@@ -194,27 +194,52 @@ describe("review before merge for critical areas (#110)", () => {
     expect(r[0]!.lines.join(" ")).toMatch(/can't tell whether it changes a critical area, because docs\/doc-map\.json at .* does not parse \(.*\)\. Fix docs\/doc-map\.json on main; Orchid tries again on its own\./);
   });
 
-  it("tells the owner once after three review rounds on one stream, and keeps reviewing", async () => {
+  /** The PR held at its third pre-merge review round, of its real head. */
+  async function roundThree() {
     const { w, env } = await heldForReview();
-    for (const h of ["a", "b"]) requestPreMergeReview(env.ledger, "parser", { head: h.repeat(40), areas: ["authority"] });
-    w.commitOnBranch("fix: round four");
+    requestPreMergeReview(env.ledger, "parser", { head: "a".repeat(40), areas: ["authority"] });
+    w.commitOnBranch("fix: round three");
     expect((await w.orchid("stream", "pr", "parser")).code).toBe(0);
     w.ci.set(w.head(), "success");
-    const r = await landReady(env);
-    expect(r[0]!.lines.join(" ")).toContain("this is pre-merge review round 4 for parser");
-    expect(r[0]!.lines.join(" ")).toContain("Its plan names no class yet, so its fixes from round 3 on ask for the class analysis.");
-    expect(await landReady(env)).toEqual([]);
+    await landReady(env);
+    expect(preMergeReview(env.ledger, "parser")).toMatchObject({ status: "pending", round: 3, head: w.head() });
+    return { w, env };
+  }
+  const issue = { scenario: "A worker grants itself merge.", evidence: "$ orchid grant w1 merge\ngranted", impact: "a worker merges its own PR" };
+
+  it("from round 3, a remaining security defect keeps the PR held and tells the owner (#623)", async () => {
+    const { w, env } = await roundThree();
+    const fix = recordFinding(env.ledger, "parser", { ...issue, title: "Grant skips the owner check", relevance: "security", cause: "grant skips requireOwner" }, "rev-3", undefined, env);
+    expect(fix).toMatchObject({ status: "ready", stream_id: "parser" });
+    // The owner is told when it is found (Discord posts this event to them).
+    const told = env.ledger.listEvents({ kind: "stream.premerge_rounds" });
+    expect(told).toHaveLength(1);
+    expect(String(told[0]!.payload.text)).toContain(`Owner: pre-merge review round 3 for parser still has ${fix.id} (a security defect) open`);
+    expect(finishBlindReview(env.ledger, "parser", "rev-3")).toMatchObject({ verdict: "issues" });
+    // It blocks: the stream works on the fix, and the PR does not merge.
+    await landReady(env);
+    expect(w.pulls.prs[0]!.merged).toBe(false);
     expect(env.ledger.listEvents({ kind: "stream.premerge_rounds" })).toHaveLength(1);
-    expect(preMergeReview(env.ledger, "parser")).toMatchObject({ status: "pending", round: 4 });
   });
+
+  it("from round 3, only improvements let the PR merge: they wait in the inbox for the owner (#623)", async () => {
+    const { w, env } = await roundThree();
+    const later = recordFinding(env.ledger, "parser", { ...issue, title: "The grant message is vague", relevance: "improvement", cause: "message wording" }, "rev-3", undefined, env);
+    expect(later).toMatchObject({ status: "inbox", stream_id: null });
+    expect(finishBlindReview(env.ledger, "parser", "rev-3")).toMatchObject({ verdict: "clean", findings: [later.id] });
+    expect((await landReady(env))[0]!.action).toBe("merged");
+    expect(w.pulls.prs[0]!.merged).toBe(true);
+    expect(env.ledger.listEvents({ kind: "stream.premerge_rounds" })).toHaveLength(0);
+  });
+
   it("from review round 3, a finding's fix is a class round, and the owner's notice names the plan's class (#339 P3)", async () => {
     const { w, env } = await heldForReview();
-    const finding = { title: "Grant skips the owner check", scenario: "A worker grants itself merge.", evidence: "$ orchid grant w1 merge\ngranted" };
-    const early = recordFinding(env.ledger, "parser", finding, "rev-1");
+    const finding = { title: "Grant skips the owner check", scenario: "A worker grants itself merge.", evidence: "$ orchid grant w1 merge\ngranted", relevance: "security", impact: "a worker merges its own PR", cause: "grant skips requireOwner" };
+    const early = recordFinding(env.ledger, "parser", finding, "rev-1", undefined, env);
     finishBlindReview(env.ledger, "parser", "rev-1");
     expect((await w.orchid("task", "show", early.id)).out).not.toContain("Class round");
     for (const h of ["a", "b"]) requestPreMergeReview(env.ledger, "parser", { head: h.repeat(40), areas: ["authority"] });
-    const late = recordFinding(env.ledger, "parser", finding, "rev-3");
+    const late = recordFinding(env.ledger, "parser", { ...finding, cause: "grant reads the role from the caller" }, "rev-3", undefined, env);
     finishBlindReview(env.ledger, "parser", "rev-3");
     const shown = (await w.orchid("task", "show", late.id)).out;
     expect(shown).toContain("Class round: pre-merge review round 3 of parser found this, so a point fix may not be enough. Before fixing:");
@@ -228,8 +253,11 @@ describe("review before merge for critical areas (#110)", () => {
     w.commitOnBranch("fix: round four");
     expect((await w.orchid("stream", "pr", "parser")).code).toBe(0);
     w.ci.set(w.head(), "success");
-    const told = (await landReady(env))[0]!.lines.join(" ");
-    expect(told).toContain("this is pre-merge review round 4 for parser");
+    await landReady(env);
+    // Round 4 finds a security defect again: the owner's notice names it and the plan's class.
+    const again = recordFinding(env.ledger, "parser", { ...finding, cause: "grant trusts the environment" }, "rev-4", undefined, env);
+    const told = String(env.ledger.listEvents({ kind: "stream.premerge_rounds" }).at(-1)!.payload.text);
+    expect(told).toContain(`Owner: pre-merge review round 4 for parser still has ${again.id} (a security defect) open`);
     // The plan's words, quoted as code with control and format characters gone.
     expect(told).toContain("Its plan says the class is ``1, re-implementing another `program`'s parser.`` (the plan's words).");
   });

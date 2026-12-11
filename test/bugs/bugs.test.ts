@@ -242,7 +242,7 @@ describe("findings of the pre-merge review", () => {
     const found = git(repo, "rev-parse", "HEAD");
     const l = ledgerOf(repo);
     requestPreMergeReview(l, "parser", { head: found, areas: ["authority"] });
-    const ids = titles.map((title) => recordFinding(l, "parser", { title, scenario: "Parsing an empty file crashes.", evidence: "$ node parse.js ''\nTypeError" }, "rev-1").id);
+    const ids = titles.map((title) => recordFinding(l, "parser", { title, scenario: "Parsing an empty file crashes.", evidence: "$ node parse.js ''\nTypeError", relevance: "plan", impact: "a crash", cause: title }, "rev-1", undefined, { root: ".", config: DEFAULT_CONFIG }).id);
     l.close();
     return { repo, found, ids };
   }

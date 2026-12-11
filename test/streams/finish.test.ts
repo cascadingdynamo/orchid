@@ -389,6 +389,6 @@ describe("guard: admitFinish is the one admission path, reached only from `orchi
   it("checks reserved ids wherever a task id comes from outside: filing, proposing and updating", () => {
     expect(using(/\breservedIdReason\(/)).toEqual(["cli/app.ts", "direction/admit.ts", "direction/plan-pieces.ts", "ledger/task-ids.ts"]);
     // Every addTask caller is known: new ones must say where their id comes from.
-    expect(using(/\.addTask\(/)).toEqual(["direction/admit.ts", "direction/plan-pieces.ts", "direction/record.ts", "github/issues.ts", "skills/manage.ts", "streams/blind-review.ts", "streams/finish.ts", "streams/merge.ts", "streams/revert.ts"]);
+    expect(using(/\.addTask\(/)).toEqual(["direction/admit.ts", "direction/plan-pieces.ts", "direction/record.ts", "github/issues.ts", "skills/manage.ts", "streams/finish.ts", "streams/merge.ts", "streams/revert.ts"]);
   });
 });

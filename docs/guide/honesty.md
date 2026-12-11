@@ -144,8 +144,27 @@ registers it (`orchid agent register --role worker --kind reviewer --review <str
 gets one on the default branch with `--verify <task>`, or `--reproduce <task>` to reproduce an issue), beside the project in `<project>-checks/`.
 It tries to break the change by running it, and asks whether the rule the diff changes is made
 in one place. It reports only what it reproduced:
-`orchid review finding <stream> --title ... --scenario ... --evidence ...`. Each finding becomes
-an inbox task whose issue carries the scenario and evidence. `orchid review done <stream>` ends it.
+`orchid review finding <stream> --title ... --scenario ... --evidence ... --relevance ... --impact ... --cause ...`.
+The brief quotes the owner's request the work serves, exclusions included, as the authority. Each
+finding says how it relates to it (`--relevance`), its practical impact and its root cause, one
+line each, and goes through the same admission as `orchid task add` (evidence, the parent's
+follow-up cap, what it serves):
+
+- **A correction** (`request`: the owner's request is not met; `plan`: the accepted plan is
+  broken; `security`: a security defect) finishes authorized work, so it is admitted under the
+  parent's goal or request: before merge, a ready fix in the stream; after landing, planned work,
+  with a notice in #inbox you can Drop. While you review the parent's follow-ups (the cap), it
+  waits in the inbox.
+- **Anything else** (`improvement`, or `outside` the request, such as functionality it excludes)
+  waits in the inbox under Next release for you, and never holds the work.
+- Findings that name the same root cause are one task; later ones are added to its evidence.
+
+An inbox card shows the item's relevance to your request, its practical impact, and the
+orchestrator's recommendation (Promote, keep as a note, or Drop) with one reason, which it gives
+with `orchid task update <id> --recommend promote|note|drop --why "..."`. A card without one says
+"No recommendation from the orchestrator yet." `orchid task list` shows the same lines under each
+inbox item. `orchid review done <stream>` ends the review; its verdict is `issues` only when a
+finding is a correction.
 A reviewer that noticed something it did not report as a finding says so with
 `orchid review done <stream> --flagged "<note>"` (once per note). The review's record keeps the
 notes, and a review that flagged something but had no findings is recorded as approved anyway
@@ -232,9 +251,12 @@ go unheld (#340).
   none, or correct it if the finding proves it wrong, and to name the structural option (stop
   patching, change the structure so the rule is made in one place). It asks for an analysis, not
   a rewrite: a point fix can still be right, with the reason in the stream's notes.
-- After three review rounds on one stream, the owner is told once in the stream's landing line,
-  with the class the stream's plan names, quoted as the plan's words (or that it names none yet);
-  the reviews go on.
+- Only corrections hold the PR; an improvement found before merge waits in the inbox. From round
+  three the orchestrator reassesses with that rule: corrections stay until fixed (an unmet
+  request, a correctness or a security defect is never set aside), and any further refinement must
+  justify its value. You are told (in #alerts, and in the stream's landing line) only while an
+  unmet requirement, a security defect or a critical one found before merge is still open, with
+  the class the stream's plan names, quoted as the plan's words (or that it names none yet).
 - PRs that touch no such area are unchanged. Every stream, critical or not, still gets the
   blind review after it lands.
 

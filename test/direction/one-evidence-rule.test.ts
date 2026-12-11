@@ -85,10 +85,12 @@ describe("what admission read is decided before it and frozen after it (#286 D2,
     } finally {
       ledger.close();
     }
+    // `reviewed` is no field of the task: the blind review's proof, given only by recordFinding at filing and kept nowhere a command could change (#623).
+    read.delete("reviewed");
     expect([...read].sort()).toEqual([...FROZEN_AFTER_ADMISSION].filter((k) => k !== "milestone" && k !== "roadmap_ref").sort());
     for (const key of read) expect(FROZEN_AFTER_ADMISSION as readonly string[], key).toContain(key);
     // In the source: every `facts.<name>` the function names, on any path.
-    const named = [...body(text("direction/serves.ts"), "admissionFor").matchAll(/\bfacts\.(\w+)/g)].map((m) => m[1]!);
+    const named = [...body(text("direction/serves.ts"), "admissionFor").matchAll(/\bfacts\.(\w+)/g)].map((m) => m[1]!).filter((k) => k !== "reviewed");
     expect(named.length).toBeGreaterThan(0);
     for (const key of named) expect(FROZEN_AFTER_ADMISSION as readonly string[], key).toContain(key);
     // ...and nothing else about the task reaches it: it takes the facts, not the task's id.
@@ -103,7 +105,7 @@ describe("an admission is written in one place, in one transaction (#286 D2, #31
     expect(using(/logEvent\(TASK_ADMITTED\b|logEvent\(\s*"task\.admitted"/)).toEqual(["direction/admit.ts"]);
     expect(using(/\bclaimEvidence\(/)).toEqual(["direction/record.ts", "direction/serves.ts"]);
     expect(using(/\badmitAgentTask\(/)).toEqual(["direction/admit.ts", "direction/serves.ts"]);
-    expect(using(/\bfileTask\(/)).toEqual(["cli/app.ts", "direction/admit.ts"]);
+    expect(using(/\bfileTask\(/)).toEqual(["cli/app.ts", "direction/admit.ts", "streams/blind-review.ts"]);
     // ...and fileTask does all of it inside one ledger transaction, after a look with git outside it:
     // git's answers are kept and sealed before the transaction, so git never runs under the lock.
     expect(body(text("direction/admit.ts"), "fileTask")).toMatch(/const ctx = rememberGit\(input\.ctx\);[\s\S]*judge\(true\);\s*ctx\.git\.sealed = true;\s*return ledger\.transaction\(\(\) => \{/);

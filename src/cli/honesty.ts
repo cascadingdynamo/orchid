@@ -12,7 +12,7 @@ import { gitState } from "../git/git-state.js";
 import { taskWorktree } from "../ledger/gates.js";
 import type { Project } from "../ledger/project.js";
 import { changedPromiseDocs, parseSelfCheck, recordSelfCheck, selfCheckProblemsAt, selfCheckTemplate, taskDoneWhen } from "../ledger/selfcheck.js";
-import { blindBrief, finishBlindReview, reviewedFiles, pendingBlindReviews, recordFinding, reviewCaller } from "../streams/blind-review.js";
+import { blindBrief, finishBlindReview, reviewedFiles, pendingBlindReviews, recordFinding, reviewCaller, type FindingInput } from "../streams/blind-review.js";
 import { baseOf, landedRef } from "../streams/landed.js";
 import { prRequired } from "../streams/merge.js";
 import { commitAt } from "../git/gate-read.js";
@@ -184,16 +184,20 @@ export function registerHonestyCommands(program: Command, task: Command, ctx: Ct
     });
   review
     .command("finding <stream>")
-    .description("A finding the reviewer reproduced, with its evidence: before merge, a fix task in the stream; after landing, an inbox task filed as an issue.")
+    .description("A finding the reviewer reproduced, with its evidence. A correction (request, plan, security) is fixed: before merge in the stream, after landing as planned work. An improvement or anything outside the request waits in the inbox for the owner.")
     .requiredOption("--title <text>", "the problem in a few words")
     .requiredOption("--scenario <text>", "what a user does and what goes wrong")
     .requiredOption("--evidence <text>", "the command that shows it, and its output")
-    .action((stream: string, opts: { title: string; scenario: string; evidence: string }) => {
+    .requiredOption("--relevance <kind>", "request (the owner's request is not met), plan (the accepted plan is broken), security (a security defect): a correction; improvement or outside (not asked for): the owner decides")
+    .requiredOption("--impact <text>", "its practical impact, one line")
+    .requiredOption("--cause <text>", "its root cause, one line: findings naming the same one become one task")
+    .action((stream: string, opts: FindingInput) => {
       const p = ctx.open();
       const by = reviewCaller(p.ledger, stream, callerHere(deps, p), deps.cwd);
-      const t = recordFinding(p.ledger, stream, opts, actorOf(deps, p), by);
+      const t = recordFinding(p.ledger, stream, opts, actorOf(deps, p), by, { root: p.paths.root, config: loadConfig(p.paths.root) });
       ctx.refresh();
-      deps.out(t.stream_id ? `${t.id}: ${t.title} (a fix for stream ${t.stream_id}, with its evidence).` : `${t.id}: ${t.title} (in the inbox, with its evidence).`);
+      const where = t.status === "inbox" ? "in the inbox for the owner; it does not hold the work" : t.stream_id ? `a fix for stream ${t.stream_id}` : "planned work, finishing what was asked";
+      deps.out(`${t.id}: ${t.title} (${where}, with its evidence).`);
     });
   review
     .command("done <stream>")

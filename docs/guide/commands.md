@@ -45,7 +45,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid pr show <number>`: Print a pull request: title, state, branches, labels, body and its last comments (read-only).
 - `orchid review`: The blind adversarial review of each landed stream, and before merge of a PR touching a critical area: the brief a fresh reviewer gets, its findings, and its end.
 - `orchid review brief <stream>`: What the blind reviewer sees: the goal and the diff, never the author's notes or plans.
-- `orchid review finding <stream>`: A finding the reviewer reproduced, with its evidence: before merge, a fix task in the stream; after landing, an inbox task filed as an issue.
+- `orchid review finding <stream>`: A finding the reviewer reproduced, with its evidence. A correction (request, plan, security) is fixed: before merge in the stream, after landing as planned work. An improvement or anything outside the request waits in the inbox for the owner.
 - `orchid review done <stream>`: End the blind review of a stream (before merge, a pass when it has no findings).
 - `orchid github`: GitHub as the record: issues, milestones, epics and the Projects board.
 - `orchid github sync`: Same as `orchid issues sync`: pull issues in, then push tasks, phases and progress out.
