@@ -78,11 +78,29 @@ describe("one question per decision", () => {
     expect(actionLabel(ownerAction("network allow api.example.com").argv)).toBe("Let agents reach api.example.com");
     const longest = `${"a".repeat(48)}.example.com`;
     expect(actionLabel(ownerAction(`network allow ${longest}`).argv)).toContain(longest);
-    for (const host of ["*.example.com", "https://example.com", "example.com:443", "localhost", "x.localhost", "127.0.0.1", "example", "EXAMPLE.com", "ex\u0430mple.com", `${"a".repeat(60)}.example.com`]) expect(() => ownerAction(`network allow ${host}`), host).toThrow(/is not an owner action/);
-    // A yes/no question about the agents' network would change nothing; one about the project's own is fine.
+    for (const host of ["*.example.com", "https://example.com", "example.com:443", "localhost", "x.localhost", "127.0.0.1", "127.0x1", "0x7f.0x0.0x0.0x1", "example", "EXAMPLE.com", "ex\u0430mple.com", `${"a".repeat(60)}.example.com`]) expect(() => ownerAction(`network allow ${host}`), host).toThrow(/is not an owner action/);
+    // A yes/no question about the agents' own access would change nothing; one about the product is asked, at most with a hint.
     const ask = (text: string) => t.run(["question", "ask", text, "--recommend", "approve", "--why", "Test reason."]);
-    for (const text of ["Should this worker's sandbox be allowed to reach registry.npmjs.org?", "Add registry.npmjs.org to the allow list?", "May the worker access the network?"]) expect((await ask(text)).err, text).toMatch(/--type action --run "network allow/);
-    for (const text of ["Should the checker reach api.example.com by default?", "Should workers in the pool restart on a crash?", "Use the sandbox environment of Stripe?"]) expect((await ask(text)).code, text).toBe(0);
+    for (const text of ["Should this worker's sandbox be allowed to reach registry.npmjs.org?", "npm install gets 403 for registry.npmjs.org. Approve?", "Allow access to api.github.com for this task?"]) {
+      const r = await ask(text);
+      expect(r.code, text).not.toBe(0);
+      expect(r.err, text).toMatch(/--type action --run "network allow (registry\.npmjs\.org|api\.github\.com)"/);
+    }
+    for (const [text, hint] of [
+      ["Add registry.npmjs.org to the allow list?", true],
+      ["May the worker access the network?", true],
+      ["Should the checker reach api.example.com by default?", true],
+      ["Should the app show a 403 page when example.com is blocked?", true],
+      ["Add example.com to the CORS allowlist?", true],
+      ["Should the service worker access the network first or the cache first?", true],
+      ["Should the service read its allow list of hosts in config.json?", false],
+      ["Should workers in the pool restart on a crash?", false],
+      ["Use the sandbox environment of Stripe?", false],
+    ] as const) {
+      const r = await ask(text);
+      expect(r.code, text).toBe(0);
+      expect(r.err.includes("--type action --run"), text).toBe(hint);
+    }
     expect(referencedQuestions("Fixes #14 in the parser")).toEqual([]);
     expect(referencedQuestions("#14: how?")).toEqual([14]);
   });

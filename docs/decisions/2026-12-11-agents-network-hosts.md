@@ -21,8 +21,9 @@ package.json and couldn't install. The owner approved its question, and nothing 
   guess) to the folder where a new project's evidence first appears.
 - **The owner allows a host with a button.** `orchid network allow <host>` is owner-only and an owner
   action. One exact public name: no wildcard, address or local name, and short enough that the
-  button always shows it whole. An agent's yes/no question about the network is refused with the
-  command that works.
+  button always shows it whole. An agent's yes/no question is refused, with the command that
+  works, only when it names a host and is plainly about the agent's own access; a doubtful one is
+  asked and the agent gets a hint, because refusing a question about the product is worse.
 - **The ledger keeps the list, not orchid.config.json.** A running supervisor reads its config once,
   the authority watch puts back config changes it didn't make, and a rewritten config would leave
   the main checkout with an uncommitted change. An owner setting is read again before each command

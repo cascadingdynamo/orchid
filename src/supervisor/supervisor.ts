@@ -24,7 +24,7 @@ import { buildOrchestratorPrompt, draftCommands, firstPlanWaiting } from "../orc
 import { listGoals } from "../direction/goals.js";
 import { listPieces } from "../direction/plan-pieces.js";
 import type { LoginKind } from "./auth.js";
-import { SessionLife, sessionStartOptions, type SessionHooks, type SessionIdentity } from "./session-start.js";
+import { SandboxStillWider, SessionLife, sessionStartOptions, type SessionHooks, type SessionIdentity } from "./session-start.js";
 import { refuseWorker, supervisedSpawnProblem, WorkerPool, type WorkerEnd, type WorkerSessionInfo, type WorkerStart } from "./workers.js";
 import { SOCKET_VAR, type AgentServer, type BoundIdentity, type SocketPath } from "../daemon/rpc.js";
 import { healAfterFailure, noteStream } from "../streams/heal.js";
@@ -402,8 +402,9 @@ export class Supervisor {
    * Before each command of any session: its plan again (SessionLife.refresh); and a backstop alert for
    * anything new at the top of the main checkout, which the sandbox keeps read-only for agents.
    */
-  private async refreshSandbox(life: SessionLife): Promise<void> {
-    if (life.plan.mode !== "sandboxed") return;
+  /** Returns why a command may not run now: the session's sandbox may still allow what was taken away. */
+  private async refreshSandbox(life: SessionLife): Promise<string | undefined> {
+    if (life.plan.mode !== "sandboxed") return undefined;
     const root = this.options.project.paths.root;
     const now = new Set(readdirSync(root));
     const added = [...now].filter((e) => this.rootEntries && !this.rootEntries.has(e));
@@ -416,7 +417,9 @@ export class Supervisor {
       await life.refresh();
     } catch (err) {
       this.alertOnce("sandbox-update", "sandboxUpdateFailed", `Orchid could not update the running session's sandbox: ${(err as Error).message}`);
+      if (err instanceof SandboxStillWider) return "Orchid could not update this session's sandbox just now, so the command did not run. Run it again.";
     }
+    return undefined;
   }
 
   /** The account database shared by the machine's projects, if Orchid runs with one: every account.db call goes through it (#216). */
@@ -907,7 +910,8 @@ export class Supervisor {
       const ids = ctx.agentId && !worker ? { session: ctx.agentId, agent: agent?.id } : undefined;
       const asked = tool === "Bash" && ids ? { ...input, command: untagWorkerCommand(String(input.command ?? ""), ids) } : input;
       const cwd = (worker || ctx.agentId ? agent?.worktree_path : undefined) ?? this.orchestratorCwd();
-      if (tool === "Bash") await this.refreshSandbox(life);
+      const stale = tool === "Bash" ? await this.refreshSandbox(life) : undefined;
+      if (stale) return { allow: false, message: stale };
       // Before every agent command, a snapshot of its place (src/backup), taken here in the daemon.
       const watched = WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, this.ledger, (text) => this.alert("backupFailed", text)) : undefined;
       // The policy tells a worker by its agentId: a worker session's is its own session.
@@ -915,10 +919,11 @@ export class Supervisor {
       const allowed = (): ToolPermission => (tool === "Bash" && ids ? { allow: true, updatedInput: { ...input, command: tagWorkerCommand(String(input.command ?? ""), ids) } } : { allow: true });
       if (d.allow) return allowed();
       if (d.ask) {
-        await this.refreshSandbox(life);
         const r = await approve(this.ledger, project.paths.root, { ...d.ask, agent: agent?.id ?? identity.role, stream: agent?.stream_id ?? undefined, cwd, snapshot: watched?.snapshot }, { waitMs: this.options.approvalWaitMs, pollMs: this.options.approvalPollMs });
-        if (r.allow) return allowed();
-        return { allow: false, message: r.message };
+        if (!r.allow) return { allow: false, message: r.message };
+        // The owner may have taken a host back while the approval waited.
+        const wider = await this.refreshSandbox(life);
+        return wider ? { allow: false, message: wider } : allowed();
       }
       this.ledger.logEvent("permission.denied", { tool, input: summarizeInput(input), agent: who, reason: d.reason, ...(skill ? { skill } : {}) }, "supervisor");
       const key = `${worker || ctx.agentId ? "worker" : identity.role}:${skill ?? ""}:${tool}:${String(input.command ?? "").trim().split(/\s+/)[0] ?? ""}`;

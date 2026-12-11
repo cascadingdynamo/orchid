@@ -208,7 +208,7 @@ describe("restricted mode tiers", () => {
   });
   it("never runs project code without asking, and refuses listing it: tests, scripts and runners change with the agent's files", () => {
     const place = tempDir();
-    for (const c of ["npm test", "npx vitest", "make", "pytest", "node test/a.js", "./node_modules/.bin/vitest", "bash x.sh", "cargo test"]) {
+    for (const c of ["npm test", "npx vitest", "make", "pytest", "node test/a.js", "./node_modules/.bin/vitest", "bash x.sh", "cargo test", "pip install -e .", "pip3 install -e .", "pip3.12 install -e .", "uv pip install -e .", "uv sync", "cargo install --path .", "go install ./...", "go get ./..."]) {
       expect(restrictedTier(c, { ...scope(place), allow: [c] })).toMatchObject({ tier: "ask", recommend: "Deny" });
       expect(() => agentSandboxConfig({ restricted: { allow: [c] } }, "orchid.config.json")).toThrow(/runs project code/);
     }

@@ -1,4 +1,5 @@
 import type { SandboxPlan } from "../authority/index.js";
+import type { SandboxSettings } from "../authority/sandbox.js";
 import type { OrchidConfig } from "../config.js";
 import type { SessionModel } from "../models/session.js";
 import { sessionEnv, type SessionEnvInput } from "./session-env.js";
@@ -42,14 +43,53 @@ export class SessionLife {
   /** `remake`: the plan as it would be now, with the plugin folders the session loaded once it has said. */
   constructor(readonly identity: SessionIdentity, public plan: SandboxPlan, private readonly remake: (plugins?: string[]) => SandboxPlan) {}
 
-  /** The plan again (it reads the disk and the ledger), pushed to the running session when it changed. Throws when it can't. */
-  async refresh(): Promise<void> {
+  /** Settings whose push failed since the last that worked: the session may run under any of them, or under the plan's. */
+  private unsure: SandboxSettings[] = [];
+  private last: Promise<void> = Promise.resolve();
+
+  /**
+   * The plan again (it reads the disk and the ledger), pushed to the running session when it changed,
+   * one push at a time. Throws when it can't; SandboxStillWider when the session may then allow more
+   * than the plan does, so nothing may run in it.
+   */
+  refresh(): Promise<void> {
+    const mine = this.last.then(() => this.push());
+    this.last = mine.catch(() => {});
+    return mine;
+  }
+
+  private async push(): Promise<void> {
     if (this.plan.mode !== "sandboxed" || !this.session?.updateSandbox) return;
     const next = this.remake(this.loaded?.plugins.map((p) => p.path));
-    if (!next.settings || JSON.stringify(next.settings) === JSON.stringify(this.plan.settings)) return;
-    await this.session.updateSandbox(next.settings);
+    if (!next.settings || (!this.unsure.length && JSON.stringify(next.settings) === JSON.stringify(this.plan.settings))) return;
+    const before = [this.plan.settings, ...this.unsure];
+    try {
+      await this.session.updateSandbox(next.settings);
+    } catch (err) {
+      this.unsure.push(next.settings);
+      if (before.some((s) => !s || allowsMore(s, next.settings!))) throw new SandboxStillWider((err as Error).message);
+      throw err;
+    }
+    this.unsure = [];
     this.plan = next;
   }
+}
+
+/** A push that takes something away failed: the session may still allow it. */
+export class SandboxStillWider extends Error {}
+
+/** Whether `a` allows anything `b` doesn't. A difference in anything but the four file lists and the hosts counts. */
+function allowsMore(a: SandboxSettings, b: SandboxSettings): boolean {
+  const beyond = (x: string[], y: string[]) => x.some((e) => !y.includes(e));
+  const rest = (s: SandboxSettings) => JSON.stringify({ ...s, filesystem: null, network: { ...s.network, allowedDomains: null } });
+  return (
+    beyond(a.filesystem.allowWrite, b.filesystem.allowWrite) ||
+    beyond(a.filesystem.allowRead, b.filesystem.allowRead) ||
+    beyond(b.filesystem.denyWrite, a.filesystem.denyWrite) ||
+    beyond(b.filesystem.denyRead, a.filesystem.denyRead) ||
+    beyond(a.network.allowedDomains, b.network.allowedDomains) ||
+    rest(a) !== rest(b)
+  );
 }
 
 export interface SessionStartInput {

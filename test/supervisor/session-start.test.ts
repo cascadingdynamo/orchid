@@ -2,10 +2,12 @@ import { mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "no
 import { homedir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { OWNER, worktreesRoot } from "../../src/authority/index.js";
+import { OWNER, worktreesRoot, type SandboxPlan } from "../../src/authority/index.js";
 import { setHostAllowed } from "../../src/authority/network.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { FakeSessionRunner, type FakeSession } from "../../src/supervisor/fake.js";
+import { SandboxStillWider, SessionLife } from "../../src/supervisor/session-start.js";
+import type { OrchestratorSession } from "../../src/supervisor/session.js";
 import { tempRepo, testProject } from "../helpers.js";
 import { testSupervisor } from "../test-supervisor.js";
 
@@ -39,6 +41,40 @@ describe("one way to start a session (#317)", () => {
     expect(calls).toEqual([{ file: "supervisor/sandboxing.ts", from: "sandboxInput" }]);
     const users = files(path.join(SRC, "supervisor")).filter((f) => /\b(planSandbox|prepareSandbox|workerSandbox)\(/.test(readFileSync(f, "utf8"))).map(rel).sort();
     expect(users).toEqual(["supervisor/sandboxing.ts", "supervisor/supervisor.ts", "supervisor/workers.ts"]);
+  });
+
+  it("pushes one sandbox plan at a time, and counts it as the session's only once it is pushed", async () => {
+    const plan = (...hosts: string[]) => ({ mode: "sandboxed", settings: { filesystem: { allowWrite: [], denyWrite: [], denyRead: [], allowRead: [] }, network: { allowedDomains: hosts } } }) as unknown as SandboxPlan;
+    let now = plan("a.test");
+    const life = new SessionLife({ role: "orchestrator" }, now, () => now);
+    const pushed: { land: () => void; fail: (e: Error) => void }[] = [];
+    life.session = { updateSandbox: () => new Promise<void>((land, fail) => pushed.push({ land, fail })) } as unknown as OrchestratorSession;
+    const tick = () => new Promise((r) => setImmediate(r));
+    // Two commands while the push that takes the host back is on its way: one push, and both wait.
+    now = plan();
+    let ran = 0;
+    const both = [life.refresh(), life.refresh()].map((p) => p.then(() => ran++));
+    await tick();
+    expect([pushed.length, ran, life.plan.settings!.network.allowedDomains]).toEqual([1, 0, ["a.test"]]);
+    pushed[0]!.land();
+    await Promise.all(both);
+    expect([pushed.length, life.plan]).toEqual([1, now]);
+    // Taking a host back fails: refused, and the next command tries again.
+    now = plan("b.test");
+    const opened = life.refresh();
+    await tick();
+    pushed[1]!.land();
+    await opened;
+    now = plan();
+    const closed = life.refresh();
+    await tick();
+    pushed[2]!.fail(new Error("no answer"));
+    await expect(closed).rejects.toBeInstanceOf(SandboxStillWider);
+    const again = life.refresh();
+    await tick();
+    pushed[3]!.land();
+    await again;
+    expect(life.plan).toBe(now);
   });
 
   // #331: what is kept up for a session is kept up for both kinds, in the one SessionLife every start takes.
@@ -79,6 +115,21 @@ describe("one way to start a session (#317)", () => {
       setHostAllowed(t.project.ledger, OWNER, "api.example.com", false);
       await bash(s);
       expect(s.sandbox!.network.allowedDomains).toEqual([]);
+      await t.supervisor.stop();
+    });
+
+    it("runs no command while its sandbox may still allow a host the owner took back", async () => {
+      const t = await setup();
+      const s = await t.start();
+      const { ledger } = t.project;
+      const host = (allow: boolean) => setHostAllowed(ledger, OWNER, "api.example.com", allow);
+      s.updateSandbox = () => Promise.reject(new Error("no answer"));
+      // Opening a host fails: the sandbox is at most as wide as the owner allows, so commands run.
+      host(true);
+      expect((await bash(s)).allow).toBe(true);
+      // That push may have landed all the same, so taking the host back must be pushed, though the last plan never had it.
+      host(false);
+      expect(await bash(s)).toMatchObject({ allow: false, message: expect.stringMatching(/Run it again/) });
       await t.supervisor.stop();
     });
 

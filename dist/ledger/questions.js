@@ -111,8 +111,8 @@ export function normalizeQuestion(raw, now) {
     // Orchid's own questions (a reserved tag, a terminal confirm) only quote; an agent's yes/no would change nothing (#596).
     if (["confirm", "choose", "poll"].includes(kind) && !(input.agent_id !== undefined && isReservedTag(input.agent_id))) {
         const network = asksForNetwork([input.text, ...options].join("\n"));
-        if (network)
-            throw new Error(`A ${kind} question can't open the network: the owner's yes would change nothing. Ask with a button that does: ${askForHost("orchid", network.host)}. If this is not about what agents may reach, reword it without the sandbox or its allow list.`);
+        if (network?.sure)
+            throw new Error(`A ${kind} question can't open the network: the owner's yes would change nothing. Ask with a button that does: ${askForHost("orchid", network.host)}.`);
     }
     let expires = null;
     if (kind === "poll") {
@@ -249,19 +249,22 @@ export function asksToRunCommand(text) {
     return flag ? flag[1].trim() : undefined;
 }
 /**
- * Whether a question asks the owner to let agents reach the network. Only a question whose button
- * runs `network allow` changes anything, so a plain yes/no one is refused (#596).
+ * Whether a question asks the owner to let agents reach the network, which only a question whose
+ * button runs `network allow` can do (#596). `sure`: it names a host and is plainly about the agents'
+ * own access, so a yes/no one is refused. Otherwise it may be about the product: only a hint.
  */
 export function asksForNetwork(text) {
-    // About the agents' own sandbox, not a feature of the project being built.
-    const ours = /\b(?:sandbox\w*|allow[- ]?list(?:ed)?|allowedDomains)\b|\b(?:agents?|workers?)\b[^.?!]{0,60}\b(?:reach|access|connect)/i.test(text);
-    const host = /\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b/i.exec(text.replace(/\borchid\.config\.json\b/gi, ""))?.[0].toLowerCase();
-    if (!ours || !/\b(?:reach|network|internet|download|allow[- ]?list\w*|allowedDomains|registry|hosts?)\b/i.test(text))
-        return undefined;
-    if (!host && !/\b(?:network|internet|allowedDomains|registry)\b/i.test(text))
-        return undefined;
-    return host && !hostProblem(host) ? { host } : {};
+    const host = (text.match(/\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b/gi) ?? []).map((h) => h.toLowerCase()).find((h) => !hostProblem(h) && !FILE_NAME.test(h));
+    const access = /\b(?:allow|permit|let|grant|approve)/i.test(text) && /\b(?:reach|access|connect)/i.test(text);
+    const own = access && /\b(?:this|my) (?:task|worker|session|agent)\b|\b(?:agent|worker)s?['’]s? sandbox\b/i.test(text);
+    const install = /\b(?:npm|pnpm|yarn|bun|pip3?|uv|cargo|go) (?:i|ci|install|add|get|sync|fetch)\b/i.test(text) && /\b(?:403|refused|blocked|denied)\b/i.test(text);
+    if (host && (own || install))
+        return { host, sure: true };
+    const maybe = host ? /\b(?:sandbox|allow[- ]?list|403|reach|access|connect|download|install|network)/i : /\ballowedDomains\b|\b(?:agents?|workers?|sandbox)\b.*\b(?:network|internet|registry)\b/i;
+    return maybe.test(text) ? { ...(host ? { host } : {}), sure: false } : undefined;
 }
+/** Names that read as a host but are files. */
+const FILE_NAME = /\.(?:json|jsonc|js|mjs|cjs|jsx|ts|mts|tsx|py|md|toml|ya?ml|lock|txt|sh|rs|rb|go|java|html?|css|env|cfg|ini|xml|sql|db|log)$/;
 // ---- Orchid's own words, and words it only quotes (#503) -------------------------------------
 /**
  * The "no commands in questions" rule has one kind of exemption: Orchid's own fixed words, such as

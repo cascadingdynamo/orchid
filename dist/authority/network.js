@@ -17,6 +17,9 @@ export function hostProblem(host) {
         return `The host is longer than ${MAX_HOST} characters.`;
     if (!/^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]*[a-z][a-z0-9-]*$/.test(host))
         return "Give one exact host name in lowercase, such as registry.npmjs.org: no https://, path, port, wildcard or IP address.";
+    // A last part like 0x1 reads as a number, so the whole name is an IP address.
+    if (/\.0x[0-9a-f]*$/.test(host))
+        return "That is an IP address; give a host name.";
     if (/(^|\.)(localhost|local|internal|localdomain)$/.test(host))
         return "That names this computer or its own network, which agents may not reach.";
     return undefined;

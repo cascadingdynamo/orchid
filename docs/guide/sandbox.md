@@ -156,8 +156,10 @@ The settings are built in `src/authority/sandbox.ts`:
     it names another host. A worker in a new, empty project writes the file, then installs.
   - Anything else is refused, and the agent is told to ask you. The question's button says
     "Let agents reach <host>". Press it and that one host opens for this project's agents, the
-    running ones too, with no restart. A plain yes/no question about the network is refused when
-    it is asked, since your yes would change nothing. `orchid network` lists the hosts you allowed;
+    running ones too, with no restart. An agent's plain yes/no question that names a
+    host for its own use is refused when it is asked, since your yes would change nothing; a less
+    clear one is asked, and the agent is told about the button. A host you take back is closed before
+    an agent's next command; if that fails, the command is refused until it works. `orchid network` lists the hosts you allowed;
     `orchid network remove <host>` takes one back.
   - Set `allowedDomains` under `agentSandbox` to choose the registries yourself (an empty list:
     none). Hosts you allow one by one are added to it.
