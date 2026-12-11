@@ -76,7 +76,7 @@ const STOPPED = { done: "its task is not finished", stalled: "it did nothing for
 export function workerStatuses(ledger, supervised = true) {
     const rows = ledger.listAgents({ active: true }).filter((a) => a.role === "worker" && a.status === "running");
     for (const t of ledger.tasksWithStatus(["running", "paused", "blocked"])) {
-        const last = ledger.db.prepare("SELECT * FROM agents WHERE task_id = ? AND role = 'worker' AND status != 'queued' ORDER BY started_at DESC, id DESC LIMIT 1").get(t.id);
+        const last = (t.stream_id ? ledger.streamAgents(t.stream_id) : []).filter((a) => a.task_id === t.id && a.role === "worker" && a.status !== "queued").at(-1);
         if (last && !rows.some((a) => a.id === last.id || a.task_id === t.id))
             rows.push(last);
     }
