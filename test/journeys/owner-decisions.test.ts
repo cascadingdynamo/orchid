@@ -297,6 +297,23 @@ describe("nothing is lost, and nothing forged is passed on", () => {
       expect(await t.after(86_400_000)).toBe(false);
     });
 
+    it("after it stopped, any turn that works sends it once more; failing again does not loop or tell the owner again", async () => {
+      const t = await failing();
+      for (const ms of [31_000, 121_000, 481_000]) await t.after(ms);
+      expect(t.total()).toBe(4);
+      t.s.sendFromHuman("Orchid: worker w1 finished.");
+      await waitFor(() => t.total() === 5, "one more try");
+      await idle(t.s);
+      expect(await t.after(86_400_000)).toBe(false);
+      expect(t.said("turnsKeepFailing")).toHaveLength(1);
+      t.state.fail = false;
+      t.s.sendFromHuman("Orchid: worker w2 finished.");
+      await waitFor(() => t.total() === 6, "the resend");
+      await idle(t.s);
+      expect(await t.after(86_400_000)).toBe(false);
+      expect(t.total()).toBe(6);
+    });
+
     it("once heard, it stops, with no word to the owner", async () => {
       const t = await failing();
       t.state.fail = false;

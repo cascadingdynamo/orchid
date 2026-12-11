@@ -1626,9 +1626,11 @@ export class Supervisor {
     if (end.ok && !end.rateLimited) {
       if (read) ledger.setSetting(DELIVERED_KEY, String(read.last));
       if (read?.draft) ledger.setSetting(DRAFT_NOTICE_KEY, new Date(this.now()).toISOString());
-      if (ledger.getSetting(UNHEARD_TOLD_KEY) !== undefined) ledger.setSetting(UNHEARD_TOLD_KEY, undefined);
       this.unsent.splice(0, resent);
       if (read || resent) this.unheard = undefined;
+      // Turns work again, so what still waits is due. `tries` and the owner's alert stay: failing again neither loops nor repeats it.
+      if (this.unheard) this.unheard.at = this.now();
+      else if (ledger.getSetting(UNHEARD_TOLD_KEY) !== undefined) ledger.setSetting(UNHEARD_TOLD_KEY, undefined);
     }
     this.decisionsRead = this.sent = undefined;
     this.resent = 0;

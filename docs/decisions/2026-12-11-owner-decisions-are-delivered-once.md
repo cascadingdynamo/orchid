@@ -21,7 +21,7 @@ events after it into one message, for answers, Run results, inbox decisions and 
   and never loses it. Only the turn that carried it counts, never a checkpoint's or another's.
 - A turn that failed (an API error counts, though its SDK result says "success") sends it again after
   30 s, 2 min and 8 min. Then the owner is told once and it stops, until they write, decide something
-  else, or a session starts. A usage limit is no failed try; pause and Idle hold the resend. The count
+  else, another turn works, or a session starts. A usage limit is no failed try; pause and Idle hold the resend. The count
   is in memory, since a start sends anyway; that the owner was told is in the ledger. Whatever else
   Orchid sent in a failed turn (a worker's result, a session's first message) shares that one backoff.
 - It runs in seconds: the daemon's pass at the owner watch's pace (3 s), and at each turn's end. The
