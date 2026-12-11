@@ -4,7 +4,7 @@ import { askOwnerOverride } from "../ledger/override.js";
 import { servesOf } from "../direction/record.js";
 import { isGeneratedId } from "../ledger/task-ids.js";
 import { isSpikeTask } from "./spike.js";
-import { uncovered } from "./checklist.js";
+import { objectiveOf, uncovered } from "./checklist.js";
 import { verification, verifiedKey, workState } from "./work-state.js";
 import { LINE_BREAK } from "../text/lines.js";
 export { issueChecklist, taskChecklist } from "./checklist.js";
@@ -193,7 +193,17 @@ export function wantVerification(ledger, stream) {
 }
 /** Landed tasks whose verification is missing or incomplete: work for the verifier. Not one the owner is asked about, or said to close. */
 export function awaitingVerification(ledger) {
-    return ledger.listTasks().filter((t) => (t.issue || ledger.getSetting(wantedKey(t.id))) && workState(ledger, t) === "landed" && !ledger.getSetting(`github.closed:${t.id}`) && !closeQuestion(ledger, t));
+    return ledger.listTasks().filter((t) => (t.issue || ledger.getSetting(wantedKey(t.id))) && workState(ledger, t) === "landed" && !ledger.getSetting(`github.closed:${t.id}`) && !closeQuestion(ledger, t) && !objectiveOpen(ledger, t));
+}
+/**
+ * The root of an owner's objective checks the whole request against main (#620), so it waits until
+ * every other task of the objective has landed: before then the request can't honestly hold.
+ */
+function objectiveOpen(ledger, task) {
+    const o = task.issue || task.parent ? undefined : objectiveOf(ledger, task);
+    if (!o || o.root.id !== task.id)
+        return false;
+    return o.tasks.some((t) => t.id !== task.id && (t.status !== "done" || !["landed", "verified"].includes(workState(ledger, t) ?? "")));
 }
 /** Whether a CI failure is in the task's reproducing test. */
 export function failsReproduction(r, failures) {

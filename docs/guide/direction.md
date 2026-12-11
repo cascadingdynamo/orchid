@@ -40,7 +40,7 @@ for goes ahead, and completing it puts Orchid in Maintenance ([actors](actors.md
 
 **Your request is the authority** (#620). A task filed for your Discord message keeps it, word for
 word, as you sent or last edited it: `orchid next` quotes it when the task is planned, `orchid task
-show` shows it, and its lines head the verifier's checklist. A plan is derived from it: one that
+show` shows it, and the whole message is checked on main once all its tasks have landed. A plan is derived from it: one that
 drops something you asked for, or adds something you excluded, is corrected by the orchestrator,
 and if it still lands that way the check fails and the task is planned again. You are asked only
 for real ambiguity, infeasibility or a material trade-off, once; your answer amends the request.

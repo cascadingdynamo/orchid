@@ -20,7 +20,7 @@ export async function idleNotice(client, ledger, channelId, e) {
             const asked = e.payload.asked;
             const text = by === ROADMAP_DONE && Array.isArray(asked)
                 ? `**Maintenance** since ${at(e.ts)}: what you asked for is done (${asked.slice(0, 3).join("; ")}${asked.length > 3 ? `; and ${asked.length - 3} more` : ""}), merged, verified and reviewed. ` +
-                    "Reproduced bug and security fixes still run and open PRs still land. Ask for more, or answer a setup question, and development resumes." +
+                    "Reproduced bug and security fixes still run and open PRs still land. A new request goes to your inbox, and promoting it, Resume, or answering a setup question starts development again." +
                     inboxLine(Number(e.payload.inbox ?? 0))
                 : by === ROADMAP_DONE
                     ? `**Maintenance** since ${at(e.ts)}: the roadmap is done, and every ROADMAP task's issue is closed. Reproduced bug and security fixes still run, open PRs still land, ` +
