@@ -9,15 +9,30 @@ import { git, tempDir, tempRepo } from "../helpers.js";
 /**
  * #537: Claude Code's sandbox leaves an empty `.git/objects/info/alternates` in every clone a
  * sandboxed process runs in, as the mount point of a path it protects. An alternates file is judged
- * by what it holds, read once and never through a link: empty or only whitespace borrows nothing;
- * a path in it, or anything that is not a plain file, is refused, at every site that reads one.
+ * by what it holds, read once and never through a link: only a zero-byte regular file (the
+ * placeholder) borrows nothing; one byte of anything, whitespace included (#537 review), or anything
+ * that is not a plain file, is refused, at every site that reads one.
  */
 
 /** Each kind of alternates file, made at `file`: whether git could borrow objects through it. */
 const KINDS: { name: string; make: (file: string) => void; borrows: boolean; posixOnly?: boolean }[] = [
   { name: "absent", make: () => {}, borrows: false },
   { name: "an empty file (the sandbox's placeholder)", make: (f) => writeFileSync(f, ""), borrows: false },
-  { name: "a whitespace-only file", make: (f) => writeFileSync(f, " \n\t\r\n\n"), borrows: false },
+  // Git reads a line of only these as the folder `objects/<line>`, which a link can send anywhere (#537 review).
+  ...(
+    [
+      ["one newline", "\n"],
+      ["a space", " "],
+      ["a tab", "\t\n"],
+      ["a CRLF", "\r\n"],
+      ["a vertical tab", "\v"],
+      ["a form feed", "\f\n"],
+      ["a BOM", "\uFEFF"],
+      ["an NBSP", "\u00A0\n"],
+      ["U+2028", "\u2028"],
+      ["mixed whitespace", " \n\t\r\n\n"],
+    ] as const
+  ).map(([what, text]) => ({ name: `a file of only ${what}`, make: (f: string) => writeFileSync(f, text), borrows: true })),
   { name: "a file with one path line", make: (f) => writeFileSync(f, "/elsewhere/.git/objects\n"), borrows: true },
   { name: "a file with a path after blank lines", make: (f) => writeFileSync(f, "\n\n  ../../other/objects"), borrows: true },
   { name: "a comment line", make: (f) => writeFileSync(f, "# nothing\n"), borrows: true },

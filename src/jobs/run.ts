@@ -183,9 +183,16 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
     // for the commit it made, not the one before it.
     if (exitCode === 0 && /^git\s+commit\b/.test(options.command.trim())) {
       const reread = (options.git ?? readGitState)(options.cwd);
-      const after: GitState = reread.ok ? reread.out : {};
-      if (after.commit && after.commit !== git.commit) {
-        options.ledger.db.prepare("UPDATE runs SET commit_sha = ?, branch = ?, clean = ? WHERE id = ?").run(after.commit, after.branch ?? null, after.clean === undefined ? null : after.clean ? 1 : 0, run.id);
+      if (!reread.ok) {
+        // The commit may have moved and Orchid can't tell: no evidence for any commit, and the row says why.
+        options.ledger.db.prepare("UPDATE runs SET clean = NULL, tree_problem = ? WHERE id = ?").run(`after the commit: ${reread.why}`, run.id);
+      } else {
+        const after: GitState = reread.out;
+        if (after.commit && after.commit !== git.commit) {
+          const clean = after.clean === undefined ? null : after.clean ? 1 : 0;
+          const problem = clean === null ? (after.problem ?? "git did not say whether the tree has changes after the commit") : null;
+          options.ledger.db.prepare("UPDATE runs SET commit_sha = ?, branch = ?, clean = ?, tree_problem = ? WHERE id = ?").run(after.commit, after.branch ?? null, clean, problem, run.id);
+        }
       }
     }
     const finished = options.ledger.finishRun(run.id, exitCode, durationMs);

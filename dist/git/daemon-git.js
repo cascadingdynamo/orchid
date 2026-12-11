@@ -3,7 +3,7 @@ import path from "node:path";
 import { IN_PLACE, INTO_SUBMODULES, NO_PROGRAMS, safeGitConfig, safeGitEnv } from "./safe.js";
 import { adminOf, dropScratchRepo, scratchPin, scratchRepo } from "./scratch.js";
 import { fromGit } from "./reported-path.js";
-import { gitDirAlternatesProblem } from "./alternates.js";
+import { gitFolderProblem, REDIRECT_VARS } from "./alternates.js";
 import { OWNER_EXCLUDE_LINES } from "./owner-files.js";
 import { inodeText } from "../fs/identity.js";
 import { StampCache } from "../fs/stamp-cache.js";
@@ -22,6 +22,14 @@ const AREAS = [
 function isRealDir(p) {
     try {
         return lstatSync(p).isDirectory();
+    }
+    catch {
+        return false;
+    }
+}
+function isLink(p) {
+    try {
+        return lstatSync(p).isSymbolicLink();
     }
     catch {
         return false;
@@ -139,8 +147,13 @@ export function agentRepoGit(args, { exact, ...options }) {
     // safe.bareRepository=explicit: git finds no bare repository on its way up from where it runs (a
     // folder of plain files an agent wrote, whose config git would read); one named explicitly opens.
     const full = [...[...agentRepoConfig(), "safe.bareRepository=explicit"].flatMap((c) => ["-c", c]), ...args.slice(0, at + 1), ...(pack ? [pack()] : []), ...args.slice(at + 1)];
+    // No variable points this git at other objects (#537 review): only a place's pin sets GIT_COMMON_DIR.
     const env = { ...(options.env ?? ownEnv()), ...AGENT_REPO_ENV };
+    for (const k of REDIRECT_VARS)
+        delete env[k];
     const inv = invocation(full, placedCwd(options.cwd), env, { exact }, true);
+    // A transport into or out of a place's own git folder: that folder judged as every place's is (#537 review).
+    refuseUnjudgedPlace(full, options.cwd);
     return gitProcessOut(inv.args, { stdio: "pipe", ...options, cwd: options.cwd, env: inv.env });
 }
 export const HARDENED_FETCH = [
@@ -498,7 +511,12 @@ export function hardened(args, env, cwd) {
 const STABLE_MESSAGES = { LC_ALL: "C", LANGUAGE: "" };
 /** `exact`: carry no system settings (git that must keep a file's bytes, see systemConfigEnv). */
 function baseEnv(extra = {}, exact = false) {
-    const env = { ...process.env, ...extra };
+    // Orchid's own environment never points its git at other objects (#537 review): a caller's pin (a
+    // linked worktree's GIT_COMMON_DIR) is the only way one of these gets in.
+    const inherited = { ...process.env };
+    for (const k of REDIRECT_VARS)
+        delete inherited[k];
+    const env = { ...inherited, ...extra };
     const safe = safeGitEnv(env, ownerGlobalConfig(env));
     return { ...safe, ...systemConfigEnv(process.platform, exact ? [] : undefined, safe), GIT_TERMINAL_PROMPT: "0", ...REAL_HISTORY_ENV, ...STABLE_MESSAGES };
 }
@@ -510,7 +528,43 @@ function ownEnv() {
         delete env[k];
     return env;
 }
+/**
+ * Refuse git aimed at an agents' area by the raw runners that skip placedInvocation (plain,
+ * existingTip): the folder it runs in, its git folder, its work tree and any repository a
+ * transport word names must all be outside every area, so no git reaches a place's own git folder
+ * without cloneProblem judging it first (#537 review). Fails closed on a path it can't judge.
+ */
+function ownReposOnly(args, cwd) {
+    const inArea = (p) => {
+        try {
+            return agentAreaOf(p) !== undefined;
+        }
+        catch {
+            return true;
+        }
+    };
+    const at = subcommandAt(args);
+    let dir = cwd;
+    const named = [cwd];
+    for (let i = 0; i < (at < 0 ? args.length : at); i++) {
+        const a = args[i];
+        if ((a === "-C" || a === "--git-dir" || a === "--work-tree") && args[i + 1] !== undefined) {
+            const p = join(dir, args[++i]);
+            if (a === "-C")
+                dir = p;
+            named.push(p);
+        }
+        else if (a.startsWith("--git-dir=") || a.startsWith("--work-tree="))
+            named.push(join(dir, a.slice(a.indexOf("=") + 1)));
+        else if (a === "-c")
+            i++;
+    }
+    const there = named.find(inArea) ?? agentRemote(args, cwd);
+    if (there)
+        throw new Error(`Orchid's own-repository git runs nothing in the agents' area (${there}): git there goes through execGit, spawnGit or agentRepoGit, which judge the place first (#537).`);
+}
 function plain(args, cwd) {
+    ownReposOnly(args, cwd);
     const env = ownEnv();
     const full = hardened(args, env, cwd);
     try {
@@ -615,21 +669,9 @@ export function cloneProblem(place) {
     const gitdir = path.join(place, ".git");
     if (!isRealDir(gitdir))
         return `${place}/.git is not a folder (a link, or a file pointing elsewhere)`;
-    // An empty placeholder the sandbox leaves borrows nothing; anything else that could is refused (#537).
-    const borrows = gitDirAlternatesProblem(gitdir);
-    if (borrows)
-        return borrows;
-    if (!isRealDir(path.join(gitdir, "objects")))
-        return `${place}/.git/objects is not a folder`;
-    try {
-        for (const n of readdirSync(path.join(gitdir, "objects", "pack")))
-            if (!lstatSync(path.join(gitdir, "objects", "pack", n)).isFile())
-                return `${place}/.git/objects/pack/${n} is not a plain file`;
-    }
-    catch {
-        // No packs.
-    }
-    return undefined;
+    // Alternates (an empty placeholder the sandbox leaves borrows nothing), commondir, grafts, and a
+    // link where objects or refs are kept: the one judge (#537 and its review).
+    return gitFolderProblem(gitdir);
 }
 /**
  * Bring the mirror up to the clone: its branches, HEAD and index. Objects come by a hardened local
@@ -907,6 +949,47 @@ function agentRemote(args, cwd) {
             return word;
     }
     return undefined;
+}
+/**
+ * Refuse a transport subcommand of agentRepoGit whose words name an agent's place's own repository
+ * (its `.git`, as syncMirror fetches from) unless cloneProblem finds nothing there: git's other side
+ * would read that git folder's alternates, commondir and links as they are (#537 review). Git aimed
+ * at a place itself is pinned to its mirror (placeEnv, which judges the clone first); this covers
+ * the other way in. A word in an area that is no place Orchid made, or one Orchid can't place, is
+ * refused too (fails closed).
+ */
+function refuseUnjudgedPlace(args, cwd) {
+    const at = subcommandAt(args);
+    if (at < 0 || !REACHES.has(args[at]))
+        return;
+    let dir = cwd;
+    for (let i = 0; i < at; i++)
+        if (args[i] === "-C" && args[i + 1] !== undefined)
+            dir = join(dir, args[++i]);
+    for (const word of args.slice(at + 1)) {
+        const p = word.startsWith("--remote=") ? word.slice("--remote=".length) : word.startsWith("--repo=") ? word.slice("--repo=".length) : word;
+        if (p.startsWith("-"))
+            continue;
+        const full = localPath(p, dir);
+        if (full === null)
+            continue;
+        if (full !== undefined && !path.isAbsolute(p) && !/^file:/i.test(p) && !existsSync(full) && !existsSync(`${full}.git`))
+            continue;
+        if (full !== undefined && !reachesArea(full))
+            continue;
+        let place;
+        try {
+            place = full === undefined ? undefined : agentPlaceOf(full);
+        }
+        catch {
+            place = undefined;
+        }
+        // Only the place's own repository: a repository nested inside a place is one no check judges.
+        const own = place !== undefined && full !== undefined && [place.place, path.join(place.place, ".git")].includes(tryReal(full) ?? "");
+        const problem = !place ? `${word} is in the agents' area but not a place Orchid made` : !own ? `${word} is not the place's own repository` : cloneProblem(place.place);
+        if (problem)
+            throw new Error(`Orchid runs no git ${args[at]} with ${word}: ${problem}.`);
+    }
 }
 /**
  * Every URL a transport subcommand may reach, asked of git itself with the invocation's own options
@@ -1350,13 +1433,13 @@ const HISTORY_COPY_TIMEOUT_MS = 5 * 60_000;
 export function historyCopy(source, refs) {
     const { dir, gitdir } = scratchRepo("orchid-history-");
     try {
-        // A repository that borrows objects from elsewhere is not read, as cloneProblem refuses a clone that does.
-        // Judged as cloneProblem judges a clone's (#537): an empty placeholder borrows nothing.
-        for (const gitdir of [path.join(source, ".git"), source]) {
-            const borrows = gitDirAlternatesProblem(gitdir);
-            if (borrows)
-                throw new Error(`Orchid reads no history from ${source}: ${borrows}.`);
-        }
+        // A repository that reads objects or refs from elsewhere is not read, judged as cloneProblem
+        // judges a clone (#537 and its review): its `.git` a folder of its own, or a bare repository.
+        const dotGit = path.join(source, ".git");
+        const own = existsSync(dotGit) || isLink(dotGit);
+        const problem = own && !isRealDir(dotGit) ? `${dotGit} is not a folder (a link, or a file pointing elsewhere)` : gitFolderProblem(own ? dotGit : source);
+        if (problem)
+            throw new Error(`Orchid reads no history from ${source}: ${problem}.`);
         execGit(["init", "-q", "--bare", gitdir], { cwd: dir, stdio: "ignore" });
         agentRepoGit([...HARDENED_FETCH, "fetch", "-q", "--no-tags", "--no-write-fetch-head", path.resolve(source), ...refs.map(([from, to]) => `+${from}:${to}`)], { cwd: dir, stdio: "ignore", timeout: HISTORY_COPY_TIMEOUT_MS, killSignal: "SIGKILL" });
     }
@@ -1396,6 +1479,7 @@ export function bringBack(root, place, branch, base) {
  * the base while the branch's own work is there (#322 review).
  */
 function existingTip(root, branch) {
+    ownReposOnly(["--git-dir", path.join(root, ".git")], root);
     const r = gitProcess(hardened(["--git-dir", path.join(root, ".git"), "rev-parse", "--verify", "-q", `refs/heads/${branch}^{commit}`], ownEnv(), root), { cwd: root, env: ownEnv(), encoding: "utf8" });
     if (r.status === 0)
         return r.stdout.trim();

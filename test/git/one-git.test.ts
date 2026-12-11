@@ -282,3 +282,70 @@ describe("one hardened way into an agent's repository (#317)", () => {
     expect(existsSync(proof)).toBe(false);
   });
 });
+
+/**
+ * #537 review: git that reaches a place's own git folder without cloneProblem judging it first
+ * could read objects through whatever that folder points at. Every git Orchid starts goes through
+ * gitProcess/gitProcessOut (above), which only daemon-git.ts imports; there, each direct call sits
+ * in a function listed here with why it never reaches a place unjudged. A new one fails until
+ * someone looks at it; the checks the list relies on are asserted on the functions' own text.
+ */
+describe("no git reaches an agent's place without its git folder judged (#537 review)", () => {
+  const text = readFileSync(path.join(SRC, "git", "daemon-git.ts"), "utf8");
+  /** The body of the top-level function `name`: from its line to the first `}` at column 0. */
+  const body = (name: string): string => {
+    const at = text.search(new RegExp(`^(export )?function ${name}\\(`, "m"));
+    expect(at, name).toBeGreaterThanOrEqual(0);
+    return text.slice(at, text.indexOf("\n}\n", at));
+  };
+  const DIRECT: Record<string, string> = {
+    agentRepoGit: "after invocation (placeEnv judges a place it runs in) and refuseUnjudgedPlace (a place a transport names)",
+    execGit: "after invocation",
+    spawnGit: "after invocation",
+    carriedSystemSettings: "the system config, read outside every project",
+    readOwnerGlobal: "the owner's global config, read outside every project or in a git folder already placed",
+    configFileKeys: "one config file by --file, run outside every project",
+    plain: "Orchid's own repositories by flags; ownReposOnly refuses any area",
+    existingTip: "the main repository; ownReposOnly refuses any area",
+    unbornAt: "the options of an invocation already placed",
+    hardenedTransport: "the options of an invocation already placed",
+    worksInArea: "the options of an invocation already placed",
+    noNestedRepos: "the options of an invocation already placed",
+    helperRead: "the options of an invocation already placed",
+  };
+
+  it("only daemon-git.ts imports the process layer's git runners", () => {
+    const importers = files(SRC).filter((f) => rel(f) !== "git/daemon-git.ts" && rel(f) !== "git/process.ts" && /import\s*\{[^}]*\bgitProcess(Out)?\b[^}]*\}\s*from/.test(readFileSync(f, "utf8")));
+    expect(importers.map(rel)).toEqual([]);
+  });
+
+  it("starts git directly only in the listed functions", () => {
+    const found = new Set<string>();
+    for (const m of text.matchAll(/\b(gitProcess|gitProcessOut)\(/g)) {
+      const line = text.slice(text.lastIndexOf("\n", m.index) + 1, text.indexOf("\n", m.index));
+      if (/^\s*(\/\/|\*)/.test(line)) continue;
+      const before = text.slice(0, m.index);
+      const fn = [...before.matchAll(/^(?:export )?function (\w+)\(/gm)].at(-1)?.[1];
+      found.add(fn ?? "<top level>");
+    }
+    expect([...found].filter((f) => !(f in DIRECT))).toEqual([]);
+  });
+
+  it("keeps the checks the list relies on", () => {
+    expect(body("agentRepoGit")).toMatch(/refuseUnjudgedPlace\(full,/);
+    expect(body("agentRepoGit")).toMatch(/for \(const k of REDIRECT_VARS\) delete env\[k\]/);
+    expect(body("plain")).toMatch(/^\s*ownReposOnly\(args, cwd\);/m);
+    expect(body("existingTip")).toMatch(/ownReposOnly\(/);
+    expect(body("invocation")).toMatch(/placedInvocation\(/);
+    expect(body("placedInvocation")).toMatch(/placeEnv\(place\)/);
+    expect(body("placeEnv")).toMatch(/syncMirror\(p\)/);
+    expect(body("syncMirror")).toMatch(/cloneProblem\(p\.place\)/);
+    expect(body("cloneProblem")).toMatch(/return gitFolderProblem\(gitdir\)/);
+    expect(body("historyCopy")).toMatch(/gitFolderProblem\(/);
+    expect(body("baseEnv")).toMatch(/for \(const k of REDIRECT_VARS\) delete inherited\[k\]/);
+    // Each of execGit, spawnGit and agentRepoGit goes through invocation.
+    for (const f of ["execGit", "spawnGit"]) expect(body(f)).toMatch(/gitInvocation\(/);
+    expect(body("gitInvocation")).toMatch(/invocation\(args, cwd, env, options, false\)/);
+    expect(body("agentRepoGit")).toMatch(/invocation\(full, /);
+  });
+});

@@ -313,6 +313,25 @@ describe("a run whose tree Orchid couldn't read (#537)", () => {
     expect(row(clean!.id)).not.toMatch(/dirty tree|couldn't read/);
     expect(row(dirty!.id)).toContain("(dirty tree)");
   });
+
+  it("a `git commit` run whose tree can't be read after the commit records why, never clean = NULL alone (#537 review)", async () => {
+    const t = setup();
+    const ledger = t.ledger();
+    ledger.addTask({ id: "T1", title: "x" });
+    // Read before the command, then after it: the second read fails.
+    let reads = 0;
+    const read = () => (reads++ === 0 ? { ok: true as const, out: { branch: "main", commit: "abc", clean: true } } : { ok: false as const, why: "git status failed: index file corrupt", fix: "" });
+    const r = await runJob({
+      kind: "test", command: "git commit -qm x --allow-empty", cwd: t.repo, project: t.repo, logDir: path.join(tempDir(), "runs"), task_id: "T1",
+      config: DEFAULT_CONFIG, ledger, queue: t.jobs, env: testEnv({ GIT_AUTHOR_NAME: "a", GIT_AUTHOR_EMAIL: "a@x", GIT_COMMITTER_NAME: "a", GIT_COMMITTER_EMAIL: "a@x" }), echo: false, log: () => {},
+      git: read,
+    });
+    expect(r.exitCode).toBe(0);
+    const [row] = ledger.listRuns({ task_id: "T1" });
+    expect(row!.clean).toBeNull();
+    expect(row!.tree_problem).toMatch(/after the commit: git status failed: index file corrupt/);
+    ledger.close();
+  });
 });
 
 describe("the owner's session files Orchid copies into a place (#537)", () => {
