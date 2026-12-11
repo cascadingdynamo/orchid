@@ -33,6 +33,7 @@ import { CHECK_AGAIN, clearEnvHold, ENV_CAUSES, envCauseText, envResolvedText, e
 import { approve, backupTick, before, isSandboxFailure, planSandbox, prepareSandbox, sandboxStartFailure, WRITING_TOOLS } from "./sandboxing.js";
 import { MODE_SETTING } from "../authority/sandbox.js";
 import { oneLine } from "../ledger/answer-how.js";
+import { errorText, report } from "../output/report.js";
 /**
  * Which agent a session's call is: a worker's own session is always that worker; in the
  * orchestrator's, a subagent by the SDK's agentId, else the orchestrator. Skills, refusals and hidden
@@ -474,7 +475,7 @@ export class Supervisor {
                 l[key]?.(...args);
             }
             catch (err) {
-                console.error(`supervisor listener ${key} failed:`, err);
+                report("diagnostic", `supervisor listener ${key} failed: ${errorText(err)}`, { severity: "error" });
             }
         }
     }

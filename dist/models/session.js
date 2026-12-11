@@ -4,6 +4,7 @@ import { criticalWork } from "./critical.js";
 import { lastVerified } from "../authority/real-base.js";
 import { BELOW_TOP, pickModel } from "./pick.js";
 import { recordDecline, recordRunning, recordSelection, topDeclined } from "./record.js";
+import { report } from "../output/report.js";
 export function sessionModel(project, config, input) {
     const { ledger } = project;
     const agent = input.agent ? ledger.getAgent(input.agent) : undefined;
@@ -30,7 +31,7 @@ export function sessionModel(project, config, input) {
                 recordDecline(ledger, input.session, e, { tier: sel.tier, next: config.models?.tiers[BELOW_TOP] });
         }
         catch (err) {
-            console.error(`recording the model of session ${input.session} failed:`, err.message);
+            report("diagnostic", `recording the model of session ${input.session} failed: ${err.message}`, { severity: "error" });
         }
     };
     return { model: sel.model, ...(sel.fallbackModel ? { fallbackModel: sel.fallbackModel } : {}), onModel };

@@ -2,6 +2,7 @@ import { IMAGE_MAX_BYTES } from "../ledger/images.js";
 import type { SeenImage } from "../ledger/agent-images.js";
 import type { Ledger, Task } from "../ledger/ledger.js";
 import type { ChatClient } from "./chat.js";
+import { report } from "../output/report.js";
 
 /**
  * The pictures agents look at, posted silently in their stream's thread (#91). Pictures one agent
@@ -77,7 +78,7 @@ export class AgentImagePosts {
         await this.post(group.images, now);
       } catch (err) {
         // The pictures stay in .orchid/images and the ledger; Discord is only the view.
-        console.error("posting an agent's pictures failed:", (err as Error).message);
+        report("diagnostic", `posting an agent's pictures failed: ${(err as Error).message}`, { severity: "error" });
       }
     }
   }

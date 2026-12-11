@@ -6,6 +6,7 @@ import { placeOverlap } from "../authority/real-path.js";
 import { backupNow } from "../backup/snapshot.js";
 import { makePlace, mirrorDir, PLACE_NAME } from "./daemon-git.js";
 import { GIT_LINE } from "../text/lines.js";
+import { report } from "../output/report.js";
 /**
  * Agents' places under the sandbox (src/authority/sandbox.ts). Agents never write the main
  * repository: each stream, check and the orchestrator works in its own clone, which Orchid makes
@@ -67,7 +68,7 @@ export function ensureOrchestratorPlace(ledger, root, base, remote, verified) {
     // A clone has a .git folder; were it ever a .git file, the reason no exclude lines went in is said.
     const { excludeSkipped } = copyOwnerSessionFiles(root, dir);
     if (excludeSkipped)
-        console.warn(`orchid: ${excludeSkipped}`);
+        report("alert", `orchid: ${excludeSkipped}`, { severity: "warning" });
     // Every Claude Code file the session reads exists, so the sandbox can keep each read-only (a
     // denied path that does not exist yet could be created).
     // Through the one no-follow writer (src/fs/daemon-write.ts): a link left at either name is replaced, never written through.

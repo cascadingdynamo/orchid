@@ -1,4 +1,5 @@
 import { MAX_MESSAGE } from "./chat.js";
+import { report } from "../output/report.js";
 
 /**
  * Actor trace lines for #activity, at most one post or edit a minute. While the last batch is
@@ -52,7 +53,7 @@ export class TraceBatch {
       this.last = { id, text };
     } catch (err) {
       // Lost lines stay in the ledger as actor.trace events; Discord is only the view.
-      console.error("posting actor traces failed:", (err as Error).message);
+      report("diagnostic", `posting actor traces failed: ${(err as Error).message}`, { severity: "error" });
       this.last = undefined;
     }
   }

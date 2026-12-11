@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { posixShell, shellArgs } from "../shell/posix.js";
+import { passthrough } from "../output/report.js";
 
 /**
  * Where project code runs: tests, builds, worktree setup and health metric commands. Everything
@@ -66,11 +67,11 @@ export const localExec: ProjectExec = {
       process.on("SIGTERM", forward);
       child.stdout!.on("data", (d: Buffer) => {
         o.onStdout(d);
-        if (o.echo) process.stdout.write(d);
+        if (o.echo) passthrough("out", d);
       });
       child.stderr!.on("data", (d: Buffer) => {
         o.onStderr(d);
-        if (o.echo) process.stderr.write(d);
+        if (o.echo) passthrough("err", d);
       });
       let settled = false;
       const done = (code: number) => {

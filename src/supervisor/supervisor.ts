@@ -40,6 +40,7 @@ import { approve, backupTick, before, isSandboxFailure, planSandbox, prepareSand
 import { MODE_SETTING } from "../authority/sandbox.js";
 import type { SandboxPlan } from "../authority/index.js";
 import { oneLine } from "../ledger/answer-how.js";
+import { errorText, report } from "../output/report.js";
 
 export type ClearReason = "task_boundary" | "compaction" | "context" | "manual" | "update";
 export type SupervisorState = "stopped" | "running" | "paused" | "clearing" | "halted" | "limited";
@@ -622,7 +623,7 @@ export class Supervisor {
       try {
         (l[key] as ((...a: unknown[]) => void) | undefined)?.(...args);
       } catch (err) {
-        console.error(`supervisor listener ${key} failed:`, err);
+        report("diagnostic", `supervisor listener ${key} failed: ${errorText(err)}`, { severity: "error" });
       }
     }
   }

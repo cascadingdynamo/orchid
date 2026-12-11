@@ -1,5 +1,6 @@
 import path from "node:path";
 import { linkAt, removeName, replaceFile as replaceUnder } from "../fs/daemon-write.js";
+import { report } from "../output/report.js";
 /**
  * The one writer for the files the daemon's watch guards whole or in part: Claude Code's
  * `.claude/settings*.json` and orchid.config.json. Orchid itself writes them (a skill turned off
@@ -32,7 +33,7 @@ export function writeProtected(file, text, root) {
     notes.set(k, mine);
     const replaced = replaceUnder(file, text, root, { refusal: refusalFor(file, root, (f) => `did not write ${f} through it`) });
     if (replaced)
-        console.warn(`orchid: ${replacedLinkNotice(shown(root, file), replaced)}`);
+        report("alert", `orchid: ${replacedLinkNotice(shown(root, file), replaced)}`, { severity: "warning" });
     return replaced;
 }
 /** Whether this process wrote `text` to `file`; the file's notes are consumed when it did. */

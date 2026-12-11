@@ -1,4 +1,5 @@
 import { IMAGE_MAX_BYTES } from "../ledger/images.js";
+import { report } from "../output/report.js";
 /**
  * The pictures agents look at, posted silently in their stream's thread (#91). Pictures one agent
  * looks at within a minute share one post (Discord takes up to 10 files a message), and a stream
@@ -42,7 +43,7 @@ export class AgentImagePosts {
             }
             catch (err) {
                 // The pictures stay in .orchid/images and the ledger; Discord is only the view.
-                console.error("posting an agent's pictures failed:", err.message);
+                report("diagnostic", `posting an agent's pictures failed: ${err.message}`, { severity: "error" });
             }
         }
     }

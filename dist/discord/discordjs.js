@@ -5,6 +5,7 @@ import { pipeline } from "node:stream/promises";
 import { guildAccessMessage } from "./invite.js";
 import { RETIRED_TAGS } from "./forum-tags.js";
 import { ATTACHMENT_CAP } from "./attachments.js";
+import { errorText, report } from "../output/report.js";
 /** Messages Orchid posts ping no one unless a caller names who (see send's `mention`). */
 const NO_PINGS = { parse: [] };
 /** A message's files, for ChatMessage. */
@@ -223,7 +224,7 @@ export class DiscordJsChatClient {
                 content: message.content,
                 ...(message.reference?.messageId ? { replyToId: message.reference.messageId } : {}),
                 ...attachmentsOf(message),
-            })).catch((err) => console.error("message handler failed:", err));
+            })).catch((err) => report("diagnostic", `message handler failed: ${errorText(err)}`, { severity: "error" }));
         });
     }
     onMessageEdit(handler) {
@@ -242,7 +243,7 @@ export class DiscordJsChatClient {
                 content: after.content ?? "",
                 ...(after.reference?.messageId ? { replyToId: after.reference.messageId } : {}),
                 ...attachmentsOf(after),
-            })).catch((err) => console.error("message edit handler failed:", err));
+            })).catch((err) => report("diagnostic", `message edit handler failed: ${errorText(err)}`, { severity: "error" }));
         });
     }
     async downloadAttachment(attachment, file) {
@@ -301,7 +302,7 @@ export class DiscordJsChatClient {
                 };
                 for (const h of this.interactionHandlers.button)
                     await h(press);
-            }).catch((err) => console.error("button handler failed:", err));
+            }).catch((err) => report("diagnostic", `button handler failed: ${errorText(err)}`, { severity: "error" }));
         });
     }
     async sendWithSelect(channelId, content, select) {
@@ -324,7 +325,7 @@ export class DiscordJsChatClient {
                 const choice = { interactionId: interaction.id, customId: interaction.customId, userId: interaction.user.id, channelId: interaction.channelId, messageId: interaction.message.id, values: interaction.values, reply };
                 for (const h of this.interactionHandlers.select)
                     await h(choice);
-            }).catch((err) => console.error("select handler failed:", err));
+            }).catch((err) => report("diagnostic", `select handler failed: ${errorText(err)}`, { severity: "error" }));
         });
     }
     onFormSubmit(handler) {
@@ -340,7 +341,7 @@ export class DiscordJsChatClient {
                 const form = { interactionId: interaction.id, customId: interaction.customId, userId: interaction.user.id, channelId: interaction.channelId ?? undefined, value: interaction.fields.getTextInputValue("answer"), reply };
                 for (const h of this.interactionHandlers.form)
                     await h(form);
-            }).catch((err) => console.error("form handler failed:", err));
+            }).catch((err) => report("diagnostic", `form handler failed: ${errorText(err)}`, { severity: "error" }));
         });
     }
     async sendPoll(channelId, question, answers, hours, multi) {
@@ -372,7 +373,7 @@ export class DiscordJsChatClient {
             const message = answer.poll.message;
             if (message.guildId !== this.guildId)
                 return;
-            void Promise.resolve(handler({ channelId: message.channelId, messageId: message.id, userId, answer: answer.id - 1 })).catch((err) => console.error("poll vote handler failed:", err));
+            void Promise.resolve(handler({ channelId: message.channelId, messageId: message.id, userId, answer: answer.id - 1 })).catch((err) => report("diagnostic", `poll vote handler failed: ${errorText(err)}`, { severity: "error" }));
         });
     }
     async addReaction(channelId, messageId, emoji) {
@@ -382,7 +383,7 @@ export class DiscordJsChatClient {
         this.client.on(Events.MessageReactionAdd, (reaction, user) => {
             if (user.bot || reaction.message.guildId !== this.guildId)
                 return;
-            void Promise.resolve(handler({ channelId: reaction.message.channelId, messageId: reaction.message.id, userId: user.id, emoji: reaction.emoji.name ?? "" })).catch((err) => console.error("reaction handler failed:", err));
+            void Promise.resolve(handler({ channelId: reaction.message.channelId, messageId: reaction.message.id, userId: user.id, emoji: reaction.emoji.name ?? "" })).catch((err) => report("diagnostic", `reaction handler failed: ${errorText(err)}`, { severity: "error" }));
         });
     }
     async createScheduledEvent(event) {
@@ -458,7 +459,7 @@ export class DiscordJsChatClient {
                         await interaction.followUp({ embeds: [page], flags });
                 },
             }))
-                .catch((err) => console.error("command handler failed:", err))
+                .catch((err) => report("diagnostic", `command handler failed: ${errorText(err)}`, { severity: "error" }))
                 .finally(() => clearTimeout(timer));
         });
     }

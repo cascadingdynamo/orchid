@@ -10,6 +10,7 @@ import { noteRunBase } from "../streams/landed.js";
 import type { JobQueue, JobRank } from "./queue.js";
 import { projectExec } from "./exec.js";
 import { onCI } from "../env/ci.js";
+import { report } from "../output/report.js";
 
 /** Exit code when no slot came free in time (EX_TEMPFAIL, as heavy-lock scripts use). */
 export const EXIT_WAIT_TIMEOUT = 75;
@@ -71,7 +72,7 @@ export function rankFor(ledger: Ledger, taskId?: string): JobRank {
  */
 export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
   const env = options.env ?? process.env;
-  const log = options.log ?? ((line: string) => process.stderr.write(`${line}\n`));
+  const log = options.log ?? ((line: string) => report("worker.activity", line));
   const kind = options.config.jobKinds[options.kind];
   if (!kind) {
     throw new Error(`Unknown job kind "${options.kind}". Configured kinds: ${Object.keys(options.config.jobKinds).join(", ")}.`);

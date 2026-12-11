@@ -1,4 +1,5 @@
 import { HOURS, ROADMAP_DONE, whoText } from "../actors/index.js";
+import { report } from "../output/report.js";
 export { whoText };
 /** The custom id of the notice's one button. */
 export const IDLE_RESUME = "idle:resume";
@@ -34,6 +35,6 @@ export async function idleNotice(client, ledger, channelId, e) {
             await client.send(channelId, `Development resumed at ${at(e.ts)}, by ${whoText(by)}.`);
     }
     catch (err) {
-        console.error("posting the Idle notice failed:", err.message);
+        report("diagnostic", `posting the Idle notice failed: ${err.message}`, { severity: "error" });
     }
 }

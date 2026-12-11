@@ -15,6 +15,7 @@
  * the keyboard. Node's signal handlers keep no process alive, so leaving them installed never
  * holds an exit.
  */
+import { report } from "../output/report.js";
 
 type SignalSource = Pick<NodeJS.EventEmitter, "on" | "off">;
 
@@ -50,7 +51,7 @@ export interface StopSignalOptions {
 export function onStopSignals(onStop: (signal: StopSignal) => void, options: StopSignalOptions = {}): StopSignals {
   const proc = options.proc ?? process;
   const now = options.now ?? Date.now;
-  const say = options.say ?? ((text: string) => process.stderr.write(`${text}\n`));
+  const say = options.say ?? ((text: string) => report("lifecycle", text));
   const exit = options.exit ?? ((code: number) => process.exit(code));
   let stopping = false;
   let lastPress = 0;

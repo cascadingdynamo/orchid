@@ -12,6 +12,7 @@
  * logged (never an unhandled rejection). Every running tick is listed, so tests can fail on one
  * left running (test/setup-env.ts).
  */
+import { errorText, report } from "../output/report.js";
 
 /** A recurring timer from everyTick(). */
 export interface Tick {
@@ -64,7 +65,7 @@ export function everyTick(label: string, fn: () => unknown, ms: number, options:
       return;
     }
     if (options.onError) options.onError(err);
-    else if (async) console.error(`${label} failed:`, err);
+    else if (async) report("diagnostic", `${label} failed: ${errorText(err)}`, { severity: "error" });
     else throw err;
   };
   const settle = (value: unknown) => {
@@ -72,8 +73,8 @@ export function everyTick(label: string, fn: () => unknown, ms: number, options:
       void Promise.resolve(value).catch((err) => {
         try {
           failed(err, true);
-        } catch (report) {
-          console.error(`${label} failed:`, report);
+        } catch (thrown) {
+          report("diagnostic", `${label} failed: ${errorText(thrown)}`, { severity: "error" });
         }
       });
     }

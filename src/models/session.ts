@@ -7,6 +7,7 @@ import { criticalWork } from "./critical.js";
 import { lastVerified } from "../authority/real-base.js";
 import { BELOW_TOP, pickModel } from "./pick.js";
 import { recordDecline, recordRunning, recordSelection, topDeclined, type SessionWork } from "./record.js";
+import { report } from "../output/report.js";
 
 /**
  * The one call a session start makes for its model (#256): pick it for the session's role and
@@ -50,7 +51,7 @@ export function sessionModel(project: Project, config: OrchidConfig, input: Sess
       if (e.type === "running") recordRunning(ledger, input.session, e.model, sel.why);
       else recordDecline(ledger, input.session, e, { tier: sel.tier, next: config.models?.tiers[BELOW_TOP] });
     } catch (err) {
-      console.error(`recording the model of session ${input.session} failed:`, (err as Error).message);
+      report("diagnostic", `recording the model of session ${input.session} failed: ${(err as Error).message}`, { severity: "error" });
     }
   };
   return { model: sel.model, ...(sel.fallbackModel ? { fallbackModel: sel.fallbackModel } : {}), onModel };

@@ -49,6 +49,7 @@ import { IMAGE_SEEN, OWNER_NOTE_DELIVERED, pruneAgentImages, queueOwnerNote, tak
 import { everyTick } from "../db/ticks.js";
 import { LINE_BREAK } from "../text/lines.js";
 import { SENT_EVENTS } from "../measure/ledger.js";
+import { errorText, report } from "../output/report.js";
 /** The message under a stream's post that carries its Not now button (#86). */
 const NOT_NOW_OFFER = "Not for now? Not now moves this stream's open tasks to Next release and stops it. Its branch is kept.";
 /** How long an archived, locked or forbidden forum post is left before tagging it again. */
@@ -419,7 +420,7 @@ export class ControlBot {
                     if (ok)
                         o?.delivered?.();
                 })
-                    .catch((err) => console.error("Could not record the delivered alert:", err.message))
+                    .catch((err) => report("diagnostic", `Could not record the delivered alert: ${err.message}`, { severity: "error" }))
                     .finally(() => this.alertPosts.delete(posting));
                 this.alertPosts.add(posting);
             },
@@ -477,14 +478,14 @@ export class ControlBot {
             if (fallback && this.notifier) {
                 try {
                     await this.notifier.push(`Orchid${this.label}: #${this.names[channel]}`, text.slice(0, 3000));
-                    console.error(`Discord send to #${this.names[channel]} failed; sent by push instead:`, err.message);
+                    report("diagnostic", `Discord send to #${this.names[channel]} failed; sent by push instead: ${err.message}`, { severity: "error" });
                     return true;
                 }
                 catch (pushErr) {
-                    console.error("push fallback failed:", pushErr);
+                    report("diagnostic", `push fallback failed: ${errorText(pushErr)}`, { severity: "error" });
                 }
             }
-            console.error(`Discord send to #${this.names[channel]} failed:`, err.message);
+            report("diagnostic", `Discord send to #${this.names[channel]} failed: ${err.message}`, { severity: "error" });
             return false;
         }
     }
@@ -1051,7 +1052,7 @@ export class ControlBot {
                 await this.client.sendFile(this.ids.orchestrator, text, file);
         }
         catch (err) {
-            console.error("uploading an image failed:", err.message);
+            report("diagnostic", `uploading an image failed: ${err.message}`, { severity: "error" });
             await this.post("alerts", `Could not upload image ${img.id} (${img.name}): ${err.message}. It is at ${img.file}.`);
         }
     }
@@ -1098,7 +1099,7 @@ export class ControlBot {
             await this.post("alerts", `Spike ${a.task}: ${kept}.`);
         }
         catch (err) {
-            console.error("uploading an artifact failed:", err.message);
+            report("diagnostic", `uploading an artifact failed: ${err.message}`, { severity: "error" });
             await this.post("alerts", `Could not upload ${a.name} for spike ${a.task}: ${err.message}. It is at ${a.file}.`);
         }
     }
@@ -1168,7 +1169,7 @@ export class ControlBot {
             await this.client.addReaction?.(this.ids.orchestrator, msg.id, emoji).catch(() => { });
         }
         catch (err) {
-            console.error(`Discord send to #${this.names.orchestrator} failed:`, err.message);
+            report("diagnostic", `Discord send to #${this.names.orchestrator} failed: ${err.message}`, { severity: "error" });
         }
     }
     async onReaction(r) {
@@ -1261,7 +1262,7 @@ export class ControlBot {
                 this.ledger.setSetting(stopKey, "gone");
             else if (code === DISCORD_ERRORS.archivedThread || status === 403)
                 this.ledger.setSetting(stopKey, new Date().toISOString());
-            console.error("tagging a forum post failed:", err.message);
+            report("diagnostic", `tagging a forum post failed: ${err.message}`, { severity: "error" });
         }
     }
     /** The command name the owner runs Orchid by, for what a status tells them to run (#500). */
@@ -1342,7 +1343,7 @@ export class ControlBot {
             // The board message was deleted: post a new one next time.
             if (id)
                 this.ledger.setSetting("discord.boardMessage", undefined);
-            console.error("updating the board failed:", err.message);
+            report("diagnostic", `updating the board failed: ${err.message}`, { severity: "error" });
         }
     }
     // ---- questions ----------------------------------------------------------------
@@ -1424,7 +1425,7 @@ export class ControlBot {
     async redraw(q) {
         if (!q.discord_message_id || q.discord_message_id === "push-fallback")
             return;
-        await this.client.editMessage(this.ids.inbox, q.discord_message_id, this.cardText(q), this.cardButtons(q)).catch((err) => console.error("updating question message failed:", err.message));
+        await this.client.editMessage(this.ids.inbox, q.discord_message_id, this.cardText(q), this.cardButtons(q)).catch((err) => report("diagnostic", `updating question message failed: ${err.message}`, { severity: "error" }));
     }
     /** Post a question with the one control its type maps to (src/ledger/questions.ts). */
     async sendQuestion(q) {
@@ -1456,7 +1457,7 @@ export class ControlBot {
                 if (this.notifier) {
                     await this.notifier.push(`Orchid${this.label}: question #${q.id}`, q.text).catch(() => { });
                 }
-                console.error("posting question failed:", err.message);
+                report("diagnostic", `posting question failed: ${err.message}`, { severity: "error" });
             }
         }
     }
@@ -1480,7 +1481,7 @@ export class ControlBot {
             this.ledger.setQuestionMessage(q.id, msg.id);
         }
         catch (err) {
-            console.error("updating question message failed:", err.message);
+            report("diagnostic", `updating question message failed: ${err.message}`, { severity: "error" });
         }
     }
     /** Polls past their deadline: the votes settle them; with none, nothing is picked and they stay open. */
@@ -1499,7 +1500,7 @@ export class ControlBot {
                 counts = await this.client.pollResults(this.ids.inbox, ids.poll);
             }
             catch (err) {
-                console.error("reading poll results failed:", err.message);
+                report("diagnostic", `reading poll results failed: ${err.message}`, { severity: "error" });
             }
         }
         const answer = pollAnswer(q, counts);
@@ -1791,7 +1792,7 @@ export class ControlBot {
                 // (network, rate limit, outage) keeps it, to edit on a later sync instead of reposting.
                 if (id && discordError(err).code === DISCORD_ERRORS.unknownMessage)
                     this.ledger.setSetting("discord.waitingMessage", undefined);
-                console.error("updating Waiting on you failed:", err.message);
+                report("diagnostic", `updating Waiting on you failed: ${err.message}`, { severity: "error" });
             }
         }
         if (due.length) {
@@ -1855,7 +1856,7 @@ export class ControlBot {
             this.ledger.setSetting(`forum:tag:${task.id}`, taskTags(this.ledger, task).join(","));
         }
         catch (err) {
-            console.error("creating task post failed:", err.message);
+            report("diagnostic", `creating task post failed: ${err.message}`, { severity: "error" });
         }
     }
     async onTaskUpdated(id, to) {
@@ -1875,7 +1876,7 @@ export class ControlBot {
                     await this.client.setPostArchived(own, true);
                 }
                 catch (err) {
-                    console.error("archiving task post failed:", err.message);
+                    report("diagnostic", `archiving task post failed: ${err.message}`, { severity: "error" });
                 }
             }
             if (to.status && !(to.status === "blocked" && this.escalated(id)))
@@ -1913,7 +1914,7 @@ export class ControlBot {
         catch (err) {
             if (discordError(err).code === DISCORD_ERRORS.unknownChannel)
                 this.ledger.setSetting(`forum:tagstop:${threadId}`, "gone");
-            console.error("updating task post failed:", err.message);
+            report("diagnostic", `updating task post failed: ${err.message}`, { severity: "error" });
         }
     }
     // ---- slash commands ---------------------------------------------------------------
@@ -2044,7 +2045,7 @@ export class ControlBot {
                 return;
             }
             catch (err) {
-                console.error("posting as a stream failed (does the bot have Manage Webhooks?):", err.message);
+                report("diagnostic", `posting as a stream failed (does the bot have Manage Webhooks?): ${err.message}`, { severity: "error" });
             }
         }
         await this.post(channel, `**${name}**: ${text}`);
@@ -2073,7 +2074,7 @@ export class ControlBot {
                 }
                 catch (err) {
                     this.ledger.setSetting("discord.forumWebhooks", "off");
-                    console.error("posting as the stream failed (does the bot have Manage Webhooks?):", err.message);
+                    report("diagnostic", `posting as the stream failed (does the bot have Manage Webhooks?): ${err.message}`, { severity: "error" });
                 }
             }
             post ??= await this.client.createForumPost(this.forum.id, title, body, tags);
@@ -2083,7 +2084,7 @@ export class ControlBot {
             this.ledger.setSetting(`notnow:${stream.id}`, JSON.stringify({ channel: post.threadId, message: offer.id }));
         }
         catch (err) {
-            console.error("creating stream post failed:", err.message);
+            report("diagnostic", `creating stream post failed: ${err.message}`, { severity: "error" });
         }
     }
     /** One line in the stream's forum thread: its tasks, handoffs, runs and PR, in order. */
@@ -2114,13 +2115,13 @@ export class ControlBot {
                 catch (err) {
                     // Without Manage Webhooks: post as the bot from now on, and say why once.
                     this.ledger.setSetting("discord.forumWebhooks", "off");
-                    console.error("posting as the stream failed (does the bot have Manage Webhooks?):", err.message);
+                    report("diagnostic", `posting as the stream failed (does the bot have Manage Webhooks?): ${err.message}`, { severity: "error" });
                 }
             }
             await this.client.postInThread(thread, text);
         }
         catch (err) {
-            console.error("posting in stream thread failed:", err.message);
+            report("diagnostic", `posting in stream thread failed: ${err.message}`, { severity: "error" });
         }
     }
     async onStreamUpdated(id, to) {
@@ -2143,7 +2144,7 @@ export class ControlBot {
                 await this.client.setPostArchived(thread, true);
         }
         catch (err) {
-            console.error("updating stream post failed:", err.message);
+            report("diagnostic", `updating stream post failed: ${err.message}`, { severity: "error" });
         }
     }
     streamsText() {
@@ -2183,7 +2184,7 @@ export class ControlBot {
                 this.ledger.setSetting(`inbox:${id}`, JSON.stringify({ message: msg.id, like: like ?? null, text }));
             }
             catch (err) {
-                console.error("posting inbox item failed:", err.message);
+                report("diagnostic", `posting inbox item failed: ${err.message}`, { severity: "error" });
             }
         }
     }
@@ -2203,7 +2204,7 @@ export class ControlBot {
             this.ledger.setSetting(`inbox:${id}`, JSON.stringify({ message: msg.id, like: null, text, admitted: true }));
         }
         catch (err) {
-            console.error("posting the admitted notice failed:", err.message);
+            report("diagnostic", `posting the admitted notice failed: ${err.message}`, { severity: "error" });
         }
     }
     /** Not now on a stream's post (#86): its tasks wait in Next release, it stops, its branch is kept. The badge is the confirmation. */
@@ -2233,7 +2234,7 @@ export class ControlBot {
             await this.client.editMessage(at.channel, at.message, notNowText(r), []);
         }
         catch (err) {
-            console.error("updating the Not now message failed:", err.message);
+            report("diagnostic", `updating the Not now message failed: ${err.message}`, { severity: "error" });
         }
     }
     async onInboxButton(id, action, reply) {
@@ -2271,7 +2272,7 @@ export class ControlBot {
                 await this.client.editMessage(this.ids.inbox, card.message, `${card.text ?? `**Inbox: ${id}**\n${task.title}`}\n\n${badge}`, []);
             }
             catch (err) {
-                console.error("updating inbox card failed:", err.message);
+                report("diagnostic", `updating inbox card failed: ${err.message}`, { severity: "error" });
             }
         }
         await this.sync();
@@ -2314,7 +2315,7 @@ export class ControlBot {
             });
         }
         catch (err) {
-            console.error("creating the weekly review event failed (it needs Manage Events):", err.message);
+            report("diagnostic", `creating the weekly review event failed (it needs Manage Events): ${err.message}`, { severity: "error" });
         }
     }
     async postDailyTally() {

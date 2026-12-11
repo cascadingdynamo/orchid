@@ -1,4 +1,5 @@
 import { splitMessage } from "./chat.js";
+import { report } from "../output/report.js";
 /**
  * Acknowledging the owner's messages (first run: "the lack of a way for me to know if it was
  * responding to me made it feel slow"). 👀 the moment Orchid has it; a one-line note if it waits
@@ -35,7 +36,7 @@ export class MessageAcks {
     async replyTo(m, text) {
         const chunks = splitMessage(text);
         for (const [i, chunk] of chunks.entries()) {
-            await this.client.send(m.channelId, chunk, i === 0 ? { replyTo: m.id } : undefined).catch((err) => console.error("Discord reply failed:", err.message));
+            await this.client.send(m.channelId, chunk, i === 0 ? { replyTo: m.id } : undefined).catch((err) => report("diagnostic", `Discord reply failed: ${err.message}`, { severity: "error" }));
         }
     }
     /**
@@ -63,7 +64,7 @@ export class MessageAcks {
             if (result.stopped)
                 return; // Orchid stopped mid-turn: the message is sent again after the restart
             if (result.reply)
-                await (post ? post(result.reply) : this.replyTo(m, result.reply)).catch((err) => console.error("posting the answer failed:", err.message));
+                await (post ? post(result.reply) : this.replyTo(m, result.reply)).catch((err) => report("diagnostic", `posting the answer failed: ${err.message}`, { severity: "error" }));
             await this.settle(m, result.ok ? DONE : FAILED);
         })();
         this.open.add(run);

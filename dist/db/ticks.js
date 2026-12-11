@@ -12,6 +12,7 @@
  * logged (never an unhandled rejection). Every running tick is listed, so tests can fail on one
  * left running (test/setup-env.ts).
  */
+import { errorText, report } from "../output/report.js";
 const running = new Set();
 /**
  * True for the errors SQLite gives once its database (or a statement of it) is closed. By message:
@@ -48,7 +49,7 @@ export function everyTick(label, fn, ms, options = {}) {
         if (options.onError)
             options.onError(err);
         else if (async)
-            console.error(`${label} failed:`, err);
+            report("diagnostic", `${label} failed: ${errorText(err)}`, { severity: "error" });
         else
             throw err;
     };
@@ -58,8 +59,8 @@ export function everyTick(label, fn, ms, options = {}) {
                 try {
                     failed(err, true);
                 }
-                catch (report) {
-                    console.error(`${label} failed:`, report);
+                catch (thrown) {
+                    report("diagnostic", `${label} failed: ${errorText(thrown)}`, { severity: "error" });
                 }
             });
         }

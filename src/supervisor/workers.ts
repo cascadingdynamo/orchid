@@ -21,6 +21,7 @@ import { sandboxStartFailure, workerSandbox } from "./sandboxing.js";
 import { sessionStartOptions, type SessionHooks } from "./session-start.js";
 import { sessionModel } from "../models/session.js";
 import type { OrchestratorSession, SessionEvent, SessionRunner, UsageLimitInfo } from "./session.js";
+import { errorText, report } from "../output/report.js";
 
 /**
  * One Claude Code session per worker (#106). The orchestrator asks for a worker with
@@ -446,7 +447,7 @@ export class WorkerPool {
       forgetSession(ledger, r.info.session);
     } catch (err) {
       // The record also stops counting once the agent's row leaves this session (sessionRecord checks it).
-      if (!isClosedDbError(err)) console.error(`worker ${r.info.agent}: forgetting its session record failed:`, err);
+      if (!isClosedDbError(err)) report("diagnostic", `worker ${r.info.agent}: forgetting its session record failed: ${errorText(err)}`, { severity: "error" });
     }
   }
 
@@ -463,7 +464,7 @@ export class WorkerPool {
       try {
         this.handle(r, event);
       } catch (err) {
-        if (!isClosedDbError(err)) console.error(`worker ${r.info.agent}: handling its ${event.type} event failed:`, err);
+        if (!isClosedDbError(err)) report("diagnostic", `worker ${r.info.agent}: handling its ${event.type} event failed: ${errorText(err)}`, { severity: "error" });
       }
     }
   }

@@ -7,6 +7,7 @@ import { checkRepeatedFailure } from "../streams/heal.js";
 import { noteRunBase } from "../streams/landed.js";
 import { projectExec } from "./exec.js";
 import { onCI } from "../env/ci.js";
+import { report } from "../output/report.js";
 /** Exit code when no slot came free in time (EX_TEMPFAIL, as heavy-lock scripts use). */
 export const EXIT_WAIT_TIMEOUT = 75;
 /** Turn `orchid run test -- npm test` arguments back into one shell command. */
@@ -30,7 +31,7 @@ export function rankFor(ledger, taskId) {
  */
 export async function runJob(options) {
     const env = options.env ?? process.env;
-    const log = options.log ?? ((line) => process.stderr.write(`${line}\n`));
+    const log = options.log ?? ((line) => report("worker.activity", line));
     const kind = options.config.jobKinds[options.kind];
     if (!kind) {
         throw new Error(`Unknown job kind "${options.kind}". Configured kinds: ${Object.keys(options.config.jobKinds).join(", ")}.`);

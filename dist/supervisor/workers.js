@@ -18,6 +18,7 @@ import { removeWorkerTmp, workerTmpDir } from "../authority/worker-tmp.js";
 import { sandboxStartFailure, workerSandbox } from "./sandboxing.js";
 import { sessionStartOptions } from "./session-start.js";
 import { sessionModel } from "../models/session.js";
+import { errorText, report } from "../output/report.js";
 /**
  * One Claude Code session per worker (#106). The orchestrator asks for a worker with
  * `orchid agent start`; the pool starts it in its own place with a sandbox that writes only that
@@ -344,7 +345,7 @@ export class WorkerPool {
         catch (err) {
             // The record also stops counting once the agent's row leaves this session (sessionRecord checks it).
             if (!isClosedDbError(err))
-                console.error(`worker ${r.info.agent}: forgetting its session record failed:`, err);
+                report("diagnostic", `worker ${r.info.agent}: forgetting its session record failed: ${errorText(err)}`, { severity: "error" });
         }
     }
     /** Close every worker session; returns the agents they ran. */
@@ -362,7 +363,7 @@ export class WorkerPool {
             }
             catch (err) {
                 if (!isClosedDbError(err))
-                    console.error(`worker ${r.info.agent}: handling its ${event.type} event failed:`, err);
+                    report("diagnostic", `worker ${r.info.agent}: handling its ${event.type} event failed: ${errorText(err)}`, { severity: "error" });
             }
         }
     }

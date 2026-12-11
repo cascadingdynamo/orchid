@@ -15,6 +15,7 @@
  * the keyboard. Node's signal handlers keep no process alive, so leaving them installed never
  * holds an exit.
  */
+import { report } from "../output/report.js";
 export const STOP_SIGNALS = ["SIGINT", "SIGTERM"];
 /** Signals closer together than this are copies of one press (the terminal's and the keeper's). */
 export const PRESS_GAP_MS = 1000;
@@ -24,7 +25,7 @@ export const STILL_STOPPING = "Still stopping... press Ctrl+C again to force.";
 export function onStopSignals(onStop, options = {}) {
     const proc = options.proc ?? process;
     const now = options.now ?? Date.now;
-    const say = options.say ?? ((text) => process.stderr.write(`${text}\n`));
+    const say = options.say ?? ((text) => report("lifecycle", text));
     const exit = options.exit ?? ((code) => process.exit(code));
     let stopping = false;
     let lastPress = 0;

@@ -1,5 +1,6 @@
 import path from "node:path";
 import { linkAt, removeName, replaceFile as replaceUnder, type FolderRefusal, type ReplacedLink } from "../fs/daemon-write.js";
+import { report } from "../output/report.js";
 
 export type { ReplacedLink };
 
@@ -40,7 +41,7 @@ export function writeProtected(file: string, text: string, root: string): Replac
   mine.add(text);
   notes.set(k, mine);
   const replaced = replaceUnder(file, text, root, { refusal: refusalFor(file, root, (f) => `did not write ${f} through it`) });
-  if (replaced) console.warn(`orchid: ${replacedLinkNotice(shown(root, file), replaced)}`);
+  if (replaced) report("alert", `orchid: ${replacedLinkNotice(shown(root, file), replaced)}`, { severity: "warning" });
   return replaced;
 }
 

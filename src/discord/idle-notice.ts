@@ -1,6 +1,7 @@
 import type { Ledger, LedgerEvent } from "../ledger/ledger.js";
 import type { ChatClient } from "./chat.js";
 import { HOURS, ROADMAP_DONE, whoText } from "../actors/index.js";
+import { report } from "../output/report.js";
 
 export { whoText };
 
@@ -38,6 +39,6 @@ export async function idleNotice(client: ChatClient, ledger: Ledger, channelId: 
     if (saved) await client.editMessage(channelId, saved.id, `${saved.text.replace(/^\*\*(Idle|Maintenance)\*\*/, "$1")}\n${line}`, []);
     else await client.send(channelId, `Development resumed at ${at(e.ts)}, by ${whoText(by)}.`);
   } catch (err) {
-    console.error("posting the Idle notice failed:", (err as Error).message);
+    report("diagnostic", `posting the Idle notice failed: ${(err as Error).message}`, { severity: "error" });
   }
 }

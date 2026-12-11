@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { posixShell, shellArgs } from "../shell/posix.js";
+import { passthrough } from "../output/report.js";
 function signalNumber(signal) {
     return { SIGHUP: 1, SIGINT: 2, SIGKILL: 9, SIGTERM: 15 }[signal] ?? 1;
 }
@@ -37,12 +38,12 @@ export const localExec = {
             child.stdout.on("data", (d) => {
                 o.onStdout(d);
                 if (o.echo)
-                    process.stdout.write(d);
+                    passthrough("out", d);
             });
             child.stderr.on("data", (d) => {
                 o.onStderr(d);
                 if (o.echo)
-                    process.stderr.write(d);
+                    passthrough("err", d);
             });
             let settled = false;
             const done = (code) => {
