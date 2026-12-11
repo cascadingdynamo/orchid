@@ -2791,15 +2791,18 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // The keeper: run the daemon as a child, restart it onto a new version when an update is ready.
       if (opts.keeper && !opts.child) {
         const { spawn } = await import("node:child_process");
-        const { runKeeper } = await import("../update/keeper.js");
+        const { childExit, runKeeper } = await import("../update/keeper.js");
         const { writeKeeperPid, realShell, orchidRoot } = await import("../update/update.js");
         writeKeeperPid(process.pid, deps.env);
         let child: import("node:child_process").ChildProcess | undefined;
         // A stop asked of the keeper reaches the child, and ends a wait before a restart with no new child (#489 review).
+        // The child takes repeats of it in its stride (src/process/stop-signals.ts). On Windows it is
+        // never sent on: kill() there ends the child at once, and the child gets the console's Ctrl+C itself.
+        const { forwardsStopSignals } = await import("../process/stop-signals.js");
         const stopping = new AbortController();
         const forward = (sig: NodeJS.Signals) => () => {
           stopping.abort();
-          if (child && child.exitCode === null && child.signalCode === null) child.kill(sig);
+          if (forwardsStopSignals() && child && child.exitCode === null && child.signalCode === null) child.kill(sig);
         };
         process.on("SIGINT", forward("SIGINT"));
         process.on("SIGTERM", forward("SIGTERM"));
@@ -2807,7 +2810,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           spawnChild: () =>
             new Promise((resolve) => {
               child = spawn(process.execPath, [process.argv[1]!, ...argv, "--child"], { stdio: "inherit", env: deps.env });
-              child.on("exit", (code) => resolve(code));
+              child.on("exit", (code, signal) => resolve(childExit(code, signal)));
             }),
           shell: deps.shell ?? realShell,
           root: deps.orchidRoot ?? orchidRoot(),
@@ -2830,24 +2833,42 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const { startDaemon, loadProjects } = await import("../daemon.js");
       // The private folder this Orchid uses and its sandbox denies, for the owner's commands to use too (#188).
       const { clearRunningUserDir, recordRunningUserDir } = await import("../setup/env.js");
-      // One listener per signal, from before the record is written to the end of the run. A signal
-      // that arrives while Orchid is still starting is then never lost to a listener change (Node
-      // drops one not yet dispatched when the last listener goes). Until the run's stop is listening,
-      // a stop ends Orchid at once, as the signal always did, but takes its record away first, so
-      // the doctor finds no stale one (#495 review). A second of the same signal ends the process.
-      let stopRun: (() => void) | undefined;
-      const listeners = (["SIGINT", "SIGTERM"] as const).map((sig) => {
-        const listener = () => {
-          process.off(sig, listener);
-          if (stopRun) return stopRun();
-          clearRunningUserDir(deps.home, deps.env);
-          process.kill(process.pid, sig);
-        };
-        process.on(sig, listener);
-        return [sig, listener] as const;
-      });
-      dropStopListeners = () => {
-        for (const [sig, listener] of listeners) process.off(sig, listener);
+      // How this run ends: a stop (Ctrl+C, SIGTERM, the dashboard's Stop) or a restart for an update.
+      // The stop signals are listened for from here, before the running-dir record is written and
+      // the daemon starts and writes its lock, until the run ends (`finally` takes them away): a
+      // signal during the start, the dashboard's included, stops it once the start is done, never
+      // mid-way. One Ctrl+C can arrive more than once (the terminal sends it to this child and its
+      // keeper, which sends it on): the handlers stay installed and only the first acts, so a copy
+      // can't kill this process in the middle of the stop below. A later press says the stop is
+      // still running; the one after forces the exit, so a start or stop that hangs stays stoppable,
+      // and takes the record away first, so the doctor finds no stale one (#517, #495,
+      // src/process/stop-signals.ts).
+      const { onStopSignals } = await import("../process/stop-signals.js");
+      let started = false;
+      let end!: (restarting: boolean) => void;
+      const ended = new Promise<boolean>((resolve) => (end = resolve));
+      const signals = onStopSignals(
+        () => {
+          if (!started) deps.out("Stopping once the start finishes...");
+          end(false);
+        },
+        {
+          say: deps.out,
+          exit: (code) => {
+            clearRunningUserDir(deps.home, deps.env);
+            process.exit(code);
+          },
+        },
+      );
+      dropStopListeners = () => signals.dispose();
+      // A stop begun from the dashboard or for an update: a signal after it is a no-op too.
+      const stop = () => {
+        signals.begin();
+        end(false);
+      };
+      const restart = () => {
+        signals.begin();
+        end(true);
       };
       recordRunningUserDir(deps.env, process.platform, deps.home);
       // One Claude login is shared by every project on the machine: pace and cap across them all.
@@ -2894,7 +2915,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         deps.out(status.loggedIn ? `Using ${claude} (logged in with ${status.authMethod ?? "unknown method"}). API key variables are removed from the orchestrator's environment.` : `Using ${claude} with the API key in the environment (not logged in; allowApiBilling is on).`);
       }
 
-      let restart: (() => void) | undefined;
       const daemon = await startDaemon({
         projects,
         runner: new SdkSessionRunner(),
@@ -2905,14 +2925,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         // With each project's allowApiBilling and the API key variables present, this decides its billing (#142).
         login,
         env: deps.env,
-        onRestart: opts.child ? () => restart?.() : undefined,
+        onRestart: opts.child ? restart : undefined,
         checkUpdates: true,
       });
       startedDaemon = daemon;
       let server: import("node:http").Server | undefined;
       let follower: import("../dashboard-host.js").Follower | undefined;
       // The dashboard's Stop ends the run as Ctrl+C does: the one stop sequence below.
-      let stop: (() => void) | undefined;
       let jobQueue: JobQueue | undefined;
       // Loaded only when a dashboard starts: off, none of its code runs.
       // Its one-time link goes to a file only the owner can read, never here: this output may
@@ -2923,7 +2942,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         return startDashboard(daemon.projects, port, host, (jobQueue ??= new JobQueue(defaultJobsDbPath(deps.env))), {
           onStop: () => {
             deps.out("Stop asked from the dashboard.");
-            stop?.();
+            stop();
           },
           log: deps.out,
           linkFile: dashboardLinkFile(deps.env),
@@ -2943,11 +2962,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         follower = followDashboardSetting({ settingsFile: dashboardSettingsFile(deps.env), log: deps.out, start: (plan) => serve(plan.port, plan.host, { allowHosts: plan.allowHosts, accessKey: plan.accessKey }) });
         await follower.check();
       }
-      const restarting = await new Promise<boolean>((resolve) => {
-        stopRun = () => resolve(false);
-        stop = () => resolve(false);
-        restart = () => resolve(true);
-      });
+      started = true;
+      const restarting = await ended;
       deps.out(restarting ? "Stopping for the update..." : "Stopping...");
       if (restarting) hookExit = RESTART_CODE;
       // The page first, every connection with it, so nothing on it acts while the rest stops (the same close `orchid dashboard off` uses).
