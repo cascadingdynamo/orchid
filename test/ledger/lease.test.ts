@@ -112,16 +112,16 @@ describe("a lease in the project's ledger between Orchid's processes (#324, #369
     // it is not shut out by it: its next claim takes it at once (and releases it), with no wait.
     const left = ledger.getSetting(KEY)!;
     expect(JSON.parse(left).pid).toBe(process.pid);
-    // A wait would run out and throw LEASE_WAIT, so returning proves it took the lease without
-    // waiting; a wall-clock limit would add nothing but a way to fail on a slow runner (#583).
-    expect(withLease(ledger, "backup", () => ledger.getSetting(KEY), { waitMs: 60_000 })).not.toBe(left);
+    // With waitMs 0, a second poll would meet the deadline and throw LEASE_WAIT, so returning proves
+    // it took the lease on its first read, with no wall-clock limit to fail on a slow runner (#583).
+    expect(withLease(ledger, "backup", () => ledger.getSetting(KEY), { waitMs: 0 })).not.toBe(left);
     expect(ledger.getSetting(KEY)).toBeUndefined();
   });
 
   it("refuses at once a claim of a lease this process already holds (it would wait on itself)", () => {
     const ledger = fresh();
-    // Its own refusal, not LEASE_WAIT after a wait: no wall-clock limit needed (#583).
-    expect(() => withLease(ledger, "backup", () => withLease(ledger, "backup", () => 1, { waitMs: 60_000 }))).toThrow(/already holds the backup lease in this process/);
+    // Its own refusal, before any poll (waitMs 0 would turn a wait into LEASE_WAIT): no wall-clock limit (#583).
+    expect(() => withLease(ledger, "backup", () => withLease(ledger, "backup", () => 1, { waitMs: 0 }))).toThrow(/already holds the backup lease in this process/);
     expect(ledger.getSetting(KEY)).toBeUndefined();
     // Another lease is its own.
     expect(withLease(ledger, "backup", () => withLease(ledger, "other", () => 6))).toBe(6);
