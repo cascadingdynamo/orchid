@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { real as realPath, tryReal } from "./real-path.js";
 import path from "node:path";
 import { tryProgramPath } from "../fs/program.js";
 import { copyRegularFile, readRegularBytes } from "../fs/regular-file.js";
@@ -80,12 +81,8 @@ const inside = (dir: string, p: string) => {
  * folder and the git-core folder beside it, read-only.
  */
 function gitDirs(git: string, system: string[]): string[] {
-  let real: string;
-  try {
-    real = realpathSync.native(git);
-  } catch {
-    return [];
-  }
+  const real = tryReal(git);
+  if (real === undefined) return [];
   if (system.some((s) => inside(s, real))) return [];
   const bin = path.dirname(real);
   const core = [path.join(path.dirname(bin), "libexec", "git-core"), path.join(path.dirname(bin), "lib", "git-core")].filter((d) => existsSync(d));
@@ -116,17 +113,15 @@ function seatbeltProfile(dirs: JailDirs, extra: string[]): string {
  * The environment passes through (git hands upload-pack GIT_PROTOCOL that way).
  */
 export function jailWords(jail: Jail, dirs: JailDirs, git: string): string[] {
-  const real = (d: string) => realpathSync.native(d);
-  const ro = dirs.ro.map(real);
-  const rw = (dirs.rw ?? []).map(real);
+  const ro = dirs.ro.map((d) => realPath(d));
+  const rw = (dirs.rw ?? []).map((d) => realPath(d));
   if (jail.kind === "seatbelt") return [jail.program, "-p", seatbeltProfile({ ro, rw }, gitDirs(git, ["/usr", "/bin", "/opt", "/Library", "/Applications", "/System"]))];
   const system: string[] = [];
   const words: string[] = [jail.program, "--unshare-all", "--die-with-parent", "--new-session"];
   for (const top of LINUX_SYSTEM) {
+    // A link (/bin -> usr/bin) is bound as the folder it leads to, at its own name.
     try {
-      const st = lstatSync(top);
-      if (st.isSymbolicLink()) words.push("--symlink", readlinkSync(top), top);
-      else if (st.isDirectory()) {
+      if (statSync(top).isDirectory()) {
         words.push("--ro-bind", top, top);
         system.push(top);
       }
