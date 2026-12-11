@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.6.1 - 2026-12-11
+
+### Fixed
+
+- Resolve the base branch once instead of assuming main (#497) (#513) (fa9abd7)
+- **ledger:** Owner override yes counts only for the commit it was asked about (#477) (d1ea4dd)
+- **sandbox:** Hide the owner's sockets in the shared temp and runtime folders (#536) (#546) (266a7d9)
+- **sandbox:** The orchestrator can't reach workers' sockets in short projects (#482) (b63654e)
+- A watch-only daemon holds itself open until stopped (#515) (#528) (60cb426)
+- **ci:** Only the latest result of each check counts (#479) (b7ec731)
+- Owner decisions apply only for the owner's own authority; a forged one is put back whole (#506) (21b7550)
+- The /proc rule decides by name before the glob cap and link checks (#447) (#492) (2c158f1)
+- A part no runner took behind a joined check is rerun once, not CI failed (#527) (#530) (f9d4f57)
+- **streams:** Real-conflict detection reads the merge's own drivers and generated paths (#473, #475) (#486) (a08fd79)
+- A worker's temp folder always leaves room for the sandbox's sockets (#510) (540e140)
+- A cause in the machine holds work under one hold, not failed retries (#518) (ac5ff91)
+- Supervise keeps its running-dir record in its own user folder and never takes another Orchid's (#495) (#499) (661a46d)
+- **streams:** The place rule refuses a place holding another live stream's place (#410) (#485) (9c0ad93)
+- **ledger:** Lease waiters take turns, so a busy holder can't starve them (#549) (#555) (33055e7)
+- A repeated stop signal no longer kills supervise mid-stop (#517) (#523) (b320697)
+- **authority:** Protect the roadmap where the config puts it (#487) (ab6e3d4)
+- Read replaceable project files as regular files only (#514) (#522) (e49eaa5)
+- The terminal tells a no-Discord owner each question and how to answer it (#503) (c7b54eb)
+- The orchestrator prompt follows the owner's interface and the judge's own program lists (#505) (1b407e3)
+- **git:** An empty sandbox alternates placeholder no longer blocks git in clones (#537) (#573) (bb8bb87)
+
 ## 0.6.0 - 2026-12-10
 
 ### Added
