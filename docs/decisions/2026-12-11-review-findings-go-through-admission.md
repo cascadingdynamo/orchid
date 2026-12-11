@@ -1,3 +1,10 @@
+---
+description: Read before changing how a blind review finding becomes work, the pre-merge round rule, or what an inbox card shows. Findings go through admission; only corrections become work or hold a PR; cards carry relevance, impact and the orchestrator's recommendation.
+topic: review finding admission relevance correction improvement inbox card recommendation pre-merge rounds root cause follow-up cap
+areas: src/streams/blind-review.ts, src/streams/pre-merge.ts, src/direction/admit.ts, src/direction/serves.ts, src/direction/inbox-card.ts, src/discord/control.ts, src/cli/honesty.ts, src/cli/app.ts, plugin/agents/reviewer.md
+status: active
+---
+
 # Review findings go through admission
 
 Date: 2026-12-11. Issue #623, from the owner's approval on #107 (items 1-3).
