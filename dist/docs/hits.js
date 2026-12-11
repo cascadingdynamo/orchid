@@ -1,5 +1,6 @@
 import { trackedFiles } from "../git/gate-read.js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
@@ -20,7 +21,7 @@ export function mappedAreas(root, config) {
     if (!existsSync(mapFile))
         return out;
     try {
-        const areas = JSON.parse(readFileSync(mapFile, "utf8")).areas;
+        const areas = JSON.parse(readRegularFile(mapFile, PROJECT_FILE_MAX)).areas;
         if (Array.isArray(areas))
             out.push(...areas.map((area) => ({ area, file: MAP_FILE })));
     }

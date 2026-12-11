@@ -1,4 +1,5 @@
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import os from "node:os";
 import { normalizeCommand } from "../authority/approval.js";
@@ -92,7 +93,7 @@ export function gitRunsPrograms(place) {
 }
 function read(p) {
     try {
-        return readFileSync(p, "utf8");
+        return readRegularFile(p, PROJECT_FILE_MAX);
     }
     catch {
         return undefined;

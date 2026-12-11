@@ -1,5 +1,6 @@
 import { trackedFiles } from "../git/gate-read.js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { ownsPath } from "../streams/next.js";
 import type { DocFinding } from "./docs.js";
@@ -30,7 +31,7 @@ export function mappedAreas(root: string, config: DocsConfig): MappedArea[] {
   const mapFile = path.join(root, MAP_FILE);
   if (!existsSync(mapFile)) return out;
   try {
-    const areas = (JSON.parse(readFileSync(mapFile, "utf8")) as { areas?: DocArea[] }).areas;
+    const areas = (JSON.parse(readRegularFile(mapFile, PROJECT_FILE_MAX)) as { areas?: DocArea[] }).areas;
     if (Array.isArray(areas)) out.push(...areas.map((area) => ({ area, file: MAP_FILE })));
   } catch {
     // A broken map is reported by the reference check of the JSON's own consumers.

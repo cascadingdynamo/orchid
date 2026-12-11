@@ -285,9 +285,10 @@ describe("a failed change is reported, the routine ones are not", () => {
     const repo = tempRepo();
     const client = new FakeChatClient({ inbox: "i", orchestrator: "o", alerts: "a", activity: "ac" }, ["tasks"]);
     const lines: string[] = [];
+    // The owner's working hours, set before Orchid starts: while it runs, `idle` is the watch's baseline.
+    writeFileSync(path.join(repo, F), JSON.stringify({ timeZone: "UTC", idle: { hours: ["weekdays 09:00-18:00"] } }));
     const daemon = await startDaemon({ projects: [{ name: "app", root: repo }], runner: new FakeSessionRunner(), chat: { client, ownerId: "owner-1" }, pollMs: 0, watchMs: 0, log: (t) => lines.push(t) });
     try {
-      writeFileSync(path.join(repo, F), JSON.stringify({ timeZone: "UTC", idle: { hours: ["weekdays 09:00-18:00"] } }));
       const l = daemon.projects[0]!.project.ledger;
       await new Promise((r) => setTimeout(r, 20));
       const before = client.inChannel("alerts").map((m) => m.content);

@@ -1,9 +1,12 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
+import { CONFIG_NAME, ownerDirection, type OwnerFiles } from "./owner-files.js";
 import { projectPlaces } from "./places.js";
 import { pathKey, real, UnresolvablePath, type Fold } from "./real-path.js";
 import { toLf } from "../text/lines.js";
 export { pathKey, real, tryReal, UnresolvablePath } from "./real-path.js";
+export type { OwnerFiles } from "./owner-files.js";
 /** The agents the protected paths hold for. */
 type AgentKind = "orchestrator" | "worker";
 
@@ -29,6 +32,16 @@ const LEDGER_NAME = "orchid.db*";
  * meet (src/authority/bash.ts writtenProblem). A rule that names a new name adds it here.
  */
 export const PROTECTED_NAMES: readonly string[] = [".git", ".gitconfig", ".config", "git", ".claude", SETTINGS_NAME, ".orchid", LEDGER_NAME, "supervisor.json", "orchid.config.json", "ROADMAP.md"];
+
+/** PROTECTED_NAMES and each name of the configured owner-direction files (`docs` and `PLAN.md` for docs/PLAN.md, #343). */
+export function protectedNames(owner: OwnerFiles): readonly string[] {
+  return [...new Set([...PROTECTED_NAMES, ...owner.roadmaps.flatMap((f) => f.split("/"))])];
+}
+
+/** The protected files at a checkout's top, by path (a folder written whole must not hold them): the owner's settings and config, and the roadmaps (#343). */
+export function protectedTopFiles(owner: OwnerFiles): readonly string[] {
+  return [...PROTECTED_FILES, ...owner.roadmaps];
+}
 /** The config keys only the owner changes, in any checkout (a worktree's config lands on main). */
 export const OWNER_CONFIG_KEYS = [
   "gates", "enforcement", "actors", "attribution", "questions", "idle", "discord",
@@ -49,6 +62,9 @@ export const OWNER_CONFIG_KEYS = [
   // Which paths a merge settles by rebuilding them (#339 P8): an agent naming sources there would
   // have `orchid stream regenerate` drop main's side of a source conflict, with CI still green.
   "generated",
+  // Which file is the roadmap (#343): the protected paths follow it, so moving it would unprotect
+  // the roadmap Orchid plans from and protect a file of the agent's choosing.
+  "roadmap",
 ] as const;
 /**
  * The only places under `.orchid/` an agent edits with the Edit tools: task plans, stream notes,
@@ -81,6 +97,20 @@ export function setConfigValue(raw: Record<string, unknown>, key: string, value:
   }
   if (value === undefined) delete at[last];
   else at[last] = value;
+}
+
+/**
+ * `config` with every owner key as `owner` has it (unset where `owner` has none): the one way the
+ * watch puts a forged config back and the in-process readers take the owner-approved keys
+ * (src/authority/trusted-config.ts). The rest of `config` is kept; neither argument is changed.
+ */
+export function withOwnerKeys(config: Record<string, unknown> | undefined, owner: Record<string, unknown> | undefined): Record<string, unknown> {
+  const out = { ...(config ?? {}) };
+  for (const k of OWNER_CONFIG_KEYS) {
+    const was = configValue(owner, k);
+    setConfigValue(out, k, was === null ? undefined : was);
+  }
+  return out;
 }
 export const PURPOSE_START = "<!-- orchid:purpose";
 export const PURPOSE_END = "<!-- /orchid:purpose -->";
@@ -237,6 +267,12 @@ interface Protected {
   why: (rel: string) => string;
   partial?: "config" | "purpose";
   /**
+   * For a `partial` rule, the files it is about, relative to a checkout's top: the config, or the
+   * roadmaps the config names (ownerFiles, #343). Only these are the owner's; a file of the same
+   * name elsewhere in the tree is the project's own.
+   */
+  files?: (owner: OwnerFiles) => readonly string[];
+  /**
    * Names a protected path of this rule can have below a folder, for protectedUnder(): what a
    * symlink or submodule link at that folder would put out of Orchid's sight.
    */
@@ -249,18 +285,25 @@ const segments = (rel: string) => rel.split("/");
  * The one place a path meets the PROTECTED rules: the rule `rel` falls under, names compared as the
  * file system compares them: this host's for an edit (the default), every OS's at once for a name
  * in a git tree that lands (`fold` "any", #308). `outside`: the path is in no checkout and no place of
- * the project, so the project's own files matched by name (ROADMAP.md, orchid.config.json: the
+ * the project, so the project's own files matched by name (the roadmap, orchid.config.json: the
  * `partial` rules) are not it (round 14: `/tmp/x/ROADMAP.md` is not the project's roadmap).
- * `partialAt` "top": those are the checkout's own only at its top (round 16).
+ * `partialAt` "top": those are the checkout's own only at the path the config gives (round 16,
+ * #343); "any": a file of the same name anywhere (a path Orchid can't place may be the one).
+ * `owner`: the owner-direction files, from the config (owner-files.ts), never a list of its own.
  */
-function protectedHit(rel: string, kind: AgentKind, mainCheckout: boolean, outside = false, partialAt: "top" | "any" = "any", fold: Fold = "host"): Protected | undefined {
+function protectedHit(rel: string, kind: AgentKind, mainCheckout: boolean, owner: OwnerFiles, outside = false, partialAt: "top" | "any" = "any", fold: Fold = "host"): Protected | undefined {
   const key = (name: string) => pathKey(name, fold);
   const folded = key(rel);
-  return PROTECTED.find((p) => !(outside && p.partial) && !(partialAt === "top" && p.partial && folded.includes("/")) && p.match(folded, kind, mainCheckout, key));
+  return PROTECTED.find((p) => {
+    if (!p.partial) return p.match(folded, kind, mainCheckout, key);
+    if (outside) return false;
+    const files = p.files!(owner);
+    return partialAt === "top" ? files.some((f) => key(f) === folded) : files.some((f) => key(path.posix.basename(f)) === path.posix.basename(folded));
+  });
 }
 
-/** Whether `rel` is the checkout's own `name` (orchid.config.json, ROADMAP.md) as the file system compares names. */
-const isTop = (rel: string, name: string, fold: Fold = "host") => pathKey(rel, fold) === pathKey(name, fold);
+/** Whether `rel` is one of `files` (the checkout's orchid.config.json, its configured roadmap) as the file system compares names. */
+const isOwn = (rel: string, files: readonly string[], fold: Fold = "host") => files.some((f) => pathKey(rel, fold) === pathKey(f, fold));
 
 export const PROTECTED: readonly Protected[] = [
   // `.git ` and `.git.` too (PR #283 review): Windows opens them as `.git`, and elsewhere they are a
@@ -278,12 +321,15 @@ export const PROTECTED: readonly Protected[] = [
   },
   { match: (rel, kind) => kind === "worker" && segments(rel)[0] === ".orchid", why: () => ".orchid/ is Orchid's state; workers record through `orchid` commands." },
   {
-    match: (rel, _kind, _main, key) => path.posix.basename(rel) === key("orchid.config.json"),
+    // Matched through `files` (protectedHit), as the roadmap is.
+    match: () => false,
+    files: () => [CONFIG_NAME],
     why: () =>
-      `${OWNER_CONFIG_KEYS.slice(0, 6).join(", ")}, the permission lists, the forge and merge settings, and what Orchid may spend (maxStreams, lanes, usage, allowApiBilling or apiBudget), the models it runs on (model, models) and the generated paths a merge rebuilds (generated) in orchid.config.json are the owner's: change other keys only, with the Edit tool.`,
+      `${OWNER_CONFIG_KEYS.slice(0, 6).join(", ")}, the permission lists, the forge and merge settings, and what Orchid may spend (maxStreams, lanes, usage, allowApiBilling or apiBudget), the models it runs on (model, models) and the generated paths a merge rebuilds (generated) in orchid.config.json are the owner's, as is which file is the roadmap (roadmap): change other keys only, with the Edit tool.`,
     partial: "config",
   },
-  { match: (rel, _kind, _main, key) => path.posix.basename(rel) === key("ROADMAP.md"), why: () => "The purpose section of ROADMAP.md is the owner's (orchid purpose set); edit the rest with the Edit tool.", partial: "purpose" },
+  // The roadmaps the config names (#343): where Orchid reads the purpose and the plan from.
+  { match: () => false, files: (owner) => owner.roadmaps, why: (rel) => `The purpose section of ${rel} is the owner's (orchid purpose set); edit the rest with the Edit tool.`, partial: "purpose" },
 ];
 
 /**
@@ -341,11 +387,26 @@ function shellWriteProblemIn(file: string, scope: { kind: AgentKind; root: strin
   if (device) return device;
   const placed = path.isAbsolute(file) || relative === "checkout";
   const { rel, mainCheckout, outside } = path.isAbsolute(file) ? relativeTo(file, scope.root, scope.worktree) : { rel: path.posix.normalize(file.split(path.sep).join("/")), mainCheckout: false, outside: false };
-  // The checkout's own ROADMAP.md and orchid.config.json are at its top (round 16), as editProblem and
-  // protectedChange read them: docs/ROADMAP.md is the project's own file. A path Orchid can't place
-  // (relative to an unknown folder) may be the top one.
-  const hit = protectedHit(rel, scope.kind, mainCheckout, outside, placed ? "top" : "any");
-  return hit ? hit.why(rel) : undefined;
+  // The checkout's own roadmap and orchid.config.json are where the config puts them (round 16,
+  // #343), as editProblem and protectedChange read them: another ROADMAP.md deeper in the tree is the
+  // project's own file. A path Orchid can't place (relative to an unknown folder) may be the one.
+  const owner = ownerDirection(scope.root);
+  const hit = protectedHit(rel, scope.kind, mainCheckout, owner, outside, placed ? "top" : "any");
+  if (hit) return hit.why(rel);
+  // A folder the roadmap is in (docs for docs/ROADMAP.md): renamed away, deleted, or replaced by a
+  // link or another tree, it takes the roadmap with it (#343 review), as a link there does on a branch.
+  const held = outside ? undefined : ownerFileUnder(rel, owner);
+  return held ? `${rel} holds ${held}, the owner's roadmap: moving, deleting or replacing ${rel} changes it. Change the files in ${rel} one by one instead.` : undefined;
+}
+
+/**
+ * The owner-direction file under the folder `rel` (docs/ROADMAP.md under docs), names compared as
+ * `fold` says, or undefined: THE rule for a folder above one, used by the shell checks (a folder
+ * moved, deleted or written over) and by protectedUnder (a link at that folder on a branch).
+ */
+function ownerFileUnder(rel: string, owner: OwnerFiles, fold: Fold = "host"): string | undefined {
+  const folder = `${pathKey(path.posix.normalize(rel).replace(/\/+$/, ""), fold)}/`;
+  return owner.roadmaps.find((f) => pathKey(f, fold).startsWith(folder));
 }
 
 /**
@@ -354,56 +415,55 @@ function shellWriteProblemIn(file: string, scope: { kind: AgentKind; root: strin
  * names are folded as every OS folds them, whatever OS Orchid runs on (#308): on Linux
  * `roadmap.md` and `.claude/settings.json.` are files of their own, but not where the owner checks out.
  */
-const landingHit = (rel: string) => protectedHit(rel, "orchestrator", true, false, "any", "any");
+const landingHit = (rel: string, owner: OwnerFiles) => protectedHit(rel, "orchestrator", true, owner, false, "any", "any");
 
 /**
  * A protected path that could lie under `rel`, as the landing rule folds names, or undefined: the
  * path that a symlink or a submodule link at `rel` would make whatever its target holds
  * (`.claude` -> `.claude/settings.json`). The name `rel` itself must be what makes it protected,
  * so a link at `docs/x` puts nothing out of sight: what it points to is in the tree under its own
- * name, and judged there. Shared by every check of a link at a folder (#326).
+ * name, and judged there. Shared by every check of a link at a folder (#326). A folder the
+ * configured roadmap is in (`docs` for docs/ROADMAP.md, #343) is one too.
  */
-export function protectedUnder(rel: string): string | undefined {
+export function protectedUnder(rel: string, owner: OwnerFiles): string | undefined {
   for (const rule of PROTECTED) {
     for (const name of rule.under ?? []) {
       // Met by the rule that names it, so the example is that rule's own file.
       const below = `${rel}/${name}`;
-      if (protectedHit(below, "orchestrator", true, false, "any", "any") === rule) return below;
+      if (protectedHit(below, "orchestrator", true, owner, false, "any", "any") === rule) return below;
     }
   }
-  return undefined;
+  return ownerFileUnder(rel, owner, "any");
 }
 
 /**
  * Whether a branch's change to `rel` can need the owner before it lands, by its path alone: the
  * paths protectedChange() may hold, so a reader of what a branch changes reads only these (#308).
  */
-export const isProtectedPath = (rel: string): boolean => landingHit(rel) !== undefined;
+export const isProtectedPath = (rel: string, owner: OwnerFiles): boolean => landingHit(rel, owner) !== undefined;
 
 /**
  * Why a change to `rel` (relative to the repository) on a branch must wait for the owner before it
  * lands, or undefined. The same list as for edits, as seen from the main checkout once merged: for
  * the root orchid.config.json only its owner keys count, and for ROADMAP.md only the purpose.
- * `before`/`after` are the file's text on the base and the branch (undefined: absent).
+ * `before`/`after` are the file's text on the base and the branch (undefined: absent). `owner`: the
+ * owner-direction files from the main checkout's config (ownerFiles, #343).
  */
-export function protectedChange(rel: string, before: string | undefined, after: string | undefined): string | undefined {
-  const hit = landingHit(rel);
+export function protectedChange(rel: string, before: string | undefined, after: string | undefined, owner: OwnerFiles): string | undefined {
+  const hit = landingHit(rel, owner);
   if (!hit) return undefined;
   // Another spelling of the owner's file (ORCHID.CONFIG.JSON, ROADMAP.md.) is a file of its own
   // here, so its own before and after say nothing: on Windows or macOS it replaces the owner's.
-  for (const name of ["orchid.config.json", "ROADMAP.md"]) {
-    if (rel !== name && isTop(rel, name, "any")) return `${rel} is ${name} on Windows and macOS, so it would replace the owner's ${name} there.`;
+  for (const name of [CONFIG_NAME, ...owner.roadmaps]) {
+    if (rel !== name && isOwn(rel, [name], "any")) return `${rel} is ${name} on Windows and macOS, so it would replace the owner's ${name} there.`;
   }
+  if (!isOwn(rel, hit.files?.(owner) ?? [rel], "any")) return undefined;
   if (hit.partial === "config") {
-    if (!isTop(rel, "orchid.config.json", "any")) return undefined;
     const a = ownerKeys(before ?? "{}");
     const b = ownerKeys(after ?? "{}");
     return a !== undefined && a === b ? undefined : hit.why(rel);
   }
-  if (hit.partial === "purpose") {
-    if (!isTop(rel, "ROADMAP.md", "any")) return undefined;
-    return purposeOf(before ?? "") === purposeOf(after ?? "") ? undefined : "The purpose section of ROADMAP.md is the owner's.";
-  }
+  if (hit.partial === "purpose") return purposeOf(before ?? "") === purposeOf(after ?? "") ? undefined : `The purpose section of ${rel} is the owner's.`;
   return hit.why(rel);
 }
 
@@ -434,11 +494,13 @@ export function guardedFile(req: EditRequest): GuardedFile | undefined {
     const rel = inTree ?? inside(req.root, abs);
     if (rel === undefined) return undefined;
     const checkout = inTree !== undefined ? req.worktree! : req.root;
-    const hit = protectedHit(rel, req.kind, inTree === undefined);
+    const owner = ownerDirection(req.root);
+    const hit = protectedHit(rel, req.kind, inTree === undefined, owner);
     if (!hit) return undefined;
-    if (hit.partial === "config" && isTop(rel, "orchid.config.json")) return { file: real(abs), rel, checkout, kind: "config", part: (t) => ownerKeys(t ?? "{}") };
-    if (hit.partial === "purpose" && isTop(rel, "ROADMAP.md")) return { file: real(abs), rel, checkout, kind: "purpose", part: (t) => purposeOf(t ?? "") };
-    if (hit.partial) return undefined;
+    // A config or roadmap of the same name elsewhere in the tree is the project's own file.
+    if (hit.partial && !isOwn(rel, hit.files!(owner))) return undefined;
+    if (hit.partial === "config") return { file: real(abs), rel, checkout, kind: "config", part: (t) => ownerKeys(t ?? "{}") };
+    if (hit.partial === "purpose") return { file: real(abs), rel, checkout, kind: "purpose", part: (t) => purposeOf(t ?? "") };
     return { file: real(abs), rel, checkout, kind: "whole", part: (t) => t };
   } catch (e) {
     if (e instanceof UnresolvablePath) return undefined;
@@ -462,25 +524,26 @@ function editProblemIn(req: EditRequest): string | undefined {
   const rel = inTree ?? inside(req.root, abs);
   if (rel === undefined) return req.kind === "worker" ? undefined : `${file} is outside the project.`;
   const mainCheckout = inTree === undefined;
-  const hit = protectedHit(rel, req.kind, mainCheckout);
+  const owner = ownerDirection(req.root);
+  const hit = protectedHit(rel, req.kind, mainCheckout, owner);
   if (!hit) return undefined;
-  if (hit.partial === "config" && isTop(rel, "orchid.config.json")) {
+  // A config or roadmap of the same name elsewhere in the tree is the project's own file, not Orchid's.
+  if (hit.partial && !isOwn(rel, hit.files!(owner))) return undefined;
+  if (hit.partial === "config") {
     if (mainCheckout) return "orchid.config.json in the main checkout is the owner's. If your work needs a change, ask with `orchid question ask`.";
     // Every reading of the edit (readingsOf) must keep the owner's keys.
-    const current = existsSync(abs) ? readFileSync(abs, "utf8") : "{}";
+    const current = existsSync(abs) ? readRegularFile(abs, PROJECT_FILE_MAX) : "{}";
     const readings = readingsOf(req.tool, req.input, current);
     if (typeof readings === "string") return cannotTell[readings](rel);
     if (readings.some((r) => ownerKeys(r.after) === undefined || ownerKeys(r.after) !== ownerKeys(r.before))) return hit.why(rel);
     return undefined;
   }
-  if (hit.partial === "purpose" && isTop(rel, "ROADMAP.md")) {
-    const current = existsSync(abs) ? readFileSync(abs, "utf8") : "";
+  if (hit.partial === "purpose") {
+    const current = existsSync(abs) ? readRegularFile(abs, PROJECT_FILE_MAX) : "";
     const readings = readingsOf(req.tool, req.input, current);
     if (typeof readings === "string") return cannotTell[readings](rel);
-    if (readings.some((r) => purposeOf(r.after) !== purposeOf(r.before))) return "The purpose section of ROADMAP.md is the owner's (orchid purpose set); leave it as it is.";
+    if (readings.some((r) => purposeOf(r.after) !== purposeOf(r.before))) return `The purpose section of ${rel} is the owner's (orchid purpose set); leave it as it is.`;
     return undefined;
   }
-  // A config or roadmap deeper in the tree is the project's own file, not Orchid's.
-  if (hit.partial) return undefined;
   return hit.why(rel);
 }

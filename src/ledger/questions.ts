@@ -416,7 +416,7 @@ export function renderQuestionText(parts: readonly QuestionPart[], inline = fals
 function refuseCommand(command: string, field = "text"): string {
   const where = field === "text" ? "the question" : field === "options" ? "an option" : `--${field}`;
   return (
-    `Refused: ${where} asks the owner to run a command (${command.slice(0, 80)}). The owner is remote and does not use a terminal. ` +
+    `Refused: ${where} asks the owner to run a command (${command.slice(0, 80)}). Questions never do that, whichever interface the owner uses. ` +
     'If it is owner-only, ask for it as an owner action: orchid question ask "<why, and what it unblocks>" --type action --run "<orchid command>". Otherwise run it yourself.'
   );
 }

@@ -4,7 +4,9 @@ import { lstatSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { ANSWER_USED_EVENT, isOwnerPiece, nextRound, PIECE_PREFIX, takeOwnerWrite, watching } from "./applied.js";
 import { OWNER_ACTION_EVENT } from "./owner-only.js";
-import { configValue, OWNER_CONFIG_KEYS, setConfigValue } from "./paths.js";
+import { configValue, OWNER_CONFIG_KEYS, withOwnerKeys } from "./paths.js";
+import { trustConfigOf } from "./trusted-config.js";
+import { roadmapRel } from "./owner-files.js";
 import { removeProtected, replacedLinkNotice, restoreFile, takeProtectedWrite } from "./protected-write.js";
 import { eolOf, toLf, withEol } from "../text/lines.js";
 import { readRegularFile } from "../fs/regular-file.js";
@@ -24,8 +26,14 @@ const UNDO = {
     pause: "Orchid may have been paused or resumed, stopping or starting agents; `orchid status` shows the state, and `orchid pause` or `orchid resume` sets it.",
     "usage.free": "Spending freely may have been on, so streams may have opened past pacing; Orchid put the setting back, and `orchid usage` shows the mode now.",
 };
-/** The roadmap file's name, as the config read in this check says (orchid.config.json `roadmap`). */
-const roadmapName = (s) => (typeof s.config?.roadmap === "string" ? s.config.roadmap : "ROADMAP.md");
+/**
+ * The roadmap file's name, as the owner-approved config says (orchid.config.json `roadmap`),
+ * through the one reading of that key every other reader and the protected list use (roadmapRel, #343).
+ * Always the baseline's, never the config read in this check: that one may be forged in the same
+ * window as the setting, and a section put back into the file it names would leave the forged
+ * one standing in the real roadmap (#343 review). The config's own put-back comes later in check().
+ */
+const roadmapName = (baseline) => roadmapRel(baseline.config?.roadmap);
 /** The largest ROADMAP.md the watch reads to put a section back. */
 const ROADMAP_MAX = 16 << 20;
 /**
@@ -77,6 +85,8 @@ export class OwnerWatch {
     claudeDir;
     /** Questions whose owner answer the daemon applied itself, or that stood when it started: its grants. */
     granted = new Set();
+    /** Takes the baseline config back from the in-process readers (set while the watch runs). */
+    untrust;
     /** The main checkout's HEAD when last looked at. */
     head;
     /** Names whose put-back failed and was already alerted, so a file that stays locked alerts once. */
@@ -96,8 +106,8 @@ export class OwnerWatch {
      * about what is out of scope): each as the setting now says, through the same link-safe write as
      * every put-back. The rest of the file is left as it is.
      */
-    restoreRoadmap(next, found, at) {
-        const name = roadmapName(next);
+    restoreRoadmap(base, next, found, at) {
+        const name = roadmapName(base);
         const file = path.resolve(this.root, name);
         const rel = path.relative(this.root, file);
         if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
@@ -233,6 +243,10 @@ export class OwnerWatch {
         watching(this.ledger.file, true);
         this.head = this.headNow();
         this.base = this.snapshot(this.ledger.ownerState(this.ledger.lastEventId() ?? 0));
+        // The config every reader in this process takes the owner keys from while the watch runs: the
+        // baseline, never the file on disk between looks (src/authority/trusted-config.ts).
+        this.untrust?.();
+        this.untrust = trustConfigOf(this.root, () => (this.base ? { config: this.base.config } : undefined));
         this.granted.clear();
         for (const q of this.base.questions.values())
             if (OWNED(q))
@@ -268,6 +282,8 @@ export class OwnerWatch {
         if (this.base)
             watching(this.ledger.file, false);
         this.base = undefined;
+        this.untrust?.();
+        this.untrust = undefined;
     }
     readConfig() {
         const text = readWatched(this.configFile);
@@ -407,11 +423,11 @@ export class OwnerWatch {
         // What the forged setting wrote into ROADMAP.md goes back with it, so the file says what the ledger says (#495).
         if (this.roadmapDue.size) {
             try {
-                this.restoreRoadmap(next, found, at);
+                this.restoreRoadmap(base, next, found, at);
             }
             catch (err) {
                 // Never out of check(): the rest of the owner's state is still to be checked.
-                const name = roadmapName(next);
+                const name = roadmapName(base);
                 this.stuckOnce(path.resolve(this.root, name), found, at, `${name}'s section could not be put back: ${err.message}. Orchid tries again on its next look`);
             }
         }
@@ -498,11 +514,7 @@ export class OwnerWatch {
                 // Deleted: now is as close as Orchid can tell.
             }
             found.push({ what: `orchid.config.json ${changed.length ? changed.join(", ") : "(unreadable)"}`, at: when });
-            const restored = { ...(config ?? base.config ?? {}) };
-            for (const k of OWNER_CONFIG_KEYS) {
-                const was = configValue(base.config, k);
-                setConfigValue(restored, k, was === null ? undefined : was);
-            }
+            const restored = withOwnerKeys(config ?? base.config, base.config);
             if (this.putBack(this.configFile, JSON.stringify(restored, null, 2) + "\n", found, at))
                 next.config = restored;
             else

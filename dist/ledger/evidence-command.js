@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { hasShellControl, unwrappedKind } from "../jobs/kinds.js";
 import { LOCKFILES } from "../setup/lockfile.js";
@@ -32,7 +33,7 @@ function testScript(cwd) {
     if (!existsSync(pkg))
         return undefined;
     try {
-        const script = JSON.parse(readFileSync(pkg, "utf8")).scripts?.test;
+        const script = JSON.parse(readRegularFile(pkg, PROJECT_FILE_MAX)).scripts?.test;
         return typeof script === "string" ? squash(script) : undefined;
     }
     catch {

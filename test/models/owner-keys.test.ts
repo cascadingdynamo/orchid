@@ -1,4 +1,5 @@
 import { writeFileSync } from "node:fs";
+import { DEFAULT_OWNER_FILES } from "../../src/authority/owner-files.js";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { editProblem, protectedChange } from "../../src/authority/index.js";
@@ -15,7 +16,7 @@ describe("only the owner changes the models config (#256)", () => {
   ];
 
   it.each(changes)("a stream branch changing %s is held for the owner", (_key, after) => {
-    expect(protectedChange("orchid.config.json", JSON.stringify({ models: before.models }), JSON.stringify(after))).toMatch(/models/);
+    expect(protectedChange("orchid.config.json", JSON.stringify({ models: before.models }), JSON.stringify(after), DEFAULT_OWNER_FILES)).toMatch(/models/);
   });
 
   it.each(changes)("a worker's edit of %s in its worktree is refused", (_key, after) => {
@@ -29,6 +30,6 @@ describe("only the owner changes the models config (#256)", () => {
 
   it("other keys in the same file stay the agent's", () => {
     const b = JSON.stringify({ models: before.models });
-    expect(protectedChange("orchid.config.json", b, JSON.stringify({ models: before.models, stallMinutes: 30 }))).toBeUndefined();
+    expect(protectedChange("orchid.config.json", b, JSON.stringify({ models: before.models, stallMinutes: 30 }), DEFAULT_OWNER_FILES)).toBeUndefined();
   });
 });

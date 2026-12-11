@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
+import { DEFAULT_OWNER_FILES } from "../../src/authority/owner-files.js";
 
 /**
  * #180: Windows' other spellings of a path. CI's Linux runs this file as Windows would read the
@@ -204,10 +205,10 @@ describe("a file not made yet, in any case or with trailing dots and spaces (#18
     expect(workerWrite(`${wt}\\Orchid.Config.json`)).toBeDefined();
     expect(shellWriteProblem(`${root}\\Roadmap.md`, { kind: "orchestrator", root })).toBeDefined();
     const gates = (on: boolean) => JSON.stringify({ gates: on ? ["npm test"] : [] });
-    expect(protectedChange("ORCHID.CONFIG.JSON", gates(true), gates(false))).toBeDefined();
-    expect(protectedChange(".CLAUDE/settings.json", undefined, "{}")).toBeDefined();
-    expect(protectedChange(".Orchid/supervisor.json", undefined, "{}")).toBeDefined();
-    expect(protectedChange("Roadmap.md", "<!-- orchid:purpose a <!-- /orchid:purpose -->", "<!-- orchid:purpose b <!-- /orchid:purpose -->")).toBeDefined();
+    expect(protectedChange("ORCHID.CONFIG.JSON", gates(true), gates(false), DEFAULT_OWNER_FILES)).toBeDefined();
+    expect(protectedChange(".CLAUDE/settings.json", undefined, "{}", DEFAULT_OWNER_FILES)).toBeDefined();
+    expect(protectedChange(".Orchid/supervisor.json", undefined, "{}", DEFAULT_OWNER_FILES)).toBeDefined();
+    expect(protectedChange("Roadmap.md", "<!-- orchid:purpose a <!-- /orchid:purpose -->", "<!-- orchid:purpose b <!-- /orchid:purpose -->", DEFAULT_OWNER_FILES)).toBeDefined();
   });
   it("still lets agents edit their own files in any case", () => {
     expect(orchestratorWrite(`${root}\\.orchid\\PLANS\\t1.md`)).toBeUndefined();

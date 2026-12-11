@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { orchidUserDir } from "../setup/env.js";
 
@@ -57,7 +58,7 @@ export function userOmitList(env: NodeJS.ProcessEnv = process.env): string[] {
   if (!existsSync(file)) return [];
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(file, "utf8"));
+    raw = JSON.parse(readRegularFile(file, PROJECT_FILE_MAX));
   } catch (err) {
     throw new Error(`${file} is not valid JSON: ${(err as Error).message}`);
   }

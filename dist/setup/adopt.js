@@ -2,7 +2,8 @@ import { repoRelative } from "../git/worktrees.js";
 import { execGit } from "../git/daemon-git.js";
 import { writeProtected } from "../authority/protected-write.js";
 import { refuseCaseCollisions } from "../archive/case-collision.js";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { CONFIG_FILE, DEFAULT_CONFIG, laneMinimum, loadConfig } from "../config.js";
 import { DEFAULT_ATTRIBUTION, syncClaudeAttribution } from "../attribution/attribution.js";
@@ -93,7 +94,7 @@ function testCommandFor(root) {
     const pkg = path.join(root, "package.json");
     if (existsSync(pkg)) {
         try {
-            const j = JSON.parse(readFileSync(pkg, "utf8"));
+            const j = JSON.parse(readRegularFile(pkg, PROJECT_FILE_MAX));
             if (j.scripts?.test && !/no test specified/.test(j.scripts.test))
                 return lockfileIn(root)?.testScript ?? "npm test";
         }
@@ -351,7 +352,7 @@ export function applyAdopt(root) {
             continue;
         }
         if (rel === CONFIG_FILE)
-            writeProtected(to, readFileSync(from, "utf8"), root);
+            writeProtected(to, readRegularFile(from, PROJECT_FILE_MAX), root);
         else {
             mkdirSync(path.dirname(to), { recursive: true });
             copyFileSync(from, to);

@@ -1,7 +1,8 @@
 import { trackedFiles } from "../git/gate-read.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { writeProtected } from "../authority/protected-write.js";
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { PROJECT_FILE_MAX, readRegularBytes, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { moveToArchive, requestArchive, saveRequest, type ArchiveRecommendation, type ArchiveRequest } from "../archive/archive.js";
 import type { Ledger } from "../ledger/ledger.js";
@@ -159,7 +160,7 @@ export function applyProposals(ledger: Ledger, root: string, now = new Date(), b
       const kept = path.join(".orchid", "tmp", `${p.extends}-SKILL.md`);
       cpSync(path.join(root, copy), path.join(root, kept));
       moveToArchive(root, [kept], { reason: `the previous ${p.extends} skill, replaced by an approved update`, by: p.by }, now);
-      writeFileSync(path.join(root, copy), readFileSync(path.join(draftDir, "SKILL.md")));
+      writeFileSync(path.join(root, copy), readRegularBytes(path.join(draftDir, "SKILL.md"), PROJECT_FILE_MAX));
     } else {
       mkdirSync(path.dirname(path.join(root, target)), { recursive: true });
       renameSync(draftDir, path.join(root, target));
@@ -278,7 +279,7 @@ function askPluginOff(ledger: Ledger, input: { name: string; reason: string; by:
 
 function readJson(file: string): Record<string, unknown> {
   try {
-    return JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    return JSON.parse(readRegularFile(file, PROJECT_FILE_MAX)) as Record<string, unknown>;
   } catch {
     return {};
   }
