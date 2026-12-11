@@ -47,7 +47,10 @@ export function objectiveTasks(ledger: Ledger, tasks: Task[]): Set<string> {
     if (!streams.has(s)) streams.set(s, ledger.streamTasks(s).some((t) => t.status !== "dropped" && direct(t)));
     return streams.get(s)!;
   };
-  const finishing = (t: Task) => !!t.stream_id && isGeneratedId(ledger, t.id) && !/^(PRE|REV)-/.test(t.id) && objectiveStream(t.stream_id);
+  // Streams read once: isGeneratedId lists them per call, and they grow with history (#247).
+  const allStreams = ledger.listStreams();
+  const ids = { listStreams: () => allStreams };
+  const finishing = (t: Task) => !!t.stream_id && isGeneratedId(ids, t.id) && !/^(PRE|REV)-/.test(t.id) && objectiveStream(t.stream_id);
   const todo = [...open.values()].filter((t) => direct(t) || finishing(t));
   const out = new Set(todo.map((t) => t.id));
   for (let t = todo.pop(); t; t = todo.pop()) {
