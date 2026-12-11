@@ -130,6 +130,17 @@ describe("a first run in a repository with no commits (#489)", () => {
     expect(firstRunProblem(repo)).toBeUndefined();
   });
 
+  it("the first commit it names works in an empty folder too", () => {
+    noIdentityHome();
+    const repo = path.join(tempDir(), "empty");
+    mkdirSync(repo);
+    raw(repo, "init", "-q", "-b", "main");
+    setIdentity(repo);
+    expect(firstRunProblem(repo)).toContain(FIRST_COMMIT);
+    firstCommit(repo);
+    expect(firstRunProblem(repo)).toBeUndefined();
+  });
+
   it("fixing it and running the same commands again keeps every answer: nothing is asked again or lost", async () => {
     const home = noIdentityHome();
     const repo = freshRepo();

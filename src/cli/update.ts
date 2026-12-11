@@ -12,7 +12,7 @@ import {
   describePlan,
   orchidRoot,
   defaultUpdateRef,
-  installIdentity,
+  installIdentity, installedVersion,
   planInstallUpdate,
   realShell,
   runningKeeper,
@@ -81,6 +81,12 @@ export function registerUpdateCommand(program: Command, deps: UpdateCliDeps, set
         if (d.note) deps.err(d.note);
       }
       const plan = planInstallUpdate(shell, root, ref);
+      const running = `v${installedVersion(root) ?? "?"}`;
+      if (opts.ref && plan.upToDate && plan.tag && plan.tag !== running) {
+        deps.err(`Not updating: Orchid is at ${running}, which is past ${plan.tag}, and it only updates forwards.`);
+        setExit(1);
+        return;
+      }
       deps.out(describePlan(plan));
       const hooksNote = missingHooksNote(deps.cwd, deps.env);
       if (hooksNote) deps.err(hooksNote);

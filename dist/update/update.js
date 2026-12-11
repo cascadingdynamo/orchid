@@ -132,7 +132,7 @@ function must(shell, cmd, args, cwd, what) {
 }
 /** Files that need neither a build nor a restart when they change. */
 const NO_RESTART = [/^plugin\//, /^docs\//, /\.md$/, /^\.claude-plugin\//];
-/** Fetch and compare. Throws when the checkout has local changes or commits origin does not have. */
+/** Fetch and compare. Throws when the checkout has local changes or has diverged from `ref`; one that already contains `ref` is up to date. */
 export function planUpdate(shell, root, ref = "origin/main") {
     const dirty = must(shell, "git", ["status", "--porcelain", "--untracked-files=no"], root, "git status");
     if (dirty)
@@ -147,13 +147,20 @@ export function planUpdate(shell, root, ref = "origin/main") {
     const from = must(shell, "git", ["rev-parse", "HEAD"], root, "git rev-parse");
     const to = must(shell, "git", ["rev-parse", `${ref}^{commit}`], root, "git rev-parse");
     const tag = isTag ? ref : undefined;
+    const current = { kind: "checkout", tag, root, from, to, ref, commits: [], files: [], upToDate: true, schemaChanged: false, pluginOnly: false };
     if (from === to)
-        return { kind: "checkout", tag, root, from, to, ref, commits: [], files: [], upToDate: true, schemaChanged: false, pluginOnly: false };
+        return current;
     // 1: not an ancestor. Any other failure stops the plan: never read as "has commits of its own".
     const ahead = shellGit(shell, ["merge-base", "--is-ancestor", from, to], root, { answers: [1] });
     if (!ahead.ok)
         throw new Error(ahead.why);
     if (ahead.status !== 0) {
+        // Already contains it: a release is tagged on its branch, so main's merge of it is one commit past the tag.
+        const contains = shellGit(shell, ["merge-base", "--is-ancestor", to, from], root, { answers: [1] });
+        if (!contains.ok)
+            throw new Error(contains.why);
+        if (contains.status === 0)
+            return current;
         throw new Error(`The Orchid checkout has commits that ${ref} does not (${from.slice(0, 7)}). Orchid only fast-forwards; sort the branch out by hand.`);
     }
     const commits = must(shell, "git", ["log", "--oneline", `${from}..${to}`], root, "git log").split(GIT_OUTPUT).filter(Boolean);

@@ -4,7 +4,8 @@
 
 `orchid supervise` runs a small keeper process around the daemon. `orchid update` then:
 
-1. fetches and checks that the update is a fast-forward of a clean checkout;
+1. fetches and checks that the update is a fast-forward of a clean checkout (one that already
+   contains the release is up to date; asking for an older release with `--ref` is refused);
 2. waits for a task boundary, checkpoints the orchestrator and stops it;
 3. installs and smoke-tests the new version (there is no build step: `dist/` is committed);
 4. restarts the daemon, and rolls back if any step fails or the new daemon exits within two

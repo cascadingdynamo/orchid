@@ -18,8 +18,9 @@ import path from "node:path";
 /**
  * The commands that make the first commit of what is in the folder, one by one: each runs the same
  * in bash, PowerShell (5.1 included) and cmd, which share no `&&` and no single quotes.
+ * --allow-empty: a folder with nothing in it yet has nothing to add, and a plain commit fails there.
  */
-export const FIRST_COMMIT_STEPS = ["git add -A", 'git commit -m "chore: initial commit"'] as const;
+export const FIRST_COMMIT_STEPS = ["git add -A", 'git commit --allow-empty -m "chore: initial commit"'] as const;
 /** The same, said in a sentence. */
 export const FIRST_COMMIT = `${FIRST_COMMIT_STEPS[0]}, then ${FIRST_COMMIT_STEPS[1]}`;
 

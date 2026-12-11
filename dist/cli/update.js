@@ -6,7 +6,7 @@ import { projectPaths } from "../ledger/project.js";
 import { readClaudeVersion } from "../update/versions.js";
 import { currentUpdateRecord } from "../update/record.js";
 import { knownLedgers } from "../update/schema-guard.js";
-import { applyUpdate, describePlan, orchidRoot, defaultUpdateRef, installIdentity, planInstallUpdate, realShell, runningKeeper, writeUpdateState, } from "../update/update.js";
+import { applyUpdate, describePlan, orchidRoot, defaultUpdateRef, installIdentity, installedVersion, planInstallUpdate, realShell, runningKeeper, writeUpdateState, } from "../update/update.js";
 /**
  * Hooks this version needs that the project's .claude/settings lack (src/hooks/hook-set.ts), as a
  * plain note; undefined outside a project, for a plugin-only install, or with nothing missing.
@@ -56,6 +56,12 @@ export function registerUpdateCommand(program, deps, setExit) {
                 deps.err(d.note);
         }
         const plan = planInstallUpdate(shell, root, ref);
+        const running = `v${installedVersion(root) ?? "?"}`;
+        if (opts.ref && plan.upToDate && plan.tag && plan.tag !== running) {
+            deps.err(`Not updating: Orchid is at ${running}, which is past ${plan.tag}, and it only updates forwards.`);
+            setExit(1);
+            return;
+        }
         deps.out(describePlan(plan));
         const hooksNote = missingHooksNote(deps.cwd, deps.env);
         if (hooksNote)
