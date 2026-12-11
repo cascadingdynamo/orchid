@@ -221,8 +221,12 @@ function cloneKeeps(p: BranchPlace, dir: string): string | undefined {
   // A detached head's commits are on no ref.
   const head = gitState(real).commit;
   if (head) refs.push({ ref: "HEAD", commit: head });
-  const lost = refs.filter((r) => !(must(hasObject(p.root, r.commit)) && git(p.root, ["for-each-ref", "--count=1", "--format=x", "--contains", r.commit]).out)).map((r) => r.ref.replace(/^refs\/(heads|tags)\//, ""));
+  // Every commit its reflogs name too: a detached commit left behind is only there.
+  const logged = cloneReflog(path.join(real, ".git"));
+  const gone = notInRoot(p.root, [...refs.map((r) => r.commit), ...logged]);
+  const lost = refs.filter((r) => gone.has(r.commit)).map((r) => r.ref.replace(/^refs\/(heads|tags)\//, ""));
   if (lost.length) return `${lost.join(", ")} there ${lost.length > 1 ? "have" : "has"} commits that are nowhere else. Push or merge them, then remove it`;
+  if (logged.some((c) => gone.has(c))) return "its reflog has commits that are nowhere else (git reflog shows them). Put them on a branch and push or merge it, then remove it";
   const secrets = must(ignoredSecrets(real));
   if (secrets.length) return `it has ${secrets.slice(0, 3).join(", ")}${secrets.length > 3 ? ` and ${secrets.length - 3} more` : ""}, which git ignores and may hold secrets. Move ${secrets.length > 1 ? "them" : "it"}, then remove it`;
   return undefined;
@@ -257,6 +261,42 @@ function cloneRefs(gitdir: string): { ref: string; commit: string }[] {
     }
   }
   return out;
+}
+
+/** The commits the reflogs under `gitdir`/logs name, each file read as a plain file, never through a link. */
+function cloneReflog(gitdir: string): string[] {
+  const out = new Set<string>();
+  const id = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+  const walk = (dir: string, depth: number): void => {
+    if (depth > 12) throw new BranchReadError(`${dir} is nested deeper than Orchid reads reflogs`);
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const at = path.join(dir, e.name);
+      if (e.isDirectory()) walk(at, depth + 1);
+      else if (e.isFile()) {
+        for (const line of readRegularFile(at, PROJECT_FILE_MAX).split(GIT_OUTPUT)) for (const c of line.split(" ", 2)) if (id.test(c) && !/^0+$/.test(c)) out.add(c);
+      } else throw new BranchReadError(`${at} is not a plain file`);
+    }
+  };
+  if (existsSync(path.join(gitdir, "logs"))) walk(path.join(gitdir, "logs"), 0);
+  return [...out];
+}
+
+/**
+ * Of `commits`, those the main repository at `root` has on no ref: missing from its store, or not
+ * reachable from any ref (`rev-list --not --all` lists a tip itself only then). Two git runs in all.
+ */
+function notInRoot(root: string, commits: string[]): Set<string> {
+  const unique = [...new Set(commits)];
+  if (!unique.length) return new Set();
+  const run = (args: string[], input: string) => {
+    const r = spawnGit(["-C", root, ...args], { cwd: root, encoding: "utf8", timeout: 120_000, input, maxBuffer: 64 * 1024 * 1024 });
+    if (r.status !== 0) throw new BranchReadError(`git ${args[0]} failed in ${root}`);
+    return String(r.stdout ?? "");
+  };
+  const missing = new Set(run(["cat-file", "--batch-check=%(objectname) %(objecttype)"], `${unique.join("\n")}\n`).split(GIT_OUTPUT).filter((l) => l.endsWith(" missing")).map((l) => l.split(" ")[0]!));
+  const present = unique.filter((c) => !missing.has(c));
+  const unreachable = present.length ? new Set(run(["rev-list", ...present, "--not", "--all"], "").split(GIT_OUTPUT).filter(Boolean)) : new Set<string>();
+  return new Set([...missing, ...present.filter((c) => unreachable.has(c))]);
 }
 
 /** Whether an agent that has not finished works in `dir`: by its own place, or its task's stream's. */

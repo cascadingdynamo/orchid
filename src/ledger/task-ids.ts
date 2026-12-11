@@ -14,8 +14,8 @@ const FORMS: { what: string; is: (id: string, streams: ReadonlySet<string>) => b
   // `PRE-<stream>-<n>` and `REV-<stream>-<n>`, counted by prefix (src/streams/blind-review.ts).
   { what: "a pre-merge review finding's (src/streams/blind-review.ts)", is: (id) => id.startsWith("PRE-") },
   { what: "a post-merge review finding's (src/streams/blind-review.ts)", is: (id) => id.startsWith("REV-") },
-  // `<open stream>-sync-<merged stream>` (src/streams/merge.ts afterMerged): both are streams.
-  { what: "a merge-main task's (src/streams/merge.ts)", is: (id, streams) => [...streams].some((s) => id.startsWith(`${s}-sync-`) && streams.has(id.slice(s.length + 6))) },
+  // `<open stream>-sync-<merged stream>` (src/streams/merge.ts afterMerged), and `<stream>-sync-<12 hex of main>` (mainFirst).
+  { what: "a merge-main task's (src/streams/merge.ts)", is: (id, streams) => [...streams].some((s) => id.startsWith(`${s}-sync-`) && (streams.has(id.slice(s.length + 6)) || /^[0-9a-f]{12}$/.test(id.slice(s.length + 6)))) },
 ];
 
 /** Why `id` can't be given by hand, or undefined when it is free to use. */

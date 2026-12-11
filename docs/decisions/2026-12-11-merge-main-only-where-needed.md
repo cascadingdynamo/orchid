@@ -14,7 +14,7 @@ on the merged stream), and every merge warned "could not remove worktree".
   merged one gets a merge-main task. Every other stream gets main right before it lands
   (`mainFirst`): when the commit its checks passed on does not hold main (local main, or the
   forge's head of main for a PR), the landing waits and a task is queued for a worker to merge
-  main in and run the checks again (`<stream>-sync-<last merged stream>`). So main never gets a
+  main in and run the checks again (`<stream>-sync-<12 hex of main>`: keyed to the main it lacks, so an owner's own commit to main gets one too, not only a stream's merge). So main never gets a
   merged result no check ran on: a rename on main plus a new call to the old name on the branch is
   caught by the stream's checks, where a text-only conflict check would let it through (review of
   the first version of this fix). Local landing no longer makes a merge commit itself.
@@ -26,6 +26,6 @@ on the merged stream), and every merge warned "could not remove worktree".
   worktrees, so `git worktree remove` always refused them. A merged stream's clone is now removed,
   with its mirror, only when nothing in it would be lost: clean; no unfinished agent works there
   (its own place or its task's stream's); no stash; every ref and its head on a ref of the main
-  repository; no ignored `.env`/`.env.*` at any depth; and its real path, links resolved, is one of
+  repository, and so is every commit its reflogs name (a detached commit left behind); no ignored `.env`/`.env.*` at any depth; and its real path, links resolved, is one of
   Orchid's stream places. The clone's refs are read as files: Orchid's git there reads a mirror
   that holds only its branches. Otherwise it is kept and the report says which of these holds.

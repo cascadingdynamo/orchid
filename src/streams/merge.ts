@@ -527,21 +527,20 @@ function queueSync(ledger: Ledger, stream: Stream, after: string): string | unde
 /**
  * Before a stream lands (#622): main must be in the commit its checks passed on, or the merge puts
  * on main a result no check ran on (a rename on main, a new call to the old name on the branch). When
- * main has moved on, a task is queued for a worker to merge main in and run the checks again, and
- * the landing waits. Undefined when `head` holds `main`; else why it waits, and whether that task
- * was queued now (`queued`, its id) or someone must add one (no stream to name it after, or it ran).
+ * main has moved on, by a stream's merge or anyone's commit, a task is queued for a worker to merge
+ * main in and run the checks again (`<stream>-sync-<12 hex of main>`, one per main it is behind),
+ * and the landing waits. Undefined when `head` holds `main`; else why it waits.
  */
 export function mainFirst(ledger: Ledger, root: string, stream: string, head: string, main: string): { text: string; queued?: string } | undefined {
   const holds = isAncestor(root, main, head);
   if (!holds.ok) return { text: `Orchid can't tell whether ${head.slice(0, 7)} holds ${main.slice(0, 7)}: ${holds.why}. ${holds.fix}` };
   if (holds.out) return undefined;
   const s = ledger.getStream(stream);
-  // Named after the stream that merged last: one task per stream that moved main.
-  const last = ledger.listStreams().filter((x) => x.status === "merged" && x.id !== stream).sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
-  const queued = s && last ? queueSync(ledger, s, last.id) : undefined;
-  return queued
-    ? { text: `Main has moved on since its checks ran. A worker merges main in and runs them again (${queued}); then it lands.`, queued }
-    : { text: `Main has moved on since its checks ran, so main has to be merged in and its checks run again before it lands.` };
+  const id = `${stream}-sync-${main.slice(0, 12)}`;
+  if (s && !ledger.getTask(id)) ledger.addTask({ id, title: `Merge main (${main.slice(0, 7)}) into ${stream} and run its checks again`, status: "ready", lane: s.lane, stream_id: stream, priority: 1 });
+  // Done, yet main is still not in: someone has to look (a worker that did not merge it).
+  if (ledger.getTask(id)?.status === "done") return { text: `Main has moved on since its checks ran, and ${id} finished without merging it in, so main has to be merged in and its checks run again before it lands.` };
+  return { text: `Main has moved on since its checks ran. A worker merges main in and runs them again (${id}); then it lands.`, queued: id };
 }
 
 /** A merged stream frees its waiters, and an open stream with work left that depends on it gets a task to merge main in. Others get main when they land (mainFirst). */

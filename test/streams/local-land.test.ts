@@ -107,8 +107,9 @@ describe("the owner's yes merges a finished stream into local main (#609)", () =
       writeFileSync(path.join(t.repo, "shared.txt"), mainText);
       git(t.repo, "commit", "-q", "-am", "main moved");
       const main = t.main();
-      // No stream landed to name a merge-main task after: the orchestrator is told to add one.
-      expect(landLocally(t.env, "web", t.sha)).toMatchObject({ merged: false, hold: { who: "stream", text: expect.stringContaining("Main has moved on since its checks ran") } });
+      // Moved by the owner's own commit, no stream merged: Orchid queues the merge of main itself.
+      expect(landLocally(t.env, "web", t.sha)).toMatchObject({ merged: false, hold: { who: "orchid", text: expect.stringContaining("Main has moved on since its checks ran") } });
+      expect(t.ledger.getTask(`web-sync-${main.slice(0, 12)}`)).toMatchObject({ stream_id: "web", status: "ready" });
       expect(t.main()).toBe(main);
       expect(readText(path.join(t.repo, "shared.txt"))).toBe(mainText);
       expect(git(t.repo, "status", "--short", "--untracked-files=no")).toBe("");

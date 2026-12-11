@@ -87,11 +87,12 @@ describe("main goes into a stream right before it lands, not after every merge (
     expect(held).toMatchObject({ stream: "b", landing: { merged: false, hold: { who: "orchid" } } });
     expect(held!.landing.merged || held!.landing.hold.text).toContain("Main has moved on since its checks ran");
     expect(p.main()).toBe(main);
-    expect(p.syncs()).toEqual(["b-sync-a"]);
+    const sync = `b-sync-${main.slice(0, 12)}`;
+    expect(p.syncs()).toEqual([sync]);
     // The worker merges main in, its checks fail, it fixes the call: changed work, so no landing on the old yes.
     mergeMain(p, "b");
     p.commit("b", { "use.js": "import { g } from './lib.js';\ng();\n" });
-    await p.done("b-sync-a");
+    await p.done(sync);
     expect(landApproved(p.env)).toEqual([]);
     expect(p.main()).toBe(main);
     expect(p.ledger.settingsWithPrefix("land.approved:")).toEqual([]);
@@ -108,7 +109,7 @@ describe("main goes into a stream right before it lands, not after every merge (
     expect(landApproved(p.env)[0]!.landing.merged).toBe(false);
     mergeMain(p, "b");
     const synced = git(p.place("b"), "rev-parse", "HEAD");
-    await p.done("b-sync-a");
+    await p.done(`b-sync-${p.main().slice(0, 12)}`);
     expect(landApproved(p.env)).toMatchObject([{ stream: "b", landing: { merged: true } }]);
     expect(p.main()).toBe(synced);
     expect(git(p.repo, "show", "main:a.txt")).toBe("a");

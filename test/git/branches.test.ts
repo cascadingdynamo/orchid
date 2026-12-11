@@ -127,6 +127,14 @@ describe("branch upkeep", () => {
       kept(w, /idea there has commits that are nowhere else/);
     });
 
+    it("keeps one with a detached commit only its reflog names", () => {
+      const w = merged();
+      git(w.dir, "checkout", "-q", "--detach");
+      w.commit("lost.txt");
+      git(w.dir, "checkout", "-q", "orchid/parser");
+      kept(w, /its reflog has commits that are nowhere else/);
+    });
+
     it("keeps one with an ignored .env file at any depth", () => {
       const w = merged();
       mkdirSync(path.join(w.dir, "deep", "er"), { recursive: true });
