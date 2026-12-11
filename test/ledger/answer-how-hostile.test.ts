@@ -115,7 +115,7 @@ describe("agent text in the owner's terminal (#495 review)", () => {
     for (const f of readdirSync(src, { recursive: true }) as string[]) {
       if (!f.endsWith(".ts")) continue;
       const text = readFileSync(path.join(src, f), "utf8");
-      for (const m of text.matchAll(/\bshellArg\(([^)]*)\)/g)) calls.push(`${f}: ${m[1]}`);
+      for (const m of text.matchAll(/\bshellArg\(([^)]*)\)/g)) calls.push(`${f.split(path.sep).join("/")}: ${m[1]}`);
       // An alias would hide a call from this guard.
       expect(/=\s*shellArg\s*[;,)]/.test(text), f).toBe(false);
     }
