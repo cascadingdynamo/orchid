@@ -773,19 +773,18 @@ export async function startDaemon(options) {
                 if (!tag)
                     return;
                 // The answer is used up now, so every way out from here tells the owner (#603).
-                let plan;
                 try {
-                    plan = planInstallUpdate(shell, root, tag);
+                    const plan = planInstallUpdate(shell, root, tag);
+                    if (plan.upToDate) {
+                        alertAll(`Not updating Orchid: v${installedVersion(root) ?? "?"} is already installed.`);
+                        return;
+                    }
+                    writeUpdateState({ kind: plan.kind, root: installIdentity(plan.root), from: plan.from, to: plan.to, allowMigration: true, pluginOnly: plan.pluginOnly, requestedAt: new Date(now).toISOString(), status: "requested", announced: false }, env);
                 }
                 catch (err) {
                     alertAll(`Not updating Orchid to ${tag}: ${err.message} Run \`orchid update\` once that is fixed.`);
                     return;
                 }
-                if (plan.upToDate) {
-                    alertAll(`Not updating Orchid: v${installedVersion(root) ?? "?"} is already installed.`);
-                    return;
-                }
-                writeUpdateState({ kind: plan.kind, root: installIdentity(plan.root), from: plan.from, to: plan.to, allowMigration: true, pluginOnly: plan.pluginOnly, requestedAt: new Date(now).toISOString(), status: "requested", announced: false }, env);
                 trace(first.project.ledger, "updateOffer", `requested the update to ${tag}`, { yes: { at: new Date(now).toISOString() } });
                 alertAll(`Updating Orchid to ${tag} at the next task boundary, as approved.`);
                 void checkUpdate();

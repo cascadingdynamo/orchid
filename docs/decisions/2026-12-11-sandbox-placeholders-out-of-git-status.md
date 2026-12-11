@@ -12,7 +12,7 @@ plain files.
 
 - Orchid's exclude lines name a path only while nothing real is there: an empty file counts as a
   placeholder, because that is what one looks like outside the sandbox while a command runs.
-- The lines are written when a session starts, and again after a file tool writes one of those
+- The lines are written when a sandboxed session starts (without a sandbox there are no placeholders), and again after a file tool writes one of those
   paths. Shell commands can't make them, so a file tool is the only way one becomes real.
 - The daemon's mirror works the same list out for itself on each read, so its clean-tree check and
   the agent's git agree, and an agent can't hide a file by editing its own exclude file.

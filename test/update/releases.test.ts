@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { OWNER } from "../../src/authority/index.js";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -148,7 +148,7 @@ describe("noticing a new release", () => {
   });
 
   it("answers the owner's yes in #alerts: updating, already installed, or why not (#603)", async () => {
-    const afterYes = async (before: (root: string) => void) => {
+    const afterYes = async (before: (root: string, state: string) => void) => {
       const r = released(["v0.2.0"]);
       const client = new FakeChatClient({ inbox: "i", orchestrator: "o", alerts: "a", activity: "ac" }, ["tasks"]);
       const daemon = await startDaemon({
@@ -159,7 +159,7 @@ describe("noticing a new release", () => {
         daemon.offerUpdates();
         const { ledger } = daemon.projects[0]!.project;
         ledger.answerQuestion(ledger.listQuestions().find((q) => q.agent_id === "orchid-update:v0.2.0")!.id, "Approved", OWNER);
-        before(r.root);
+        before(r.root, path.dirname(r.env.ORCHID_JOBS_DB!));
         daemon.offerUpdates();
         await vi.waitFor(() => expect(client.inChannel("alerts").some((m) => m.content.includes("pdating Orchid"))).toBe(true));
         return client.inChannel("alerts").map((m) => m.content).join("\n");
@@ -169,6 +169,10 @@ describe("noticing a new release", () => {
     };
     expect(await afterYes(() => {})).toContain("Updating Orchid to v0.2.0 at the next task boundary, as approved.");
     expect(await afterYes((root) => git(root, "pull", "-q", "--ff-only"))).toContain("Not updating Orchid: v0.1.0 is already installed.");
+    expect(await afterYes((_root, state) => {
+      rmSync(path.join(state, "update.json"), { recursive: true, force: true });
+      mkdirSync(path.join(state, "update.json"));
+    })).toMatch(/Not updating Orchid to v0\.2\.0: .* Run `orchid update` once that is fixed\./);
     expect(await afterYes((root) => git(root, "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "local work"))).toMatch(/Not updating Orchid to v0\.2\.0: .*has commits that v0\.2\.0 does not.* Run `orchid update` once that is fixed\./);
   });
 });

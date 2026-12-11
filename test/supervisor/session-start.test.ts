@@ -40,7 +40,7 @@ describe("one way to start a session (#317)", () => {
       await supervisor.start();
       for (const options of [runner.sessions[0]!.options, w.a.options]) {
         const off = sdkOptions(options).disallowedTools;
-        expect(off).toEqual(["ListAgents", "SendMessage", "SendToProject", "SendToProjectContext"]);
+        expect(off).toEqual(["ListAgents", "SendMessage", "SendToProject", "SendToProjectContext", "Projects", "RemoteTrigger"]);
         expect(await options.canUseTool!("Read", { file_path: path.join(options.cwd, "README.md") }, {})).toEqual({ allow: true });
       }
     } finally {

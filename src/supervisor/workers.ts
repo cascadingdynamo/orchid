@@ -273,7 +273,7 @@ export class WorkerPool {
     // The owner's local Claude Code settings (turned-off skills, local plugins) hold in a worker's place too (#265).
     let owner: ReturnType<typeof copyOwnerSessionFiles>;
     try {
-      owner = copyOwnerSessionFiles(root, place);
+      owner = copyOwnerSessionFiles(root, place, runner.sandboxSupport?.().supported ?? true);
     } catch (err) {
       throw refuse((err as Error).message, place);
     }

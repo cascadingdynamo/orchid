@@ -23,14 +23,19 @@ const PLACEHOLDER_LINES = new Set(SANDBOX_PLACEHOLDERS.map((f) => `/${f}`));
 
 /** Something really there: while a command runs, a placeholder is an empty file outside the sandbox. */
 function isReal(file: string): boolean {
-  const st = lstatSync(file, { throwIfNoEntry: false });
-  return !!st && !(st.isFile() && st.size === 0);
+  try {
+    const st = lstatSync(file);
+    return !(st.isFile() && st.size === 0);
+  } catch {
+    // Not there, or not reachable: `.claude` may be a file itself.
+    return false;
+  }
 }
 
-/** What git is told to ignore in `place`: the owner's files, and each placeholder whose real file isn't there. */
-export function excludeLines(place: string): string[] {
-  return [...OWNER_EXCLUDE_LINES, ...SANDBOX_PLACEHOLDERS.filter((f) => !isReal(path.join(place, f))).map((f) => `/${f}`)];
+/** What git is told to ignore in `place`: the owner's files and, with a sandbox, each placeholder whose real file isn't there. */
+export function excludeLines(place: string, sandboxed = true): string[] {
+  return [...OWNER_EXCLUDE_LINES, ...(sandboxed ? SANDBOX_PLACEHOLDERS : []).filter((f) => !isReal(path.join(place, f))).map((f) => `/${f}`)];
 }
 
-/** Whether a place's exclude file should keep `line`: every line but one for a placeholder that is a real file now. */
-export const keepsExclude = (line: string, wanted: string[]) => wanted.includes(line) || !PLACEHOLDER_LINES.has(line);
+/** Whether an exclude line is one Orchid wrote for a placeholder. */
+export const isPlaceholderLine = (line: string) => PLACEHOLDER_LINES.has(line);

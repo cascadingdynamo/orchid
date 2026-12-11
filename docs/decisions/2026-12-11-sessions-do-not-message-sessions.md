@@ -12,6 +12,9 @@ them. Claude Code runs both without asking Orchid.
 - `ListAgents`, `SendMessage`, `SendToProject` and `SendToProjectContext` are on `disallowedTools` in the one session
   builder, so no session has them, and the permission check refuses them too. Run against Claude
   Code 2.1.336 and 2.1.345 with a stand-in API: both tools were offered before, neither after.
+- `RemoteTrigger` (your cloud routines and their run logs) and `Projects` (a claude.ai Project's
+  docs) are off for the same reason, by the SDK's types. `CronCreate` and its kind stay: they
+  schedule prompts in the session itself.
 - Claude Code's socket folders (`/tmp/cc-socks*`, `/tmp/cc-daemon-<uid>`) are hidden there or not
   yet. `/run/user/<uid>/cc-socks` and `~/.claude` already were.
 - The orchestrator reaches a worker through its brief and the stream's notes, both recorded. A

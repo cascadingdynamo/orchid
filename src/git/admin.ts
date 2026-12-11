@@ -7,7 +7,7 @@ import { placeOverlap } from "../authority/real-path.js";
 import { backupNow } from "../backup/snapshot.js";
 import { makePlace, mirrorDir, PLACE_NAME, spawnGit } from "./daemon-git.js";
 import { GIT_LINE } from "../text/lines.js";
-import { excludeLines, keepsExclude, OWNER_SESSION_FILES } from "./owner-files.js";
+import { excludeLines, isPlaceholderLine, OWNER_SESSION_FILES } from "./owner-files.js";
 
 /**
  * Agents' places under the sandbox (src/authority/sandbox.ts). Agents never write the main
@@ -75,7 +75,7 @@ export function ensureOrchestratorPlace(ledger: Ledger, root: string, base: stri
     makePlace(root, "worktrees", ORCHESTRATOR_DIR, { from: "HEAD", own: true, snapshot: snapshotBeforeRemaking(ledger, root) });
   }
   // A clone has a .git folder; were it ever a .git file, the reason no exclude lines went in is said.
-  const { excludeSkipped } = copyOwnerSessionFiles(root, dir);
+  const { excludeSkipped } = copyOwnerSessionFiles(root, dir, true);
   if (excludeSkipped) console.warn(`orchid: ${excludeSkipped}`);
   // Every Claude Code file the session reads exists, so the sandbox can keep each read-only (a
   // denied path that does not exist yet could be created).
@@ -105,9 +105,10 @@ const OWNER_FILE_EMPTY: Record<string, string> = { [OWNER_SESSION_FILES[0]!]: "{
  * exclude step was skipped, when it was: a `.git` file points at a git folder outside the place,
  * which Orchid does not write, so the caller records it.
  */
-export function copyOwnerSessionFiles(root: string, dir: string): { excludeSkipped?: string } {
+export function copyOwnerSessionFiles(root: string, dir: string, sandboxed = false): { excludeSkipped?: string } {
   try {
-    return copyInto(root, dir);
+    copyInto(root, dir);
+    return writeExclude(dir, sandboxed);
   } catch (err) {
     throw new Error(`Orchid could not copy the owner's local Claude Code files into ${dir}: ${placeProblem(err)}`);
   }
@@ -121,26 +122,24 @@ function placeProblem(err: unknown): string {
   return e instanceof Error ? e.message : String(err);
 }
 
-function copyInto(root: string, dir: string): { excludeSkipped?: string } {
+function copyInto(root: string, dir: string): void {
   for (const f of OWNER_SESSION_FILES) {
     const from = path.join(root, f);
     // The owner's own file, in the main checkout (read-only to agents), read as it is, with its own permissions.
     if (existsSync(from)) replaceFile(path.join(dir, f), readRegularBytes(from, PROJECT_FILE_MAX), dir, { mode: statSync(from).mode & 0o777 });
     else replaceFile(path.join(dir, f), OWNER_FILE_EMPTY[f]!, dir);
   }
-  return writeExclude(dir);
 }
 
-/** Tell git in the place what isn't the agent's work (excludeLines): when a session starts, and after it makes a file a placeholder stood for (#601). */
-export function writeExclude(dir: string): { excludeSkipped?: string } {
-  const wanted = excludeLines(dir);
+/** Tell git in the place what isn't the agent's work (excludeLines): when a session starts, and after it makes a file a placeholder stood for (#601). `sandboxed`: whether the session has placeholders; by default as at its start. */
+export function writeExclude(dir: string, sandboxed?: boolean): { excludeSkipped?: string } {
   // Orchid's places are clones with a .git folder of their own. A .git file (a linked worktree or a
   // submodule) points at a git folder outside the place, which Orchid never writes: said, not silent.
   const dotGit = path.join(dir, ".git");
   const git = lstatSync(dotGit, { throwIfNoEntry: false });
   if (git?.isSymbolicLink()) throw new Error(`${dotGit} is a link; remove it, or make the place again.`);
   if (git?.isFile()) {
-    const lines = wanted.slice(0, OWNER_SESSION_FILES.length).join(" and ");
+    const lines = excludeLines(dir, false).join(" and ");
     return { excludeSkipped: `${dotGit} is a file pointing at another git folder, which Orchid does not write, so git there is not told to ignore ${lines}. Add them to that repository's info/exclude, or a commit in ${dir} may take them.` };
   }
   if (!git?.isDirectory()) return {};
@@ -150,7 +149,9 @@ export function writeExclude(dir: string): { excludeSkipped?: string } {
   // Read only a plain file of the place's own: never a link's or a hard link's target.
   const st = lstatSync(exclude, { throwIfNoEntry: false });
   const have = st?.isFile() && st.nlink === 1 ? readRegularFile(exclude, PROJECT_FILE_MAX) : "";
-  const kept = have.split(GIT_LINE).filter((l) => keepsExclude(l, wanted));
+  const lines = have.split(GIT_LINE);
+  const wanted = excludeLines(dir, sandboxed ?? lines.some(isPlaceholderLine));
+  const kept = lines.filter((l) => wanted.includes(l) || !isPlaceholderLine(l));
   while (kept.at(-1) === "") kept.pop();
   const next = [...kept, ...wanted.filter((l) => !kept.includes(l)), ""].join("\n");
   if (next === have && st?.isFile() && st.nlink === 1) return {};

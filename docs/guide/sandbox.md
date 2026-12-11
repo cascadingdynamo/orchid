@@ -52,7 +52,8 @@ and Seatbelt on macOS. Under `orchid supervise`, each worker runs in a session o
 - The orchestrator starts only Explore and Plan subagents, for reading and planning; a worker's
   session starts none.
 - No session lists or messages your other Claude Code sessions: the tools for it (`ListAgents`,
-  `SendMessage` and `SendToProject`) are off, and their sockets are hidden from shell commands.
+  `SendMessage` and `SendToProject`) are off, as are those for your cloud routines and claude.ai
+  Projects (`RemoteTrigger`, `Projects`), and their sockets are hidden from shell commands.
   The orchestrator reaches a worker through its brief and the stream's notes, which Orchid keeps,
   and a worker reaches the orchestrator with its last message (#602).
 

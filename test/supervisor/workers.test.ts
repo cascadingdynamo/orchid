@@ -298,7 +298,11 @@ describe("the worker pool (#106)", () => {
     const t = setup({ agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, required: false } });
     t.runner.support = { supported: false, missing: [], reason: "no sandbox here" };
     t.runner.script = () => new Promise(() => {});
+    execFileSync("git", ["init", "-q"], { cwd: t.a.worktree_path! });
     expect((await t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "x" })).sandbox).toBe("restricted");
+    // No sandbox, so no placeholders: whatever the worker makes is its own work (#601).
+    writeFileSync(path.join(t.a.worktree_path!, ".bashrc"), "work");
+    expect(execFileSync("git", ["status", "--porcelain"], { cwd: t.a.worktree_path!, encoding: "utf8" })).toContain("?? .bashrc\n");
     expect(t.ledger.listEvents({ kind: "worker.started" })[0]!.payload).toMatchObject({ agent: "wa", sandbox: "restricted" });
   });
 

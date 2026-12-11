@@ -98,8 +98,8 @@ describe("bashAllowed", () => {
 describe("decidePermission", () => {
   it("refuses to list or message other Claude Code sessions, and says what reaches a worker instead (#602)", () => {
     for (const ask of [orch, worker]) {
-      for (const tool of ["ListAgents", "SendMessage", "SendToProject", "SendToProjectContext"]) {
-        expect(ask(tool, { to: "x", message: "y" })).toEqual({ allow: false, reason: expect.stringMatching(new RegExp(`${tool} reaches the owner's other Claude Code sessions.*stream note`)) });
+      for (const tool of ["ListAgents", "SendMessage", "SendToProject", "SendToProjectContext", "Projects", "RemoteTrigger"]) {
+        expect(ask(tool, { to: "x", message: "y" })).toEqual({ allow: false, reason: expect.stringMatching(new RegExp(`${tool} reaches the owner's other Claude Code work.*stream note`)) });
       }
       expect(ask("Bash", { command: `node /opt/orchid/main.js stream note s "the registry is open now"` })).toEqual({ allow: true });
     }
