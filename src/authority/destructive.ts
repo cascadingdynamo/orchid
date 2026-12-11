@@ -10,6 +10,8 @@ import { gitSubcommand, parseGitArgs } from "./git-args.js";
 import { tryReal } from "./real-path.js";
 import { LINE_BREAK } from "../text/lines.js";
 import { localPathWords } from "./remote.js";
+import { argsOf } from "./line-disk.js";
+import { onlyNoLinkOptions, programWrites } from "./writes.js";
 
 /**
  * Commands that lose work for good (owner: "I've seen agents go 'sorry but I can't continue
@@ -173,11 +175,15 @@ export function sessionTmp(command: string, start: string): { tmpdirKnown: boole
   const unsure = walkCommands<boolean>(
     command,
     start,
-    (words, at, _depth, dynamic) => {
+    (words, at, _depth, dynamic, _patterns, sources) => {
       const name = commandName(words[0] ?? "");
       if (["alias", "hash", "enable", "source", ".", "eval"].includes(name)) redefines = shellSets = true;
-      // A link made on the line (`ln -s "$PWD" "$TMPDIR/w"`) isn't there to resolve before it runs.
-      if (name === "ln" || (name === "cp" && words.some((w) => /^-[a-zA-Z]*[sl]|^--(symbolic-)?link$/.test(w)))) shellSets = true;
+      // A link made on the line (`ln -s "$PWD" "$TMPDIR/w"`) isn't there to resolve before it runs. The
+      // table's answer (writes.ts): ln makes one, a move may move one, a copy with only no-link options none.
+      // A $TMPDIR word starts with the temp folder's "/", never an option.
+      const args = argsOf(words, dynamic, sources).map((a, k) => (TMP_WORD.exec(sources[k + 1]?.replace(/^"(.*)"$/, "$1") ?? "")?.[1] === "TMPDIR" ? { text: "/t", source: "/t" } : a));
+      const w = programWrites(name, args);
+      if (typeof w === "string" || w.some((x) => x.link !== undefined && (x.link.how === "link" || x.link.ifMoved !== undefined || !onlyNoLinkOptions(name, args)))) shellSets = true;
       for (const n of assignedVariables(words, dynamic)) note(n);
       // A prefix (`PATH=./bin mktemp`) sets these for that command, or bare ones before it.
       if ("TMPDIR" in at.env || "PATH" in at.env) note("PATH");

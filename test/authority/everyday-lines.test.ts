@@ -341,7 +341,8 @@ describe("everyday lines through both checks, sandboxed (#598, #599)", () => {
     for (const command of ['cd "$(echo sub)" && rm -rf deep', 'cd "$(echo ../..)" && rm -rf repo-worktrees', 'cd "$(echo ~)" && rm -rf Projects', 'PATH=./bin:$PATH; d=$(mktemp -d); rm -rf "$d/src"', "read -r TMP''DIR <<< /wt; rm -rf \"$TMPDIR/src\"",
       'TMPDIR=.; printf x > "$TMPDIR/src/a.ts"', 'printf x > "$TMPDIR/../a.ts"', 'd=$(mktemp -d ./x.XXX); printf x > "$d/a.ts"', 'd=$(mktemp -d); d=src; rm -rf "$d"', 'D=$TMPDIR/r1; D=src; rm -rf $D', 'alias mktemp=pwd; d=$(mktemp -d); rm -rf "$d/src"',
       'cd "$TMPDIR"; rm -rf src', 'cd "$TMPDIR/.." && rm -rf s1', 'TMPDIR=/x; cd "$TMPDIR" && rm -rf src', 'export TMPDIR=.; bash "$TMPDIR/run.sh"', 'bash "$X/run.sh"', 'tee "$X/o.txt"',
-      'rm -rf "$TMPDIR/w/src"', 'printf x > "$TMPDIR/w/src/a.ts"', 'ln -s "$PWD" "$TMPDIR/v"; rm -rf "$TMPDIR/v/src"', 'bash -c "$TMPDIR/run.sh; git push"'])
+      'rm -rf "$TMPDIR/w/src"', 'printf x > "$TMPDIR/w/src/a.ts"', 'ln -s "$PWD" "$TMPDIR/v"; rm -rf "$TMPDIR/v/src"', 'cp -s "$PWD" "$TMPDIR/v"; rm -rf "$TMPDIR/v/src"',
+      'O=-s; cp $O "$PWD" "$TMPDIR/v"; rm -rf "$TMPDIR/v/src"', 'mv lnk "$TMPDIR/v"; rm -rf "$TMPDIR/v/src"', 'bash -c "$TMPDIR/run.sh; git push"'])
       expect(runs(command), command).toBe(false);
     // Restricted mode is as strict as before.
     const restricted = (command: string) => decidePermission("Bash", { command }, { root, worktree: place, cwd: place, agentId: "w", restricted: true, state }, DEFAULT_CONFIG).allow;

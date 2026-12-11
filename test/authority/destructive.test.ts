@@ -45,7 +45,8 @@ describe("destructive commands: permanent deletion", () => {
     }
     const s = state({ changed: [{ path: "work/new.txt", status: "A" }] });
     mkdirSync(path.join(place, "sub"));
-    const scope = { root: repo, worktree: place, cwd: place, base: "main", state: s, tmp: "/tmp" };
+    // The worker's own temp folder, as the supervisor knows it: `$TMPDIR` paths are judged in it.
+    const scope = { root: repo, worktree: place, cwd: place, base: "main", state: s, tmp: "/tmp", ownTmp: tempDir() };
     const judge = (command: string, unlisted: ((p: string) => boolean) | undefined = () => true) => destructiveCommand(command, { ...scope, unlisted });
     for (const command of ['rm "$f"', "rm *.log", "rm ./*.log", "ls | xargs rm", "find . -name '*.orig' -delete", 'mv "$f" out/', 'cp "$f" work/', 'cp "$f" keys/', 'cp "$f" .', 'cp out/a.txt "$d"'])
       expect(judge(command), command).toMatchObject({ class: "never", problem: expect.stringMatching(/name them: `rm a\.log b\.log`|Name each file from your worktree/) });

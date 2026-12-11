@@ -28,7 +28,7 @@ const EXEMPT: { file: string; holds: string; why: string }[] = [
   { file: "streams/landing.ts", holds: "gitLanding(words.slice(1)", why: "reads git only, whose remotes its own rules judge" },
   { file: "streams/landing.ts", holds: 'x === "stream" && words[i + 1] === "merge"', why: "looks for `orchid stream merge` only" },
   { file: "supervisor/restricted.ts", holds: "assignedVariables(words, dynamic).length", why: "reads variables and builtins only (lineSetsEnv)" },
-  { file: "authority/destructive.ts", holds: '["alias", "hash", "enable", "source", ".", "eval"].includes(commandName(words[0]', why: "reads which variables the line sets and the program's name only, to tell whether $TMPDIR and mktemp are the session's own (#617)" },
+  { file: "authority/destructive.ts", holds: '["alias", "hash", "enable", "source", ".", "eval"].includes(name)', why: "reads which variables the line sets and the program's name only, to tell whether $TMPDIR and mktemp are the session's own (#617)" },
   { file: "authority/git-line.ts", holds: "words.some((w) => /^git$/i.test(", why: "looks for git and a shell's script in the temp folder only, never judging a word as a local path (#617)" },
   {
     file: "supervisor/permissions.ts",

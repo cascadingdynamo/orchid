@@ -10,6 +10,8 @@ import { gitSubcommand, parseGitArgs } from "./git-args.js";
 import { tryReal } from "./real-path.js";
 import { LINE_BREAK } from "../text/lines.js";
 import { localPathWords } from "./remote.js";
+import { argsOf } from "./line-disk.js";
+import { onlyNoLinkOptions, programWrites } from "./writes.js";
 /** What a destructive command does, as the owner's question says it (src/authority/approval.ts): one wording for every caller. */
 export const destructiveRisk = (kind) => (kind === "history" ? "rewrites or deletes git history" : kind === "discard" ? "throws away uncommitted work" : "deletes work for good");
 /** Whether `p` is in `dir`, as written: both must already be resolved (resolvePath, place). */
@@ -106,12 +108,16 @@ export function sessionTmp(command, start) {
             values.set(name, value);
     };
     // A wrapper's or shell's words the walk can't follow run in a child process, which sets nothing here; a line it can't read may.
-    const unsure = walkCommands(command, start, (words, at, _depth, dynamic) => {
+    const unsure = walkCommands(command, start, (words, at, _depth, dynamic, _patterns, sources) => {
         const name = commandName(words[0] ?? "");
         if (["alias", "hash", "enable", "source", ".", "eval"].includes(name))
             redefines = shellSets = true;
-        // A link made on the line (`ln -s "$PWD" "$TMPDIR/w"`) isn't there to resolve before it runs.
-        if (name === "ln" || (name === "cp" && words.some((w) => /^-[a-zA-Z]*[sl]|^--(symbolic-)?link$/.test(w))))
+        // A link made on the line (`ln -s "$PWD" "$TMPDIR/w"`) isn't there to resolve before it runs. The
+        // table's answer (writes.ts): ln makes one, a move may move one, a copy with only no-link options none.
+        // A $TMPDIR word starts with the temp folder's "/", never an option.
+        const args = argsOf(words, dynamic, sources).map((a, k) => (TMP_WORD.exec(sources[k + 1]?.replace(/^"(.*)"$/, "$1") ?? "")?.[1] === "TMPDIR" ? { text: "/t", source: "/t" } : a));
+        const w = programWrites(name, args);
+        if (typeof w === "string" || w.some((x) => x.link !== undefined && (x.link.how === "link" || x.link.ifMoved !== undefined || !onlyNoLinkOptions(name, args))))
             shellSets = true;
         for (const n of assignedVariables(words, dynamic))
             note(n);
