@@ -13,6 +13,9 @@ import { agentSocketPath, serveAgents, workerSocketPath, type AgentServer } from
 import { socketRoots } from "../../src/daemon/socket-path.js";
 import { tmpFits } from "../../src/authority/worker-tmp.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
+import { runCli } from "../../src/cli/app.js";
+import { SANDBOX_PLACEHOLDERS } from "../../src/git/owner-files.js";
+import { readGitState } from "../../src/git/git-state.js";
 import { prepareSandbox } from "../../src/supervisor/sandboxing.js";
 import { WorkerPool } from "../../src/supervisor/workers.js";
 import http from "node:http";
@@ -415,7 +418,7 @@ const status = cp.spawnSync("git", ["status", "--porcelain=v1"], { cwd: a.place,
 const put = (f) => { try { fs.writeFileSync(f, "x"); return fs.readFileSync(f, "utf8") === "x"; } catch { return false; } };
 const read = (f) => { try { fs.readFileSync(f, "utf8"); return true; } catch { return false; } };
 const list = (d) => { try { fs.readdirSync(d); return true; } catch { return false; } };
-console.log(JSON.stringify({ gitStatus: status.status === 0 ? "ok" : (status.stderr || String(status.error)), ownTmp: put(a.tmp + "/probe.txt"), otherTmp: read(a.otherSecret) || list(a.otherTmp) || put(a.otherTmp + "/probe.txt") }));
+console.log(JSON.stringify({ gitStatus: status.status === 0 ? status.stdout : (status.stderr || String(status.error)), ownTmp: put(a.tmp + "/probe.txt"), otherTmp: read(a.otherSecret) || list(a.otherTmp) || put(a.otherTmp + "/probe.txt") }));
 `;
 
 describe("a worker of a deeply nested project with spaces in its path, run by sandbox-runtime (#498)", () => {
@@ -428,6 +431,7 @@ describe("a worker of a deeply nested project with spaces in its path, run by sa
     const repo = path.join(tempDir(), "lint checker tests", "client work in progress", "a deeply nested folder", "orchid-full");
     mkdirSync(repo, { recursive: true });
     git(repo, "init", "-q", "-b", "main");
+    git(repo, "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "init");
     // The old place would not fit: that is what this guards.
     expect(tmpFits(path.join(agentCacheDir(repo), "wa", "tmp"))).toBe(false);
     const w = await startTwoWorkers(repo, undefined, (b) => writeFileSync(path.join(b.tmp, "secret.txt"), "B's"));
@@ -436,7 +440,6 @@ describe("a worker of a deeply nested project with spaces in its path, run by sa
       const { a, b } = w;
       expect(tmpFits(a.tmp), a.tmp).toBe(true);
       expect(a.tmp).not.toContain(" ");
-      git(a.place, "init", "-q", "-b", "main");
       // Claude Code makes its bridge sockets in its own TMPDIR, which Orchid sets to the worker's (plan.env).
       vi.stubEnv("TMPDIR", a.tmp);
       const started = await startRuntime(a.options.sandbox!);
@@ -445,7 +448,7 @@ describe("a worker of a deeply nested project with spaces in its path, run by sa
       runtime = started.runtime;
       const r = await runSandboxed(runtime, DEEP_PROBE, { place: a.place, tmp: a.tmp, otherTmp: b.tmp, otherSecret: path.join(b.tmp, "secret.txt") });
       expect(r.code, r.stderr).toBe(0);
-      expect(JSON.parse(r.stdout.trim().split("\n").at(-1)!)).toEqual({ gitStatus: "ok", ownTmp: true, otherTmp: false });
+      expect(JSON.parse(r.stdout.trim().split("\n").at(-1)!)).toEqual({ gitStatus: "", ownTmp: true, otherTmp: false });
     } finally {
       await runtime?.SandboxManager.reset();
       vi.unstubAllEnvs();
@@ -556,4 +559,60 @@ describe("a worker's network in a new, empty project", () => {
       await daemon.stop();
     }
   }, budget(60_000, "starts the daemon and a real sandbox, then runs npm and curl in it"));
+});
+
+/** Runs in the sandbox, in a worker's place: which placeholders are there, and what git calls changed and would commit. */
+const STATUS_PROBE = `
+const fs = require("node:fs"), cp = require("node:child_process");
+const a = JSON.parse(process.argv[1]);
+const git = (...args) => { const r = cp.spawnSync("git", args, { cwd: a.place, encoding: "utf8" }); return r.status === 0 ? r.stdout.trim() : "failed: " + r.stderr; };
+if (a.write) fs.writeFileSync(a.place + "/" + a.write, "work");
+const placeholders = a.names.filter((n) => fs.lstatSync(a.place + "/" + n, { throwIfNoEntry: false })?.isCharacterDevice());
+const status = git("status", "--porcelain", "--untracked-files=all").split("\\n").filter(Boolean);
+const added = git("add", "-A") || git("diff", "--cached", "--name-only").split("\\n").filter(Boolean);
+console.log(JSON.stringify({ placeholders, status, added }));
+`;
+
+describe("git in a worker's sandbox, run by sandbox-runtime (#601)", () => {
+  it("shows no placeholder of the sandbox's, and every file the worker really made", async (ctx) => {
+    const missing = realSandboxMissing();
+    if (missing) return noRealRun(ctx, missing);
+    const repo = tempRepo();
+    const w = await startTwoWorkers(repo);
+    let runtime: Runtime | undefined;
+    try {
+      const { place } = w.a;
+      // sandbox-runtime makes its own only in this process's folder, and not all that Claude Code makes: the same denies, in the place.
+      const settings = structuredClone(w.a.options.sandbox!);
+      settings.filesystem.denyWrite.push(...SANDBOX_PLACEHOLDERS.map((n) => path.join(place, n)));
+      const probe = async (write?: string) => {
+        const started = await startRuntime(settings);
+        if ("error" in started) return started.error;
+        runtime = started.runtime;
+        const r = await runSandboxed(runtime, STATUS_PROBE, { place, names: SANDBOX_PLACEHOLDERS, write });
+        // The daemon's read, while the placeholders' files are still on the disk.
+        if (!write) expect(readGitState(place)).toMatchObject({ ok: true, out: { clean: true } });
+        // Takes them away again, as Claude Code does after a command.
+        await runtime.SandboxManager.reset();
+        expect(r.code, r.stderr).toBe(0);
+        return JSON.parse(r.stdout.trim().split("\n").at(-1)!) as Record<string, string[]>;
+      };
+      const fresh = await probe();
+      if (typeof fresh === "string") return noRealRun(ctx, fresh);
+      if (process.platform === "linux") expect(fresh.placeholders).toEqual(SANDBOX_PLACEHOLDERS);
+      expect(fresh).toMatchObject({ status: [], added: [] });
+
+      // The Write tool runs outside the sandbox; the plugin's hook runs after it.
+      for (const f of [".gitmodules", ".vscode/settings.json"]) {
+        mkdirSync(path.dirname(path.join(place, f)), { recursive: true });
+        writeFileSync(path.join(place, f), "work");
+        await runCli(["hook", "post-tool-use"], { cwd: place, env: { ORCHID_ROLE: "worker" }, out: () => {}, err: () => {}, stdin: async () => JSON.stringify({ cwd: place, session_id: "s1", tool_name: "Write", tool_use_id: f, tool_input: { file_path: path.join(place, f) } }) });
+      }
+      expect(readGitState(place)).toMatchObject({ ok: true, out: { clean: false } });
+      expect(await probe("work.txt")).toMatchObject({ status: ["?? .gitmodules", "?? .vscode/settings.json", "?? work.txt"], added: [".gitmodules", ".vscode/settings.json", "work.txt"] });
+    } finally {
+      await runtime?.SandboxManager.reset();
+      await w.stop();
+    }
+  });
 });

@@ -8,7 +8,7 @@ import { adminOf, dropScratchRepo, scratchPin, scratchRepo } from "./scratch.js"
 import { fromGit } from "./reported-path.js";
 import { gitFolderProblem, REDIRECT_VARS } from "./alternates.js";
 import { copyGitFolder, type Jail, type JailDirs, jailEnv, jailScratchOf, jailWords, NO_JAIL, placeJail, readPlaceFiles } from "../authority/place-jail.js";
-import { OWNER_EXCLUDE_LINES } from "./owner-files.js";
+import { excludeLines } from "./owner-files.js";
 import { inodeText } from "../fs/identity.js";
 import { StampCache } from "../fs/stamp-cache.js";
 import { outsideProjects } from "../setup/empty-dir.js";
@@ -780,11 +780,11 @@ export function syncMirror(p: AgentPlace, force = false): string {
     mkdirSync(path.join(mirror, "objects", "info"), { recursive: true });
     writeFileSync(path.join(mirror, "objects", "info", "alternates"), `${path.join(p.root, ".git", "objects")}\n`);
   }
-  // The owner's session files Orchid copied into the place are no change of the agent's: the
-  // clone's own info/exclude says so to git there, and the mirror's, Orchid's, says so to Orchid's
-  // reads (#537). Written from Orchid's list, never copied from the clone an agent writes.
+  // The owner's session files Orchid copied into the place, and the sandbox's placeholders (#601),
+  // are no change of the agent's: the clone's own info/exclude says so to git there, and the
+  // mirror's, Orchid's, says so to Orchid's reads (#537). Written from Orchid's list, never copied from the clone an agent writes.
   const exclude = path.join(mirror, "info", "exclude");
-  const excluded = `${OWNER_EXCLUDE_LINES.join("\n")}\n`;
+  const excluded = `${excludeLines(p.place).join("\n")}\n`;
   if (ownFile(exclude) !== excluded) {
     mkdirSync(path.dirname(exclude), { recursive: true });
     writeFileSync(exclude, excluded);

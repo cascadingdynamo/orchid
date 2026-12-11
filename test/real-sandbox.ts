@@ -2,13 +2,12 @@ import { execFile } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { onPath, type SandboxSettings } from "../src/authority/sandbox.js";
-import { orchestratorPlace } from "../src/git/admin.js";
+import { addStreamWorktree, orchestratorPlace } from "../src/git/admin.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../src/config.js";
 import { agentSocketPath, serveAgents, type AgentServer } from "../src/daemon/rpc.js";
 import { FakeSessionRunner } from "../src/supervisor/fake.js";
 import type { StartOptions } from "../src/supervisor/session.js";
 import { WorkerPool } from "../src/supervisor/workers.js";
-import { worktreesRoot } from "../src/authority/index.js";
 import { testProject } from "./helpers.js";
 
 /**
@@ -146,11 +145,7 @@ export async function startTwoWorkers(repo: string, config: OrchidConfig = DEFAU
     serve: (socket, bound) => serveAgents(socket, async () => 0, { bound }),
     hooks: () => ({ canUseTool: async () => ({ allow: true }), onSkill: () => {}, afterBash: () => undefined }),
   });
-  const place = (n: string) => {
-    const d = path.join(worktreesRoot(repo), n);
-    mkdirSync(d, { recursive: true });
-    return d;
-  };
+  const place = (n: string) => addStreamWorktree(repo, n, `orchid/${n}`, "HEAD");
   project.ledger.registerAgent({ id: "wa", role: "worker", worktree_path: place("a"), status: "queued" });
   project.ledger.registerAgent({ id: "wb", role: "worker", worktree_path: place("b"), status: "queued" });
   // The shared socket, as the daemon serves it: a worker's sandbox must not reach it.

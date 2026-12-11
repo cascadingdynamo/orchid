@@ -68,7 +68,8 @@ function startWorker(cmd: string, workers: "sessions" | "subagents"): string[] {
   return [
     `  Start it in a session of its own: \`${cmd} agent start <id> --type <type> --prompt - <<'EOF'\` with its brief on the`,
     "  following lines and EOF last. Its sandbox writes only its own worktree, and its last message comes back to you as a",
-    "  message from Orchid when it finishes. Explore and Plan subagents are fine for reading; Orchid's types never run as subagents.",
+    "  message from Orchid when it finishes. You can't message it while it runs: leave word for the stream's next worker with",
+    `  \`${cmd} stream note <stream> "..."\`. Explore and Plan subagents are fine for reading; Orchid's types never run as subagents.`,
   ];
 }
 

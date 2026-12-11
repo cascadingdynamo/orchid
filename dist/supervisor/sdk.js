@@ -44,6 +44,8 @@ export function sdkOptions(options) {
         sdkOptions.pathToClaudeCodeExecutable = programPath(options.claudeExecutable);
     if (options.allowedTools?.length)
         sdkOptions.allowedTools = options.allowedTools;
+    if (options.disallowedTools)
+        sdkOptions.disallowedTools = options.disallowedTools;
     if (options.tools)
         sdkOptions.tools = options.tools;
     // Checked against SDK 0.3.336's Options.sandbox (SandboxSettings) and Claude Code 2.1.336 by a real run (scripts/sandbox-real-run.ts).
