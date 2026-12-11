@@ -7,7 +7,7 @@ import { servesOf } from "../direction/record.js";
 import { isGeneratedId } from "../ledger/task-ids.js";
 import { isSpikeTask } from "./spike.js";
 import { objectiveOf, uncovered } from "./checklist.js";
-import { verification, verifiedKey, workState, type Verification } from "./work-state.js";
+import { forgetVerification, verification, verifiedKey, workState, type Verification } from "./work-state.js";
 import { LINE_BREAK } from "../text/lines.js";
 
 export { issueChecklist, taskChecklist } from "./checklist.js";
@@ -231,8 +231,8 @@ export function wantVerification(ledger: Ledger, stream: string): void {
     ledger.setSetting(wantedKey(t.id), "1");
     // Objective work landing after its whole-request check passed: that check runs again on main (#620).
     const root = t.parent ? undefined : objectiveOf(ledger, t)?.root;
-    if (root && root.id !== t.id && ledger.getSetting(verifiedKey(root.id))) {
-      ledger.setSetting(verifiedKey(root.id), "");
+    if (root && root.id !== t.id && verification(ledger, root.id)) {
+      forgetVerification(ledger, root.id);
       ledger.setSetting(wantedKey(root.id), "1");
     }
   }
