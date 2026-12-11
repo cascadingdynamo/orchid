@@ -2,7 +2,7 @@ import { issueAuthor } from "../streams/verify.js";
 import { evidenceIdentity, failureEvidence } from "./evidence.js";
 import { NEXT_RELEASE, getGoal } from "./goals.js";
 import { getPurpose, shortPurpose } from "./purpose.js";
-import { claimEvidence, noteFinding, recordServes, servesOf } from "./record.js";
+import { claimEvidence, noteFinding, recordServes, relayedText, servesOf } from "./record.js";
 /**
  * Every task names what it serves (owner, 2026-12-05, after the first self-run "worked on the
  * wrong things": hardening for its own sake, findings from file-size sweeps, follow-ups it gave
@@ -80,9 +80,7 @@ function notTheOwners(ledger, ref) {
         const who = issueAuthor(ledger, Number(issue[1]));
         return who === "owner" ? undefined : `Issue #${issue[1]} is ${who === "unknown" ? "not one Orchid has seen the owner file" : "not the owner's"}, so it is not an owner request.`;
     }
-    const msg = /\/channels\/[^/]+\/(\d+)\/(\d+)/.exec(ref);
-    const relayed = msg ? ledger.getSetting(`relay:${msg[2]}`) : undefined;
-    if (relayed && JSON.parse(relayed).channelId === msg[1])
+    if (relayedText(ledger, ref) !== undefined)
         return undefined;
     return "That Discord message is not one the owner sent Orchid, so it is not an owner request.";
 }

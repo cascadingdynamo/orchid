@@ -341,7 +341,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const roadmapPass = async (r: Pick<RunningProject, "entry" | "project" | "supervisor">, cfg: OrchidConfig, lookup: IssueLookup | undefined) => {
     const done = await checkRoadmapDone(r.project.ledger, cfg, r.project.paths.dir, r.project.paths.root, lookup);
     if (done.say) log(`[${r.entry.name}] ${done.say}`);
-    if (done.changed === "entered") log(`[${r.entry.name}] ${roadmapDoneLine(cfg.hookCommand)}`);
+    // A standalone objective's line (done.say) already says it is in Maintenance (#621).
+    if (done.changed === "entered" && !done.say) log(`[${r.entry.name}] ${roadmapDoneLine(cfg.hookCommand)}`);
     if (done.changed === "left") log(`[${r.entry.name}] new work is queued: Idle (roadmap done) is off, and development continues.`);
     if (done.changed) r.supervisor?.noticeIdle();
   };

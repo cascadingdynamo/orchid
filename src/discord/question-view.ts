@@ -131,6 +131,8 @@ function choiceButtons(q: Question, pollClosed: boolean): Button[] {
   }
   if (q.kind === "text") {
     return [
+      // A drafted answer (#621) is taken in one press; Answer opens the form with it filled in, to edit.
+      ...(q.recommended ? [{ id: `q:${q.id}:take`, label: `${STAR}Use this answer`, style: "success" as const }] : []),
       { id: `q:${q.id}:form`, label: "Answer", style: "primary" },
       { id: `q:${q.id}:later`, label: "Answer later", style: "secondary" },
     ];

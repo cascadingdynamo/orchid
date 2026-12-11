@@ -32,6 +32,19 @@ A project's first plan comes from you, not from what Orchid finds in the repo
   are listed in the question as input, and the first is recommended);
 - what is out of scope (Orchid writes it under the purpose in ROADMAP.md and plans no work for it).
 
+When your own message already says what a question asks (a detailed request names the purpose,
+what to build or what to leave out), the orchestrator drafts that answer from your words
+(`orchid plan draft-answer`, once per question): **⭐ Use this answer** takes it in one press, and
+**Answer** opens the form with it filled in. Nothing waits on these questions: the work you asked
+for goes ahead, and completing it puts Orchid in Maintenance ([actors](actors.md)) (#621).
+
+**Your request is the authority** (#620). A task filed for your Discord message keeps it, word for
+word, as you sent or last edited it: `orchid next` quotes it when the task is planned, `orchid task
+show` shows it, and its lines head the verifier's checklist. A plan is derived from it: one that
+drops something you asked for, or adds something you excluded, is corrected by the orchestrator,
+and if it still lands that way the check fails and the task is planned again. You are asked only
+for real ambiguity, infeasibility or a material trade-off, once; your answer amends the request.
+
 A project that already has release goals is not asked. Nor is a project with no release goal
 that setup or adopt never asked: Orchid does not ask on its own. Its open ROADMAP.md or TODO.md
 sections stand for your intent, the orchestrator drafts from them, and each piece question below

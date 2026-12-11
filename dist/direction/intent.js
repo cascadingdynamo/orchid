@@ -4,7 +4,7 @@ import { requireOwnerDecision } from "../authority/owner-only.js";
 import { ownerAnswered } from "../authority/tags.js";
 import { consumeAnswer } from "../ledger/answers.js";
 import { roadmapLeaves } from "../ledger/plans.js";
-import { own } from "../ledger/questions.js";
+import { normalizeQuestion, own } from "../ledger/questions.js";
 import { listGoals } from "./goals.js";
 import { lstatSync } from "node:fs";
 import { fileProblemOf, findPurpose, getPurpose, hasOutOfScopeSection, hasPurposeSection, rulesNothingOut, setPurpose, withOutOfScope, withPurposeSection } from "./purpose.js";
@@ -137,6 +137,25 @@ export function askIntent(ledger, name, found) {
         asked.push(ask);
     }
     return { asked };
+}
+/**
+ * Draft an answer to an open intent question from what the owner already said (#621): a detailed
+ * request often names the purpose, what to build and what to leave out. The draft is the question's
+ * recommendation, shown with ⭐ and taken in one press; it is never the answer until the owner picks
+ * it, and the question stays open without blocking any work. Checked as any asker's recommendation is.
+ */
+const DRAFTED = "a drafted answer";
+export function draftIntentAnswer(ledger, kind, text, why, by) {
+    if (!INTENT_KINDS.includes(kind))
+        throw new Error(`The kind is one of ${INTENT_KINDS.join(", ")}.`);
+    const q = latest(ledger, kind);
+    if (q?.status !== "open")
+        throw new Error(`No ${kind} question is open${q ? ` (question #${q.id} is answered)` : ""}, so there is nothing to draft.`);
+    // One draft per question: a second could swap what the owner read before they press (#621).
+    if (ledger.listEvents({ kind: "question.updated", limit: 100_000 }).some((e) => e.payload.id === q.id && e.payload.why === DRAFTED))
+        throw new Error(`Question #${q.id} already has a drafted answer; the owner takes it or answers their own way.`);
+    const rec = normalizeQuestion({ text: "draft", kind: "text", recommend: cut(text.trim(), 300), why }, Date.now());
+    return ledger.recommendAnswer(q.id, rec.recommended, rec.recommend_why, by, DRAFTED);
 }
 /**
  * The intent questions whose answer is still to come into the plan: of a kind not applied yet, and

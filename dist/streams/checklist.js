@@ -1,4 +1,5 @@
 import { doneWhenLines, taskDoneWhen } from "../ledger/selfcheck.js";
+import { ownerRequest } from "../direction/record.js";
 import { LINE_BREAK } from "../text/lines.js";
 /**
  * An issue's close checklist and when a verifier's report covers it. Shared by verify.ts (what is
@@ -21,10 +22,28 @@ export function issueChecklist(body, title) {
     const unique = [...new Set(points.map((p) => p.trim()).filter(Boolean))];
     return unique.length ? unique : [title];
 }
-/** The task's close checklist: its issue's points, then its plan's Done when lines. */
+/**
+ * The owner's request message as a checklist (#620): every line they wrote, outside code blocks,
+ * bullet or not, less a lead-in that ends with ":". A request is short and all of it is theirs, so
+ * nothing is dropped: an exclusion in a sentence ("Do not add X") counts as much as a bullet.
+ */
+export function requestChecklist(text) {
+    const points = text
+        .replace(/```[\s\S]*?```/g, "")
+        .split(LINE_BREAK)
+        .map((l) => l.replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, "").trim())
+        .filter((l) => l && !l.endsWith(":"));
+    return [...new Set(points)];
+}
+/**
+ * The task's close checklist: its issue's points, or else the owner's request message's (#620),
+ * then its plan's Done when lines. The plan is derived from the request: passing the plan alone is
+ * not delivering what was asked.
+ */
 export function taskChecklist(ledger, task, body) {
     const issueBody = body ?? (task.issue ? ledger.getSetting(`github.body:${task.issue}`) : undefined) ?? undefined;
-    return [...new Set([...issueChecklist(issueBody, task.title), ...taskDoneWhen(ledger, task)])];
+    const request = issueBody === undefined ? ownerRequest(ledger, task.id) : undefined;
+    return [...new Set([...(request ? requestChecklist(request.text) : issueChecklist(issueBody, task.title)), ...taskDoneWhen(ledger, task)])];
 }
 const norm = (s) => s.toLowerCase().replace(/[`*_"'.,:;!?()]/g, "").replace(/\s+/g, " ").trim();
 /** A claim shorter than this matches only a point it equals: "- [x] => fine" once matched every point. */

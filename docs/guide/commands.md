@@ -123,6 +123,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid goal drop <name>`: Owner only: drop a release goal. New work for it waits in Next release.
 - `orchid plan`: The first plan, drafted from the owner's intent as pieces (goals, then the tasks under each), each accepted, changed or dropped by the owner; a goal's Accept takes the tasks its question lists.
 - `orchid plan show`: Each drafted goal with its tasks under it, and where each stands: draft, asked, accepted or dropped.
+- `orchid plan draft-answer <kind> <text>`: Draft the answer to an open setup question (purpose, release or out-of-scope) from what the owner already said. The owner takes it in one press, or answers their own way.
 - `orchid plan propose-goal <name>`: Draft a release goal for the owner to accept, change or drop. It becomes a goal only when they accept it.
 - `orchid plan propose-task <id> <title>`: Draft a task under a drafted or set goal. It is asked once its goal is accepted, and becomes a planned task only when the owner accepts it.
 - `orchid plan apply`: Owner only, in your own terminal with Orchid stopped: apply your answers about the intent and the plan pieces now, and ask the next pieces. Orchid does this itself every minute while it runs; from anyone else this applies nothing.

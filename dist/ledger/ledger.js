@@ -469,6 +469,17 @@ export class Ledger {
     markActed(id) {
         this.db.prepare("UPDATE questions SET acted_at = COALESCE(acted_at, ?) WHERE id = ?").run(this.ts(), id);
     }
+    /** Offer a recommended answer on an open question: shown with ⭐, never picked for the owner (#621). */
+    recommendAnswer(id, recommended, why, by, reason) {
+        return this.db.transaction(() => {
+            const q = this.getQuestion(id);
+            if (q?.status !== "open")
+                throw new Error(`Question #${id} is not open.`);
+            this.db.prepare("UPDATE questions SET recommended = ?, recommend_why = ? WHERE id = ?").run(recommended, why, id);
+            this.event("question.updated", { id, from: q.text, why: reason, by });
+            return this.getQuestion(id);
+        })();
+    }
     /** The owner's note on a question, passed to the orchestrator with the answer. */
     addQuestionNote(id, note, windowMs) {
         return this.db.transaction(() => {

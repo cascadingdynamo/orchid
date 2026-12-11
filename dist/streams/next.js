@@ -388,10 +388,12 @@ export function nextWork(ledger, config, orchidDir, root, options = {}) {
         parts.push(`${t.id} landed and waits for its verifier`);
     for (const r of pendingBlindReviews(ledger))
         parts.push(`stream ${r.stream} waits for its blind review`);
-    if (parts.length)
+    // Inbox items are the owner's to promote, not open work: alone, they do not hold "done" back (#621).
+    const inboxOnly = !!inbox && parts.length === 1;
+    if (parts.length && !(inboxOnly && tasks.some((t) => t.status === "done")))
         return { action: "wait", reason: parts.join(". ") + "." };
     if (tasks.some((t) => t.status === "done"))
-        return { action: "wait", reason: ROADMAP_MAY_BE_DONE };
+        return { action: "wait", reason: inboxOnly ? `${ROADMAP_MAY_BE_DONE} ${parts[0]}.` : ROADMAP_MAY_BE_DONE };
     const questions = openQuestions.map((q) => `#${q.id}`);
     return {
         action: "wait",
