@@ -33,6 +33,13 @@ export interface Policy {
   test: { os: string; node: string; shards: number; timeout: number }[];
   probes: { os: string }[];
   readme: { os: string; node: string }[];
+  /**
+   * The terminal journeys (#544, #534): a suite that drives the real CLI in a terminal. It runs only
+   * where it is relevant: a change to one of `paths`, a release branch matching `releaseBranch`
+   * (the 0.x.0 releases), or a manual run. Each platform still waits for a landing candidate when
+   * the project marks it costly, as the test jobs do.
+   */
+  journeys?: { paths: string[]; releaseBranch: string; run: { os: string; node: string }[] };
 }
 
 export interface PlanInput {
@@ -49,6 +56,8 @@ export interface PlanInput {
   lines?: string[];
   /** CI has no other run queued or running, so an early costly run takes nothing from anyone. */
   idle?: boolean;
+  /** The branch a pull request comes from (a release PR's is release/<tag>), if any. */
+  headRef?: string;
 }
 
 export interface Plan {
@@ -62,6 +71,10 @@ export interface Plan {
   parts: { os: string; node: string; shards: number }[];
   probes: { os: string }[];
   readme: { os: string; node: string }[];
+  /** The terminal journey jobs, when the journeys concern this head. */
+  journeys: { os: string; node: string }[];
+  /** Why the journeys run on this head, or why they don't. */
+  journeysWhy: string;
 }
 
 /** A path glob (`**` any folders, `*` within one name) as a regular expression. */
@@ -102,6 +115,18 @@ export function relevance(policy: Policy, platform: string, input: PlanInput): s
   return undefined;
 }
 
+/** Why the terminal journeys concern this head, or undefined when they don't. */
+export function journeysRelevance(policy: Policy, input: PlanInput): string | undefined {
+  const j = policy.journeys;
+  if (!j) return undefined;
+  if (input.event === "workflow_dispatch") return "a manual run runs every suite";
+  if (input.headRef && new RegExp(j.releaseBranch).test(input.headRef)) return `${input.headRef} is a release that runs every journey`;
+  if (input.event !== "pull_request") return undefined;
+  if (!input.changed) return "the changed files could not be read";
+  const file = input.changed.find((f) => matches(j.paths, f));
+  return file ? `${file} is on a journey's path` : undefined;
+}
+
 export function planCi(policy: Policy, input: PlanInput): Plan {
   const candidate = isCandidate(policy, input);
   const run: Record<string, string> = {};
@@ -118,6 +143,7 @@ export function planCi(policy: Policy, input: PlanInput): Plan {
   }
   // A platform the file does not describe is never deferred: only the project's own say defers.
   const on = (os: string) => !(os in deferred);
+  const journeysWhy = journeysRelevance(policy, input);
   const test = policy.test.filter((t) => on(t.os)).flatMap((t) => Array.from({ length: t.shards }, (_, i) => ({ os: t.os, node: t.node, shard: i + 1, shards: t.shards, timeout: t.timeout })));
   return {
     candidate,
@@ -127,6 +153,8 @@ export function planCi(policy: Policy, input: PlanInput): Plan {
     parts: policy.test.filter((t) => on(t.os) && t.shards > 1).map((t) => ({ os: t.os, node: t.node, shards: t.shards })),
     probes: policy.probes.filter((p) => on(p.os)),
     readme: policy.readme.filter((r) => on(r.os)),
+    journeys: journeysWhy ? (policy.journeys?.run ?? []).filter((r) => on(r.os)) : [],
+    journeysWhy: journeysWhy ?? "no change on a journey's path, and not a release",
   };
 }
 
@@ -137,6 +165,7 @@ export function checkNames(plan: Plan): string[] {
     ...plan.parts.map((p) => `${p.os} · Node ${p.node}`),
     ...plan.probes.map((p) => `Guarantee probes · ${p.os}`),
     ...plan.readme.map((r) => `README install · ${r.os} · Node ${r.node}`),
+    ...plan.journeys.map((r) => `Terminal journeys · ${r.os} · Node ${r.node}`),
   ];
 }
 
@@ -193,7 +222,7 @@ export function planInput(env: Record<string, string | undefined>, read: (file: 
   const pr = env.EVENT_NAME === "pull_request" && env.PR_STATE !== undefined ? prState(read(env.PR_STATE)) : undefined;
   const raw = env.CHANGED_FILES === undefined ? undefined : read(env.CHANGED_FILES);
   const linesText = env.CHANGED_LINES === undefined ? undefined : read(env.CHANGED_LINES);
-  return { event: env.EVENT_NAME ?? "", draft: pr?.draft, labels: pr?.labels, changed: raw === undefined ? undefined : changedPaths(raw), lines: linesText?.split("\n").filter(Boolean), idle: env.CI_IDLE === "true" };
+  return { event: env.EVENT_NAME ?? "", draft: pr?.draft, labels: pr?.labels, changed: raw === undefined ? undefined : changedPaths(raw), lines: linesText?.split("\n").filter(Boolean), idle: env.CI_IDLE === "true", ...(env.HEAD_REF ? { headRef: env.HEAD_REF } : {}) };
 }
 
 function readOwn(file: string): string | undefined {
@@ -211,7 +240,7 @@ export function runPlan(env: Record<string, string | undefined>, read: (file: st
   if (problem) return { outputs: [], summary: [], problem: `.github/ci-plan.json: ${problem}.` };
   const input = planInput(env, read);
   const plan = planCi(policy, input);
-  const outputs = [`test=${JSON.stringify(plan.test)}`, `parts=${JSON.stringify(plan.parts)}`, `probes=${JSON.stringify(plan.probes)}`, `readme=${JSON.stringify(plan.readme)}`];
+  const outputs = [`test=${JSON.stringify(plan.test)}`, `parts=${JSON.stringify(plan.parts)}`, `probes=${JSON.stringify(plan.probes)}`, `readme=${JSON.stringify(plan.readme)}`, `journeys=${JSON.stringify(plan.journeys)}`];
   const summary = [
     `### Which checks run on this head`,
     plan.candidate
@@ -221,6 +250,7 @@ export function runPlan(env: Record<string, string | undefined>, read: (file: st
       : `This head is still being worked on (${input.draft ? "a draft" : `labelled "${policy.notReadyLabel}"`}).`,
     ...Object.entries(plan.run).map(([p, why]) => `- ${p}: runs (${why})`),
     ...Object.entries(plan.deferred).map(([p, why]) => `- ${p}: waits. ${why}`),
+    `- Terminal journeys: ${plan.journeys.length ? `run on ${plan.journeys.map((r) => r.os).join(", ")}` : "not run"} (${plan.journeysWhy})`,
   ];
   return { outputs, summary };
 }

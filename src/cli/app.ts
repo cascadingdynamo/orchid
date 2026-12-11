@@ -185,6 +185,24 @@ export interface CliDeps {
   dashboardWaitMs?: number;
   /** Starts workers in sessions of their own: set only in the daemon, for the orchestrator's `orchid agent start` (#106). */
   workers?: { start(req: WorkerStart): Promise<WorkerSessionInfo> };
+  /**
+   * How `orchid supervise`'s keeper starts its daemon child, given the child's arguments (`--child`
+   * included). Default: this same program, with the keeper's stdio. Set only by code that calls
+   * runCli itself (the terminal journey harness, test/journeys/entry.ts); never read from the
+   * environment or a flag, so no shell or agent can swap the child.
+   */
+  spawnChild?: (childArgv: string[], env: NodeJS.ProcessEnv) => import("node:child_process").ChildProcess;
+  /** The model behind `orchid supervise`'s sessions; default the Agent SDK. Set only by code that calls runCli itself (tests). */
+  sessionRunner?: import("../supervisor/session.js").SessionRunner;
+  /** The `claude` CLI and its login, as `orchid supervise` checks them before it starts; default the real CLI. Tests pass a stand-in. */
+  claudeCli?: ClaudeCli;
+}
+
+/** Finds the `claude` CLI and reads its login (src/supervisor/auth.ts). */
+export interface ClaudeCli {
+  find(): string | undefined;
+  status(claude: string): import("../supervisor/auth.js").AuthStatus;
+  statusAsync(claude: string): Promise<import("../supervisor/auth.js").AuthStatus>;
 }
 
 async function readStdin(): Promise<string> {
@@ -2811,7 +2829,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         hookExit = await runKeeper({
           spawnChild: () =>
             new Promise((resolve) => {
-              child = spawn(process.execPath, [process.argv[1]!, ...argv, "--child"], { stdio: "inherit", env: deps.env });
+              child = deps.spawnChild ? deps.spawnChild([...argv, "--child"], deps.env) : spawn(process.execPath, [process.argv[1]!, ...argv, "--child"], { stdio: "inherit", env: deps.env });
               child.on("exit", (code, signal) => resolve(childExit(code, signal)));
             }),
           shell: deps.shell ?? realShell,
@@ -2898,16 +2916,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const { NtfyNotifier } = await import("../discord/notify.js");
       const ntfy = withOrchidEnv(deps.env).NTFY_URL;
       const notifier = ntfy ? new NtfyNotifier(ntfy) : undefined;
-      const { SdkSessionRunner } = await import("../supervisor/sdk.js");
       const { authProblem, findClaude, followLogin, loginKind, readAuthStatus, readAuthStatusAsync } = await import("../supervisor/auth.js");
+      const claudeCli: ClaudeCli = deps.claudeCli ?? { find: findClaude, status: readAuthStatus, statusAsync: readAuthStatusAsync };
       let login: import("../supervisor/auth.js").LoginKind | undefined;
 
       // Make sure the orchestrator will run on the Claude subscription login.
-      const claude = findClaude();
+      const claude = claudeCli.find();
       const supervised = projects.filter((p) => p.supervise !== false);
       if (supervised.length) {
         if (!claude) throw new StartProblem("The `claude` CLI is not on PATH. Install Claude Code and log in first.");
-        const status = readAuthStatus(claude);
+        const status = claudeCli.status(claude);
         for (const p of supervised) {
           // The environment sessions start with: with allowApiBilling, an API key there stands in for a login.
           const problem = authProblem(status, loadConfig(p.root).allowApiBilling, process.env);
@@ -2919,7 +2937,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
       const daemon = await startDaemon({
         projects,
-        runner: new SdkSessionRunner(),
+        runner: deps.sessionRunner ?? new (await import("../supervisor/sdk.js")).SdkSessionRunner(),
         chat,
         notifier,
         log: deps.out,
@@ -2949,7 +2967,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           log: deps.out,
           linkFile: dashboardLinkFile(deps.env),
           // The badges follow a login change: re-read every few minutes, in the background.
-          login: claude ? followLogin(login, async () => loginKind(await readAuthStatusAsync(claude))) : login,
+          login: claude ? followLogin(login, async () => loginKind(await claudeCli.statusAsync(claude))) : login,
           ...extra,
         });
       };

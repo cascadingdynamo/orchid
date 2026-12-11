@@ -222,6 +222,53 @@ describe("the PR's state is read when the plan runs, not from the event (#476)",
   });
 });
 
+/**
+ * The terminal journeys (#544 slice 1, #534): they drive the real CLI in a terminal, so they run
+ * where they are relevant (#339): a change to an owner-facing terminal path or the harness, every
+ * 0.x.0 release PR, a manual run. The costly platforms still wait for the landing candidate.
+ */
+describe("which heads run the terminal journeys", () => {
+  const journeyOs = (input: PlanInput) => planCi(policy, input).journeys.map((r) => r.os).sort();
+  const all = (policy.journeys?.run ?? []).map((r) => r.os).sort();
+
+  it("a ready PR touching the terminal's code runs them on every platform; one that doesn't, on none", () => {
+    expect(all).toEqual(Object.keys(policy.platforms).sort());
+    for (const file of ["src/cli/app.ts", "src/tui/model.ts", "src/owner/waiting.ts", "src/output/sink.ts", "src/update/keeper.ts", "test/journeys/driver.ts", "scripts/journeys/tmux-capture.sh"]) expect(journeyOs(pr({ changed: [file] })), file).toEqual(all);
+    for (const file of ["src/streams/next.ts", "docs/guide/sandbox.md", "src/ledger/ledger.ts"]) expect(journeyOs(pr({ changed: [file] })), file).toEqual([]);
+    // A push to main has had its PR's journeys already.
+    expect(journeyOs({ event: "push", changed: ["src/cli/app.ts"] })).toEqual([]);
+  });
+
+  it("a draft touching the terminal runs them on the cheap platform only, until it is a landing candidate", () => {
+    const light = Object.entries(policy.platforms).filter(([, p]) => !p.costly).map(([os]) => os).sort();
+    expect(journeyOs(pr({ draft: true, changed: ["src/cli/app.ts"] }))).toEqual(light);
+  });
+
+  it("each 0.x.0 release PR runs them in full, a patch release only when its change concerns them; a manual run always", () => {
+    expect(journeyOs(pr({ headRef: "release/v0.7.0", changed: ["CHANGELOG.md", "package.json"] }))).toEqual(all);
+    expect(journeyOs(pr({ headRef: "release/v0.6.1", changed: ["CHANGELOG.md"] }))).toEqual([]);
+    expect(journeyOs({ event: "workflow_dispatch" })).toEqual(all);
+    // The plan job reads the branch from the run's own context, never the event payload (#476).
+    const files: Record<string, string | undefined> = { ".github/ci-plan.json": JSON.stringify(policy), "c.txt": "M\0CHANGELOG.md\0", "l.txt": "+x\n", "pr.json": prJson(false, []) };
+    const r = runPlan({ EVENT_NAME: "pull_request", CHANGED_FILES: "c.txt", CHANGED_LINES: "l.txt", PR_STATE: "pr.json", HEAD_REF: "release/v0.7.0" }, (f) => files[f]);
+    expect(JSON.parse(r.outputs.find((o) => o.startsWith("journeys="))!.slice(9))).toHaveLength(all.length);
+    expect(r.summary.join("\n")).toContain("release/v0.7.0 is a release that runs every journey");
+    const plan = workflow.split(/^ {2}(?=[a-z-]+:\n)/m).find((j) => j.startsWith("plan:"))!;
+    expect(plan).toContain("HEAD_REF: ${{ github.head_ref }}");
+  });
+
+  it("a change that can't be read runs them: unknown never skips", () => {
+    expect(journeyOs(pr({ changed: undefined }))).toEqual(all);
+  });
+
+  it("the journeys job runs only when planned, and keeps its screens", () => {
+    const job = workflow.split(/^ {2}(?=[a-z-]+:\n)/m).find((j) => j.startsWith("journeys:"))!;
+    expect(job).toMatch(/^ {4}if: needs\.plan\.outputs\.journeys != '\[\]'$/m);
+    expect(job).toContain("npm run test:journeys");
+    expect(job).toContain("actions/upload-artifact");
+  });
+});
+
 describe("the policy and the workflow agree", () => {
   it("the repository's policy can plan safely, and a broken one is refused", () => {
     expect(policyProblem(policy)).toBeUndefined();
@@ -239,7 +286,8 @@ describe("the policy and the workflow agree", () => {
     expect(workflow).toContain('PREFIX: "${{ matrix.os }} · Node ${{ matrix.node }} · part "');
     expect(workflow).toContain("name: Guarantee probes · ${{ matrix.os }}");
     expect(workflow).toContain("name: README install · ${{ matrix.os }} · Node ${{ matrix.node }}");
-    for (const out of ["test", "parts", "probes", "readme"]) expect(workflow).toContain(`include: \${{ fromJSON(needs.plan.outputs.${out}) }}`);
+    expect(workflow).toContain("name: Terminal journeys · ${{ matrix.os }} · Node ${{ matrix.node }}");
+    for (const out of ["test", "parts", "probes", "readme", "journeys"]) expect(workflow).toContain(`include: \${{ fromJSON(needs.plan.outputs.${out}) }}`);
     // No static operating-system list is left to run a costly job behind the plan's back.
     expect(workflow).not.toMatch(/^\s+os: \[/m);
     expect(workflow).not.toMatch(/^\s+- os: /m);
