@@ -44,7 +44,7 @@ import { firstRunProblem } from "../git/first-run.js";
 import { describeFailedSetup, describeSetupTimeout, EXIT_SETUP_FAILED, prepareWorktree, streamWorktreeFor } from "../streams/prepare.js";
 import { HANDLERS } from "../hooks/handlers.js";
 import { initProject } from "../init.js";
-import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
+import { buildOrchestratorPrompt, ownerOnDiscord } from "../orchestrator/prompt.js";
 import { TEMPLATES } from "../templates.js";
 import { defaultJobsDbPath, JobQueue } from "../jobs/queue.js";
 import { categoryName, DEFAULT_CHANNELS, ledgerChannelStore, setupChannels } from "../discord/control.js";
@@ -2092,7 +2092,7 @@ export async function runCli(argv, deps) {
         .description("Print the prompt a fresh orchestrator would get.")
         .action(() => {
         const p = open();
-        deps.out(buildOrchestratorPrompt(p, loadConfig(p.paths.root)));
+        deps.out(buildOrchestratorPrompt(p, loadConfig(p.paths.root), { discord: ownerOnDiscord(p.paths.dir) }));
     });
     let hookExit = 0;
     /** Set when `orchid supervise` runs its daemon here: a setup problem then exits EXIT_CONFIG, which nothing restarts. */
@@ -2914,7 +2914,7 @@ export async function runCli(argv, deps) {
             process.on("SIGTERM", forward("SIGTERM"));
             hookExit = await runKeeper({
                 spawnChild: () => new Promise((resolve) => {
-                    child = spawn(process.execPath, [process.argv[1], ...argv, "--child"], { stdio: "inherit", env: deps.env });
+                    child = deps.spawnChild ? deps.spawnChild([...argv, "--child"], deps.env) : spawn(process.execPath, [process.argv[1], ...argv, "--child"], { stdio: "inherit", env: deps.env });
                     child.on("exit", (code, signal) => resolve(childExit(code, signal)));
                 }),
                 shell: deps.shell ?? realShell,
@@ -3003,16 +3003,16 @@ export async function runCli(argv, deps) {
         const { NtfyNotifier } = await import("../discord/notify.js");
         const ntfy = withOrchidEnv(deps.env).NTFY_URL;
         const notifier = ntfy ? new NtfyNotifier(ntfy) : undefined;
-        const { SdkSessionRunner } = await import("../supervisor/sdk.js");
         const { authProblem, findClaude, followLogin, loginKind, readAuthStatus, readAuthStatusAsync } = await import("../supervisor/auth.js");
+        const claudeCli = deps.claudeCli ?? { find: findClaude, status: readAuthStatus, statusAsync: readAuthStatusAsync };
         let login;
         // Make sure the orchestrator will run on the Claude subscription login.
-        const claude = findClaude();
+        const claude = claudeCli.find();
         const supervised = projects.filter((p) => p.supervise !== false);
         if (supervised.length) {
             if (!claude)
                 throw new StartProblem("The `claude` CLI is not on PATH. Install Claude Code and log in first.");
-            const status = readAuthStatus(claude);
+            const status = claudeCli.status(claude);
             for (const p of supervised) {
                 // The environment sessions start with: with allowApiBilling, an API key there stands in for a login.
                 const problem = authProblem(status, loadConfig(p.root).allowApiBilling, process.env);
@@ -3029,7 +3029,7 @@ export async function runCli(argv, deps) {
         const logFile = path.join(orchidHome(deps.env), BESIDE_JOBS_DB.superviseLog);
         const daemon = await startDaemon({
             projects,
-            runner: new SdkSessionRunner(),
+            runner: deps.sessionRunner ?? new (await import("../supervisor/sdk.js")).SdkSessionRunner(),
             chat,
             notifier,
             log: deps.out,
@@ -3061,7 +3061,7 @@ export async function runCli(argv, deps) {
                 log: deps.out,
                 linkFile: dashboardLinkFile(deps.env),
                 // The badges follow a login change: re-read every few minutes, in the background.
-                login: claude ? followLogin(login, async () => loginKind(await readAuthStatusAsync(claude))) : login,
+                login: claude ? followLogin(login, async () => loginKind(await claudeCli.statusAsync(claude))) : login,
                 ...extra,
             });
         };

@@ -59,6 +59,19 @@
     { "os": "macos-latest", "node": "22", "shards": 2, "timeout": 20 },
     { "os": "macos-latest", "node": "26", "shards": 2, "timeout": 20 }
   ],
+  "journeys": {
+    "about": "The terminal journeys (#544 slice 1, #534's user-journey level; docs/guide/testing-journeys.md): the real CLI driven in a pseudo-terminal at two sizes. They run on a PR that changes an owner-facing terminal path or the harness, on every release/v*.*.0 PR (each 0.x.0 runs them in full), and on a manual run; Windows and macOS still wait for the landing candidate as the test jobs do. About 1 minute on Linux, a few on Windows and macOS: one Node version, no shards. Each job's timeout is 30 minutes so a journey's Windows hard timeout stays within a quarter of it (test/env/time-budget.test.ts, #412): a hang fails as a named journey, not as a cancelled job.",
+    "paths": [
+      "src/cli/**", "src/tui/**", "src/owner/**", "src/output/**", "src/update/**",
+      "test/journeys/**", "scripts/journeys/**", "vitest.journeys.config.ts", "package-lock.json"
+    ],
+    "releaseBranch": "^release/v\\d+\\.\\d+\\.0$",
+    "run": [
+      { "os": "ubuntu-latest", "node": "26", "timeout": 30 },
+      { "os": "windows-latest", "node": "26", "timeout": 30 },
+      { "os": "macos-latest", "node": "26", "timeout": 30 }
+    ]
+  },
   "probes": [{ "os": "ubuntu-latest" }, { "os": "macos-latest" }],
   "readme": [
     { "os": "ubuntu-latest", "node": "22" },

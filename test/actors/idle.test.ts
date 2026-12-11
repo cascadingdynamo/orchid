@@ -108,9 +108,9 @@ describe("Idle in the supervisor", () => {
     expect(t.ledger.latestCheckpoint()).toBeFalsy();
     expect(t.ledger.openSessions()).toHaveLength(1);
     // A fresh orchestrator reads it from its prompt.
-    expect(buildOrchestratorPrompt(t.project, DEFAULT_CONFIG)).toContain("## Orchid is idle");
+    expect(buildOrchestratorPrompt(t.project, DEFAULT_CONFIG, { discord: true })).toContain("## Orchid is idle");
     // Conversation is not a request (#285 F8): filing waits for the owner's intent to act.
-    expect(buildOrchestratorPrompt(t.project, DEFAULT_CONFIG)).toContain("Once the owner's intent to act is clear, file what they ask for with `orchid task add --serves request:<link>`");
+    expect(buildOrchestratorPrompt(t.project, DEFAULT_CONFIG, { discord: true })).toContain("Once the owner's intent to act is clear, file what they ask for with `orchid task add --serves request:<link>`");
     await t.supervisor.stop();
   });
 

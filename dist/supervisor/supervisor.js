@@ -16,7 +16,9 @@ import { apiLine, BILLING_KEY, foldPendingSpend, monthOf, nextMonthStart, pendin
 import { spentKey } from "../ledger/ledger.js";
 import { loadConfig } from "../config.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
-import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
+import { buildOrchestratorPrompt, draftCommands, firstPlanWaiting } from "../orchestrator/prompt.js";
+import { listGoals } from "../direction/goals.js";
+import { listPieces } from "../direction/plan-pieces.js";
 import { sessionStartOptions } from "./session-start.js";
 import { refuseWorker, supervisedSpawnProblem, WorkerPool } from "./workers.js";
 import { SOCKET_VAR } from "../daemon/rpc.js";
@@ -33,6 +35,8 @@ import { CHECK_AGAIN, clearEnvHold, ENV_CAUSES, envCauseText, envResolvedText, e
 import { approve, backupTick, before, isSandboxFailure, planSandbox, prepareSandbox, sandboxStartFailure, WRITING_TOOLS } from "./sandboxing.js";
 import { MODE_SETTING } from "../authority/sandbox.js";
 import { oneLine } from "../ledger/answer-how.js";
+/** When the supervisor told the orchestrator to draft the first plan (#495): set once, so the notice goes once. */
+const DRAFT_NOTICE_KEY = "intent.draftNoticed";
 /**
  * Which agent a session's call is: a worker's own session is always that worker; in the
  * orchestrator's, a subagent by the SDK's agentId, else the orchestrator. Skills, refusals and hidden
@@ -647,7 +651,7 @@ export class Supervisor {
         const id = randomUUID();
         // Who this session is, as the supervisor records it: what its own processes (hooks) are named from.
         const key = recordSession(this.ledger, { session: id, role: "orchestrator" });
-        const prompt = buildOrchestratorPrompt(project, config, { workers: "sessions" });
+        const prompt = buildOrchestratorPrompt(project, config, { workers: "sessions", discord: !this.options.terminal });
         const session = runner.start(sessionStartOptions({
             config,
             // Sandboxed, the orchestrator works from its own place, so the main checkout is not the
@@ -733,7 +737,7 @@ export class Supervisor {
             const active = this.activeSkills.get(who);
             const current = active && this.now() - active.at < SKILL_WINDOW_MS ? active : undefined;
             const skill = current?.name;
-            // skillBash only for a skill that bundles code; the skill still names a refusal either way.
+            // skillBash only for a skill that bundles code, and only such a skill is named in a refusal (#495).
             const codeSkill = current?.code ? skill : undefined;
             // A worker may write with redirects inside its own worktree, so the policy needs to know where that is.
             const agent = worker ? this.ledger.getAgent(worker.agent) : ctx.agentId ? this.ledger.listAgents().find((a) => a.session_id === ctx.agentId) : undefined;
@@ -767,12 +771,16 @@ export class Supervisor {
                 const program = tool === "Bash" ? oneLine(String(input.command ?? "")).split(/\s+/)[0].slice(0, 40) : "";
                 // The settings the full text names, so the owner knows a change of theirs would allow it.
                 const settings = [...new Set(d.reason.match(/\b(?:allowedTools|workerBash|orchestratorBash|skillBash)\b/g) ?? [])];
-                // The terminal gets one line; the reason, in full, goes to the daemon's log and the ledger's permission.denied event.
-                const brief = `Refused ${who === identity.role ? `the ${who}'s` : `${oneLine(who)}'s`} ${tool}${program ? ` (${program})` : ""}${skill ? ` in the ${oneLine(skill)} skill` : ""}; the agent was told why.` +
+                // The terminal gets one line; a skill is named only when it bundles code, the one case skillBash applies to (#495).
+                const brief = `Refused ${who === identity.role ? `the ${who}'s` : `${oneLine(who)}'s`} ${tool}${program ? ` (${program})` : ""}${codeSkill ? ` in the ${oneLine(codeSkill)} skill` : ""}; the agent was told why.` +
                     (settings.length || codeSkill ? ` You can allow it with ${[...new Set([...(codeSkill ? ["skillBash"] : []), ...settings])].join(" or ")} in orchid.config.json.` : "");
-                this.alert("permissionDenied", skill ? `While running the ${skill} skill: ${d.reason}${codeSkill ? " If the skill needs it, add the program to skillBash in orchid.config.json." : ""}` : `${d.reason}`, { brief });
+                // Discord and the daemon's log get the short owner line where there is one (PermissionDecision.alert);
+                // the reason, in full, is kept in the ledger's permission.denied event.
+                const shown = d.alert ?? d.reason;
+                // A Bash refusal's short line already gives the config hint when a list fixes it (a program that isn't allowed).
+                this.alert("permissionDenied", codeSkill ? `While running the ${codeSkill} skill: ${shown}${d.alert ? "" : " If the skill needs it, add the program to skillBash in orchid.config.json."}` : shown, { brief });
             }
-            return { allow: false, message: skill ? `While running the ${skill} skill: ${d.reason}` : d.reason };
+            return { allow: false, message: codeSkill ? `While running the ${codeSkill} skill: ${d.reason}` : d.reason };
         };
     }
     /**
@@ -1942,6 +1950,7 @@ export class Supervisor {
         const cursor = Number(ledger.getSetting("heal.lastEvent") ?? "0");
         const events = ledger.eventsSince(cursor);
         const messages = [];
+        const applied = [];
         let interrupt = false;
         for (const e of events) {
             if (e.kind === "agent.updated") {
@@ -2008,10 +2017,20 @@ export class Supervisor {
             else if (e.kind === "task.retry_requested") {
                 messages.push(`The owner asked to retry ${String(e.payload.task)}; it is ready again. Ask \`${config.hookCommand} next\`.`);
             }
+            else if (e.kind === "intent.applied") {
+                applied.push(`${String(e.payload.kind)} (#${String(e.payload.question)}): ${String(e.payload.text)}`);
+            }
             else if (e.kind === "handoff.requested") {
                 messages.push(`Orchid: worker ${String(e.payload.agent)} in stream ${String(e.payload.stream ?? "?")} has compacted ${String(e.payload.compactions)} times, past its allowance. ` +
                     "When it returns, do not send it more work: start a fresh agent for the stream's next step, pointed at HANDOFF.md.");
             }
+        }
+        // The owner's intent answers, once Orchid applied them (#495): one short notice with the drafting commands, so the
+        // orchestrator acts on them now instead of rereading help. Each intent applies on its own, so it goes only once the
+        // prompt stops saying wait (no release answer still awaited), once, and only before any piece or goal of the plan exists.
+        if (applied.length && !firstPlanWaiting(ledger) && !ledger.getSetting(DRAFT_NOTICE_KEY) && !listGoals(ledger).length && !listPieces(ledger).length) {
+            ledger.setSetting(DRAFT_NOTICE_KEY, new Date(now).toISOString());
+            messages.push(`Orchid applied the owner's answers: ${applied.join("; ")}. Draft the first plan now, each release goal first, then its tasks:\n${draftCommands(config.hookCommand).join("\n")}`);
         }
         if (events.length)
             ledger.setSetting("heal.lastEvent", String(events.at(-1).id));

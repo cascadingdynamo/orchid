@@ -173,7 +173,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   ...([
     ["shell/command-name.ts", "return commandName(word) === \"orchid\" || /main\\.[jt]s$|(^|[\\\\/])cli\\.js$"],
     ["shell/command-name.ts", "if (!/[\\\\/]|^[A-Za-z]:/.test(word)) return commandName(word) === \"orchid"],
-    ["supervisor/permissions.ts", "if (/^[A-Za-z_]\\w*=/.test(name)) return `\\`${name}\\` sets a variable for"],
+    ["supervisor/permissions.ts", "if (/^[A-Za-z_]\\w*=/.test(name)) return { problem: `\\`${name}\\` sets a variable for"],
     ["supervisor/restricted.ts", "if (/^python[0-9.]*$/.test(name)) return true;"],
     ["supervisor/restricted.ts", "return RUNNERS.test(name);"],
     ["supervisor/restricted.ts", "if (Object.keys(at.env).length || assignedVariables(words, dynamic).leng"],

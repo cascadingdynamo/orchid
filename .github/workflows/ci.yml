@@ -43,6 +43,7 @@ jobs:
       parts: ${{ steps.plan.outputs.parts }}
       probes: ${{ steps.plan.outputs.probes }}
       readme: ${{ steps.plan.outputs.readme }}
+      journeys: ${{ steps.plan.outputs.journeys }}
     steps:
       # A pull request's merge commit: its first parent is the base, so the diff is the PR's change.
       - uses: actions/checkout@v4
@@ -80,6 +81,8 @@ jobs:
           PR_STATE: ${{ runner.temp }}/pr.json
           CHANGED_FILES: ${{ runner.temp }}/changed.txt
           CHANGED_LINES: ${{ runner.temp }}/lines.txt
+          # A release PR's branch (release/<tag>): each 0.x.0 runs the terminal journeys in full.
+          HEAD_REF: ${{ github.head_ref }}
         run: node scripts/ci-plan.ts
 
   test:
@@ -253,6 +256,46 @@ jobs:
           f="$RUNNER_TEMP/probes.jsonl"
           [ -f "$f" ] && cat "$f"
           { echo "### Guarantee probes · ${{ matrix.os }}"; echo '```json'; [ -f "$f" ] && cat "$f" || echo "(no probe ran)"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  # The terminal journeys (#544 slice 1, #534; docs/guide/testing-journeys.md): the real CLI in a
+  # pseudo-terminal (node-pty's prebuilt binaries, ConPTY on Windows; no compiler) read through a
+  # headless xterm, at 80x24 and 120x40. The plan runs them only when a change touches an
+  # owner-facing terminal path or the harness, on a 0.x.0 release PR, or on a manual run (#339:
+  # cost follows relevance). The screens each step saw are kept as the job's artifact for review.
+  journeys:
+    name: Terminal journeys · ${{ matrix.os }} · Node ${{ matrix.node }}
+    needs: plan
+    if: needs.plan.outputs.journeys != '[]'
+    runs-on: ${{ matrix.os }}
+    # From .github/ci-plan.json, where the #412 guard (test/env/time-budget.test.ts) reads it too.
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.journeys) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - name: Drive the real CLI through each journey
+        run: npm run test:journeys
+        env:
+          JOURNEY_CAPTURES: ${{ runner.temp }}/journey-captures
+      - name: The expected failures still open, in the job summary
+        if: always()
+        shell: bash
+        run: |
+          f="$RUNNER_TEMP/journey-captures/expected-fail.jsonl"
+          { echo "### Terminal journeys · ${{ matrix.os }}: expected failures"; if [ -f "$f" ]; then node -e 'for (const l of require("fs").readFileSync(process.argv[1], "utf8").split("\n").filter(Boolean)) { const e = JSON.parse(l); console.log("- " + e.journey + ": " + e.id + (e.stillFails ? " (still fails)" : " (NOW PASSES)")); }' "$f"; else echo "(none recorded)"; fi; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: journey-captures-${{ matrix.os }}-node${{ matrix.node }}
+          path: ${{ runner.temp }}/journey-captures
+          retention-days: 14
 
   # The README's install line, run for the commit under test on a clean runner: no checkout,
   # no npm ci, just `npm install -g github:<repo>#<sha>`, then `orchid --version` on PATH.

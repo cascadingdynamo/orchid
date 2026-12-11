@@ -158,7 +158,7 @@ describe("the daemon's git runs no code from a worktree", () => {
   it("every orchid command the orchestrator's prompt quotes runs over the agent socket", async () => {
     const t = await project();
     const { buildOrchestratorPrompt } = await import("../../src/orchestrator/prompt.js");
-    const prompt = buildOrchestratorPrompt(testProject(t.repo), loadConfig(t.repo));
+    const prompt = buildOrchestratorPrompt(testProject(t.repo), loadConfig(t.repo), { discord: true });
     const quoted = [...prompt.matchAll(/`orchid (stream open [^`]+)`/g)].map((m) => m[1]!);
     expect(quoted.length).toBeGreaterThan(0);
     for (const q of quoted) {

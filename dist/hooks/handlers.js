@@ -33,7 +33,7 @@ import { landsOnBase, runsStreamMerge, TOO_DEEP, UNKNOWN_VALUE, UNREADABLE, UNRE
 import { baseOf, prRequired, remoteOf } from "../streams/merge.js";
 import { gateMode } from "../config.js";
 import { normalizePath } from "../git/worktrees.js";
-import { AGENT_TAG_PATTERN, buildOrchestratorPrompt, spawnAgent, spawnTaskId } from "../orchestrator/prompt.js";
+import { AGENT_TAG_PATTERN, buildOrchestratorPrompt, ownerOnDiscord, spawnAgent, spawnTaskId } from "../orchestrator/prompt.js";
 import { postToolUse, withOwnerNotes } from "./post-tool-use.js";
 import { settingsRefusal, spawnModelRefusal } from "../models/pick.js";
 import { envModelOverride } from "../models/subagent.js";
@@ -103,7 +103,7 @@ export function sessionStart(payload, ctx) {
     // Under the supervisor the prompt is passed in directly; injecting it again would duplicate it.
     if (ctx.env.ORCHID_SUPERVISED === "1")
         return OK;
-    const prompt = buildOrchestratorPrompt(ctx.project, ctx.config);
+    const prompt = buildOrchestratorPrompt(ctx.project, ctx.config, { discord: ownerOnDiscord(ctx.project.paths.dir) });
     return {
         exitCode: 0,
         stdout: json({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: prompt } }),

@@ -87,6 +87,8 @@ Agents run Claude Code as your user, on your machine.
   (the orchestrator chats, nothing develops).
 - [Testing locally](docs/guide/test-locally.md): what needs testing on a real machine, the OS
   sandbox, `orchid undo` and `orchid restore` included, and the known gaps.
+- [Terminal journeys](docs/guide/testing-journeys.md): the real CLI driven in a terminal at two
+  sizes, the captures it keeps, today's expected failures, and when CI runs it.
 - [Running a project day to day](docs/guide/operations.md): scheduled jobs, sandboxed streams,
   skill management, archiving instead of deleting, recall, and decisions as data.
 - [Gates, code health and docs](docs/guide/quality.md): gate modes, budgets and ratchets,
