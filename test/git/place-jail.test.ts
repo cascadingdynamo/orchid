@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { copyGitFolder, forceJail, jailWords, placeJail } from "../../src/authority/place-jail.js";
@@ -39,7 +39,7 @@ const holds = (gitdir: string, sha: string) => spawnSync("git", ["--git-dir", gi
  * folder, take it away, again and again. `alternates` plants an alternates file naming the secret
  * objects and a branch naming its commit instead.
  */
-function startToggling(place: string, secret: { dir: string; commit: string }, kind: "commondir" | "alternates") {
+function toggler(place: string, secret: { dir: string; commit: string }, kind: "commondir" | "alternates") {
   const gitdir = path.join(place, ".git");
   const files =
     kind === "commondir"
@@ -49,17 +49,32 @@ function startToggling(place: string, secret: { dir: string; commit: string }, k
           [path.join(gitdir, "refs", "heads", "steal"), `${secret.commit}\n`],
         ];
   const stop = path.join(tempDir(), "stop");
-  const script = `const fs = require("fs"); const [files, stop] = JSON.parse(process.argv[1]);
+  const script = `const fs = require("fs"); const [files, stop] = JSON.parse(process.argv[1]); let n = 0;
     while (!fs.existsSync(stop)) {
       for (const [f, text] of files) try { fs.writeFileSync(f, text); } catch {}
       for (const [f] of files) try { fs.rmSync(f, { force: true }); } catch {}
-    }`;
-  const child = spawn(process.execPath, ["-e", script, JSON.stringify([files, stop])], { stdio: "ignore" });
+      n++;
+    }
+    fs.writeFileSync(stop + ".n", String(n));`;
   return {
-    stop: async () => {
-      writeFileSync(stop, "");
-      await new Promise((resolve) => child.once("exit", resolve));
+    /** Plant the redirect and leave it: the deterministic control's state. */
+    plant: () => {
+      for (const [f, text] of files) writeFileSync(f!, text!);
+    },
+    unplant: () => {
       for (const [f] of files) rmSync(f!, { force: true });
+    },
+    start: () => {
+      const child = spawn(process.execPath, ["-e", script, JSON.stringify([files, stop])], { stdio: "ignore" });
+      return {
+        /** Stop toggling; how many times it planted and took away the redirect. */
+        stop: async (): Promise<number> => {
+          writeFileSync(stop, "");
+          await new Promise((resolve) => child.once("exit", resolve));
+          for (const [f] of files) rmSync(f!, { force: true });
+          return Number(readFileSync(`${stop}.n`, "utf8"));
+        },
+      };
     },
   };
 }
@@ -83,12 +98,18 @@ describe("no redirect planted between Orchid's check and git's read reaches anot
       git(place, ...ID, "commit", "-q", "--allow-empty", "-m", "the agent's work");
       const p = agentPlaceOf(place)!;
       const mirror = mirrorDir(p);
-      // A plain, unconfined fetch from the clone while the agent toggles: the control, so this test
-      // fails if the loop stops racing (it must take the secret at least once).
+      // The control, with no race: with the redirect planted and left, a plain unconfined fetch from
+      // the clone takes the secret. So what the loop below asserts is the jail's (or the copy's) doing.
       const control = path.join(tempDir(), "control.git");
       git(tempDir(), "init", "-q", "--bare", control);
-      const toggling = startToggling(place, secret, kind);
-      let leakedPlain = 0;
+      const agent = toggler(place, secret, kind);
+      agent.plant();
+      spawnSync("git", ["--git-dir", control, "fetch", "-q", "--no-tags", path.join(place, ".git"), "+refs/heads/*:refs/heads/*"], { stdio: "ignore" });
+      agent.unplant();
+      expect(holds(control, secret.commit), "the control: an unconfined fetch through the planted redirect takes the secret").toBe(true);
+      // Then the agent toggles it while Orchid syncs: bounded by rounds, and only checked to have toggled, never to have won.
+      const toggling = agent.start();
+      let toggles = 0;
       try {
         for (let round = 0; round < ROUNDS; round++) {
           if (jail === null) forceJail(null);
@@ -100,13 +121,11 @@ describe("no redirect planted between Orchid's check and git's read reaches anot
           forceJail(undefined);
           expect(holds(mirror, secret.commit), `round ${round}: the secret commit reached the mirror`).toBe(false);
           expect(holds(mirror, secret.blob), `round ${round}: the secret file reached the mirror`).toBe(false);
-          spawnSync("git", ["--git-dir", control, "fetch", "-q", "--no-tags", path.join(place, ".git"), "+refs/heads/*:refs/heads/*"], { stdio: "ignore" });
-          if (holds(control, secret.commit)) leakedPlain++;
         }
       } finally {
-        await toggling.stop();
+        toggles = await toggling.stop();
       }
-      expect(leakedPlain, "the unconfined control fetch never took the secret: the toggling is not racing").toBeGreaterThan(0);
+      expect(toggles, "the agent's side planted and took away the redirect while Orchid synced").toBeGreaterThan(0);
       // Once the agent stops, the place syncs, with the agent's own work.
       if (jail === null) forceJail(null);
       syncMirror(p, true);
@@ -194,5 +213,37 @@ describe("with no OS sandbox (native Windows, Linux without bubblewrap)", () => 
     for (const f of ["objects/info/alternates", "commondir"]) expect(spawnSync("test", ["-e", path.join(to, f)]).status).toBe(1);
     symlinkSync(path.join(tempDir(), "elsewhere"), path.join(gitdir, "refs", "heads", "link"));
     expect(() => copyGitFolder(gitdir, to)).toThrow(/is a link, so Orchid copies nothing through it/);
+  });
+});
+
+describe("the Seatbelt jail (macOS) names every folder by its real path and starts in one it may read (#537, macOS CI)", () => {
+  it("builds its profile from real paths, and moves into its folder before the program starts", () => {
+    const real = path.join(tempDir(), "real-place");
+    mkdirSync(real);
+    const linked = path.join(tempDir(), "linked-place");
+    symlinkSync(real, linked);
+    const words = jailWords({ kind: "seatbelt", program: "/usr/bin/sandbox-exec" }, { ro: [linked] }, gitProgram(), [["PATH", "/usr/bin:/bin"]], linked);
+    const profile = words[2]!;
+    const realReal = realpathSync(real);
+    expect(profile).toContain(`(subpath "${realReal}")`);
+    expect(profile).not.toContain(`"${linked}"`);
+    // Seatbelt has no --chdir: a shell moves into the folder (by its real path), then env -i starts the program.
+    expect(words.slice(3, 7)).toEqual(["/bin/sh", "-c", 'cd -- "$0" && exec "$@"', realReal]);
+    expect(words.slice(7, 9)).toEqual(["/usr/bin/env", "-i"]);
+  });
+
+  it.runIf(process.platform === "darwin")("runs git status in a place, and a snapshot of it, inside the real Seatbelt jail", async () => {
+    const { backupNow, latestSnapshot, worktreeKey } = await import("../../src/backup/index.js");
+    const { rootLedger } = await import("../helpers.js");
+    const { execGit } = await import("../../src/git/daemon-git.js");
+    expect(placeJail()?.kind).toBe("seatbelt");
+    const repo = tempRepo();
+    const place = makePlace(repo, "worktrees", "s1", { branch: "orchid/s1", from: "HEAD" });
+    writeFileSync(path.join(place, "work.txt"), "work\n");
+    expect(String(execGit(["status", "--porcelain"], { cwd: place, encoding: "utf8" }))).toContain("work.txt");
+    backupNow(rootLedger(repo), repo, place);
+    const snap = latestSnapshot(repo, worktreeKey(place));
+    expect(snap).toBeDefined();
+    expect(git(repo, "--git-dir", path.join(repo, ".orchid", "backup.git"), "ls-tree", "-r", "--name-only", snap!.commit)).toContain("work.txt");
   });
 });

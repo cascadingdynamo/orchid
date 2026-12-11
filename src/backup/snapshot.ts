@@ -693,6 +693,9 @@ function restoreRefLocked(root: string, ref: string, commit: string): void {
     if (!place) throw new Error(`The clone ${m[1]} is gone; its saved commit ${commit.slice(0, 9)} is in .orchid/backup.git.`);
     const problem = cloneProblem(place);
     if (problem) throw new Error(`Not restoring into ${place}: ${problem}.`);
+    // With no OS sandbox (native Windows) Orchid runs no git in the clone (#537 review): the commit's
+    // objects go in as a pack file and the branch as a ref file, written without following a link.
+    if (!placeJail()) return restoreIntoCloneUnjailed(root, place, m[2]!, commit);
     // Into the clone, through the one hardened entry (#317): its receive-pack runs no hook, gc or maintenance of the clone's.
     bgit(root, [...HARDENED_FETCH, "push", "-q", "--no-verify", path.join(place, ".git"), `+${commit}:refs/heads/${m[2]}`], {}, undefined, agentRepoGit);
     return;
@@ -700,6 +703,30 @@ function restoreRefLocked(root: string, ref: string, commit: string): void {
   execGit(["-C", root, "fetch", "-q", "--no-tags", "--no-write-fetch-head", backupDir(root), `+${commit}:refs/orchid/restored`], { cwd: root, stdio: "ignore" });
   execGit(["-C", root, "update-ref", ref, commit], { cwd: root, stdio: "ignore" });
   execGit(["-C", root, "update-ref", "-d", "refs/orchid/restored"], { cwd: root, stdio: "ignore" });
+}
+
+/**
+ * Put `commit` back as the branch `branch` of the clone `place` with no git run in the clone: the
+ * no-sandbox path of restoreRef. backup.git packs everything the commit reaches into a folder of
+ * Orchid's; the pack and its index are written into the clone's objects/pack, and the branch into
+ * its loose ref file (which wins over packed-refs), all through daemon-write.ts, which follows no
+ * link. The clone's hooks, gc and config play no part. A clone whose refs are a reftable is refused.
+ */
+function restoreIntoCloneUnjailed(root: string, place: string, branch: string, commit: string): void {
+  const gitdir = path.join(place, ".git");
+  if (existsSync(path.join(gitdir, "reftable"))) throw new Error(`Not restoring into ${place}: its refs are a reftable, which Orchid writes only with git, and this machine has no OS sandbox to run git there in.`);
+  if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(commit)) throw new Error(`Not a commit id: ${commit}`);
+  const own = jailScratch(root);
+  try {
+    const name = bgit(root, ["pack-objects", "-q", "--revs", path.join(own, "pack")], {}, `${commit}\n`).trim();
+    for (const ext of ["pack", "idx"]) {
+      const file = `pack-${name}.${ext}`;
+      replaceFile(path.join(gitdir, "objects", "pack", file), readRegularBytes(path.join(own, file), RESTORE_FILE_MAX, { noFollow: true }), place, { mode: 0o444 });
+    }
+    replaceFile(path.join(gitdir, "refs", "heads", ...branch.split("/")), `${commit}\n`, place);
+  } finally {
+    dropJailScratch(own);
+  }
 }
 
 /** Worktrees backed up so far (their keys). */

@@ -126,6 +126,9 @@ export function jailEnv(env: NodeJS.ProcessEnv | undefined): [string, string][] 
   return Object.entries(env ?? {}).filter((e): e is [string, string] => e[1] !== undefined && KEPT_VARS.test(e[0]) && !e[1].includes("\0"));
 }
 
+/** The shell a jailed read runs (it copies each file into a scratch folder with `cat`, in one jail entry), and the one that moves a Seatbelt jail into its folder. */
+const SH = "/bin/sh";
+
 /** `/usr/bin/env`, which starts the jailed program with only the variables named. */
 const ENV_PROGRAM = "/usr/bin/env";
 
@@ -140,7 +143,12 @@ export function jailWords(jail: Jail, dirs: JailDirs, git: string, env: [string,
   const ro = dirs.ro.map((d) => realPath(d));
   const rw = (dirs.rw ?? []).map((d) => realPath(d));
   const vars = [ENV_PROGRAM, "-i", ...env.map(([k, v]) => `${k}=${v}`)];
-  if (jail.kind === "seatbelt") return [jail.program, "-p", seatbeltProfile({ ro, rw }, git), ...vars];
+  const at = cwd === undefined ? undefined : tryReal(cwd);
+  const runIn = at !== undefined && [...ro, ...rw].some((d) => inside(d, at)) ? at : (ro[0] ?? rw[0] ?? "/");
+  // Seatbelt has no --chdir: a shell moves into a folder it may read first. Started anywhere else,
+  // git dies at its first getcwd ("Unable to read current working directory": reading a folder's
+  // entries is file-read-data, denied outside `dirs`).
+  if (jail.kind === "seatbelt") return [jail.program, "-p", seatbeltProfile({ ro, rw }, git), SH, "-c", 'cd -- "$0" && exec "$@"', runIn, ...vars];
   const system: string[] = [];
   const words: string[] = [jail.program, "--unshare-all", "--die-with-parent", "--new-session"];
   for (const top of LINUX_SYSTEM) {
@@ -159,14 +167,10 @@ export function jailWords(jail: Jail, dirs: JailDirs, git: string, env: [string,
   // Outer folders first, so a folder bound inside another (a mirror's index inside the project's .git) stays as bound.
   const binds = [...ro.map((d) => ["--ro-bind", d] as const), ...rw.map((d) => ["--bind", d] as const)].sort((a, b) => a[1].length - b[1].length);
   for (const [how, d] of binds) words.push(how, d, d);
-  const at = cwd === undefined ? undefined : tryReal(cwd);
-  const runIn = at !== undefined && [...ro, ...rw].some((d) => inside(d, at)) ? at : (ro[0] ?? rw[0] ?? "/");
   words.push("--chdir", runIn, "--", ...vars);
   return words;
 }
 
-/** The shell a jailed read runs: it copies each file into a scratch folder with `cat`, in one jail entry. */
-const SH = "/bin/sh";
 /** Copy each named file into `$1/<n>` (by a temporary name, so a failed copy leaves none). */
 const COPY_EACH = 'd=$1; shift; i=0; for f in "$@"; do cat -- "$f" > "$d/t" 2>/dev/null && mv -f "$d/t" "$d/$i"; i=$((i+1)); done; :';
 
@@ -202,7 +206,7 @@ export function readPlaceFiles(root: string, place: string, files: { file: strin
   const scratch = jailScratch(root);
   try {
     const words = [...jailWords(jail, { ro: [place], rw: [scratch] }, SH, [["PATH", "/usr/bin:/bin"]]), SH, "-c", COPY_EACH, "sh", scratch, ...files.map((f) => f.file)];
-    const r = spawnSync(words[0]!, words.slice(1), { stdio: ["ignore", "ignore", "pipe"], timeout: READ_TIMEOUT_MS, killSignal: "SIGKILL", env: { PATH: "/usr/bin:/bin" } });
+    const r = spawnSync(words[0]!, words.slice(1), { cwd: "/", stdio: ["ignore", "ignore", "pipe"], timeout: READ_TIMEOUT_MS, killSignal: "SIGKILL", env: { PATH: "/usr/bin:/bin" } });
     const said = String(r.stderr ?? "").split(LINE_BREAK)[0] ?? "";
     // The jail itself failing is no "can't be read": the caller must not go on as if the files were absent.
     if (r.error || r.status !== 0 || /^(bwrap|sandbox-exec):/.test(said)) throw new Error(`Orchid reads an agent's repository only inside an OS sandbox, which could not start: ${said || String(r.error ?? r.signal ?? r.status)}`);
@@ -257,7 +261,7 @@ export function jailScratchOf(p: string): string | undefined {
 export function copyIntoPlace(jail: Jail, from: string, place: string): void {
   const cp = "/bin/cp";
   const words = [...jailWords(jail, { ro: [from], rw: [place] }, cp, [["PATH", "/usr/bin:/bin"]]), cp, "-pR", `${from}/.`, `${place}/`];
-  const r = spawnSync(words[0]!, words.slice(1), { stdio: ["ignore", "ignore", "pipe"], timeout: COPY_TIMEOUT_MS, killSignal: "SIGKILL", env: { PATH: "/usr/bin:/bin" } });
+  const r = spawnSync(words[0]!, words.slice(1), { cwd: "/", stdio: ["ignore", "ignore", "pipe"], timeout: COPY_TIMEOUT_MS, killSignal: "SIGKILL", env: { PATH: "/usr/bin:/bin" } });
   if (r.status !== 0 || r.error) throw new Error(`Orchid could not write the snapshot's files into ${place}: ${String(r.stderr ?? r.error ?? "").split(LINE_BREAK)[0]}`);
 }
 

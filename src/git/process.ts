@@ -109,26 +109,28 @@ export function setJailer(judge: Jailer): void {
 }
 
 /** The program and args a git run starts: git itself, or the jail with git after it. */
-function started(args: string[], options: { env?: NodeJS.ProcessEnv; cwd: string }): [string, string[]] {
+function started(args: string[], options: { env?: NodeJS.ProcessEnv; cwd: string }): [string, string[], string] {
   const jail = jailer?.(args, options.env, options.cwd);
-  return jail ? [jail[0]!, [...jail.slice(1), gitProgram(), ...args]] : [gitProgram(), args];
+  // A jailed git is moved into its folder by the jail's own words: it starts at / (a folder macOS's
+  // Seatbelt lets it read; the daemon's own might not be).
+  return jail ? [jail[0]!, [...jail.slice(1), gitProgram(), ...args], "/"] : [gitProgram(), args, options.cwd];
 }
 
 /** Start git, hardened args already built, and wait for it within its budget: node's spawnSync answer. */
 export function gitProcess(args: string[], options: SpawnSyncOptions & { cwd: string }): SpawnSyncReturns<string> {
   const startedAt = Date.now();
   const group = ownGroup();
-  const [program, words] = started(args, options);
-  return settled(spawnSync(program, words, timed(options, group)) as SpawnSyncReturns<string> & { error?: NodeJS.ErrnoException }, startedAt, group);
+  const [program, words, cwd] = started(args, options);
+  return settled(spawnSync(program, words, timed({ ...options, cwd }, group)) as SpawnSyncReturns<string> & { error?: NodeJS.ErrnoException }, startedAt, group);
 }
 
 /** The same, throwing node's error when git fails (execFileSync): its output on success. */
 export function gitProcessOut(args: string[], options: ExecFileSyncOptions & { cwd: string }): string | Buffer {
   const startedAt = Date.now();
   const group = ownGroup();
-  const [program, words] = started(args, options);
+  const [program, words, cwd] = started(args, options);
   try {
-    return execFileSync(program, words, timed(options, group));
+    return execFileSync(program, words, timed({ ...options, cwd }, group));
   } catch (err) {
     throw settled(err as NodeJS.ErrnoException & { pid?: number }, startedAt, group);
   }

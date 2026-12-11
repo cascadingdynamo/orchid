@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync, symlinkSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync, symlinkSync } from "node:fs";
 
 import path from "node:path";
 import { existsSync, writeFileSync } from "node:fs";
@@ -7,6 +7,8 @@ import { agentRepoGit, execGit, HARDENED_FETCH, spawnGit } from "../../src/git/d
 import { addStreamWorktree, worktreesRoot } from "../../src/git/admin.js";
 import { git, tempDir, tempRepo } from "../helpers.js";
 import { fileUrl } from "./local-url.js";
+import { gitProgram } from "../../src/git/process.js";
+import { placeJail } from "../../src/authority/place-jail.js";
 
 const SRC = path.join(__dirname, "..", "..", "src");
 
@@ -175,7 +177,14 @@ describe("one hardened way into an agent's repository (#317)", () => {
     writeFileSync(path.join(root, "n.txt"), "new\n");
     git(root, "add", "n.txt");
     git(root, "-c", "user.name=a", "-c", "user.email=a@x", "commit", "-qm", "n");
-    agentRepoGit(["-C", root, "push", "-q", "--no-verify", path.join(place, ".git"), "HEAD:refs/heads/pushed"], { cwd: root, stdio: "pipe" });
+    const push = () => agentRepoGit(["-C", root, "push", "-q", "--no-verify", path.join(place, ".git"), "HEAD:refs/heads/pushed"], { cwd: root, stdio: "pipe" });
+    // With no OS sandbox (native Windows) Orchid pushes into no clone: refused, so nothing runs there either.
+    if (!placeJail()) {
+      expect(push).toThrow(/no OS sandbox/);
+      expect(existsSync(proof)).toBe(false);
+      return;
+    }
+    push();
     expect(git(place, "-c", "core.hooksPath=/dev/null", "rev-parse", "refs/heads/pushed")).toBe(git(root, "rev-parse", "HEAD"));
     expect(existsSync(proof)).toBe(false);
   });
@@ -377,24 +386,31 @@ describe("every git with an agent's place as its work tree runs in the place jai
     forceJail({ kind: "bwrap", program: recorder });
     try {
       const starts = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
-      const orchid = path.join(repo, ".orchid");
-      const linked = path.join(worktreesRoot(repo), "lw");
-      const home = process.env.HOME ?? "";
-      const xdg = process.env.XDG_CONFIG_HOME ?? "";
-      // Every folder a jail binds, and how (#537 re-review): the system's, the place, the project's
-      // .git, the place's own mirror, the owner's global git config, and a scratch folder made for
-      // that one git. Never backup.git or any other folder of Orchid's; never the place writable.
+      // The jail binds real paths (macOS's /tmp is /private/tmp): compared as such.
+      const rp = (p: string) => path.join(realpathSync(path.dirname(p)), path.basename(p));
+      const R = rp(repo);
+      const at = rp(place);
+      const orchid = path.join(R, ".orchid");
+      const linked = path.join(rp(worktreesRoot(repo)), "lw");
+      const home = process.env.HOME ? rp(process.env.HOME) : "";
+      const xdg = process.env.XDG_CONFIG_HOME ? rp(process.env.XDG_CONFIG_HOME) : "";
+      // git's own folders (Homebrew's git keeps its programs outside the system's).
+      const gitAt = realpathSync(gitProgram());
+      // Every folder a jail binds, and how (#537 re-review): the system's, git's, the place, the
+      // project's .git, the place's own mirror, the owner's global git config, and a scratch folder
+      // made for that one git. Never backup.git or any other folder of Orchid's; never the place writable.
       // The main .git is writable only to a git that writes the repository (READS_ONLY in daemon-git.ts).
       const reads = (line: string) => / (status|diff|ls-files|rev-parse|log|show|cat-file|for-each-ref|describe|merge-base|ls-tree|diff-files|diff-index) /.test(line);
       const allowed = (dir: string, how: string, line: string) =>
         ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/nix"].includes(dir) ||
-        ((dir === place || dir === linked) && how === "--ro-bind") ||
-        (dir === path.join(repo, ".git") && (how === "--ro-bind" || !reads(line))) ||
+        (how === "--ro-bind" && (gitAt.startsWith(dir + path.sep) || /\/(libexec|share)\/git-core$/.test(dir))) ||
+        ((dir === at || dir === linked) && how === "--ro-bind") ||
+        (dir === path.join(R, ".git") && (how === "--ro-bind" || !reads(line))) ||
         // A linked worktree's own admin folder only is writable; nothing else of the main .git.
-        (how === "--bind" && /\/\.git\/worktrees\/[^/]+$/.test(dir) && dir.startsWith(path.join(repo, ".git", "worktrees") + path.sep)) ||
+        (how === "--bind" && /\/\.git\/worktrees\/[^/]+$/.test(dir) && dir.startsWith(path.join(R, ".git", "worktrees") + path.sep)) ||
         dir.startsWith(path.join(orchid, "mirrors", "worktrees-s1")) ||
         dir.startsWith(path.join(orchid, "staging", "jail-")) ||
-        (how === "--ro-bind" && (dir.startsWith(home + path.sep) || (xdg !== "" && dir.startsWith(xdg + path.sep))) && /(\.gitconfig|git\/(config|ignore|attributes))$/.test(dir));
+        (how === "--ro-bind" && ((home !== "" && dir.startsWith(home + path.sep)) || (xdg !== "" && dir.startsWith(xdg + path.sep))) && /(\.gitconfig|git\/(config|ignore|attributes))$/.test(dir));
       const binds = (line: string) => [...line.matchAll(/(--ro-bind|--bind) (\S+) \S+/g)].map((m) => ({ how: m[1]!, dir: m[2]! }));
       const seen = (what: string, run: () => void, word?: RegExp) => {
         const before = starts().length;
@@ -410,7 +426,7 @@ describe("every git with an agent's place as its work tree runs in the place jai
       // A linked worktree (as places were made before clones): its admin folder writable, the main .git read-only.
       git(repo, "worktree", "add", "-q", "-b", "lw", linked);
       const lw = seen("status in a linked worktree", () => execGit(["status", "--porcelain"], { cwd: linked, encoding: "utf8" }), / status /);
-      expect(lw.some((l) => l.includes(`--ro-bind ${path.join(repo, ".git")} `) && /--bind \S+\/\.git\/worktrees\/lw /.test(l)), lw.join("\n")).toBe(true);
+      expect(lw.some((l) => l.includes(`--ro-bind ${path.join(R, ".git")} `) && /--bind \S+\/\.git\/worktrees\/lw /.test(l)), lw.join("\n")).toBe(true);
       writeFileSync(path.join(place, "work.txt"), "changed\n");
       seen("snapshot of a change", () => backupNow(rootLedger(repo), repo, place), / add -A /);
       const commit = latestSnapshot(repo, worktreeKey(place))!.commit;

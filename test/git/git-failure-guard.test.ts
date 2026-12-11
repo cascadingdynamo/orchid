@@ -543,18 +543,18 @@ describe("every git process is timed and checked (#364, #375)", () => {
     const text = code(read(PROCESS));
     // Two starts, each of git by its absolute path (or the place jail with git after it, started()) with the options through timed().
     expect([...text.matchAll(/\b(?:spawnSync|execFileSync|execFile|spawn|exec|execSync|fork)\(/g)].length).toBe(2);
-    expect([...text.matchAll(/\b(?:spawnSync|execFileSync)\(program, words, timed\(options, group\)\)/g)].length).toBe(2);
-    expect([...text.matchAll(/const \[program, words\] = started\(args, options\);/g)].length).toBe(2);
+    expect([...text.matchAll(/\b(?:spawnSync|execFileSync)\(program, words, timed\(\{ \.\.\.options, cwd \}, group\)\)/g)].length).toBe(2);
+    expect([...text.matchAll(/const \[program, words, cwd\] = started\(args, options\);/g)].length).toBe(2);
     // started(): git itself, or the jail's words then git; the jail is asked of every start (#537 review).
-    expect(text).toMatch(/const jail = jailer\?\.\(args, options\.env, options\.cwd\);\n\s*return jail \? \[jail\[0\]!, \[\.\.\.jail\.slice\(1\), gitProgram\(\), \.\.\.args\]\] : \[gitProgram\(\), args\];/);
+    expect(text).toMatch(/const jail = jailer\?\.\(args, options\.env, options\.cwd\);\n\s*return jail \? \[jail\[0\]!, \[\.\.\.jail\.slice\(1\), gitProgram\(\), \.\.\.args\], "\/"\] : \[gitProgram\(\), args, options\.cwd\];/);
     expect(text).toMatch(/timeout: budgetOf\(options\.timeout\), killSignal: "SIGKILL"/);
     // In its own process group when Orchid has no terminal (POSIX; ownGroup, decided once per start and
     // used for both the start and the stop), and nothing it started outlives a stop: each start answers through settled().
     expect([...text.matchAll(/const group = ownGroup\(\);/g)].length).toBe(2);
     expect(text).toMatch(/killSignal: "SIGKILL", \.\.\.\(group \? \{ detached: true \} : \{\}\)/);
     expect(text).not.toMatch(/detached: (?!true \})/);
-    expect(text).toMatch(/return settled\(spawnSync\(program, words, timed\(options, group\)\)[^;]*, startedAt, group\);/);
-    expect(text).toMatch(/return execFileSync\(program, words, timed\(options, group\)\);\n\s*\} catch \(err\) \{\n\s*throw settled\([^;]*, startedAt, group\);/);
+    expect(text).toMatch(/return settled\(spawnSync\(program, words, timed\(\{ \.\.\.options, cwd \}, group\)\)[^;]*, startedAt, group\);/);
+    expect(text).toMatch(/return execFileSync\(program, words, timed\(\{ \.\.\.options, cwd \}, group\)\);\n\s*\} catch \(err\) \{\n\s*throw settled\([^;]*, startedAt, group\);/);
     // Both ways node stops a git count as a stop, and what the stop left is said in the failure.
     expect(text).toMatch(/const STOPPED = new Set\(\["ETIMEDOUT", "ENOBUFS"\]\);/);
     expect(text).toMatch(/if \(!STOPPED\.has\([^)]*\)\)\) return r;\n\s*const left = stopLeftovers\(r\.pid, startedAt, group\);/);
@@ -639,9 +639,9 @@ describe("every git process is timed and checked (#364, #375)", () => {
     expect(shellRuns(`const r = shell.run("git", ["describe"], root);`)).toEqual([{ line: 1, program: '"git"' }]);
     expect(shellRuns(`const r = o.shell.run(cmd, args, root);`)).toEqual([{ line: 1, program: "cmd" }]);
     // A new process start in the git layer, or an untimed one in process.ts, is caught.
-    const untimed = read(PROCESS).replace("spawnSync(program, words, timed(options, group))", "spawnSync(program, words, options)");
+    const untimed = read(PROCESS).replace("spawnSync(program, words, timed({ ...options, cwd }, group))", "spawnSync(program, words, options)");
     expect(untimed).not.toBe(read(PROCESS));
-    expect([...code(untimed).matchAll(/\b(?:spawnSync|execFileSync)\(program, words, timed\(options, group\)\)/g)].length).toBe(1);
+    expect([...code(untimed).matchAll(/\b(?:spawnSync|execFileSync)\(program, words, timed\(\{ \.\.\.options, cwd \}, group\)\)/g)].length).toBe(1);
     // A git always detached (no terminal test), a stop that forgets ENOBUFS, or a group kill of a git in Orchid's own group, is caught.
     const always = code(read(PROCESS).replace("...(group ? { detached: true } : {})", "detached: true"));
     expect(always).not.toMatch(/killSignal: "SIGKILL", \.\.\.\(group \? \{ detached: true \} : \{\}\)/);

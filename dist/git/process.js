@@ -52,22 +52,24 @@ export function setJailer(judge) {
 /** The program and args a git run starts: git itself, or the jail with git after it. */
 function started(args, options) {
     const jail = jailer?.(args, options.env, options.cwd);
-    return jail ? [jail[0], [...jail.slice(1), gitProgram(), ...args]] : [gitProgram(), args];
+    // A jailed git is moved into its folder by the jail's own words: it starts at / (a folder macOS's
+    // Seatbelt lets it read; the daemon's own might not be).
+    return jail ? [jail[0], [...jail.slice(1), gitProgram(), ...args], "/"] : [gitProgram(), args, options.cwd];
 }
 /** Start git, hardened args already built, and wait for it within its budget: node's spawnSync answer. */
 export function gitProcess(args, options) {
     const startedAt = Date.now();
     const group = ownGroup();
-    const [program, words] = started(args, options);
-    return settled(spawnSync(program, words, timed(options, group)), startedAt, group);
+    const [program, words, cwd] = started(args, options);
+    return settled(spawnSync(program, words, timed({ ...options, cwd }, group)), startedAt, group);
 }
 /** The same, throwing node's error when git fails (execFileSync): its output on success. */
 export function gitProcessOut(args, options) {
     const startedAt = Date.now();
     const group = ownGroup();
-    const [program, words] = started(args, options);
+    const [program, words, cwd] = started(args, options);
     try {
-        return execFileSync(program, words, timed(options, group));
+        return execFileSync(program, words, timed({ ...options, cwd }, group));
     }
     catch (err) {
         throw settled(err, startedAt, group);

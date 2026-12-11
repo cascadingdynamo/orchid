@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { agentPlaceOf, agentRepoGit, bringBack, cloneProblem, execGit, historyCopy, makePlace, mirrorDir, spawnGit, syncMirror } from "../../src/git/daemon-git.js";
 import { git, tempDir, tempRepo, writeGitFile } from "../helpers.js";
+import { copyGitFolder, forceJail, placeJail } from "../../src/authority/place-jail.js";
 
 /**
  * #537 review: the class of a git folder that makes git read objects, refs or history from
@@ -159,6 +160,7 @@ describe("no environment variable points Orchid's git at other objects (#537 rev
   const VARS = ["GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR"] as const;
   const saved = Object.fromEntries(VARS.map((k) => [k, process.env[k]]));
   afterEach(() => {
+    forceJail(undefined);
     for (const k of VARS) {
       if (saved[k] === undefined) delete process.env[k];
       else process.env[k] = saved[k];
@@ -187,14 +189,25 @@ describe("no environment variable points Orchid's git at other objects (#537 rev
     expect(() => execGit(["cat-file", "-e", `${foreign.sha}^{commit}`], { cwd: place, stdio: "pipe" })).toThrow();
   });
 
-  it("a caller's env with them is scrubbed for agentRepoGit", () => {
+  for (const machine of ["this machine", "a machine with no OS sandbox (native Windows)"] as const)
+  it(`a caller's env with them is scrubbed for agentRepoGit: ${machine}`, () => {
+    if (machine !== "this machine") forceJail(null);
     const repo = tempRepo();
     const place = makePlace(repo, "worktrees", "s1", { branch: "orchid/s1", from: "HEAD" });
     const foreign = foreignCommit();
     const bare = path.join(tempDir(), "into.git");
     git(tempDir(), "init", "-q", "--bare", bare);
     const env = { ...process.env, GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(foreign.repo, ".git", "objects"), GIT_OBJECT_DIRECTORY: path.join(foreign.repo, ".git", "objects") };
-    agentRepoGit(["--git-dir", bare, "fetch", "-q", path.join(place, ".git"), "+HEAD:refs/heads/x"], { cwd: repo, stdio: "pipe", env });
+    // Where there is a jail, Orchid fetches from the clone itself, its other side confined; with
+    // none (native Windows), it refuses that and fetches from a checked copy of the clone's git
+    // folder (syncMirror's cloneCopy): each machine's own path, with the caller's env scrubbed.
+    const from = placeJail() ? path.join(place, ".git") : path.join(tempDir(), "copy.git");
+    if (!placeJail()) {
+      expect(() => agentRepoGit(["--git-dir", bare, "fetch", "-q", path.join(place, ".git"), "+HEAD:refs/heads/x"], { cwd: repo, stdio: "pipe", env })).toThrow(/no OS sandbox/);
+      git(tempDir(), "init", "-q", "--bare", from);
+      copyGitFolder(path.join(place, ".git"), from);
+    }
+    agentRepoGit(["--git-dir", bare, "fetch", "-q", from, "+HEAD:refs/heads/x"], { cwd: repo, stdio: "pipe", env });
     expect(has(bare, git(repo, "rev-parse", "HEAD"))).toBe(true);
     expect(has(bare, foreign.sha)).toBe(false);
   });

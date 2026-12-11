@@ -147,7 +147,9 @@ describe("the sandbox's empty alternates placeholder, through a worker's whole l
     const inWorker = runSandboxed(runtime, IN_FLIGHT, { place, ready, go: workerGo });
     await until(() => existsSync(ready), "the worker's commit");
     const sha = readFileSync(ready, "utf8").trim();
-    expect(leftIn(place), "the sandbox left no empty placeholder in the worker's clone; this test no longer reproduces #537").toBe(true);
+    // bubblewrap mounts its protection on an empty file it leaves behind (#537); Seatbelt (macOS) denies
+    // by rule and leaves none. The lifecycle below must work either way.
+    if (process.platform === "linux") expect(leftIn(place), "the sandbox left no empty placeholder in the worker's clone; this test no longer reproduces #537").toBe(true);
     expect(mainHas()).toBe("");
 
     // The worker verifies its work: a passing run on its commit, from a clean tree.
@@ -177,7 +179,7 @@ describe("the sandbox's empty alternates placeholder, through a worker's whole l
     runtime = orchStarted.runtime;
     const orchGo = path.join(handshake, "go-orchestrator");
     const inOrchestrator = runSandboxed(runtime, IN_FLIGHT, { go: orchGo });
-    await until(() => leftIn(orchestrator), "the sandbox's placeholder in the orchestrator's checkout");
+    if (process.platform === "linux") await until(() => leftIn(orchestrator), "the sandbox's placeholder in the orchestrator's checkout");
     const found = await call(orch.path, "orchestrator", orchestrator, ["docs", "find", "lexer", "tokens", "--list"]);
     expect(found.code, found.text).toBe(0);
     expect(found.text).toContain("README.md:3-5 (Lexer tokens)");
