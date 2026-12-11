@@ -32,6 +32,7 @@ import { Command, CommanderError, Option } from "commander";
 import { normalizePath, repoRelative, type WorktreeSource } from "../git/worktrees.js";
 import { gitState, readGitState, type GitStateReader } from "../git/git-state.js";
 import { savedPr, workState } from "../streams/work-state.js";
+import { splitCommand } from "../ledger/owner-actions.js";
 import { bringBackStreams } from "../streams/bring-back.js";
 import { builtCommit, landLocally, noteBuilt } from "../streams/local-land.js";
 import { runTreeNote, type AgentPatch, type Ledger, type Question, type Run, type Task } from "../ledger/ledger.js";
@@ -60,7 +61,8 @@ import { currentCatalog, justify } from "../reuse/guard.js";
 import { enforceFindings, formatFindings, PATTERN_PRESETS, runChecks } from "../checks/checks.js";
 import { draftPlan, roadmapPhase, taskFiles } from "../ledger/plans.js";
 import { postImage } from "../ledger/images.js";
-import { QUESTION_KINDS } from "../ledger/questions.js";
+import { asksForNetwork, QUESTION_KINDS } from "../ledger/questions.js";
+import { askForHost } from "../authority/network.js";
 import { approvalTag, checkMove, enforce, planPath, regressionTag, taskWorktree } from "../ledger/gates.js";
 import { refreshReview } from "../ledger/review.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
@@ -1110,7 +1112,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         taskExit = 1;
         return;
       }
-      open().ledger.logEvent("task.promoted", { task: id, via: "cli" });
+      open().ledger.logEvent("task.promoted", { task: id, via: "cli" }, who().id);
       markPromoted(open().ledger, id, "cli");
       draftFor(id);
       const gh = issueSource();
@@ -1126,7 +1128,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--reason <text>")
     .action((id: string, opts: { reason?: string }) => {
       const t = open().ledger.updateTask(id, { status: "dropped" });
-      open().ledger.logEvent("task.dropped", { task: id, reason: opts.reason ?? null });
+      open().ledger.logEvent("task.dropped", { task: id, reason: opts.reason ?? null }, who().id);
       deps.out(`${t.id}: dropped`);
       spikeFinished(t.stream_id);
       refresh();
@@ -1141,7 +1143,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const other = p.ledger.getTask(opts.into);
       if (!other) throw new Error(`No task with id ${opts.into}`);
       p.ledger.updateTask(id, { status: "dropped" });
-      p.ledger.logEvent("task.merged", { task: id, into: opts.into });
+      p.ledger.logEvent("task.merged", { task: id, into: opts.into }, who().id);
       refresh();
       deps.out(`${id}: merged into ${opts.into}`);
     });
@@ -1800,13 +1802,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (landsLocally(p.paths.root, config) && !savedPr(p.ledger, name)) {
         // Nothing but the owner's word stands between the work and main here (#609).
         if (who().kind !== "owner" && who().kind !== "unconfirmed") throw new Error(`Refused: only the owner merges into ${baseOf(config)}. When ${name} is finished Orchid asks them, and merges it on their yes.`);
-        // An agent wrote a button's text, which shows no commit; the ✅ post does (#613 review).
-        if (deps.ownerGrant && !opts.commit) throw new Error(`Refused: this does not say which commit of ${name} it merges. Once ${name} is finished, Orchid posts it in #orchestrator: react ✅ there.`);
-        requireOwner(who(), "stream.merged");
+        // Which commit comes before the owner's yes: a yes that names none is never asked for (#613 review).
         bringBackStreams(p.ledger, p.paths.root, baseOf(config), deps.err);
         const sha = builtCommit(p.ledger, p.paths.root, name);
         if (sha && !opts.commit) throw new Error(`${name} is ready to merge at commit ${sha.slice(0, 10)}. To merge it: orchid stream merge ${name} --commit ${sha.slice(0, 10)}`);
         if (sha && !(opts.commit!.length >= 7 && sha.startsWith(opts.commit!))) throw new Error(`Refused: ${name} is now at commit ${sha.slice(0, 10)}, not ${opts.commit}. To merge it: orchid stream merge ${name} --commit ${sha.slice(0, 10)}`);
+        requireOwner(who(), "stream.merged");
         const r = sha ? landLocally({ ledger: p.ledger, root: p.paths.root, config }, name, sha) : undefined;
         if (!r?.merged) {
           deps.err(`Refused: ${name} is not merged. ${r ? r.hold.text.replace(/question #(\d+)\)\./, "question #$1). Answer it with `orchid question answer $1 approve`, then run this again.") : "Orchid has no record of the commit its checks passed on: finish a task in it first."}`);
@@ -2048,6 +2049,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .option("--why <reason>", "why you recommend it, in one line; required with --recommend")
     .option("--default <option>", "refused: questions have no default")
     .action((text: string, opts) => {
+      const asked = opts.run ? splitCommand(opts.run) : [];
+      if (asked[0] === "stream" && asked[1] === "merge") {
+        const p = open();
+        if (landsLocally(p.paths.root, loadConfig(p.paths.root)) && !savedPr(p.ledger, asked[2] ?? "")) {
+          throw new Error(`Refused: a button can't merge ${asked[2] ?? "a stream"} here, since it names no commit. Finish the stream's tasks (\`orchid task done\`): Orchid then asks the owner itself, and their ✅ merges it.`);
+        }
+      }
       const r = open().ledger.ask({
         text,
         // An agent's question carries its own identity; Orchid's tags ("selfcheck:T1") are refused.
@@ -2065,6 +2073,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       });
       if (r.outcome === "same") deps.err(`Question #${r.question.id} already asks this ("${r.question.text}"); it is still open.`);
       if (r.outcome === "updated") deps.err(`Updated question #${r.question.id} instead of asking again: ${r.why}.`);
+      const network = ["confirm", "choose", "poll"].includes(r.question.kind) ? asksForNetwork([text, ...(opts.options ?? [])].join("\n")) : undefined;
+      if (network) deps.err(`If this is about a host agents may reach, the answer to #${r.question.id} opens nothing. Withdraw it and ask with a button in its place: ${askForHost("orchid", network.host, r.question.id)}`);
       refresh();
       deps.out(String(r.question.id));
     });
@@ -3096,12 +3106,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     return 1;
   } finally {
     // Every stop of supervise (a clean one, a failed start, a signal) takes its record away while it is still its own, so no later command trusts a folder no Orchid uses (#303, #495).
-    dropStopListeners?.();
     if (supervising) (await import("../setup/env.js")).clearRunningUserDir(deps.home, deps.env);
     project?.close();
     // A failure after the daemon started (a dashboard port in use, say) stops it too: its hold
     // would otherwise keep this process up with nothing running. A clean stop has let it go already.
     if (startedDaemon?.held()) await startedDaemon.stop().catch((err: unknown) => deps.err(`orchid: stopping after the failure: ${(err as Error).message}`));
+    // Last: without the handlers the next Ctrl+C ends the process there and then, so nothing may be left to clean up (#580).
+    dropStopListeners?.();
   }
 }
 

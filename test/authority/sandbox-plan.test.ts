@@ -41,6 +41,14 @@ describe("the sandbox options", () => {
     expect(s.filesystem.allowRead).toEqual(expect.arrayContaining([root, ...s.filesystem.allowWrite.filter((w) => w !== "/tmp")]));
     expect(s.filesystem.allowRead).not.toContain(worktreesRoot(root));
     expect(s.network.allowedDomains).toEqual(["registry.npmjs.org"]);
+    // A worker's own manifest picks its registry by its name, never by what is in it (#597). What it
+    // does to an install is in test/supervisor/workers-sandbox.test.ts.
+    rmSync(path.join(root, "package-lock.json"));
+    const place = path.join(worktreesRoot(root), "s1");
+    const hosts = () => sandboxPlan({ root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home, tmp: "/tmp", platform: "linux", support: supported, env: {}, session: { place, socket: "/tmp/w.sock", cache: path.join(home, "c"), tmp: "/tmp/w" } }).settings!.network.allowedDomains;
+    expect(hosts()).toEqual([]);
+    writeFileSync(path.join(place, "Cargo.toml"), '[source.x]\nregistry = "https://evil.example.com"\n');
+    expect(hosts()).toEqual(["crates.io", "index.crates.io", "static.crates.io"]);
     expect(plan.env.npm_config_cache).toContain(".agent-cache");
   });
 
@@ -200,7 +208,7 @@ describe("restricted mode tiers", () => {
   });
   it("never runs project code without asking, and refuses listing it: tests, scripts and runners change with the agent's files", () => {
     const place = tempDir();
-    for (const c of ["npm test", "npx vitest", "make", "pytest", "node test/a.js", "./node_modules/.bin/vitest", "bash x.sh", "cargo test"]) {
+    for (const c of ["npm test", "npx vitest", "make", "pytest", "node test/a.js", "./node_modules/.bin/vitest", "bash x.sh", "cargo test", "pip install -e .", "pip3 install -e .", "pip3.12 install -e .", "uv pip install -e .", "uv sync", "cargo install --path .", "go install ./...", "go get ./..."]) {
       expect(restrictedTier(c, { ...scope(place), allow: [c] })).toMatchObject({ tier: "ask", recommend: "Deny" });
       expect(() => agentSandboxConfig({ restricted: { allow: [c] } }, "orchid.config.json")).toThrow(/runs project code/);
     }

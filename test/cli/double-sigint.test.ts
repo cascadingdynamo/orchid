@@ -1,5 +1,6 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
@@ -244,6 +245,50 @@ describe.skipIf(process.platform === "win32")("one Ctrl+C reaching supervise twi
       if (!next.exited()) next.killGroup();
     }
   }, budget(90_000, "starts the built orchid init and supervise twice, each with an orchestrator session"));
+
+  it.each([
+    ["a clean stop", false],
+    ["a start that fails after the daemon is up (its dashboard port taken)", true],
+  ])("a signal the moment the stop handlers go leaves nothing behind: %s (#580)", async (_, portTaken) => {
+    const p = await pausedProject();
+    // The worst place for a late copy of Ctrl+C: a preload sends it as the SIGINT handler comes off,
+    // when Node's default ends the process there and then. Nothing may be left to do by that point.
+    const preload = path.join(p.dir, "late-signal.mjs");
+    const sent = path.join(p.dir, "sent");
+    writeFileSync(
+      preload,
+      `import { writeFileSync } from "node:fs";
+const off = process.off.bind(process);
+process.off = (event, handler) => {
+  const r = off(event, handler);
+  if (event === "SIGINT" && process.listenerCount("SIGINT") === 0) {
+    writeFileSync(${JSON.stringify(sent)}, "");
+    process.kill(process.pid, "SIGINT");
+  }
+  return r;
+};
+`,
+    );
+    const env = { ...p.env, NODE_OPTIONS: `${p.env.NODE_OPTIONS ?? ""} --import ${pathToFileURL(preload).href}`.trim() };
+    const taken = createServer();
+    await new Promise<void>((r) => taken.listen(0, "127.0.0.1", r));
+    const { port } = taken.address() as AddressInfo;
+    const s = supervise(p.repo, env, "--no-keeper", ...(portTaken ? ["--dashboard", String(port)] : []));
+    try {
+      if (!portTaken) {
+        await s.until(() => existsSync(p.lock) && /paused: nothing runs/.test(s.out.text), 40_000);
+        s.ctrlC();
+      }
+      await s.exit;
+      expect(existsSync(sent), s.out.text).toBe(true);
+      if (portTaken) expect(s.out.text).toContain("EADDRINUSE");
+      expect(existsSync(p.lock), s.out.text).toBe(false);
+      expect(existsSync(runningUserDirRecord(p.env, process.platform, p.home)), s.out.text).toBe(false);
+    } finally {
+      taken.close();
+      if (!s.exited()) s.killGroup();
+    }
+  }, budget(60_000, "starts the built orchid init, pause and supervise"));
 
   it("a stop while the dashboard starts (the daemon already up) waits for the start, then stops cleanly", async () => {
     const p = await pausedProject();

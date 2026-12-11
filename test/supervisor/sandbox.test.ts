@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { ALLOW, DENY, OWNER, UNSANDBOXED_BADGE } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
+import { setHostAllowed } from "../../src/authority/network.js";
 import { MODE_SETTING } from "../../src/supervisor/sandboxing.js";
 
 import { applyUndo } from "../../src/authority/index.js";
@@ -280,7 +281,19 @@ describe("the agent sandbox in the supervisor", () => {
     expect(q.text).toContain("draft.md (never committed)");
     expect(q.recommended).toBe(ALLOW);
     t.ledger.answerQuestion(q.id, ALLOW, OWNER);
-    expect((await ask("Bash", { command: "git clean -f draft.md" }, { agentId: "sub-1" })).allow).toBe(true);
+    const run = () => ask("Bash", { command: "git clean -f draft.md" }, { agentId: "sub-1" });
+    // The sandbox can't be narrowed once the yes is read: the command does not run, and the yes is kept for it.
+    const s = t.runner.current!;
+    setHostAllowed(t.ledger, OWNER, "api.example.com", true);
+    s.updateSandbox = async () => {
+      setHostAllowed(t.ledger, OWNER, "api.example.com", false);
+      s.updateSandbox = () => Promise.reject(new Error("no answer"));
+    };
+    expect(await run()).toMatchObject({ allow: false, message: expect.stringMatching(/Run it again/) });
+    s.updateSandbox = async () => {};
+    expect((await run()).allow).toBe(true);
+    // Once only: the next run asks again.
+    expect((await run()).allow).toBe(false);
     // The command runs; then the owner undoes it.
     git(wt, "status");
     rmSync(path.join(wt, "draft.md"));

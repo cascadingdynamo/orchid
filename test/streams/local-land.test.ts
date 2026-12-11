@@ -315,12 +315,18 @@ describe("a yes only the owner can give", () => {
     expect(t.ledger.listEvents({ kind: "authority.forgery_detected", limit: 100 })).toHaveLength(1);
   });
 
-  it("a button an agent worded merges nothing: it names no commit", async () => {
+  it("a yes that names no commit is never asked for: not as an agent's button, nor to confirm a terminal", async () => {
     const t = await built();
-    const { runAsOwner } = await import("../../src/daemon.js");
-    const r = await runAsOwner(t.repo, ["stream", "merge", "web"]);
-    expect(r.code).toBe(1);
-    expect(r.output).toMatch(/does not say which commit/);
+    const button = await orchid(t.repo, ["question", "ask", "Merge it?", "--type", "action", "--run", "orchid stream merge web", "--recommend", "run", "--why", "done"], { ORCHID_ROLE: "orchestrator" });
+    expect(button.code).toBe(1);
+    expect(button.err).toMatch(/names no commit.*Orchid then asks the owner itself/);
+    await running(t);
+    // Where Orchid runs, a terminal's command is confirmed in Discord.
+    const terminal = await orchid(t.repo, ["stream", "merge", "web"]);
+    expect(terminal.err).toContain(`orchid stream merge web --commit ${t.sha.slice(0, 10)}`);
+    expect(t.ledger.listQuestions("open")).toEqual([]);
+    const run = await (await import("../../src/daemon.js")).runAsOwner(t.repo, ["stream", "merge", "web"]);
+    expect(run.output).toContain("--commit");
     expect(t.main()).not.toBe(t.sha);
   });
 

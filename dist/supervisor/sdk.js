@@ -44,6 +44,8 @@ export function sdkOptions(options) {
         sdkOptions.pathToClaudeCodeExecutable = programPath(options.claudeExecutable);
     if (options.allowedTools?.length)
         sdkOptions.allowedTools = options.allowedTools;
+    if (options.disallowedTools)
+        sdkOptions.disallowedTools = options.disallowedTools;
     if (options.tools)
         sdkOptions.tools = options.tools;
     // Checked against SDK 0.3.336's Options.sandbox (SandboxSettings) and Claude Code 2.1.336 by a real run (scripts/sandbox-real-run.ts).
@@ -336,14 +338,15 @@ export function resultEvent(message, rateLimited) {
     const u = message.usage;
     const tokens = u ? (u.input_tokens ?? 0) + (u.output_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) : undefined;
     const cost = typeof message.total_cost_usd === "number" && Number.isFinite(message.total_cost_usd) ? { costUsd: message.total_cost_usd } : {};
-    return message.subtype === "success" && !rateLimited
+    // A turn the API's own error ended (529, say) is a "success" with is_error, its text in `result`.
+    return message.subtype === "success" && !message.is_error && !rateLimited
         ? { type: "turn_end", ok: true, tokens, ...cost }
         : {
             type: "turn_end",
             ok: false,
             tokens,
             ...cost,
-            error: rateLimited ? "usage limit reached" : message.subtype,
+            error: rateLimited ? "usage limit reached" : message.is_error && message.result ? message.result : message.subtype,
             ...(rateLimited ? { rateLimited: true } : {}),
         };
 }

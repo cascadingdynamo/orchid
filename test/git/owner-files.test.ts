@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { linkSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { copyOwnerSessionFiles } from "../../src/git/admin.js";
+import { excludeLines } from "../../src/git/owner-files.js";
 import { tempDir, writeGitFile } from "../helpers.js";
 
 /** The owner's local Claude Code files copied into a place Orchid made (#265), with temp fixtures only. */
@@ -28,6 +29,31 @@ describe("copying the owner's local Claude Code files into a place (#265)", () =
     copyOwnerSessionFiles(t.root, t.place);
     const exclude = readFileSync(path.join(t.place, ".git", "info", "exclude"), "utf8").split("\n");
     expect(exclude.filter((l) => l === "/CLAUDE.local.md")).toHaveLength(1);
+  });
+
+  it("ignores the sandbox's placeholders only for a sandboxed session, whatever `.claude` is (#601)", () => {
+    const t = layout();
+    const status = () => execFileSync("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: t.place, encoding: "utf8" });
+    copyOwnerSessionFiles(t.root, t.place, true);
+    writeFileSync(path.join(t.place, ".bashrc"), "");
+    expect(status()).toBe("");
+    copyOwnerSessionFiles(t.root, t.place);
+    expect(status()).toBe("?? .bashrc\n");
+    rmSync(path.join(t.place, ".claude"), { recursive: true });
+    writeFileSync(path.join(t.place, ".claude"), "");
+    expect(excludeLines(t.place)).toContain("/.claude/agents");
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("hides nothing it can't look at (#601)", () => {
+    const t = layout();
+    copyOwnerSessionFiles(t.root, t.place, true);
+    const claude = path.join(t.place, ".claude");
+    chmodSync(claude, 0o444);
+    try {
+      expect(excludeLines(t.place)).not.toContain("/.claude/skills");
+    } finally {
+      chmodSync(claude, 0o755);
+    }
   });
 
   it("leaves no stale copy when the owner removes a file, and both files exist so the sandbox can keep them read-only", () => {

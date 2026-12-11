@@ -39,7 +39,7 @@ import { plainTimestamps, Supervisor } from "./supervisor/supervisor.js";
 import type { WorkerStart } from "./supervisor/workers.js";
 import type { IssueSource } from "./github/issues.js";
 import { formatRecordResult, recordOptions, syncGitHub, type ProjectBoard } from "./github/record.js";
-import { checkForUpdate, installIdentity, orchidRoot, planInstallUpdate, realShell, shellGit, writeUpdateState, type Shell } from "./update/update.js";
+import { checkForUpdate, installIdentity, installedVersion, orchidRoot, planInstallUpdate, realShell, shellGit, writeUpdateState, type Shell } from "./update/update.js";
 import { currentUpdateRecord } from "./update/record.js";
 import { approvedUpdate, offerUpdate } from "./update/offer.js";
 import { blockingDocFindings, checkDocs } from "./docs/docs.js";
@@ -66,6 +66,7 @@ import { hoursAt } from "./actors/hours.js";
 import { actorRuns, idleAfter, trace, workingHours, type ActorName, type OwnerYes, type TraceMode } from "./actors/index.js";
 import type { Ledger } from "./ledger/ledger.js";
 import { everyTick, type Tick } from "./db/ticks.js";
+import { DELIVERED_KEY } from "./supervisor/owner-decisions.js";
 import { spikeBranches } from "./streams/spike.js";
 import { NEEDS_YOU, openQuestionsBlock, questionBlock, START_NO_DISCORD, terminalSafe } from "./ledger/answer-how.js";
 import { roadmapPath } from "./authority/owner-files.js";
@@ -469,6 +470,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           log(`[${entry.name}] Agents' orchid commands cannot reach the daemon: ${(err as Error).message}`);
         }
       }
+      let checkOwner: (() => void) | undefined;
       const supervisor =
         entry.supervise === false
           ? undefined
@@ -480,6 +482,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
               env: { ...(agents ? { [SOCKET_VAR]: agents.path } : {}), ...(accountDb ? { ORCHID_ACCOUNT_DB: accountDb } : {}) },
               terminal: !options.chat,
               billing: billingKind(config, options.login, process.env),
+              checkOwner: () => checkOwner?.(),
               serveWorker: (socket, bound) => serveAgents(socket, agentCliHandler(project.paths.root, options.agentCli), { log: agentLog, bound }),
             });
       starts = supervisor;
@@ -542,6 +545,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           w.check((found) => forged(project, bot, say, found));
         };
         checks.push(check);
+        checkOwner = check;
         if ((options.watchMs ?? 3000) > 0) {
           timers.push(everyTick("daemon owner watch", check, options.watchMs ?? 3000, { live: () => live() && project.ledger.isOpen, onError: onError("daemon owner watch") }));
         }
@@ -863,12 +867,21 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         if (q) act(first, "updateOffer", `Orchid ${check.latest} is available; asked whether to update (question #${q}).`);
         const tag = approvedUpdate(first.project.ledger);
         if (!tag) return;
-        const plan = planInstallUpdate(shell, root, tag);
-        if (plan.upToDate) return;
-        writeUpdateState(
-          { kind: plan.kind, root: installIdentity(plan.root), from: plan.from, to: plan.to, allowMigration: true, pluginOnly: plan.pluginOnly, requestedAt: new Date(now).toISOString(), status: "requested", announced: false },
-          env,
-        );
+        // The answer is used up now, so every way out from here tells the owner (#603).
+        try {
+          const plan = planInstallUpdate(shell, root, tag);
+          if (plan.upToDate) {
+            alertAll(`Not updating Orchid: v${installedVersion(root) ?? "?"} is already installed.`);
+            return;
+          }
+          writeUpdateState(
+            { kind: plan.kind, root: installIdentity(plan.root), from: plan.from, to: plan.to, allowMigration: true, pluginOnly: plan.pluginOnly, requestedAt: new Date(now).toISOString(), status: "requested", announced: false },
+            env,
+          );
+        } catch (err) {
+          alertAll(`Not updating Orchid to ${tag}: ${(err as Error).message} Run \`orchid update\` once that is fixed.`);
+          return;
+        }
         trace(first.project.ledger, "updateOffer", `requested the update to ${tag}`, { yes: { at: new Date(now).toISOString() } });
         alertAll(`Updating Orchid to ${tag} at the next task boundary, as approved.`);
         void checkUpdate();
@@ -1115,6 +1128,25 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
       }
     };
+    // What the owner decides reaches the orchestrator in seconds: the watch first, so nothing forged is
+    // applied or passed on, then what Orchid applies itself, then the orchestrator's own message.
+    const decided = new Map<RunningProject, number>();
+    const decisions = () => {
+      let answered = false;
+      for (const r of running) {
+        if (!r.project.ledger.isOpen) continue;
+        const since = decided.get(r) ?? Number(r.project.ledger.getSetting(DELIVERED_KEY) ?? r.project.ledger.lastEventId());
+        decided.set(r, r.project.ledger.lastEventId());
+        answered = r.project.ledger.eventsSince(since, "question.answered").length > 0 || answered;
+      }
+      if (answered) {
+        checks.forEach((c) => c());
+        approvals();
+      }
+      for (const r of running) if (r.project.ledger.isOpen) r.supervisor?.relayDecisions();
+    };
+    if ((options.watchMs ?? 3000) > 0) timers.push(everyTick("daemon owner decisions", decisions, options.watchMs ?? 3000, { live, onError: onError("daemon owner decisions") }));
+
     timers.push(everyTick("daemon schedules", () => {
       hoursTick();
       void roadmapTick();

@@ -77,7 +77,7 @@ way to exclude one code; leave `KeepAlive` off, or check the log when it keeps r
 ## Which version, and how you hear about it
 
 Updates follow release tags, not main: `orchid update` moves to the newest `v*` tag on
-Orchid's repository (`orchid update --ref <tag-or-branch>` picks another). A git checkout
+Orchid's repository (`orchid update --ref <tag-or-branch>` picks another, never one behind what you run). A git checkout
 fetches the tag and fast-forwards; an npm install (`npm install -g github:cascadingdynamo/orchid`)
 reinstalls at the tag, smoke-tests it, and reinstalls the old version if that fails.
 
@@ -85,7 +85,8 @@ While `orchid supervise` runs, it checks for a new tag once a day (cached in
 `update-check.json` next to the machine-wide job queue, `~/.local/state/orchid/` on Linux, or
 wherever `ORCHID_JOBS_DB` puts it; agents cannot read it there either). A new one is posted to Discord as a question with an Update
 button, recommended because the update waits for a task boundary and rolls back if the new
-version fails to start. Nothing updates until you press it.
+version fails to start. Nothing updates until you press it. #alerts then says that Orchid is
+updating, that the version is already installed, or why it can't.
 
 A rollback restores the ledger from the backup taken before the update. The ledger it replaces
 is kept beside the backups in `.orchid/backups/replaced-<time>/`, not deleted.

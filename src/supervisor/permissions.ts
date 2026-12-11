@@ -42,6 +42,11 @@ const ALWAYS = new Set(["Read", "Glob", "Grep", "LS", "TodoWrite", "TaskCreate",
  * a plugin they enabled, and what the skill then does is checked call by call like anything else.
  */
 const SKILL_TOOLS = new Set(["Skill", "SlashCommand", "ToolSearch", "ListMcpResourcesTool", "ReadMcpResourceTool"]);
+/**
+ * Claude Code's tools that list, read or message its other sessions, here or in the cloud, and claude.ai
+ * Projects (2.1.345): the owner's other work (#602). Off in every session (session-start.ts): Claude Code asks no one about some of them.
+ */
+export const SESSION_TOOLS = ["ListAgents", "SendMessage", "SendToProject", "SendToProjectContext", "Projects", "RemoteTrigger"];
 const EDIT = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
 /** Where a Bash command runs and what it may use. */
@@ -1071,6 +1076,7 @@ function decision(tool: string, input: Record<string, unknown>, context: Permiss
     const over = targets.find(([, judged]) => judged === undefined);
     if (over) return { allow: false, reason: overReason(over[0], braceWords(over[0]) === undefined ? "braces" : "glob") };
   }
+  if (SESSION_TOOLS.includes(tool)) return { allow: false, reason: `Orchid denied this: ${tool} reaches the owner's other Claude Code work. Leave word for a stream's workers with \`${config.hookCommand} stream note\`.` };
   if (ALWAYS.has(tool) || SKILL_TOOLS.has(tool)) return { allow: true };
 
   if (tool === "Bash" && input.dangerouslyDisableSandbox) {

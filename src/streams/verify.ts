@@ -252,10 +252,10 @@ export function regressedBy(ledger: Ledger, taskId: string): { sha: string; test
 }
 
 /** The verifier's report: the proof it re-ran and each checklist point, checked or not. */
-export function parseVerification(text: string): { proof: string; points: { text: string; ok: boolean; evidence: string }[] } {
+export function parseVerification(text: string): { proof: string; points: { text: string; ok: boolean; evidence: string; unticked?: true }[] } {
   let section = "";
   let proof = "";
-  const points: { text: string; ok: boolean; evidence: string }[] = [];
+  const points: { text: string; ok: boolean; evidence: string; unticked?: true }[] = [];
   for (const line of text.split(LINE_BREAK)) {
     const h = /^#{1,4}\s+(.+?)\s*$/.exec(line);
     if (h) {
@@ -268,7 +268,7 @@ export function parseVerification(text: string): { proof: string; points: { text
     const [claim, evidence] = at >= 0 ? [b[2]!.slice(0, at).trim(), b[2]!.slice(at + 2).trim()] : [b[2]!.trim(), ""];
     if (section === "proof" && !proof) proof = evidence ? `${claim} => ${evidence}` : claim;
     // A line with no claim names no point, so it checks nothing.
-    else if (section === "checklist" && claim) points.push({ text: claim, ok: b[1]?.toLowerCase() === "x" && !!evidence, evidence });
+    else if (section === "checklist" && claim) points.push({ text: claim, ok: b[1]?.toLowerCase() === "x" && !!evidence, evidence, ...(b[1] === " " ? { unticked: true as const } : {}) });
   }
   return { proof, points };
 }
@@ -277,17 +277,16 @@ export function parseVerification(text: string): { proof: string; points: { text
 export const verifyFailedKey = (task: string) => `task.verify_failed:${task}`;
 
 /**
- * The verifier found landed work that does not hold (a point it left unticked, saying what is
- * wrong): the task is planned again, as after a CI regression or a revert, so the orchestrator
+ * The verifier found landed work that does not hold (a point it left unticked): the task is planned again, as after a CI regression or a revert, so the orchestrator
  * has it fixed without a question. A point the report only left out needs a verifier, not a fix.
  */
 function reopenForFailedCheck(ledger: Ledger, task: Task, v: Verification): boolean {
-  const wrong = v.points.filter((p) => !p.ok && p.evidence);
+  const wrong = v.points.filter((p) => !p.ok && (p.evidence || p.unticked));
   if (!wrong.length || workState(ledger, task) !== "landed") return false;
   ledger.setSetting(verifyFailedKey(task.id), JSON.stringify({ commit: v.commit, wrong }));
   ledger.updateTask(task.id, { status: "planned", stream_id: null });
   // The landing and this report go when it is done again (`orchid task done`).
-  ledger.logEvent("task.verify_failed", { task: task.id, commit: v.commit, wrong: wrong.map((p) => `${p.text}: ${p.evidence}`) }, v.actor);
+  ledger.logEvent("task.verify_failed", { task: task.id, commit: v.commit, wrong: wrong.map((p) => `${p.text}: ${p.evidence || "unticked, with no reason given"}`) }, v.actor);
   return true;
 }
 

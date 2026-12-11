@@ -20,7 +20,7 @@ import {
   uncheckedPoints,
 } from "../../src/streams/verify.js";
 import type { CiSource } from "../../src/github/ci.js";
-import { tempDir, tempRepo, testEnv } from "../helpers.js";
+import { tempDir, tempRepo, testEnv, testLedger } from "../helpers.js";
 import { runCli } from "../../src/cli/app.js";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -92,6 +92,20 @@ describe("close: every point checked on the default branch", () => {
   it("splits an issue into bullets, numbered points and Done when lines, outside code blocks", () => {
     expect(issueChecklist(BODY, "Tabs")).toEqual(["tabs count as one column", "2. errors name the column", '`lex("\\t")` returns one token']);
     expect(issueChecklist("Just a sentence.", "Tabs")).toEqual(["Tabs"]);
+  });
+
+  it("an unticked point plans the task again, with or without a reason; one only left out or with no evidence does not (#613 review)", () => {
+    const ledger = testLedger(path.join(tempRepo(), ".orchid", "orchid.db"));
+    const check = (id: string, checklist: string) => {
+      ledger.addTask({ id, title: "Tabs", status: "done" });
+      recordLanding(ledger, id, { commit: "c1" });
+      recordVerification(ledger, ledger.getTask(id)!, { commit: "c1", ...parseVerification(`## Proof\n- npm test => ran\n## Checklist\n${checklist}\n`), actor: "v1" }, { id: "owner", kind: "owner" });
+      return ledger.getTask(id)!.status;
+    };
+    expect(check("A", "- [ ] tabs count as one column => they count as two")).toBe("planned");
+    expect(check("B", "- [ ] tabs count as one column")).toBe("planned");
+    expect(check("C", "- [x] tabs count as one column =>")).toBe("done");
+    expect(check("D", "- [x] tabs count as one column => seen")).toBe("done");
   });
 
   it("reads the verifier's report, and lists the points it has not checked", () => {

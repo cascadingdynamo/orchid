@@ -107,6 +107,8 @@ describeLinux("ownerSocketDenies (#536)", () => {
         `/tmp/zellij-${uid}`,
         "/tmp/screens",
         "/run/screen/S-someone",
+        `/tmp/cc-socks-${uid}`,
+        `/tmp/cc-daemon-${uid}`,
         path.join(home, "scr"),
         path.join(home, "zj"),
       ]),

@@ -149,6 +149,10 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid schedule set <id>`: Change a job's size or priority.
 - `orchid schedule try <when>`: How Orchid reads a time, and its next three runs, without adding anything.
 - `orchid schedule summary`: Print the work summary the summary job posts (since the last one).
+- `orchid network`: The hosts agents' commands may reach, on top of the project's package registry.
+- `orchid network list`: The hosts the owner allowed one by one.
+- `orchid network allow <host>`: Let agents' commands reach one exact host, at once. Owner only: agents ask with an action question.
+- `orchid network remove <host>`: Take back a host you allowed. Owner only.
 - `orchid archive`: Orchid deletes nothing: files move to .archive/ once the owner approves.
 - `orchid archive request <paths>`: Ask the owner to archive these files or folders. They move to .archive/<date>/ when approved.
 - `orchid archive list`: Archive requests and what became of them.

@@ -636,17 +636,23 @@ export class ControlBot {
         if (!sup)
             return;
         const since = this.ledger.lastEventId();
-        const ticket = sup.sendFromHuman(text, true);
-        this.saveRelay(m.id, { channelId: m.channelId, text: original, done: false });
-        if (!restored)
+        // Its link first, so a task filed for it can name the request it serves (#595). Never on a card's own text.
+        const card = m.channelId === this.ids.inbox;
+        const url = card ? undefined : this.links.messageUrl(m.channelId, m.id);
+        const linked = (t) => (url ? `[Their message: ${url}. A task they ask for in it is filed with --serves "request:${url}".]\n${t}` : t);
+        const ticket = sup.sendFromHuman(linked(text), true);
+        // Never a question's card: its text is Orchid's, and a saved relay stands for the owner's own message (src/direction/serves.ts).
+        if (!card)
+            this.saveRelay(m.id, { channelId: m.channelId, text: original, done: false });
+        if (!restored && !card)
             this.ledger.setSetting(`relay.latest:${m.channelId}`, m.id);
         if (!ticket)
             return;
         const seq = this.queue.add({ id: m.id, channelId: m.channelId, text, original, mode });
-        this.tickets.set(m.id, ticket);
+        this.tickets.set(m.id, { ...ticket, edit: (t) => ticket.edit(linked(t)) });
         void this.acks.follow(m, ticket, mode === "new" && !restored ? this.queuedLine() : undefined, (reply) => this.postAnswer(m, reply, mode, since));
         void ticket.done.then((result) => {
-            if (this.tickets.get(m.id) === ticket)
+            if (this.tickets.get(m.id)?.done === ticket.done)
                 this.tickets.delete(m.id);
             // Orchid stopped before the turn finished: the entry stays, and the next start sends it again.
             if (result.stopped || this.stopping)
@@ -1621,6 +1627,10 @@ export class ControlBot {
                     "a published release is marked superseded and a new release reverts the change (never move a published tag), started work is stopped and its branch archived. " +
                     "Reply with what you changed or undid and link the revert, restore or release; if undoing is not safe, ask first.");
             }
+            else if (this.options.supervisor?.heardAnswer(q.id)) {
+                // Told but not used yet (an approval whose command has not run again): nothing to undo.
+                this.relayAboutCard(r.question, `The owner changed their answer to question #${q.id} ("${q.text}") from "${r.from}" to "${answer}". Go by the new answer.`);
+            }
             await this.redraw(this.ledger.getQuestion(q.id));
         }
         this.options.project.snapshot();
@@ -1629,13 +1639,15 @@ export class ControlBot {
     /** Something about an answered question for the orchestrator; its reply goes under the card. */
     relayAboutCard(q, text) {
         const sup = this.options.supervisor;
-        if (!sup || !q.discord_message_id || q.discord_message_id === "push-fallback")
+        if (!sup)
             return;
+        // No card to answer under: the orchestrator hears it all the same.
+        if (!q.discord_message_id || q.discord_message_id === "push-fallback")
+            return void sup.sendFromHuman(text);
         const anchor = { channelId: this.ids.inbox, id: q.discord_message_id };
         void this.acks.seen(anchor);
-        const ticket = sup.sendFromHuman(text, true);
-        if (ticket)
-            this.acks.follow(anchor, ticket, undefined);
+        // Kept like the owner's own messages, so a restart does not lose it (owner-queue.ts).
+        this.relay(anchor, text, "new", text, true);
     }
     /** The owner's note: on the card, and to the orchestrator with the answer (or now, if that was acted on). */
     async addNote(id, note) {
@@ -1651,7 +1663,7 @@ export class ControlBot {
         catch (err) {
             return err.message;
         }
-        if (noted.status === "answered" && noted.acted_at) {
+        if (noted.status === "answered" && (noted.acted_at || this.options.supervisor?.heardAnswer(id))) {
             this.relayAboutCard(noted, `The owner added a note to question #${id} ("${q.text}", answered "${q.answer}", ${this.links.messageUrl(this.ids.inbox, q.discord_message_id) ?? "in #inbox"}): ${note.trim()} Say what changes, if anything.`);
         }
         await this.redraw(noted);
@@ -1685,7 +1697,7 @@ export class ControlBot {
         const q = this.ledger.getQuestion(id);
         if (!q)
             return;
-        // The supervisor relays the answer to the orchestrator itself (see healStreams).
+        // The supervisor relays the answer to the orchestrator itself (relayDecisions).
         await this.redraw(q);
     }
     /** An owner action's button: run the command as the owner, then show the result on the card. */
@@ -1709,7 +1721,7 @@ export class ControlBot {
             this.runningActions.delete(q.id);
         }
         const first = result.output.trim().split(LINE_BREAK).filter(Boolean).at(-1)?.slice(0, 300) ?? "";
-        this.ledger.logEvent("owner.action", { question: q.id, argv: q.action, code: result.code }, "owner");
+        this.ledger.logEvent("owner.action", { question: q.id, argv: q.action, code: result.code, ...(result.code ? { said: first || `exit ${result.code}` } : {}) }, "owner");
         if (result.code === 0) {
             this.ledger.setSetting(`qran:${q.id}`, new Date().toISOString());
             this.ledger.setSetting(`qnote:${q.id}`, undefined);
@@ -2309,6 +2321,11 @@ export class ControlBot {
             this.ledger.updateTask(id, { status: "dropped" });
             this.ledger.logEvent("task.dropped", { task: id, reason: "owner pressed Drop", via: "discord" }, DISCORD_OWNER_LABEL);
             badge = "❌ Dropped";
+        }
+        // The owner decided here: a question still asking them to promote it would ask the same thing twice (#595).
+        for (const q of this.ledger.listQuestions("open")) {
+            if (q.action?.[0] === "task" && q.action[1] === "promote" && q.action[2] === id && !this.runningActions.has(q.id))
+                this.ledger.cancelQuestion(q.id);
         }
         this.ledger.ownerApplied(`inbox:${id}:${action === "merge" && card.like ? "merge" : action === "promote" ? "promote" : "drop"}`);
         this.options.project.snapshot();
