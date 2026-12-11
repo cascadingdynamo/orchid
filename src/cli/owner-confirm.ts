@@ -1,5 +1,6 @@
 import type { ConfirmInDiscord, Supervision } from "../authority/index.js";
 import type { Ledger } from "../ledger/ledger.js";
+import { own, quotedCommand } from "../ledger/questions.js";
 import { choiceNumbers, choiceStamp, oneLine, pickChoices, readAnswerArgv, START_NO_DISCORD, stopToAnswer, TERMINAL_ASKER } from "../ledger/answer-how.js";
 
 /**
@@ -33,7 +34,8 @@ export function confirmInDiscord(ledger: Ledger, argv: string[], why: ConfirmInD
   // Run is recommended only when the OS places the shell outside the daemon's process tree and
   // service (src/authority/os.ts); a terminal is no sign, since an agent can open one.
   const { question } = ledger.ask({
-    text: `You ran \`${shown}\` in a terminal${choice ? ` (${choice.names})` : ""}. Apply it?`,
+    // The command is quoted for Run to apply; the option names it picks are a question's words, checked (#503).
+    text: [own`You ran `, quotedCommand(shown, true), own` in a terminal`, ...(choice ? [own` (`, choice.names, own`)`] : []), own`. Apply it?`],
     agent_id: TERMINAL_ASKER,
     terminal: run,
     subject: `terminal:${argv.join(" ")}`.slice(0, 200),

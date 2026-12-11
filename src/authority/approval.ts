@@ -103,7 +103,7 @@ export function requestApproval(ledger: Ledger, ask: ApprovalAsk): ApprovalState
     options: [ALLOW, DENY],
     recommend: ask.recommend,
     why: ask.why,
-    unblocks: `${ask.agent}'s command: ${normalizeCommand(ask.command).slice(0, 80)}`,
+    unblocks: [ask.agent, own`'s command: `, quotedCommand(normalizeCommand(ask.command).slice(0, 80), true)],
   });
   ledger.logEvent("approval.asked", { question: question.id, kind: ask.kind, command: ask.command.slice(0, 500), cwd: ask.cwd, agent: ask.agent }, "supervisor");
   return { status: "pending", question };

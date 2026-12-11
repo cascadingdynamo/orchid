@@ -113,7 +113,8 @@ cover "$200". If its question differs in scope, the agent asks again starting wi
 #12: ..."; if not, it acts on #12's answer. Orchid's own approvals for one command, terminal run,
 landing commit or ratchet exception, and every action question, are never reused. Questions never ask you to run a command.
 Only Orchid's own fixed words may name one (the doctor check for a held sandbox); words it quotes from a worker,
-a tool's error or the repo are left out of the question when they ask you to run something.
+a tool's error or the repo are left out of the question when they ask you to run something. That holds for
+every part you see: the text, options, recommendation, its reason and what it unblocks.
 Owner-only commands (`--force` over the stream cap or a gate, promote, setting a release goal, release) come
 as an action question, and pressing its button runs the command as you (only `DISCORD_OWNER_ID`
 can), then shows the result on the card. If it fails, the card says why and stays open. It runs

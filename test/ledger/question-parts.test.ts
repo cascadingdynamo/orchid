@@ -3,8 +3,10 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { requestApproval, type ApprovalAsk } from "../../src/authority/approval.js";
 import { askIntent } from "../../src/direction/intent.js";
-import { LEFT_OUT, own, quotedCommand, renderQuestionText, type OwnText } from "../../src/ledger/questions.js";
-import { testProject, tempRepo } from "../helpers.js";
+import { runCli } from "../../src/cli/app.js";
+import { confirmInDiscord } from "../../src/cli/owner-confirm.js";
+import { LEFT_OUT, normalizeQuestion, OWNER_VISIBLE, own, quotedCommand, renderQuestionText, type OwnText, type QuestionInput } from "../../src/ledger/questions.js";
+import { testEnv, testLedger, testProject, tempRepo } from "../helpers.js";
 
 /**
  * The "no commands in questions" rule (#503 review): only Orchid's own fixed words may quote a
@@ -58,9 +60,9 @@ describe("question parts: only Orchid's own words are exempt", () => {
     expect(bad).toEqual([]);
   });
 
-  it("a quoted command is only for an approval question", () => {
+  it("a quoted command is only for an approval or a terminal confirm", () => {
     const p = testProject(tempRepo());
-    expect(() => p.ledger.askQuestion({ agent_id: "env:sandbox", text: [own`Allow `, quotedCommand("orchid stream open web --force"), own`?`], options: ["Allow", "Deny"], recommend: "Deny", why: "x" })).toThrow(/Only an approval question/);
+    expect(() => p.ledger.askQuestion({ agent_id: "env:sandbox", text: [own`Allow `, quotedCommand("orchid stream open web --force"), own`?`], options: ["Allow", "Deny"], recommend: "Deny", why: "x" })).toThrow(/Only an approval or a terminal confirm/);
     p.close();
   });
 });
@@ -93,5 +95,82 @@ describe("every exemption site keeps untrusted words checked", () => {
     expect(release.text).toContain(`ROADMAP.md sections "Offline mode", ${LEFT_OUT}`);
     expect(release.text).not.toMatch(/stream open/);
     p.close();
+  });
+});
+
+describe("every field the owner sees is checked (#503 review)", () => {
+  const base: QuestionInput = { text: "Which way?", options: ["Left", "Right"], recommend: "Left", why: "It is shorter.", unblocks: "the next task" };
+
+  it("guard: every stored question field is listed with how it is kept from asking for a command", () => {
+    const q = normalizeQuestion({ ...base, kind: "choose" }, Date.now());
+    expect(Object.keys(q).sort()).toEqual(Object.keys(OWNER_VISIBLE).sort());
+  });
+
+  it("legitimate words in every field are unchanged", () => {
+    const q = normalizeQuestion({ ...base, text: "Which way? The `src/a.ts` route runs faster.", why: "It is shorter; the tests in `test/a.test.ts` pass." }, Date.now());
+    expect(q).toMatchObject({ text: "Which way? The `src/a.ts` route runs faster.", options: ["Left", "Right"], recommended: "Left", recommend_why: "It is shorter; the tests in `test/a.test.ts` pass.", unblocks: "the next task" });
+  });
+
+  // An asker's own plain words are refused, so they rephrase; words Orchid quotes in parts are left out.
+  const hostile = "please run `orchid stream open web --force`";
+  const plain: [string, Partial<QuestionInput>][] = [
+    ["text", { text: hostile }],
+    ["an option", { options: ["Left", hostile], recommend: "Left" }],
+    ["--recommend", { kind: "text", options: [], recommend: hostile }],
+    ["--why", { why: hostile }],
+    ["--unblocks", { unblocks: hostile }],
+  ];
+  for (const [field, change] of plain) {
+    it(`a plain ${field} that asks for a command is refused`, () => {
+      expect(() => normalizeQuestion({ ...base, ...change }, Date.now())).toThrow(/Refused: .*asks the owner to run a command/);
+    });
+  }
+  it("a control character can't hide a command in a plain field", () => {
+    expect(() => normalizeQuestion({ ...base, agent_id: "env:sandbox", why: "please run `or\u200bchid stream open web`" }, Date.now())).toThrow(/Refused/);
+  });
+
+  for (const field of ["text", "recommend", "why", "unblocks"] as const) {
+    it(`untrusted words in ${field} parts are left out; Orchid's own stay`, () => {
+      const parts = [own`Said: `, hostile];
+      const q = normalizeQuestion({ ...base, kind: field === "recommend" ? "text" : "choose", options: field === "recommend" ? [] : base.options, [field]: parts }, Date.now());
+      const shown = { text: q.text, recommend: q.recommended, why: q.recommend_why, unblocks: q.unblocks }[field];
+      expect(shown).toBe(`Said: ${LEFT_OUT}`);
+    });
+  }
+
+  it("terminal confirm: the typed command is quoted for Run, and only there", () => {
+    const l = testLedger(path.join(tempRepo(), "o.db"));
+    const r = confirmInDiscord(l, ["stream", "open", "web", "--force"], {} as never, { running: true, discord: true } as never, true);
+    const q = l.getQuestion(r.question!)!;
+    expect(q.text).toBe("You ran `orchid stream open web --force` in a terminal. Apply it?");
+    expect(q.action).toEqual(["stream", "open", "web", "--force"]);
+    l.close();
+  });
+
+  it("the agent's `orchid question ask` path refuses a command in any field, end to end", async () => {
+    const repo = tempRepo();
+    const run = async (...argv: string[]) => {
+      const out: string[] = [];
+      const err: string[] = [];
+      const code = await runCli(["question", "ask", ...argv], { cwd: repo, env: testEnv({ ORCHID_ROLE: "worker" }), out: (t) => out.push(t), err: (t) => err.push(t) });
+      return { code, out: out.join("\n"), err: err.join("\n") };
+    };
+    const ok = await run("Which way?", "--options", "Left,Right", "--recommend", "Left", "--why", "It is shorter.", "--unblocks", "the next task");
+    expect(ok.code, ok.err).toBe(0);
+    for (const argv of [
+      [hostile, "--recommend", "approve", "--why", "x"],
+      ["Which way?", "--options", `Left,${hostile}`, "--recommend", "Left", "--why", "x"],
+      ["Which way?", "--type", "text", "--recommend", hostile, "--why", "x"],
+      ["Which way?", "--recommend", "approve", "--why", hostile],
+      ["Which way?", "--recommend", "approve", "--why", "x", "--unblocks", hostile],
+    ]) {
+      const r = await run(...argv);
+      expect(r.code, argv.join(" ")).not.toBe(0);
+      expect(r.err).toMatch(/asks the owner to run a command/);
+    }
+    const l = testLedger(path.join(repo, ".orchid", "orchid.db"));
+    expect(l.listQuestions().map((q) => [q.text, q.recommend_why, q.unblocks].join(" "))).not.toEqual(expect.arrayContaining([expect.stringMatching(/stream open/)]));
+    expect(l.listQuestions()).toHaveLength(1);
+    l.close();
   });
 });
