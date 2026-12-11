@@ -40,6 +40,9 @@ export class SessionLife {
   /** The skill each of its agents started last (agentOf). */
   readonly skills = new Map<string, { name: string; at: number; code: boolean }>();
 
+  /** The owner's yes to a command that then could not run (approve in sandboxing.ts): approval tag to question. */
+  readonly approved = new Map<string, number>();
+
   /** `remake`: the plan as it would be now, with the plugin folders the session loaded once it has said. */
   constructor(readonly identity: SessionIdentity, public plan: SandboxPlan, private readonly remake: (plugins?: string[]) => SandboxPlan) {}
 
@@ -60,14 +63,20 @@ export class SessionLife {
 
   private async push(): Promise<void> {
     if (this.plan.mode !== "sandboxed" || !this.session?.updateSandbox) return;
-    const next = this.remake(this.loaded?.plugins.map((p) => p.path));
-    if (!next.settings || (!this.unsure.length && JSON.stringify(next.settings) === JSON.stringify(this.plan.settings))) return;
+    let next: SandboxPlan;
+    try {
+      next = this.remake(this.loaded?.plugins.map((p) => p.path));
+    } catch (err) {
+      throw new SandboxStillWider((err as Error).message);
+    }
+    if (!next.settings) throw new SandboxStillWider(next.reason);
+    if ((!this.unsure.length && JSON.stringify(next.settings) === JSON.stringify(this.plan.settings))) return;
     const before = [this.plan.settings, ...this.unsure];
     try {
-      await this.session.updateSandbox(next.settings);
+      await answered(this.session.updateSandbox(next.settings));
     } catch (err) {
       this.unsure.push(next.settings);
-      if (before.some((s) => !s || allowsMore(s, next.settings!))) throw new SandboxStillWider((err as Error).message);
+      if (err instanceof SandboxStillWider || before.some((s) => !s || allowsMore(s, next.settings!))) throw new SandboxStillWider((err as Error).message);
       throw err;
     }
     this.unsure = [];
@@ -75,8 +84,18 @@ export class SessionLife {
   }
 }
 
-/** A push that takes something away failed: the session may still allow it. */
+/** The session may allow more than the plan does: a push that takes something away failed, one got no answer, or there is no plan. */
 export class SandboxStillWider extends Error {}
+
+/** How long Claude Code has to answer a push. */
+export const PUSH_WAIT_MS = 10_000;
+
+/** A push, given up on when it gets no answer: it may or may not have landed. */
+async function answered(push: Promise<void>): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, fail) => (timer = setTimeout(() => fail(new SandboxStillWider(`Claude Code gave no answer in ${PUSH_WAIT_MS / 1000} seconds`)), PUSH_WAIT_MS)));
+  await Promise.race([push, late]).finally(() => clearTimeout(timer));
+}
 
 /** Whether `a` allows anything `b` doesn't. A difference in anything but the four file lists and the hosts counts. */
 function allowsMore(a: SandboxSettings, b: SandboxSettings): boolean {

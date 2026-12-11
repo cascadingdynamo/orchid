@@ -50,9 +50,9 @@ export function setHostAllowed(ledger: Ledger, who: Actor, host: string, allow: 
   return true;
 }
 
-/** The command that asks the owner for a host. */
-export const askForHost = (cmd: string, host = "<host>") =>
-  `${cmd} question ask "May agents reach ${host}? <what needs it>" --type action --run "network allow ${host}" --recommend run --why "<one line>"`;
+/** The command that asks the owner for a host; `instead`: the open question it replaces. */
+export const askForHost = (cmd: string, host = "<host>", instead?: number) =>
+  `${cmd} question ask "${instead === undefined ? "" : `#${instead}: `}May agents reach ${host}? <what needs it>" --type action --run "network allow ${host}" --recommend run --why "<one line>"`;
 
 /** What agents' commands may reach, for the orchestrator before it briefs a worker and for the worker itself (#597). */
 export function networkRule(domains: string[] | undefined, ledger: Pick<Ledger, "getSetting">, cmd: string): string {

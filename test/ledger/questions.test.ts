@@ -101,6 +101,13 @@ describe("one question per decision", () => {
       expect(r.code, text).toBe(0);
       expect(r.err.includes("--type action --run"), text).toBe(hint);
     }
+    // The hint's command puts the button in the posted question's place.
+    const posted = await ask("Should the uploader reach files.example.org by default?");
+    const hinted = /ask "(#\d+: [^"]+)" --type action --run "([^"]+)"/.exec(posted.err)!;
+    const asked = t.ledger.listQuestions("open").length;
+    await t.run(["question", "ask", hinted[1]!, "--type", "action", "--run", hinted[2]!, "--recommend", "run", "--why", "Test reason."]);
+    expect(t.ledger.listQuestions("open")).toHaveLength(asked);
+    expect(t.ledger.getQuestion(Number(posted.out.trim()))).toMatchObject({ kind: "action", action: ["network", "allow", "files.example.org"] });
     expect(referencedQuestions("Fixes #14 in the parser")).toEqual([]);
     expect(referencedQuestions("#14: how?")).toEqual([14]);
   });

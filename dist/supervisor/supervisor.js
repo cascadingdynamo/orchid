@@ -772,12 +772,8 @@ export class Supervisor {
             if (d.allow)
                 return allowed();
             if (d.ask) {
-                const r = await approve(this.ledger, project.paths.root, { ...d.ask, agent: agent?.id ?? identity.role, stream: agent?.stream_id ?? undefined, cwd, snapshot: watched?.snapshot }, { waitMs: this.options.approvalWaitMs, pollMs: this.options.approvalPollMs });
-                if (!r.allow)
-                    return { allow: false, message: r.message };
-                // The owner may have taken a host back while the approval waited.
-                const wider = await this.refreshSandbox(life);
-                return wider ? { allow: false, message: wider } : allowed();
+                const r = await approve(this.ledger, project.paths.root, { ...d.ask, agent: agent?.id ?? identity.role, stream: agent?.stream_id ?? undefined, cwd, snapshot: watched?.snapshot }, { waitMs: this.options.approvalWaitMs, pollMs: this.options.approvalPollMs, kept: life.approved, ready: () => this.refreshSandbox(life) }); // again: the owner may have taken a host back during the wait
+                return r.allow ? allowed() : { allow: false, message: r.message };
             }
             this.ledger.logEvent("permission.denied", { tool, input: summarizeInput(input), agent: who, reason: d.reason, ...(skill ? { skill } : {}) }, "supervisor");
             const key = `${worker || ctx.agentId ? "worker" : identity.role}:${skill ?? ""}:${tool}:${String(input.command ?? "").trim().split(/\s+/)[0] ?? ""}`;

@@ -1,12 +1,12 @@
 import { mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { OWNER, worktreesRoot, type SandboxPlan } from "../../src/authority/index.js";
 import { setHostAllowed } from "../../src/authority/network.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { FakeSessionRunner, type FakeSession } from "../../src/supervisor/fake.js";
-import { SandboxStillWider, SessionLife } from "../../src/supervisor/session-start.js";
+import { PUSH_WAIT_MS, SandboxStillWider, SessionLife } from "../../src/supervisor/session-start.js";
 import type { OrchestratorSession } from "../../src/supervisor/session.js";
 import { tempRepo, testProject } from "../helpers.js";
 import { testSupervisor } from "../test-supervisor.js";
@@ -46,7 +46,11 @@ describe("one way to start a session (#317)", () => {
   it("pushes one sandbox plan at a time, and counts it as the session's only once it is pushed", async () => {
     const plan = (...hosts: string[]) => ({ mode: "sandboxed", settings: { filesystem: { allowWrite: [], denyWrite: [], denyRead: [], allowRead: [] }, network: { allowedDomains: hosts } } }) as unknown as SandboxPlan;
     let now = plan("a.test");
-    const life = new SessionLife({ role: "orchestrator" }, now, () => now);
+    let broken = false;
+    const life = new SessionLife({ role: "orchestrator" }, now, () => {
+      if (broken) throw new Error("no disk");
+      return now;
+    });
     const pushed: { land: () => void; fail: (e: Error) => void }[] = [];
     life.session = { updateSandbox: () => new Promise<void>((land, fail) => pushed.push({ land, fail })) } as unknown as OrchestratorSession;
     const tick = () => new Promise((r) => setImmediate(r));
@@ -75,6 +79,26 @@ describe("one way to start a session (#317)", () => {
     pushed[3]!.land();
     await again;
     expect(life.plan).toBe(now);
+    // A push that gets no answer, even one that opens a host: refused, not waited for for good.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      now = plan("c.test");
+      const silent = expect(life.refresh()).rejects.toBeInstanceOf(SandboxStillWider);
+      await tick();
+      await vi.advanceTimersByTimeAsync(PUSH_WAIT_MS);
+      await silent;
+    } finally {
+      vi.useRealTimers();
+    }
+    // It may have landed, so it is pushed again.
+    const after = life.refresh();
+    await tick();
+    pushed[5]!.land();
+    await after;
+    expect(life.plan).toBe(now);
+    // No plan can be made: refused, since the one in force may be too wide.
+    broken = true;
+    await expect(life.refresh()).rejects.toBeInstanceOf(SandboxStillWider);
   });
 
   // #331: what is kept up for a session is kept up for both kinds, in the one SessionLife every start takes.

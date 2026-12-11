@@ -80,6 +80,7 @@ const ALLOWED: Record<string, string> = {
   "supervisor/supervisor.ts deniedKeys": OWN_STATE,
   "supervisor/supervisor.ts reminded": OWN_STATE,
   "supervisor/session-start.ts skills": OWN_STATE,
+  "supervisor/session-start.ts approved": OWN_STATE,
   "supervisor/supervisor.ts alerted": OWN_STATE,
   "supervisor/supervisor.ts spendSeen": OWN_STATE,
   "jobs/process-probe.ts darwinReading": `${OWN_STATE}: free memory read half a second ago (vm_stat), not a file or git answer`,

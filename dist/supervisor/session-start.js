@@ -14,6 +14,8 @@ export class SessionLife {
     loaded;
     /** The skill each of its agents started last (agentOf). */
     skills = new Map();
+    /** The owner's yes to a command that then could not run (approve in sandboxing.ts): approval tag to question. */
+    approved = new Map();
     /** `remake`: the plan as it would be now, with the plugin folders the session loaded once it has said. */
     constructor(identity, plan, remake) {
         this.identity = identity;
@@ -36,16 +38,24 @@ export class SessionLife {
     async push() {
         if (this.plan.mode !== "sandboxed" || !this.session?.updateSandbox)
             return;
-        const next = this.remake(this.loaded?.plugins.map((p) => p.path));
-        if (!next.settings || (!this.unsure.length && JSON.stringify(next.settings) === JSON.stringify(this.plan.settings)))
+        let next;
+        try {
+            next = this.remake(this.loaded?.plugins.map((p) => p.path));
+        }
+        catch (err) {
+            throw new SandboxStillWider(err.message);
+        }
+        if (!next.settings)
+            throw new SandboxStillWider(next.reason);
+        if ((!this.unsure.length && JSON.stringify(next.settings) === JSON.stringify(this.plan.settings)))
             return;
         const before = [this.plan.settings, ...this.unsure];
         try {
-            await this.session.updateSandbox(next.settings);
+            await answered(this.session.updateSandbox(next.settings));
         }
         catch (err) {
             this.unsure.push(next.settings);
-            if (before.some((s) => !s || allowsMore(s, next.settings)))
+            if (err instanceof SandboxStillWider || before.some((s) => !s || allowsMore(s, next.settings)))
                 throw new SandboxStillWider(err.message);
             throw err;
         }
@@ -53,8 +63,16 @@ export class SessionLife {
         this.plan = next;
     }
 }
-/** A push that takes something away failed: the session may still allow it. */
+/** The session may allow more than the plan does: a push that takes something away failed, one got no answer, or there is no plan. */
 export class SandboxStillWider extends Error {
+}
+/** How long Claude Code has to answer a push. */
+export const PUSH_WAIT_MS = 10_000;
+/** A push, given up on when it gets no answer: it may or may not have landed. */
+async function answered(push) {
+    let timer;
+    const late = new Promise((_, fail) => (timer = setTimeout(() => fail(new SandboxStillWider(`Claude Code gave no answer in ${PUSH_WAIT_MS / 1000} seconds`)), PUSH_WAIT_MS)));
+    await Promise.race([push, late]).finally(() => clearTimeout(timer));
 }
 /** Whether `a` allows anything `b` doesn't. A difference in anything but the four file lists and the hosts counts. */
 function allowsMore(a, b) {

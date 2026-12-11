@@ -2037,7 +2037,7 @@ export async function runCli(argv, deps) {
             deps.err(`Updated question #${r.question.id} instead of asking again: ${r.why}.`);
         const network = ["confirm", "choose", "poll"].includes(r.question.kind) ? asksForNetwork([text, ...(opts.options ?? [])].join("\n")) : undefined;
         if (network)
-            deps.err(`If this is about a host agents may reach, the answer alone opens nothing. Ask instead: ${askForHost("orchid", network.host)}`);
+            deps.err(`If this is about a host agents may reach, the answer to #${r.question.id} opens nothing. Withdraw it and ask with a button in its place: ${askForHost("orchid", network.host, r.question.id)}`);
         refresh();
         deps.out(String(r.question.id));
     });

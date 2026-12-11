@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { prepareSecretsFile } from "../setup/env.js";
-import { agentCacheDir, awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage } from "../authority/index.js";
+import { agentCacheDir, ALLOW, approvalTag, awaitApproval, deniedMessage, gitWorkState, ownerAnswered, sandboxPlan, saveUndoPoint, waitingMessage } from "../authority/index.js";
 import { backupDir, backupNow, clonePlaces, failureCategory, latestSnapshots, pruneBackups, snapshotChanges, snapshotWorktree, withBackupLease, worktreeBranch, worktreeHead } from "../backup/index.js";
 import { agentReach, projectWritable } from "../authority/sandbox.js";
 import { prepareWorkerTmp, prepareWorkerTmpRoots, tmpFits, tmpLimit } from "../authority/worker-tmp.js";
@@ -237,14 +237,25 @@ export function before(root, place, config, ledger, tell) {
 }
 /**
  * Ask the owner about one command and wait. A yes to a destructive command saves an undo point
- * first; the returned message tells the agent how it went.
+ * first; the returned message tells the agent how it went. `ready` is asked after a yes, for why the
+ * command still may not run; the yes then stays good, in `kept`, for the same command run again.
  */
-export async function approve(ledger, root, ask, options = {}) {
-    const state = await awaitApproval(ledger, ask, options);
+export async function approve(ledger, root, ask, options) {
+    const tag = approvalTag(ask);
+    const id = options.kept.get(tag);
+    // Taken before any wait, so two runs at once never share one yes.
+    options.kept.delete(tag);
+    const earlier = id === undefined ? undefined : ledger.getQuestion(id);
+    const state = earlier && ownerAnswered(earlier) && earlier.answer === ALLOW ? { status: "approved", question: earlier } : await awaitApproval(ledger, ask, options);
     if (state.status === "pending")
         return { allow: false, message: waitingMessage(ask, state.question) };
     if (state.status === "denied")
         return { allow: false, message: deniedMessage(ask, state.question) };
+    const held = await options.ready();
+    if (held) {
+        options.kept.set(tag, state.question.id);
+        return { allow: false, message: held };
+    }
     if (ask.kind === "destructive") {
         const point = saveUndoPoint(ledger, root, { id: state.question.id, command: ask.command, cwd: ask.cwd, agent: ask.agent, place: ask.place });
         ledger.logEvent("approval.used", { question: state.question.id, undo: point.id }, "supervisor");

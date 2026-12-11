@@ -159,7 +159,9 @@ The settings are built in `src/authority/sandbox.ts`:
     running ones too, with no restart. An agent's plain yes/no question that names a
     host for its own use is refused when it is asked, since your yes would change nothing; a less
     clear one is asked, and the agent is told about the button. A host you take back is closed before
-    an agent's next command; if that fails, the command is refused until it works. `orchid network` lists the hosts you allowed;
+    an agent's next command; if that fails,
+    or Orchid can't work out the sandbox, the command is refused until it works. An approval you
+    already gave it stays good. `orchid network` lists the hosts you allowed;
     `orchid network remove <host>` takes one back.
   - Set `allowedDomains` under `agentSandbox` to choose the registries yourself (an empty list:
     none). Hosts you allow one by one are added to it.
