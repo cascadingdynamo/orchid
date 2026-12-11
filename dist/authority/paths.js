@@ -91,6 +91,19 @@ export function setConfigValue(raw, key, value) {
     else
         at[last] = value;
 }
+/**
+ * `config` with every owner key as `owner` has it (unset where `owner` has none): the one way the
+ * watch puts a forged config back and the in-process readers take the owner-approved keys
+ * (src/authority/trusted-config.ts). The rest of `config` is kept; neither argument is changed.
+ */
+export function withOwnerKeys(config, owner) {
+    const out = { ...(config ?? {}) };
+    for (const k of OWNER_CONFIG_KEYS) {
+        const was = configValue(owner, k);
+        setConfigValue(out, k, was === null ? undefined : was);
+    }
+    return out;
+}
 export const PURPOSE_START = "<!-- orchid:purpose";
 export const PURPOSE_END = "<!-- /orchid:purpose -->";
 function inside(dir, file) {
