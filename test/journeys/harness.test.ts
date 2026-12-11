@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { onCleanup, tempDir } from "../helpers.js";
 import { budget } from "../time-budget.js";
-import { afterEcho, fitsTest, journeyEnv, startJourney, WAIT } from "./driver.js";
+import { answersTyped, fitsTest, journeyEnv, startJourney, WAIT } from "./driver.js";
 import { GUARD_SHARE } from "../time-budget.js";
 
 /**
@@ -48,10 +48,27 @@ describe("the journey harness", () => {
     await expect(j.waitExit(60_000)).rejects.toThrow(/would end .* past 75%/);
   }, budget(15_000, "starts one node process in a pseudo-terminal"));
 
-  it("an answer to a typed line counts only after the line's echo", () => {
-    expect(afterEcho("[demo] message received\nhello there\n", "hello there")).toBe("\n");
-    expect(afterEcho("hello there\nyou · queued", "hello there")).toBe("\nyou · queued");
-    expect(afterEcho("no echo at all", "hello there")).toBe("no echo at all");
+  it("the dropped-input expected failure flips when a reply answers the typed line, in any shape", () => {
+    // The journey's own words (supervise.journey.test.ts) and line.
+    const typed = "please add a README section";
+    const words = /received|queued|not sent|not taken|can't act|cannot act/i;
+    // Today: the tty's bare echo, then unrelated output. Still failing.
+    expect(answersTyped(`${typed}\n[demo] orchestrator: Fake orchestrator: step 2 of 5, reading the plan.`, typed, words)).toBe(false);
+    // A fix whose reply quotes the line after its status word: fixed, with or without the echo.
+    expect(answersTyped(`${typed}\nQueued: "${typed}"`, typed, words)).toBe(true);
+    expect(answersTyped(`Queued: "${typed}"`, typed, words)).toBe(true);
+    expect(answersTyped(`${typed}\nyou · received`, typed, words)).toBe(true);
+    expect(answersTyped(`Not taken: this window can't act as you yet ("${typed}")`, typed, words)).toBe(true);
+  });
+
+  it("every child process the harness starts outside the pty has a bounded lifetime", () => {
+    const driver = read("test/journeys/driver.ts");
+    // One call to a synchronous child process, inside bounded(), with a timeout; no async spawn outside the pty.
+    expect(driver.match(/\b(execFileSync|execSync|spawnSync)\(/g)).toEqual(["execFileSync("]);
+    expect(driver).toMatch(/function bounded\([\s\S]*?execFileSync\([^)]*timeout,/);
+    // The pty's own spawn is the journey (disposed after each test); the piped-stdin wrapper runs inside it.
+    const outsidePty = driver.replace(/const PIPE_WRAPPER = `[\s\S]*?`;/, "");
+    expect(outsidePty).not.toMatch(/(?<![.\w])(spawn|exec|execFile|fork)\(/);
   });
 
   it("the fake model and the swapped child reach the CLI only through the harness's own entry", () => {

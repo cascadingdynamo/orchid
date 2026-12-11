@@ -59,10 +59,24 @@ export function fitsTest(ms: number, what: string, test = currentTest, now = Dat
   if (now + ms > end) throw new Error(`A journey wait (${what}, ${ms} ms) would end ${now + ms - end} ms past ${GUARD_SHARE * 100}% of its test's ${test.timeout} ms timeout, so a hang would show no screen. Shorten the wait (test/journeys/driver.ts WAIT) or give the test a larger budget.`);
 }
 
-/** What `text` shows after the terminal's echo of `typed`, all of it when there is no echo. */
-export function afterEcho(text: string, typed: string): string {
-  const at = text.lastIndexOf(typed);
-  return at < 0 ? text : text.slice(at + typed.length);
+/**
+ * Whether `output` (what the CLI printed after the owner typed `typed`, from a `mark` taken just
+ * before) answers it with `words`. Only the terminal's bare echo of the line is left out: a reply
+ * that quotes the line (`Queued: "<typed>"`) still counts, wherever the quote sits.
+ */
+export function answersTyped(output: string, typed: string, words: RegExp): boolean {
+  return output.split("\n").some((line) => line.trim() !== typed.trim() && words.test(line));
+}
+
+/**
+ * Runs a setup command (git, `orchid init`) to completion with a bounded lifetime: it is killed
+ * after the start wait, and refused when that would outlive the test (`fitsTest`). Every child
+ * process the harness starts outside the pty goes through here.
+ */
+function bounded(file: string, args: string[], o: { cwd: string; env: NodeJS.ProcessEnv }): string {
+  const timeout = scaled(WAIT.start);
+  fitsTest(timeout, `${path.basename(file)} ${args[0] ?? ""}`.trim());
+  return execFileSync(file, args, { cwd: o.cwd, env: o.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout, killSignal: "SIGKILL" });
 }
 
 /** The sizes every journey runs at (#544 acceptance). */
@@ -132,13 +146,13 @@ export function journeyProject(dir: string, env: NodeJS.ProcessEnv, o: { commits
   const project = path.join(dir, "demo");
   mkdirSync(project, { recursive: true });
   if (o.identity !== false) writeFileSync(path.join(env.HOME!, ".gitconfig"), "[user]\n\tname = Journey Owner\n\temail = owner@example.invalid\n[init]\n\tdefaultBranch = main\n");
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: project, env, stdio: "pipe" });
+  const git = (...args: string[]) => bounded("git", args, { cwd: project, env });
   git("init", "-q", "-b", "main");
   writeFileSync(path.join(project, "README.md"), "# demo\n\nA project for Orchid's terminal journeys.\n");
   if (o.commits !== false) {
     git("add", "-A");
     // A commit needs an identity: without one, this journey's project has none of its own either.
-    execFileSync("git", ["-c", "user.name=Journey Owner", "-c", "user.email=owner@example.invalid", "commit", "-q", "-m", "Initial commit"], { cwd: project, env, stdio: "pipe" });
+    git("-c", "user.name=Journey Owner", "-c", "user.email=owner@example.invalid", "commit", "-q", "-m", "Initial commit");
   }
   return project;
 }
@@ -155,7 +169,7 @@ export function noUpdateCheck(env: NodeJS.ProcessEnv): void {
 
 /** Runs the real CLI to completion outside a terminal (setup steps: `orchid init`, `orchid pause`). */
 export function orchid(project: string, env: NodeJS.ProcessEnv, ...argv: string[]): string {
-  return execFileSync(process.execPath, ["--import", TSX, path.join(ROOT, "src", "cli", "main.ts"), ...argv], { cwd: project, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  return bounded(process.execPath, ["--import", TSX, path.join(ROOT, "src", "cli", "main.ts"), ...argv], { cwd: project, env });
 }
 
 export interface StartOptions {

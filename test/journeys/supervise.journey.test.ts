@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { onCleanup, tempDir } from "../helpers.js";
 import { budget } from "../time-budget.js";
-import { afterEcho, capturesRoot, journeyEnv, journeyProject, noUpdateCheck, orchid, SIZES, startJourney, WAIT, type Journey } from "./driver.js";
+import { answersTyped, capturesRoot, journeyEnv, journeyProject, noUpdateCheck, orchid, SIZES, startJourney, WAIT, type Journey } from "./driver.js";
 import { expectedFailTitle, expectStillFailing } from "./expected-fail.js";
 import { READY_TEXT } from "./fake-runner.js";
 
@@ -64,8 +64,8 @@ describe.each(SIZES)("supervise --no-discord at $cols x $rows", (size) => {
     await expectStillFailing("droppedInput", captures, async () => {
       // Any answer to the line counts: received, queued, refused with a reason. So does the
       // orchestrator receiving it. Today neither happens: the tty only echoes it. Only what is
-      // printed after the echo of the line counts, so an earlier or unrelated line can't pass it.
-      const acked = await j.until((x) => ANSWER.test(afterEcho(x.transcriptSince(mark), TYPED)), { ms: WAIT.answer });
+      // printed after the mark counts, less the bare echo, so an earlier line can't pass it.
+      const acked = await j.until((x) => answersTyped(x.transcriptSince(mark), TYPED, ANSWER), { ms: WAIT.answer });
       return acked || j.received().some((m) => m.includes(TYPED));
     });
     await j.capture("typed-no-answer");
