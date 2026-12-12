@@ -3,6 +3,7 @@ import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import os from "node:os";
 import path from "node:path";
 import { LINE_BREAK, readText } from "../text/lines.js";
+import { pluginInstallCommands } from "../plugin/plugin.js";
 /** Where the ledger keeps the last supervised session's list. */
 export const LOADED_SETTING = "session.loaded";
 /** Save a session's list, once per change: the same list from the next session rewrites nothing. */
@@ -303,7 +304,7 @@ export function formatSkills(report) {
         lines.push(`  ${p.id}: ${state}${p.required ? " (required)" : ""}`);
     }
     if (report.missing.length) {
-        lines.push("", `Missing required plugins: ${report.missing.join(", ")}. Install with: claude plugin install <name@marketplace> --scope project`);
+        lines.push("", `Missing required plugins: ${report.missing.join(", ")}. Install with: ${pluginInstallCommands(report.missing)}`);
     }
     return lines.join("\n");
 }

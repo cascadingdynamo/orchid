@@ -11,7 +11,7 @@ import { baseBranchProblem, baseNotice, describeBase, keepBase, readKept } from 
 import { supervision } from "./authority/supervised.js";
 import { HOOK_EVENTS, REQUIRED_HOOKS } from "./hooks/hook-set.js";
 import { TEMPLATES, type Template, type TemplateName } from "./templates.js";
-import { ORCHID_PLUGIN } from "./plugin/plugin.js";
+import { ORCHID_PLUGIN, ORCHID_REPO, pluginInstallCommands } from "./plugin/plugin.js";
 import { orchidRoot } from "./update/update.js";
 import { setupFromLockfile } from "./setup/lockfile.js";
 import { applyClaudeAttribution, type AttributionConfig } from "./attribution/attribution.js";
@@ -67,7 +67,6 @@ export interface InitReport {
 
 /** Claude Code's TypeScript language server plugin, from the official marketplace. */
 export const LSP_PLUGIN = "typescript-lsp@claude-plugins-official";
-export const ORCHID_REPO = "cascadingdynamo/orchid";
 
 interface HookHandler {
   type: string;
@@ -227,7 +226,7 @@ export function initProject(options: InitOptions): InitReport {
       localMerged = enablePlugins(local, [ORCHID_PLUGIN], { source: { source: "directory", path: dir } }).settings;
     }
     report.notes.push(
-      `Orchid's plugin (skills and role subagents) is enabled as ${ORCHID_PLUGIN}. Each person installs it once in this folder: claude plugin install ${ORCHID_PLUGIN} --scope project` +
+      `Orchid's plugin (skills and role subagents) is enabled as ${ORCHID_PLUGIN}. Each person installs it once in this folder: ${pluginInstallCommands([ORCHID_PLUGIN])}` +
         (hooksVia === "plugin" ? ". Orchid's hooks now come only from the plugin, so install it before starting Claude Code here." : "."),
     );
   }

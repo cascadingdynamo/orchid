@@ -3,6 +3,7 @@ import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import os from "node:os";
 import path from "node:path";
 import { LINE_BREAK, readText } from "../text/lines.js";
+import { pluginInstallCommands } from "../plugin/plugin.js";
 
 /**
  * Every skill Orchid's agents can use, by where it comes from: Orchid's plugin, the project
@@ -365,7 +366,7 @@ export function formatSkills(report: SkillsReport): string {
     lines.push(`  ${p.id}: ${state}${p.required ? " (required)" : ""}`);
   }
   if (report.missing.length) {
-    lines.push("", `Missing required plugins: ${report.missing.join(", ")}. Install with: claude plugin install <name@marketplace> --scope project`);
+    lines.push("", `Missing required plugins: ${report.missing.join(", ")}. Install with: ${pluginInstallCommands(report.missing)}`);
   }
   return lines.join("\n");
 }

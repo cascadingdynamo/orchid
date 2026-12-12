@@ -7,10 +7,10 @@ import { CONFIG_FILE } from "../config.js";
 import type { ChatClient } from "../discord/chat.js";
 import { inviteUrl } from "../discord/invite.js";
 import { setupChannels } from "../discord/control.js";
-import { initProject, ORCHID_REPO } from "../init.js";
+import { initProject } from "../init.js";
 import { firstRunProblem } from "../git/first-run.js";
 import type { AttributionConfig } from "../attribution/attribution.js";
-import { ORCHID_PLUGIN } from "../plugin/plugin.js";
+import { ORCHID_PLUGIN, pluginInstallSteps } from "../plugin/plugin.js";
 import { TEMPLATES, type TemplateName } from "../templates.js";
 import type { Shell } from "../update/update.js";
 import { formatChecks, machineChecks, projectChecks } from "./doctor.js";
@@ -110,14 +110,10 @@ export async function runWizard(o: WizardOptions): Promise<number> {
   const claude = machine.find((c) => c.name === "Claude Code")?.detail.split(" at ").at(-1);
   const install = o.installPlugin ?? yesNo(await ask("Install Orchid's Claude Code plugin (skills and role subagents) for this project? [Y/n] ", { default: "y" }), true);
   if (install && claude) {
-    const steps: [string, string[]][] = [
-      ["marketplace", ["plugin", "marketplace", "add", ORCHID_REPO]],
-      ["plugin", ["plugin", "install", ORCHID_PLUGIN, "--scope", "project"]],
-    ];
-    for (const [what, args] of steps) {
+    for (const args of pluginInstallSteps(ORCHID_PLUGIN)) {
       const r = o.shell.run(claude, args, o.root);
       if (r.code !== 0 && !/already/i.test(`${r.stdout}${r.stderr}`)) {
-        o.out(`Could not add the ${what} (${(r.stderr || r.stdout).trim().split(LINE_BREAK)[0]}). Run it yourself: claude ${args.join(" ")}`);
+        o.out(`Could not add the ${args[1] === "marketplace" ? "marketplace" : "plugin"} (${(r.stderr || r.stdout).trim().split(LINE_BREAK)[0]}). Run it yourself: claude ${args.join(" ")}`);
         break;
       }
     }

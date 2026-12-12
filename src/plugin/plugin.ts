@@ -30,6 +30,25 @@ export function pluginFingerprint(dir: string): string {
 /** Orchid's plugin as Claude Code installs it: name@marketplace. */
 export const ORCHID_PLUGIN = "orchid@orchid";
 
+/** The GitHub repository that is Orchid's plugin marketplace. */
+export const ORCHID_REPO = "cascadingdynamo/orchid";
+
+/**
+ * The one install procedure for a plugin, as `claude` arguments in order (#566). Orchid's own
+ * plugin needs its marketplace added first: a project's extraKnownMarketplaces entry is ignored
+ * until the folder is trusted, so "plugin install orchid@orchid" alone fails on a fresh machine.
+ * Every printed install command and setup's runner come from here.
+ */
+export function pluginInstallSteps(plugin: string): string[][] {
+  const install = ["plugin", "install", plugin, "--scope", "project"];
+  return plugin === ORCHID_PLUGIN ? [["plugin", "marketplace", "add", ORCHID_REPO], install] : [install];
+}
+
+/** The install commands for `plugins`, ready to paste: "claude ... && claude ...". */
+export function pluginInstallCommands(plugins: string[]): string {
+  return plugins.flatMap(pluginInstallSteps).map((args) => `claude ${args.join(" ")}`).join(" && ");
+}
+
 const same = samePlace;
 
 /**

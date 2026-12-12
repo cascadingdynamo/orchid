@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { CONFIG_FILE, ConfigError, loadConfig, narrowedWorkerBash, type OrchidConfig } from "../config.js";
 import { claudeAttributionProblem } from "../attribution/attribution.js";
-import { ORCHID_PLUGIN } from "../plugin/plugin.js";
+import { ORCHID_PLUGIN, pluginInstallCommands } from "../plugin/plugin.js";
 import { groupLabel, missingHookGroups, settingsRunOrchid } from "../hooks/hook-set.js";
 import { listSkills, type SessionLoaded } from "../skills/skills.js";
 import { authProblem, billingKind, loginKind, parseAuthStatus } from "../supervisor/auth.js";
@@ -643,7 +643,7 @@ export function projectSteps(o: DoctorOptions & { root: string }): DoctorStep[] 
     withConfig("Plugins", (config) => {
       const report = listSkills({ root, home: o.home, orchidPlugin: o.orchidPlugin, required: [...config.requiredPlugins, ...(settings().includes(ORCHID_PLUGIN) ? [ORCHID_PLUGIN] : [])] });
       return report.missing.length
-        ? { name: "Plugins", level: "warn", detail: `not installed or not enabled: ${report.missing.join(", ")}`, fix: report.missing.map((p) => `claude plugin install ${p} --scope project`).join("; ") }
+        ? { name: "Plugins", level: "warn", detail: `not installed or not enabled: ${report.missing.join(", ")}`, fix: pluginInstallCommands(report.missing) }
         : { name: "Plugins", level: "ok", detail: `${report.plugins.length} plugin(s), ${report.skills.length} skill(s)` };
     }),
     withConfig("Last session", () => loadedChecks(o.loaded)),
