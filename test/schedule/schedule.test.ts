@@ -70,7 +70,7 @@ describe("scheduled jobs", () => {
     const next = tick(p.ledger, at("2026-12-11T17:00:00Z"), tight, "UTC");
     p.ledger.answerQuestion(next.asked[0]!.question, "Skip this time", OWNER);
     expect(tick(p.ledger, at("2026-12-11T17:01:00Z"), tight, "UTC").skipped.map((s) => s.id)).toEqual(["prs"]);
-    expect(workSummary(p.ledger, at("2026-12-01T00:00:00Z"), at("2026-12-12T00:00:00Z"))).toMatch(/held for usage: prs waited for the usage reset, prs skipped/);
+    expect(workSummary(p.ledger, at("2026-12-01T00:00:00Z"), Date.now() + 86_400_000) /* events carry the real clock, so the window must reach now */).toMatch(/held for usage: prs waited for the usage reset, prs skipped/);
     p.close();
   });
 
