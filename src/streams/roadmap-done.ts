@@ -82,7 +82,7 @@ export async function checkRoadmapDone(ledger: Ledger, config: OrchidConfig, orc
     const fresh = ledger.listTasks().find((t) => t.status !== "done" && t.status !== "dropped" && t.status !== "inbox" && !maintenanceKeeps(t));
     const section = fresh ? undefined : gaps(ledger, config, root)[0];
     // The owner answered a setup question they had left (#621): Orchid applies it outside Maintenance.
-    const plan = fresh || section ? false : planComing(ledger);
+    const plan = fresh || section ? false : answerPending(ledger);
     if (!fresh && !section && !plan) return {};
     // Left for the owner's setup answer: if no task follows it, the same work may settle into Maintenance again.
     if (plan) ledger.setSetting(FIRED_KEY, undefined);
@@ -94,6 +94,8 @@ export async function checkRoadmapDone(ledger: Ledger, config: OrchidConfig, orc
   // all of it is done. Nothing asked for and nothing on the roadmap is nothing planned, not done.
   const roadmap = !!root && existsSync(roadmapPath(root, config)) && tasks.length > 0;
   const asked = roadmap ? [] : requestedTasks(ledger);
+  // The same rule that ends Maintenance holds its start, in both modes, so one check never undoes the last (no flapping).
+  if (answerPending(ledger)) return {};
   if (!roadmap && (!asked.length || planComing(ledger))) return {};
 
   // Through a working-hours Idle: its "wait" says nothing about whether the roadmap is done (#415).
@@ -158,10 +160,18 @@ function requestedTasks(ledger: Ledger): Task[] {
  * open hold nothing: they are not asked again, and leaving them is not a plan.
  */
 function planComing(ledger: Ledger): boolean {
-  const pieces = listPieces(ledger);
   // An applied answer about the next release, with nothing drafted from it yet: the orchestrator drafts next.
-  const drafting = !!getIntent(ledger, "release") && !listGoals(ledger).length && !pieces.length;
-  return drafting || awaitedIntents(ledger).some(ownerAnswered) || pieces.some((p) => p.status === "draft" || p.status === "asked");
+  // It holds a standalone objective's start only; it never ends Maintenance (it is a steady state, not news).
+  const drafting = !!getIntent(ledger, "release") && !listGoals(ledger).length && !listPieces(ledger).length;
+  return drafting || answerPending(ledger);
+}
+
+/**
+ * The owner's say on what comes next is on its way in: a setup answer not applied yet, or plan pieces
+ * drafted or asked. It ends Maintenance (Orchid applies it outside Maintenance) and holds its start.
+ */
+function answerPending(ledger: Ledger): boolean {
+  return awaitedIntents(ledger).some(ownerAnswered) || listPieces(ledger).some((p) => p.status === "draft" || p.status === "asked");
 }
 
 /** What the owner is told once, when the work they asked for is done and Orchid settles into Maintenance (#621). */
