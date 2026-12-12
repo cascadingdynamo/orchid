@@ -126,6 +126,7 @@ import { RESTART_CODE, type Shell } from "../update/update.js";
 import { LINE_BREAK, readText, rewriteText } from "../text/lines.js";
 import { spawnProblem } from "../supervisor/spawn.js";
 import { refuseWorker, WorkerRefused, type WorkerSessionInfo, type WorkerStart } from "../supervisor/workers.js";
+import { sentence } from "../text/sentence.js";
 
 export interface CliDeps {
   cwd: string;
@@ -2000,7 +2001,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           refresh();
           deps.out(
             [
-              `Finish stream ${next.stream.id}: PR #${next.pr} is stuck and no fix round is under way, so Orchid added ${t.id} to it under ${next.authorisedBy}, its approved work: ${t.title}.`,
+              `Finish stream ${next.stream.id}: PR #${next.pr} is stuck and no fix round is under way, so Orchid added ${t.id} to it under ${next.authorisedBy}, its approved work: ${sentence(t.title)}`,
               `Register its editor: ${cmd} agent register --role worker --kind implementer --task ${t.id}`,
               `Point the agent at: the stream notes ${streamNotesPath(p.paths.dir, next.stream.id)}${next.stream.worktree ? `, worktree ${next.stream.worktree}` : ""}, and PR #${next.pr}'s open findings.`,
             ].join("\n"),

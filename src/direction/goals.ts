@@ -1,5 +1,6 @@
 import type { Ledger } from "../ledger/ledger.js";
 import { getPurpose, shortPurpose } from "./purpose.js";
+import { sentence } from "../text/sentence.js";
 
 /**
  * Release goals (#85; owner, 2026-12-05: Orchid "worked on the wrong things"). A goal is a
@@ -84,7 +85,7 @@ export function setGoal(ledger: Ledger, name: string, input: GoalInput, who: Who
       kind: "action",
       run: goalCommand(name, input),
       subject: `goal:${key}`,
-      text: `${before ? `Change the release goal "${before.name}"` : `Make "${name.trim()}" a release goal`}${text ? `: ${text}` : ""}?${input.servesPurpose ? ` It serves the purpose by: ${input.servesPurpose.trim()}.` : ""} Work that serves it can then start; until then it waits in ${NEXT_RELEASE}.`,
+      text: `${sentence(`${before ? `Change the release goal "${before.name}"` : `Make "${name.trim()}" a release goal`}${text ? `: ${text}` : ""}`, "?")}${input.servesPurpose ? ` It serves the purpose by: ${sentence(input.servesPurpose)}` : ""} Work that serves it can then start; until then it waits in ${NEXT_RELEASE}.`,
       unblocks: `work for ${name.trim()}`,
       recommend: "run",
       why: "An agent proposed it as the goal its work serves; you can change or drop it later.",

@@ -59,6 +59,7 @@ import { IMAGE_SEEN, OWNER_NOTE_DELIVERED, pruneAgentImages, queueOwnerNote, tak
 import { everyTick, type Tick } from "../db/ticks.js";
 import { LINE_BREAK } from "../text/lines.js";
 import { SENT_EVENTS } from "../measure/ledger.js";
+import { sentence } from "../text/sentence.js";
 
 /** The message under a stream's post that carries its Not now button (#86). */
 const NOT_NOW_OFFER = "Not for now? Not now moves this stream's open tasks to Next release and stops it. Its branch is kept.";
@@ -1013,7 +1014,7 @@ export class ControlBot {
       }
       case "model.changed":
         // Once per change: the ledger logs it only when the stream's model really changed (src/models/record.ts).
-        await this.streamLine(String(p.stream), `Now on ${modelLabel(String(p.to))}, was ${modelLabel(String(p.from))}: ${String(p.why ?? p.reason)}.${declineHold(p)}`);
+        await this.streamLine(String(p.stream), `Now on ${modelLabel(String(p.to))}, was ${modelLabel(String(p.from))}: ${sentence(String(p.why ?? p.reason))}${declineHold(p)}`);
         break;
       case "model.fallback":
         // A decline that went on with another model is a model.changed; this one ended the turn.
