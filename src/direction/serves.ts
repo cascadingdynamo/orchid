@@ -4,7 +4,7 @@ import { issueAuthor } from "../streams/verify.js";
 import { evidenceIdentity, failureEvidence, type EvidenceContext } from "./evidence.js";
 import { NEXT_RELEASE, getGoal } from "./goals.js";
 import { getPurpose, shortPurpose } from "./purpose.js";
-import { claimEvidence, noteFinding, recordServes, servesOf, type ServesKind, type ServesRecord } from "./record.js";
+import { claimEvidence, noteFinding, PROMOTED_BY_OWNER, recordServes, servesOf, type ServesKind, type ServesRecord } from "./record.js";
 
 /**
  * Every task names what it serves (owner, 2026-12-05, after the first self-run "worked on the
@@ -235,7 +235,7 @@ export function noteAgentFinding(ledger: Ledger, title: string, actor: string, w
 /** The owner promoted a task: if it named nothing it serves, it now serves the owner's request. */
 export function markPromoted(ledger: Ledger, taskId: string, via: string): void {
   if (servesOf(ledger, taskId)) return;
-  recordServes(ledger, taskId, { kind: "request", ref: `promoted by the owner (${via})` }, "owner");
+  recordServes(ledger, taskId, { kind: "request", ref: `${PROMOTED_BY_OWNER} (${via})` }, "owner");
 }
 
 // ---- why this, why now ------------------------------------------------------------------------

@@ -3,6 +3,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { checksState } from "../../src/forge/pulls.js";
+import { markPromoted } from "../../src/direction/serves.js";
+import { recordServes, setFoundBy } from "../../src/direction/record.js";
 import type { Ledger, Task } from "../../src/ledger/ledger.js";
 import { Account, accountAllows, fairShares } from "../../src/streams/account.js";
 import { landReady } from "../../src/streams/land.js";
@@ -227,14 +229,17 @@ describe("records, order and closed PRs", () => {
     }
   });
 
-  it("without pressure, orchid next's order is taskOrder's: interrupted work before a ready critical task", () => {
-    const p = project(4);
-    p.ledger.addStream({ id: "x", lane: "feature" });
-    p.ledger.addTask({ id: "x-1", title: "Interrupted", status: "paused", lane: "feature", stream_id: "x" });
-    p.ledger.addStream({ id: "y", lane: "fix" });
-    p.ledger.addTask({ id: "y-1", title: "Critical", status: "ready", lane: "fix", stream_id: "y", severity: "critical" });
-    expect(integrationPressure(p.ledger, p.config).on).toBe(false);
-    expect(nextWork(p.ledger, p.config, p.dir)).toMatchObject({ action: "continue", task: { id: "x-1" } });
+  it("critical work comes before interrupted work, without pressure and under it (#624)", () => {
+    for (const pressured of [false, true]) {
+      const p = project(4);
+      if (pressured) for (const [s, n] of [["a", 11], ["b", 12], ["c", 13]] as const) p.finished(s, n, ["changes"], ["src/core/x.ts"]);
+      p.ledger.addStream({ id: "x", lane: "feature" });
+      p.ledger.addTask({ id: "x-1", title: "Interrupted", status: "paused", lane: "feature", stream_id: "x" });
+      p.ledger.addStream({ id: "y", lane: "fix" });
+      p.ledger.addTask({ id: "y-1", title: "Critical", status: "ready", lane: "fix", stream_id: "y", severity: "critical" });
+      expect(integrationPressure(p.ledger, p.config).on).toBe(pressured);
+      expect(nextWork(p.ledger, p.config, p.dir)).toMatchObject({ action: "continue", task: { id: "y-1" } });
+    }
   });
 
   it("a closed PR's wait is cleared, so its failed CI holds nothing", async () => {
@@ -480,5 +485,102 @@ describe("scenario tests (owner, #319)", () => {
     expect(r.budget.fixOnly).toBeFalsy();
     // An independent feature still starts under the same pressure.
     expect(canOpen(p.ledger, p.config, "feature", { task: [p.ready("I1", ["src/ui/b.ts"])] }).ok).toBe(true);
+  });
+});
+
+describe("work serving the owner's request before incidental improvements (#624)", () => {
+  /** A promoted improvement and a review finding, filed before the owner's request so the order tasks were added favours them. */
+  function setup(request: Partial<Task> = {}, improvement: Partial<Task> = {}) {
+    const p = project(4);
+    p.ledger.addTask({ id: "F", title: "Feature", status: "done", lane: "feature" });
+    p.ready("I1", ["src/i1.ts"], improvement);
+    markPromoted(p.ledger, "I1", "cli");
+    p.ready("REV-1", ["src/rev.ts"], { parent: "F" });
+    recordServes(p.ledger, "REV-1", { kind: "goal", ref: "M1" });
+    p.ready("R1", ["src/r1.ts"], request);
+    recordServes(p.ledger, "R1", { kind: "request", ref: "added by the owner" });
+    return p;
+  }
+
+  it("both ready: the request goes first", () => {
+    const p = setup();
+    expect(nextWork(p.ledger, p.config, p.dir)).toMatchObject({ action: "open", task: { id: "R1" } });
+  });
+
+  it("a blocked request doesn't hold the improvement", () => {
+    const p = setup({ status: "blocked" });
+    expect(nextWork(p.ledger, p.config, p.dir)).toMatchObject({ action: "open", task: { id: "I1" } });
+  });
+
+  it("a critical improvement still comes first", () => {
+    const p = setup({}, { severity: "critical", lane: "fix" });
+    expect(nextWork(p.ledger, p.config, p.dir)).toMatchObject({ action: "open", task: { id: "I1" } });
+  });
+
+  it("a task the request depends on inherits its precedence", () => {
+    const p = project(4);
+    p.ready("I1", ["src/i1.ts"]);
+    markPromoted(p.ledger, "I1", "cli");
+    p.ready("D1", ["src/d1.ts"]);
+    markPromoted(p.ledger, "D1", "cli");
+    p.ledger.addTask({ id: "R1", title: "Request", status: "planned", lane: "feature", depends_on: ["D1"] });
+    recordServes(p.ledger, "R1", { kind: "goal", ref: "M1" });
+    expect(nextWork(p.ledger, p.config, p.dir)).toMatchObject({ action: "open", task: { id: "D1" } });
+  });
+
+  it("an agent's priority orders within a group, never above the owner's request", () => {
+    const p = setup({}, { priority: 1 });
+    expect(nextWork(p.ledger, p.config, p.dir)).toMatchObject({ action: "open", task: { id: "R1" } });
+  });
+
+  it("an inbox item the owner promoted is incidental, whatever goal its agent said it serves", () => {
+    const p = project(4);
+    p.ledger.addTask({ id: "A1", title: "Agent idea", status: "inbox", lane: "feature" });
+    setFoundBy(p.ledger, "A1", "orchid");
+    recordServes(p.ledger, "A1", { kind: "goal", ref: "M1" });
+    p.ledger.updateTask("A1", { status: "ready" });
+    p.ledger.logEvent("task.promoted", { task: "A1", via: "cli" }, "owner");
+    markPromoted(p.ledger, "A1", "cli");
+    p.ready("R1", ["src/r1.ts"]);
+    setFoundBy(p.ledger, "R1", "owner");
+    expect(nextWork(p.ledger, p.config, p.dir)).toMatchObject({ action: "open", task: { id: "R1" } });
+  });
+
+  it("the owner's own forge issue, promoted from the inbox, ranks as their request; an issue Orchid filed doesn't", () => {
+    for (const [created, first] of [[undefined, "G1"], ["orchid", "I1"]] as const) {
+      const p = project(4);
+      p.ledger.setSetting("github.access", JSON.stringify({ login: "owner-login" }));
+      p.ready("I1", ["src/i1.ts"]);
+      markPromoted(p.ledger, "I1", "cli");
+      // As issue sync files it: an inbox task with the issue's author on record, then promoted.
+      p.ready("G1", ["src/g1.ts"], { status: "inbox", issue: 7 });
+      p.ledger.setSetting("github.author:7", "owner-login");
+      if (created) p.ledger.setSetting("github.created:7", created);
+      p.ledger.updateTask("G1", { status: "ready" });
+      p.ledger.logEvent("task.promoted", { task: "G1", via: "github label" }, "github");
+      markPromoted(p.ledger, "G1", "github");
+      expect(nextWork(p.ledger, p.config, p.dir)).toMatchObject({ action: "open", task: { id: first } });
+    }
+  });
+
+  it("a stream's finish and merge-main tasks rank with its objective work (#428)", () => {
+    for (const id of ["obj-sync-other", "obj-finish-0123456789ab"]) {
+      const p = project(4);
+      p.ledger.addStream({ id: "other", lane: "feature" });
+      p.ledger.addStream({ id: "obj", lane: "feature" });
+      p.ledger.addTask({ id: "R1", title: "Request", status: "done", lane: "feature", stream_id: "obj" });
+      recordServes(p.ledger, "R1", { kind: "request", ref: "added by the owner" });
+      p.ledger.addTask({ id, title: "Finish it", status: "ready", lane: "feature", stream_id: "obj", parent: "R1", priority: 1 });
+      p.ledger.addStream({ id: "imp", lane: "feature" });
+      p.ledger.addTask({ id: "I1", title: "Improvement", status: "ready", lane: "feature", stream_id: "imp", priority: 2 });
+      markPromoted(p.ledger, "I1", "cli");
+      expect(nextWork(p.ledger, p.config, p.dir)).toMatchObject({ action: "continue", task: { id } });
+    }
+  });
+
+  it("an open stream continuing its improvement isn't preempted by a new request", () => {
+    const p = setup({}, { stream_id: "s" });
+    p.ledger.addStream({ id: "s", lane: "feature" });
+    expect(nextWork(p.ledger, p.config, p.dir)).toMatchObject({ action: "continue", stream: { id: "s" }, task: { id: "I1" } });
   });
 });
