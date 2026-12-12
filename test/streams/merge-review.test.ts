@@ -114,6 +114,10 @@ describe("review before merge for critical areas (#110)", () => {
     git(w.repo, "commit", "-q", "-m", "docs: unreadable map");
     git(w.repo, "push", "-q", "origin", "main");
     git(w.repo, "fetch", "-q", "origin");
+    // The branch holds that main, so nothing else holds it (#622: a PR behind main waits for main first).
+    git(w.repo, "checkout", "-q", "orchid/parser");
+    git(w.repo, "merge", "-q", "--no-edit", "main");
+    git(w.repo, "checkout", "-q", "main");
     if (packed) {
       for (const repo of [w.repo, w.remote]) {
         git(repo, "gc", "-q", "--prune=now");

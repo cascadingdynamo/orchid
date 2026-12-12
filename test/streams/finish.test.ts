@@ -333,7 +333,7 @@ describe("H1: ids Orchid makes are reserved, so nobody can block or pose as a ge
   it("refuses every generated form to the owner's task add and to a proposed task, and leaves ordinary ids alone", async () => {
     const r = repo();
     // Streams a and b exist: these are the exact shapes the generators make.
-    for (const id of ["PRE-a-1", "REV-a-1", "a-sync-b", "a-finish-0123456789ab", "a-finish-0123456789ab-2"]) {
+    for (const id of ["PRE-a-1", "REV-a-1", "a-sync-b", "a-sync-0123456789ab", "a-finish-0123456789ab", "a-finish-0123456789ab-2"]) {
       const res = await orchid(r, ["task", "add", id, "Mine"]);
       expect(res.code, id).not.toBe(0);
       expect(res.err, id).toMatch(/which Orchid makes itself/);

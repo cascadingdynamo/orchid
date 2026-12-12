@@ -84,7 +84,7 @@ import { oneLine, pickChoices, questionList, shellArg, START_NO_DISCORD } from "
 import { bindChecker, isCheckerFor, needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
 import { registerRegenerateCommand } from "./regenerate.js";
-import { cleanupMerged, ledgerRecorder, liveBranches, openPrBranches, orchidBranches, removedTip, restoreBranch, tidyBranches } from "../git/branches.js";
+import { cleanupMerged, ledgerRecorder, liveBranches, openPrBranches, orchidBranches, placesInUse, removedTip, restoreBranch, tidyBranches } from "../git/branches.js";
 import { landStream, protectedHold, seemsToChangeProtected } from "../streams/land.js";
 import { roadmapPath } from "../authority/owner-files.js";
 import { integrationPressure, pressureLines, waitLabel } from "../streams/pressure.js";
@@ -1664,7 +1664,7 @@ export async function runCli(argv, deps) {
     });
     stream
         .command("update <name>")
-        .description("Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into every other open stream. A --worktree that is, lies inside or holds the main checkout, the orchestrator's place or another live stream's place is refused, and so is bringing a merged or dropped stream back while another live stream has its branch or such a place, and a --branch or --worktree that leaves the stream recording a branch its place does not have checked out.")
+        .description("Change a stream. Marking it merged opens streams that waited for it and queues a merge of main into each open stream that depends on it. A --worktree that is, lies inside or holds the main checkout, the orchestrator's place or another live stream's place is refused, and so is bringing a merged or dropped stream back while another live stream has its branch or such a place, and a --branch or --worktree that leaves the stream recording a branch its place does not have checked out.")
         .addOption(new Option("--status <status>").choices(STREAM_STATUSES))
         .option("--owns <paths>", "comma-separated path globs", list)
         .option("--depends <streams>", "comma-separated streams that must merge before it opens (replaces the list)", list)
@@ -1763,7 +1763,7 @@ export async function runCli(argv, deps) {
         deps.out(`${updated.id}: ${updated.status}`);
         const config = opts.status === "merged" ? loadConfig(p.paths.root) : undefined;
         if (config?.branches.cleanup && actorRuns(p.ledger, config, "branchCleanup") && updated.branch) {
-            const tidy = cleanupMerged({ root: p.paths.root, remote: remoteOf(config), base: baseOf(config) }, updated.branch, ledgerRecorder(p.ledger, who().id));
+            const tidy = cleanupMerged({ root: p.paths.root, remote: remoteOf(config), base: baseOf(config), inUse: placesInUse(p.ledger) }, updated.branch, ledgerRecorder(p.ledger, who().id));
             if (tidy.done.length)
                 deps.out(`Cleaned up: ${tidy.done.join("; ")}.${tidy.removed.length ? ` Undo with orchid branch restore ${updated.branch}.` : ""}`);
             for (const l of tidy.left)
@@ -1869,7 +1869,7 @@ export async function runCli(argv, deps) {
         catch {
             // No forge to ask: then nothing is known to have an open PR beyond what git shows.
         }
-        const r = tidyBranches({ root: p.paths.root, remote: remoteOf(config), base: baseOf(config) }, { days: opts.days ?? config.branches.archiveAfterDays, owned, openPr, keep: liveBranches(p.ledger), localOnly: spikeBranches(p.ledger), dryRun: opts.dryRun, record: ledgerRecorder(p.ledger, who().id) });
+        const r = tidyBranches({ root: p.paths.root, remote: remoteOf(config), base: baseOf(config), inUse: placesInUse(p.ledger) }, { days: opts.days ?? config.branches.archiveAfterDays, owned, openPr, keep: liveBranches(p.ledger), localOnly: spikeBranches(p.ledger), dryRun: opts.dryRun, record: ledgerRecorder(p.ledger, who().id) });
         if (!r.done.length && !r.left.length)
             return deps.out("Nothing to tidy.");
         for (const l of r.done)

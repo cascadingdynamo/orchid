@@ -198,6 +198,10 @@ describe("draft plans for roadmap tasks", () => {
       await orchid(repo, ["task", "add", t, t, "--status", status]);
       await orchid(repo, ["stream", "open", s, "--task", t]);
     }
+    // Both build on web: only the one with work left needs main now (#622: others get it before landing).
+    const before = new Ledger(path.join(repo, ".orchid", "orchid.db"));
+    for (const s of ["math", "text"]) before.updateStream(s, { depends_on: ["web"] });
+    before.close();
     await orchid(repo, ["stream", "update", "web", "--status", "merged"]);
     const l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
     expect(l.listTasks().filter((t) => t.id.includes("-sync-")).map((t) => t.id)).toEqual(["text-sync-web"]);

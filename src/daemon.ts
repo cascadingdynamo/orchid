@@ -11,7 +11,7 @@ import { builtCommit, landApproved, LAND_APPROVED_PREFIX, waitsForOwner } from "
 import { landReady } from "./streams/land.js";
 import { LAND_PASS_MS, landPassDone } from "./streams/pressure.js";
 import { bringBackStreams } from "./streams/bring-back.js";
-import { ledgerRecorder, liveBranches, openPrBranches, orchidBranches, tidyBranches } from "./git/branches.js";
+import { ledgerRecorder, liveBranches, openPrBranches, orchidBranches, placesInUse, tidyBranches } from "./git/branches.js";
 import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
@@ -1080,7 +1080,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           const owned = orchidBranches(r.project.ledger);
           const forge = options.forge ? options.forge(root) : projectForge(root, cfg);
           const openPr = forge ? await openPrBranches(forge.pulls(), owned.keys()) : undefined;
-          const report = tidyBranches({ root, remote: remoteOf(cfg), base: baseOf(cfg) }, { days: cfg.branches.archiveAfterDays, owned, openPr, keep: liveBranches(r.project.ledger), localOnly: spikeBranches(r.project.ledger), now, record: ledgerRecorder(r.project.ledger) });
+          const report = tidyBranches({ root, remote: remoteOf(cfg), base: baseOf(cfg), inUse: placesInUse(r.project.ledger) }, { days: cfg.branches.archiveAfterDays, owned, openPr, keep: liveBranches(r.project.ledger), localOnly: spikeBranches(r.project.ledger), now, record: ledgerRecorder(r.project.ledger) });
           if (report.done.length || report.left.length) {
             r.project.ledger.logEvent("branches.tidied", { done: report.done, left: report.left }, "branchTidy");
             act(r, "branchTidy", `Branches: ${[...report.done, ...report.left].join("; ")}.`);
