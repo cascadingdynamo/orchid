@@ -1997,6 +1997,12 @@ export async function runCli(argv, deps) {
                 ].join("\n"));
                 break;
             }
+            case "queue":
+                // Same-file work shares a stream (#638): it runs there after the work before it, and lands with it.
+                assignStream(p.ledger, next.task.id, next.stream.id, ownerMovesStream(next.task.id));
+                refresh();
+                deps.out(`${next.task.id} changes ${next.file}, which stream ${next.stream.id} already changes, so Orchid queued it on ${next.stream.id} instead of opening a stream for it: it runs there after the work before it and lands with it. Ask ${cmd} next again.`);
+                break;
             case "look":
                 deps.out([
                     `Look at the pre-merge findings of stream ${next.stream.id} the blind review did not call corrections: ${next.findings.join(", ")}. Its PR waits for you.`,

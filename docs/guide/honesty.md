@@ -75,6 +75,12 @@ promise docs). When git can't list the files the branch changes, the gate and `o
 both say Orchid can't tell which docs changed, never that the self-check is complete.
 `orchid task show` prints the self-check for the reviewer.
 
+A task that merges main into a stream (`<stream>-sync-…`, Orchid's own) has no plan, so its one
+Done when line is built in: "Main is merged in and the checks pass on the merged commit". Once main
+is in the task's head and its checks passed there, Orchid records the self-check itself, and the
+task reaches done with nothing for the worker to write (#638). Until then the gate says what is
+missing: main not merged in yet, or no passing run on the merged commit.
+
 `selfcheck` and `close_verify` block by default, in every project: the first self-run went past
 1,199 warn-mode warnings. An agent's `--reason` does not pass them. It goes to the owner as a
 question about that exact commit, with Orchid's recommendation (no), and only the owner's yes

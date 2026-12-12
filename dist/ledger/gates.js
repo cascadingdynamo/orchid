@@ -294,7 +294,7 @@ export function checkMove(ctx, task, to, options = {}) {
                 add(identityGate(ctx.ledger, config, task, cwd, state.commit, Boolean(options.strict)));
                 // The worker's self-check (selfcheck.ts).
                 if (effectiveMode(ctx.ledger, config, "selfcheck", task) !== "off") {
-                    const checked = selfCheckGate(ctx.ledger, task, cwd, baseOf(config));
+                    const checked = selfCheckGate(ctx.ledger, task, cwd, baseOf(config), state.commit);
                     // Past an incomplete self-check only on the owner's yes for this exact commit.
                     if (checked && !ownerOverride(ctx.ledger, selfcheckTag(task.id), state.commit.slice(0, 10)))
                         add(checked);

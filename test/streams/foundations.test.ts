@@ -205,3 +205,30 @@ describe("an idle stream adopts work by area only within its tier (#339 P9)", ()
     ledger.close();
   });
 });
+
+describe("fixes to the same file share one stream; fixes to different files open their own (#638)", () => {
+  it("two fixes promoted for the same file land in one stream, beside two for different files landing in two", async () => {
+    const r = cliRepo();
+    const ledger = testLedger(path.join(r, ".orchid", "orchid.db"));
+    // The first fix runs in its own stream, an editor at work.
+    taskWithPlan(r, ledger, "F1", ["web/x.ts"], "fix-x");
+    ledger.addStream({ id: "fix-x", lane: "fix" });
+    ledger.updateTask("F1", { status: "running", lane: "fix" });
+    ledger.registerAgent({ role: "worker", id: "w1", task_id: "F1", status: "running", stream_id: "fix-x" });
+    // A second fix to the same file, and one to another file.
+    taskWithPlan(r, ledger, "F2", ["web/x.ts"]);
+    taskWithPlan(r, ledger, "F3", ["other/z.ts"]);
+    ledger.updateTask("F2", { status: "ready", lane: "fix" });
+    ledger.updateTask("F3", { status: "ready", lane: "fix" });
+    const out: string[] = [];
+    const next = () => runCli(["next"], { cwd: r, env: testEnv(), out: (t) => out.push(t), err: () => {} });
+    expect(await next()).toBe(0);
+    expect(ledger.getTask("F2")!.stream_id).toBe("fix-x");
+    expect(out.join("\n")).toContain("F2 changes web/x.ts, which stream fix-x already changes, so Orchid queued it on fix-x");
+    // The fix to another file gets a stream of its own, in parallel.
+    expect(await next()).toBe(0);
+    expect(out.join("\n")).toMatch(/^Open a fix stream for F3/m);
+    expect(ledger.getTask("F3")!.stream_id).toBeNull();
+    ledger.close();
+  });
+});
