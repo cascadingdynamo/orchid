@@ -196,6 +196,11 @@ The settings are built in `src/authority/sandbox.ts`:
     starts. tmux's, screen's, zellij's and Claude Code's own folders are hidden always, there or not yet, so their
     servers started later are hidden too; another program's socket in a new folder made after a
     worker started is reachable to it until its next start (#545).
+    A hidden socket or folder can go away before a command starts (another Claude Code session
+    ending takes its sockets in /tmp with it). bubblewrap then could not start the command at all, so
+    on Linux each session runs Orchid's `bwrap` first (`.orchid/bin/bwrap`): it drops only a mask
+    over a path that is gone, in a place the sandbox cannot write, and passes every other mount on as
+    the sandbox built it (#629).
     A socket elsewhere in your home folder is not looked for: keep control sockets in those folders,
     or add their folder to `extraDenyRead`.
 
