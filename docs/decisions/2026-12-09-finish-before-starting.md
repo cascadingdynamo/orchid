@@ -25,8 +25,9 @@ so nothing tied new starts to how much unmerged work was piling up.
   PRs are never read (scenario 2). Guard: a test fails if anything but pressure.ts reads the record.
 - **Relative to the project's own history** (clarification 5). The norm is landing rate times
   median time to land over the last 20 landings (Little's law), from `stream.pr_opened` and
-  `stream.pr_merged`. With fewer than 3 landings it is half `maxStreams`, at least 1 (the owner's
-  calibration on #319), and no external wait counts as prolonged.
+  `stream.pr_merged`. With fewer than 3 landings it is half `maxStreams`, at least 1, and no
+  external wait counts as prolonged. That calibration was the agent's choice, not the owner's:
+  the owner hasn't replied on it (#319).
 - **A separate input, not fix-only** (clarification 3). `canOpen` and `orchid next` take the
   pressure reading. `blockedBy` holds a task, in any lane, that changes files a stuck PR changes
   or works in, or depends on a task in one; independent work stays eligible (clarification 4), and

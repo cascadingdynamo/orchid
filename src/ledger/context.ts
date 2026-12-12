@@ -104,7 +104,7 @@ export function contextTasks(ledger: Ledger, options: { cap?: number; recent?: n
     return { grp, task: ledger.taskFromRow(row) };
   });
   // Every unfinished task, inbox ideas too, so priority inheritance sees all of them.
-  const order = taskOrder(picked.filter((p) => p.grp === ACTIVE || p.grp === INBOX).map((p) => p.task));
+  const order = taskOrder(picked.filter((p) => p.grp === ACTIVE || p.grp === INBOX).map((p) => p.task), ledger);
   picked.sort((a, b) => {
     if (slot(a) !== slot(b)) return slot(a) - slot(b);
     if (a.grp === ACTIVE || a.grp === INBOX) return order(a.task, b.task);
