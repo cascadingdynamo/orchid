@@ -1,4 +1,5 @@
 import { repoRelative } from "./git/worktrees.js";
+import { execGit } from "./git/daemon-git.js";
 import { writeProtected } from "./authority/protected-write.js";
 import { PLAN_TEMPLATE } from "./ledger/gates.js";
 import { PR_TEMPLATE } from "./github/roadmap.js";
@@ -144,9 +145,9 @@ export function initProject(options) {
     const settings = readSettings(settingsFile);
     const hooksVia = options.hooks ?? "settings";
     let merged = mergeHooks(settings, command, hooksVia === "settings");
-    // TypeScript and JavaScript projects get the TypeScript language server plugin, so agents can
-    // look up definitions and references before writing their own version of something.
-    const usesTs = options.template === "node" || existsSync(path.join(root, "tsconfig.json")) || existsSync(path.join(root, "package.json"));
+    // TypeScript projects get the TypeScript language server plugin, so agents can look up
+    // definitions and references before writing their own version of something.
+    const usesTs = usesTypeScript(root);
     // The project's own config wins once it exists (init never overwrites it).
     const effective = existsSync(path.join(root, CONFIG_FILE)) ? loadConfig(root) : config;
     const required = [...(effective.requiredPlugins ?? [])];
@@ -183,6 +184,43 @@ export function initProject(options) {
         writeSettings(root, localFile, local, localMerged, report);
     report.base = baseReport(root);
     return report;
+}
+/**
+ * Whether the project is TypeScript, the one place that decides it (#567): a tsconfig.json, a
+ * jsconfig.json that turns on checkJs, `typescript` in package.json's dependencies or
+ * devDependencies, or a tracked .ts/.tsx/.mts/.cts file (declaration files aside). A package.json
+ * alone, or the node template, is a JavaScript project: no plugin, no global npm install request.
+ */
+export function usesTypeScript(root) {
+    if (existsSync(path.join(root, "tsconfig.json")))
+        return true;
+    const read = (f) => {
+        try {
+            return readRegularFile(path.join(root, f), PROJECT_FILE_MAX);
+        }
+        catch {
+            return "";
+        }
+    };
+    // jsconfig.json may hold comments, so a pattern rather than JSON.parse.
+    if (/"checkJs"\s*:\s*true/.test(read("jsconfig.json")))
+        return true;
+    try {
+        const pkg = JSON.parse(read("package.json") || "{}");
+        if (pkg.dependencies?.typescript || pkg.devDependencies?.typescript)
+            return true;
+    }
+    catch {
+        // Not valid JSON: the other signals decide.
+    }
+    try {
+        const out = execGit(["-C", root, "ls-files", "-z", "--", "*.ts", "*.tsx", "*.mts", "*.cts", ":(exclude)*.d.ts", ":(exclude)*.d.mts", ":(exclude)*.d.cts"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 });
+        return out.length > 0;
+    }
+    catch (err) {
+        // More output than the buffer holds is many TypeScript files; no git repository is none.
+        return Boolean(err.stdout);
+    }
 }
 /**
  * What init says about the base branch: where work lands and why, or the mismatch to fix, and what
