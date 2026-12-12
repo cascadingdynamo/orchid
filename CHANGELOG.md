@@ -2,69 +2,62 @@
 
 ## 0.6.3 - 2026-12-12
 
+### Changed
+
+- Sandboxed workers can run any program or shell form Orchid can parse inside their own worktree. The orchestrator, restricted mode, Windows and a narrowed `workerBash` keep the strict list. `orchid doctor` shows which applies. (#598, #599)
+- Review findings no longer loop until a clean round. Each finding goes to the inbox for a decision. (#623)
+- A stream lands only after it contains current main. If main has moved, main is merged in and checks re-run. A hand-fixed conflict needs a new ✅. (#622)
+- Deleting a `.env` at any depth asks first (excluding `node_modules` and tracked `.env.example`).
+- A sandboxed worker's delete that Orchid can't resolve (`rm "$f"`, `dd`, `unzip`, …) is refused with advice instead of asking the owner.
+- Fix tasks are ranked: the owner's request and the owner's forge issues first, incidental work after. (#624)
+
+### Added
+
+- `orchid network allow <host>` and a "Let agents reach <host>" button. (#596)
+- `orchid plan draft-answer`: accept a drafted setup answer in one press. (#621)
+- `orchid task selfcheck` and `orchid task verify` accept `--file -` (stdin). (#610)
+- After a task's check on main fails three times, Orchid asks whether to close it anyway. The notice lists what was left unverified.
+- The Discord board shows one line per worker: working, waiting or stopped, and when it last acted. (#600)
+
 ### Fixed
 
-- A worker's network follows its manifest and the owner's approval, live (#331, #596, #597) (aec34db)
-- Sandboxed agents' ordinary shell lines run, and one refusal names every problem (2944ebe)
-- Keep the network question check with the questions (437d0d7)
-- Tell the orchestrator every owner decision once, within seconds (#594, #595, #540) (f188ad5)
-- Send undelivered owner decisions again after a failed turn or crash, the first-plan notice included (592b821)
-- Judge everyday lines through both checks, and document what a sandboxed worker runs (8afac4f)
-- Git lines refuse let and declare -n, which can steer git (94b8027)
-- Orchid merges a finished stream into local main on the owner's yes (33840da)
-- Close a taken-back host before the next command, and refuse only clear network questions (962fd84)
-- Offer a merge again when Discord did not take the post (a9061f6)
-- A sandbox update that gets no answer or can't be planned refuses the command, and an approval outlives it (b1b8b14)
-- **update:** Answer every approved update, and refuse an older branch (#603) (55df941)
-- **update:** No advice to run orchid init in Orchid's own install (#604) (03f0856)
-- **sandbox:** Keep the sandbox's placeholders out of git status in agents' places (#601) (3d32bfa)
-- **supervisor:** No session lists or messages the owner's other Claude Code sessions (#602) (01a9faa)
-- Resend the owner's decisions after a failed turn, and count an API error as one (7298965)
-- Any-program lines need a sandbox nothing leaves, and the orchestrator keeps its strict list (419e3c7)
-- Review of #614: placeholders only with a sandbox, a file at .claude, the owner's cloud work, and a failed update record (#601, #602, #603) (a4bc147)
-- Keep the stop handlers until everything is cleaned up (#580) (3df75f2)
-- Hide no file that can't be looked at, and a cheaper update test (#601, #603) (629d1f7)
-- A failed turn's other messages are sent again, and a worker's report outlives an API error (fcc2199)
-- Deletes ask the owner as before, and a .env at any depth asks too (a1c0412)
-- A turn that works sends what earlier turns failed on (f3a223d)
-- Every yes names its commit, a failed check is fixed, and the owner's Git work is left alone (51bc493)
-- A worker's delete that names no readable file is refused with advice, and the owner isn't asked (e0c9d16)
-- Orchid docs check reads git a few times, not once per doc and area (448a1e8)
-- The third failed check asks the owner, and a refused redirect names the folder that works (916a1c3)
-- A yes to closing anyway counts only for the landing it was asked about (36bbbcf)
-- A worker that waits for the owner gives its task back, and Discord shows what each worker is doing (#615, #600) (5a37c8f)
-- Local landing reads git's output and files through the shared helpers (afb06d0)
-- Find a task's last worker through its stream's index, and map the new file for review (6d89145)
-- **workers:** Silence never ends a worker; blocked holds its task; restart hands tasks back; approval carries over once; idle line waits 30 s; board survives a refused edit (#615 review) (85f2282)
-- **heal:** An API budget stop is not a failed attempt; allow silentTold as own state (99600ee)
-- **workers:** A blocked task shows on the board and in Waiting on you; the orchestrator's question about it resumes it once answered (#615 review) (2685fbe)
-- Scratch work in a worker's temp folder runs, an unused Allow reaches the worker after a restart, refusals are recorded whole (#617) (e52fffe)
-- Merge main into a stream only when it needs it, and remove merged clones (0affb1c)
-- Keep the owner's request as the authority, and complete a standalone objective (6cc75f6)
-- The owner's request before incidental improvements; critical before interrupted work (#624) (e70aa59)
-- Quote the owner's request with the shared line splitter (089b5d0)
-- Trust a worker's temp folder only from the parsed line, and keep refusing folders Orchid can't know (#617 review) (3c9a2fe)
-- Check the owner's request once per objective, and settle into Maintenance only when nothing waits (3889314)
-- Objective work ranks before priority; promoted inbox items incidental; finish and sync tasks join their stream's work (#624) (ef2636c)
-- Review findings go through admission, and inbox cards say what to decide with (#623) (2c7fac6)
-- A temp-folder script takes arguments, and a $TMPDIR path through a link is judged where it leads (#617 re-review) (4397672)
-- Run the whole-request check on what landed, and again after later objective work (5e741d8)
-- A link made on the line is the link table's answer, so a plain copy keeps $TMPDIR trusted and cp -s or mv does not (#617 re-review) (303b23c)
-- After landing every finding waits for the owner; the orchestrator checks each label before merge (#623 review) (60998f9)
-- Merge main into a stream right before it lands, and keep clones holding stashes, other commits or .env files (f0ecf23)
-- Forget a stale whole-request verification through work-state (d591e03)
-- Read streams once when ranking, so the order stays bounded as history grows (#624) (2881179)
-- The orchestrator's look at findings is its own wait, not a finish task; outside findings are never marked corrections (#623 review) (0a86e4f)
-- A request the owner closed anyway settles, and the notice names what is unverified (da8e467)
-- Key the pre-landing merge of main to main's commit, and keep clones with reflog-only commits (5d15fd8)
-- The owner's own forge issue ranks as their request; promoted set read once (#624) (a213be4)
-- Read clone commits through the checked git runner (8be4715)
-- The orchestrator's look is its own next step and holds no finishing slot; an inbox correction waits for the owner's decision (#623 review) (c663d4b)
-- A hidden path that vanishes before a sandboxed command starts no longer fails it (#629) (d3861e3)
-- Orchid's bwrap passes filtered mounts through a pipe and never runs itself (#629 review) (4656b5b)
-- Orchid's bwrap lives with the session's other shim in src/supervisor; its test states its budget (#629 review) (1160778)
-- Maintenance starts and ends by one rule, so it no longer flaps every minute (03db93d)
-- An owner's release answer is planned before Maintenance starts, in roadmap mode too (362f97e)
+- Pressing Run on a question, promoting a task, or answering while stopped didn't reach the orchestrator. (#594, #595)
+- The orchestrator replied twice to an answer given while Orchid was stopped. (#540)
+- Owner decisions lost to a failed turn or crash weren't resent.
+- Approvals were lost on restart. Now an unused Allow carries over once, for the same command in the same folder. (#615, #617)
+- Approving a network request had no effect. (#596)
+- A new project's first worker couldn't install packages. (#597)
+- Workers couldn't reach their network after a manifest change. (#331)
+- Ordinary file writes and look-around commands were refused, sometimes twice for different reasons. (#598, #599, #617)
+- Sandbox placeholders appeared as untracked files in `git status`. (#601)
+- The worker sandbox failed to start when a hidden socket folder vanished (Linux). (#629)
+- Agents could list and message the owner's other Claude Code sessions. (#602)
+- Orchid read its own "roadmap done" as tampering and went Idle. (#608)
+- Without a forge, finished work couldn't reach main without a manual merge. Now Orchid merges into local main on the owner's ✅. (#609)
+- A plan could change what the owner asked for unnoticed. (#620)
+- Standalone requested work couldn't be marked complete. (#621)
+- Maintenance mode toggled every minute.
+- Every merge queued a sync task for every other stream. Worktree cleanup warned. (#622)
+- A worker waiting for the owner left its task stuck. (#615)
+- `orchid next` said "The roadmap may be done" on an empty roadmap. (#490)
+- `orchid update` printed nothing for an approved update that was already installed, and reported an older branch as up to date. (#603)
+- `orchid update` suggested running `orchid init` inside Orchid's own install. (#604)
+- Ctrl-C twice left the running record and lock behind. (#580)
+- `orchid status` reported a healthy worker as uncheckable.
+- A worker's report was lost on an API error.
+- `orchid docs check` ran git once per doc.
+
+### Known issues
+
+- Some safe commands are still refused: temp paths held in variables, mixed quoting earlier on the line, and writes after a `cd` in the agent's own scratch folder. This happened 8 times in a 47-minute test run (15 in v0.6.2's run). (#634)
+- One event can produce up to three Discord posts. Progress while a worker runs is hard to see. (#635)
+- The same warning repeats for each task touching a file. (#636)
+- The orchestrator clears its context at 15% of a large window. (#637)
+- Auto-added sync tasks can't record a self-check. (#638)
+- `orchid task selfcheck` misreads a Done-when line that starts with inline code. (#639)
+- With a forge, local landing requires `merge.requirePr: false`. Commits touching Git LFS files need a manual merge.
+
+Release-gate test run: #605.
 
 ## 0.6.2 - 2026-12-11
 
