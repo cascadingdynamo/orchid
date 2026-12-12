@@ -25,7 +25,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { checkWorktree } from "../git/check-worktree.js";
-import { activeReview, bindReviewer, blindReview, evidenceLines, isPreMergeFix } from "../streams/blind-review.js";
+import { activeReview, bindReviewer, blindReview, evidenceLines, isPreMergeFix, markCorrection } from "../streams/blind-review.js";
 import { classRoundBrief } from "../streams/pre-merge.js";
 import { fileURLToPath } from "node:url";
 import { Command, CommanderError, Option } from "commander";
@@ -106,6 +106,7 @@ import { getPurpose, withPurposeSection } from "../direction/purpose.js";
 import { admittedLock, assignStream, ownerRequest, streamLock } from "../direction/record.js";
 import { markPromoted } from "../direction/serves.js";
 import { fileTask } from "../direction/admit.js";
+import { inboxLines, recommendInbox, RECOMMENDATIONS } from "../direction/inbox-card.js";
 import { registerDocsCommands } from "./docs.js";
 import { askOwnerIntent, registerSetupCommands } from "./setup.js";
 import { registerReleaseCommands } from "./release.js";
@@ -1034,9 +1035,29 @@ export async function runCli(argv, deps) {
         .option("--issue <n>", "link an existing GitHub issue", parseIntStrict)
         .option("--milestone <name>")
         .addOption(new Option("--status <status>").choices(TASK_STATUSES))
+        .addOption(new Option("--recommend <action>", "the orchestrator's advice on an inbox item, shown on its card: promote, note (keep it here) or drop; with --why").choices([...RECOMMENDATIONS]))
+        .option("--why <text>", "the one reason for --recommend")
+        .option("--correction", "the orchestrator: a pre-merge review finding the reviewer called an improvement is a correction; it is fixed in its stream and the PR waits")
         .option("--force", "owner only: move past a gate anyway (logged)")
         .option("--reason <text>", "in warn mode, why it is right to go past the warning (one line, logged)")
         .action((id, opts) => {
+        if (opts.correction) {
+            if (who().kind === "worker")
+                throw new Error("Refused: only the orchestrator marks a finding a correction.");
+            const t = markCorrection(open().ledger, id, who().id, open().paths.root);
+            refresh();
+            deps.out(`${id}: a correction, now ${t.status} in stream ${t.stream_id ?? "?"}; its PR waits for it.`);
+            return;
+        }
+        if (opts.recommend !== undefined || opts.why !== undefined) {
+            // The orchestrator's (or the owner's) call; a worker's advice on its own findings is not a second opinion.
+            if (who().kind === "worker")
+                throw new Error("Refused: only the orchestrator recommends what the owner does with an inbox item.");
+            recommendInbox(open().ledger, id, opts.recommend ?? "", opts.why ?? "", who().id);
+            refresh();
+            deps.out(`${id}: recommended ${opts.recommend} on its inbox card.`);
+            return;
+        }
         // A task admitted to planned work keeps the milestone and roadmap section it was admitted with
         // (#286 D2), checked in the write's own transaction (#317).
         const t = open().ledger.transaction(() => {
@@ -1228,6 +1249,7 @@ export async function runCli(argv, deps) {
             ...(runs.length ? ["Runs:", ...runs.map((r) => `  #${r.id} ${r.kind} ${r.exit_code === 0 ? "passed" : r.exit_code === null ? "running" : `failed (${r.exit_code})`} on ${r.commit_sha?.slice(0, 10) ?? "?"}${runTreeNote(r)}: ${r.command}`)] : []),
             ...(check ? formatSelfCheck(check) : t.status === "verifying" || t.status === "done" ? ["Self-check: none recorded."] : []),
             ...(reviews.length ? ["Reviews:", ...reviews.map((e) => `  ${e.payload.adversarial ? "adversarial " : ""}${e.payload.verdict} on ${String(e.payload.commit ?? "?").slice(0, 10)}${e.payload.summary ? `: ${e.payload.summary}` : ""}`)] : []),
+            ...(t.status === "inbox" ? inboxLines(p.ledger, t) : []),
             ...evidenceLines(p.ledger, t.id).filter(Boolean),
             ...classRoundBrief(p.ledger, t.id, config.hookCommand).filter(Boolean),
         ]
@@ -1255,7 +1277,8 @@ export async function runCli(argv, deps) {
             return json({ tasks: tasks.map((t) => ({ ...t, state: statusLabel(p.ledger, t) })), total, offset, limit });
         if (!total)
             return deps.out(opts.status || opts.milestone ? "No tasks match." : opts.all ? "No tasks." : `No unfinished tasks. \`${cmd} task list --all\` includes finished ones.`);
-        const lines = tasks.map((t) => `${t.id}  ${statusLabel(p.ledger, t)}  ${t.title}${t.milestone ? `  [${t.milestone}]` : ""}`);
+        // An inbox item carries what the owner decides on: relevance, impact, the recommendation (#623).
+        const lines = tasks.flatMap((t) => [`${t.id}  ${statusLabel(p.ledger, t)}  ${t.title}${t.milestone ? `  [${t.milestone}]` : ""}`, ...(t.status === "inbox" ? inboxLines(p.ledger, t).map((l) => `    ${l}`) : [])]);
         const end = offset + tasks.length;
         if (end < total || offset > 0) {
             const again = [opts.all ? "--all" : "", opts.status ? `--status ${opts.status.join(",")}` : "", opts.milestone !== undefined ? `--milestone ${quoteLine(opts.milestone)}` : "", limit !== TASK_PAGE ? `--limit ${limit}` : ""].filter(Boolean).join(" ");
@@ -1974,6 +1997,12 @@ export async function runCli(argv, deps) {
                 ].join("\n"));
                 break;
             }
+            case "look":
+                deps.out([
+                    `Look at the pre-merge findings of stream ${next.stream.id} the blind review did not call corrections: ${next.findings.join(", ")}. Its PR waits for you.`,
+                    `With the owner's request in view (\`${cmd} task show <id>\`), for each: ${cmd} task update <id> --recommend promote|note|drop --why "<one reason>", or --correction when it breaks the request, the plan or security.`,
+                ].join("\n"));
+                break;
             case "finish": {
                 // The one way finishing work is admitted (#428): only the stream `orchid next` just named,
                 // and admitFinish works the offer out again from the ledger before it writes.

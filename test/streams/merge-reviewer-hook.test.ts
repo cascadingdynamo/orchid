@@ -137,7 +137,7 @@ describe("review before merge for critical areas (#110)", () => {
     env.ledger.setSetting(key, JSON.stringify(old));
     expect(old).toMatchObject({ stream: "parser", session: "rev-1" });
     expect(await rev.as("review", "done", "parser")).toMatchObject({ code: 1, err: expect.stringContaining("Only a reviewer registered for parser") });
-    expect(await rev.as("review", "finding", "parser", "--title", "x", "--scenario", "s", "--evidence", "e")).toMatchObject({ code: 1 });
+    expect(await rev.as("review", "finding", "parser", "--title", "x", "--scenario", "s", "--evidence", "e", "--relevance", "plan", "--impact", "i", "--cause", "c")).toMatchObject({ code: 1 });
     expect(preMergeReview(env.ledger, "parser")).toMatchObject({ status: "pending", findings: [] });
   });
 
@@ -147,7 +147,7 @@ describe("review before merge for critical areas (#110)", () => {
     requestPreMergeReview(env.ledger, "lexer", { head: "c".repeat(40), areas: ["authority"] });
     const rev = await reviewer(w, "parser", "rev-1");
     expect(await rev.as("review", "done", "lexer")).toMatchObject({ code: 1, err: expect.stringContaining("Only a reviewer registered for lexer") });
-    expect(await rev.as("review", "finding", "lexer", "--title", "x", "--scenario", "s", "--evidence", "e")).toMatchObject({ code: 1, err: expect.stringContaining("Only a reviewer registered for lexer") });
+    expect(await rev.as("review", "finding", "lexer", "--title", "x", "--scenario", "s", "--evidence", "e", "--relevance", "plan", "--impact", "i", "--cause", "c")).toMatchObject({ code: 1, err: expect.stringContaining("Only a reviewer registered for lexer") });
     expect(preMergeReview(env.ledger, "lexer")).toMatchObject({ status: "pending", findings: [] });
   });
 });

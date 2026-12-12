@@ -27,6 +27,10 @@ export interface FileTaskInput {
   observed?: string;
   /** In Idle, an agent's work waits in the inbox and nothing is admitted or claimed. */
   hold?: boolean;
+  /** A blind review's finding (blind-review.ts recordFinding): its reproduction is the proof of a correction. */
+  reviewed?: { stream: string; head: string | null; cause: string };
+  /** Orchid's own generator files it under a reserved id form (a review finding's PRE-/REV-). */
+  generated?: boolean;
   /** The project's followUpCap (0 or unset: none). */
   followUpCap?: number;
   ctx: EvidenceContext;
@@ -54,14 +58,14 @@ export function fileTask(ledger: Ledger, input: FileTaskInput): FiledTask {
   const judge = (dry: boolean) => {
     const t = input.task;
     const claim = input.serves ?? (t.milestone ? `goal:${t.milestone}` : undefined);
-    return admitAgentTask(ledger, ctx, { task: t.id, serves: claim, repro: input.repro, observed: input.observed, wanted: t.status ?? "inbox", milestone: t.milestone, parent: t.parent, kind: input.kind ?? "normal", stream: t.stream_id, hold: input.hold, dry });
+    return admitAgentTask(ledger, ctx, { task: t.id, serves: claim, repro: input.repro, observed: input.observed, wanted: t.status ?? "inbox", milestone: t.milestone, parent: t.parent, kind: input.kind ?? "normal", stream: t.stream_id, hold: input.hold, reviewed: input.reviewed, dry });
   };
   if (input.by.agent) judge(true);
   ctx.git.sealed = true;
   return ledger.transaction(() => {
     const t = input.task;
     if (ledger.getTask(t.id)) throw new Error(`Task ${t.id} already exists`);
-    const reserved = reservedIdReason(ledger, t.id);
+    const reserved = input.generated ? undefined : reservedIdReason(ledger, t.id);
     if (reserved) throw new Error(`Refused: ${reserved}.`);
     let status = t.status;
     let milestone = t.milestone;
@@ -79,6 +83,8 @@ export function fileTask(ledger: Ledger, input: FileTaskInput): FiledTask {
       hint = a.hint ? `${t.id} waits in ${NEXT_RELEASE} until the owner promotes it. ${a.hint}` : undefined;
       // An admitted fix is worked where the failure is.
       if (admitted) stream = admitted.stream;
+      // A review's correction that was not admitted waits for the owner outside the stream it was found in.
+      else if (input.reviewed) stream = undefined;
     } else if (input.serves) {
       const v = judgeServes(ledger, { serves: input.serves, repro: input.repro, observed: input.observed }, true);
       if (!("ok" in v) || !v.ok) throw new Error("hint" in v ? v.hint : "That is not something a task can serve.");
@@ -100,7 +106,8 @@ export function fileTask(ledger: Ledger, input: FileTaskInput): FiledTask {
 /** A feature that has collected `cap` open follow-ups pauses for the owner's review: the question asked, if this add reached it. */
 function followUpCap(ledger: Ledger, parentId: string, cap: number | undefined): { parent: string; question: number; children: string[] } | undefined {
   const parent = ledger.getTask(parentId);
-  if (!parent || !cap) return undefined;
+  // A done parent has nothing to pause; its findings wait in the inbox one by one.
+  if (!parent || !cap || parent.status === "done") return undefined;
   const children = ledger.listTasks().filter((t) => t.parent === parentId && t.status !== "done" && t.status !== "dropped");
   if (children.length < cap || parent.status === "blocked") return undefined;
   if (ledger.listQuestions("open").some((q) => q.agent_id === followUpsTag(parentId))) return undefined;

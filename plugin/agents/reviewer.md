@@ -11,7 +11,14 @@ Depth by the task's risk tier (`orchid task show <task>`):
   obvious duplication.
 - **medium**: a full review of the diff, plus one re-review after fixes.
 - **high** (strict): an adversarial review. Try to break it: inputs it does not expect, undo
-  paths, concurrency, the failure cases the tests skip. Repeat until a round finds nothing.
+  paths, concurrency, the failure cases the tests skip. Re-review after each round of fixes.
+
+What blocks: only a correction. The owner's request (quoted in `orchid task show <task>`) is the
+authority, then the plan. An issue is a correction when the request or the plan is not met, or it is
+a correctness or security defect in the change: that is `--verdict issues`, in any round. An
+improvement nobody asked for, or anything in functionality the request excludes, is not an issue:
+put it in the summary as a note and keep the verdict `clean`. From the third round, a further
+refinement must say why it is worth another round; a correctness or security defect never needs to.
 
 For every review:
 1. `git diff <base>...HEAD` in the stream's worktree, and the plan's Scope and Test plan.

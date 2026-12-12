@@ -146,8 +146,35 @@ registers it (`orchid agent register --role worker --kind reviewer --review <str
 gets one on the default branch with `--verify <task>`, or `--reproduce <task>` to reproduce an issue), beside the project in `<project>-checks/`.
 It tries to break the change by running it, and asks whether the rule the diff changes is made
 in one place. It reports only what it reproduced:
-`orchid review finding <stream> --title ... --scenario ... --evidence ...`. Each finding becomes
-an inbox task whose issue carries the scenario and evidence. `orchid review done <stream>` ends it.
+`orchid review finding <stream> --title ... --scenario ... --evidence ... --relevance ... --impact ... --cause ...`.
+The brief quotes the owner's request the work serves, exclusions included, as the authority. Each
+finding says how it relates to it (`--relevance`), its practical impact and its root cause, one
+line each, and goes through the same admission as `orchid task add` (evidence, the parent's
+follow-up cap, what it serves):
+
+- **Before merge, a correction** (`request`: the owner's request is not met; `plan`: the accepted
+  plan is broken; `security`: a security defect) is fixed in the stream under review without
+  asking, and the PR waits for it. While you review the parent's follow-ups (the cap), it waits in
+  the inbox.
+- **Everything else**, and **every finding after landing**, waits in the inbox under Next release
+  for you. A label alone never makes work after landing.
+- A second party checks the label: the orchestrator, with your request in view, gives each such
+  inbox item a recommendation (Promote for a correction), and a pre-merge PR waits until it has
+  ("waits for the orchestrator's look"; its own to-do, never a finish task, so no worker builds
+  the improvement into the PR).
+  When a pre-merge finding the reviewer called an improvement is really a correction, the
+  orchestrator marks it so (`orchid task update <id> --correction`): it is fixed in the stream and
+  the PR waits for it. A finding outside your request is refused: that is new scope, yours to add.
+- Findings that name the same root cause are one task, at the most serious relevance of them
+  (security, then request, then plan, then the rest); each one's evidence is shown in
+  `orchid task show`, its issue and its card.
+
+An inbox card shows the item's relevance to your request, its practical impact, and the
+orchestrator's recommendation (Promote, keep as a note, or Drop) with one reason, which it gives
+with `orchid task update <id> --recommend promote|note|drop --why "..."`. A card without one says
+"No recommendation from the orchestrator yet." `orchid task list` shows the same lines under each
+inbox item. `orchid review done <stream>` ends the review; its verdict is `issues` only when a
+finding is a correction.
 A reviewer that noticed something it did not report as a finding says so with
 `orchid review done <stream> --flagged "<note>"` (once per note). The review's record keeps the
 notes, and a review that flagged something but had no findings is recorded as approved anyway
@@ -234,9 +261,12 @@ go unheld (#340).
   none, or correct it if the finding proves it wrong, and to name the structural option (stop
   patching, change the structure so the rule is made in one place). It asks for an analysis, not
   a rewrite: a point fix can still be right, with the reason in the stream's notes.
-- After three review rounds on one stream, the owner is told once in the stream's landing line,
-  with the class the stream's plan names, quoted as the plan's words (or that it names none yet);
-  the reviews go on.
+- Only corrections hold the PR; an improvement found before merge waits in the inbox. From round
+  three the orchestrator reassesses with that rule: corrections stay until fixed (an unmet
+  request, a correctness or a security defect is never set aside), and any further refinement must
+  justify its value. You are told (in #alerts, and in the stream's landing line) while a
+  correction found before merge (an unmet request, a broken plan, a security defect) is still open, with
+  the class the stream's plan names, quoted as the plan's words (or that it names none yet).
 - PRs that touch no such area are unchanged. Every stream, critical or not, still gets the
   blind review after it lands.
 

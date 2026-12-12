@@ -47,10 +47,11 @@ describe("blind review of a landed stream", () => {
 
   it("turns each reproduced finding into an inbox task with its evidence, filed as an issue", async () => {
     const { ledger } = landed();
-    expect(() => recordFinding(ledger, "lex", { title: "x", scenario: "", evidence: "" }, "r1")).toThrow(/failure scenario/);
-    const t = recordFinding(ledger, "lex", { title: "Tabs at the start are dropped", scenario: "A file that starts with a tab loses its first column.", evidence: "$ node -e 'lex(\"\\tx\")'\n[ 'x' ]" }, "r1");
+    expect(() => recordFinding(ledger, "lex", { title: "x", scenario: "", evidence: "", relevance: "plan", impact: "i", cause: "c" }, "r1", undefined, { root: ".", config: DEFAULT_CONFIG })).toThrow(/failure scenario/);
+    const t = recordFinding(ledger, "lex", { title: "Tabs at the start are dropped", scenario: "A file that starts with a tab loses its first column.", evidence: "$ node -e 'lex(\"\\tx\")'\n[ 'x' ]", relevance: "improvement", impact: "the first column is lost", cause: "split on space only" }, "r1", undefined, { root: ".", config: DEFAULT_CONFIG });
     expect(t).toMatchObject({ id: "REV-lex-1", status: "inbox", lane: "fix", parent: "T1" });
-    expect(finishBlindReview(ledger, "lex", "r1")).toMatchObject({ status: "done", verdict: "issues", findings: ["REV-lex-1"] });
+    // An improvement: the owner decides, so the review holds nothing.
+    expect(finishBlindReview(ledger, "lex", "r1")).toMatchObject({ status: "done", verdict: "clean", findings: ["REV-lex-1"] });
     expect(pendingBlindReviews(ledger)).toEqual([]);
     const gh = new FakeIssueSource();
     const config: OrchidConfig = { ...DEFAULT_CONFIG, github: { repo: "me/app", label: "orchid", roadmap: false } };

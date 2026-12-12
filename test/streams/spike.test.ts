@@ -1,3 +1,4 @@
+import { DEFAULT_CONFIG } from "../../src/config.js";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -303,7 +304,7 @@ describe("nothing adds normal work to a spike stream (#136 review)", () => {
     const w = await world();
     const l = w.env.ledger;
     requestPreMergeReview(l, "try-ui", { head: "a".repeat(40), areas: ["authority"] });
-    const t = recordFinding(l, "try-ui", { title: "x", scenario: "y", evidence: "z" }, "owner");
+    const t = recordFinding(l, "try-ui", { title: "x", scenario: "y", evidence: "z", relevance: "plan", impact: "i", cause: "c" }, "owner", undefined, { root: ".", config: DEFAULT_CONFIG });
     expect(t.stream_id).toBeNull();
     expect(t.status).toBe("inbox");
   });

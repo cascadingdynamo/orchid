@@ -15,6 +15,8 @@ import { progressLine, statusLabel } from "../streams/work-state.js";
 import { taskHold } from "../streams/env-hold.js";
 import { endedByEnvironment } from "../streams/heal.js";
 import { isSpikeStream, isSpikeTask, SPIKE_BUDGET_REACHED } from "../streams/spike.js";
+import { inboxLines, TASK_RECOMMENDED } from "../direction/inbox-card.js";
+import { getGoal } from "../direction/goals.js";
 import { ARTIFACT_POSTED, COMPRESSED, gzipCopy } from "../ledger/artifacts.js";
 import { proveClaims } from "../streams/claims.js";
 import { discordActor, EDIT_RESTORED, OWNER, ownerOnlyProblem } from "../authority/index.js";
@@ -920,6 +922,13 @@ export class ControlBot {
             }
             case "inbox.duplicate":
                 this.pendingInbox.set(String(p.task), String(p.like));
+                break;
+            case "stream.premerge_rounds":
+                if (p.text)
+                    await this.post("alerts", String(p.text).replace(/^Owner: /, ""));
+                break;
+            case TASK_RECOMMENDED:
+                await this.onRecommended(String(p.task));
                 break;
             case "task.admitted":
                 await this.postAdmittedNotice(String(p.task), String(p.goal), String(p.parent), p.evidence ? String(p.evidence) : undefined);
@@ -2100,6 +2109,8 @@ export class ControlBot {
                     return reply(`Continue stream **${next.stream.id}** with ${next.task.id}: ${next.task.title}${next.resumed ? " (interrupted earlier)" : ""}.`);
                 if (next.action === "open")
                     return reply(`Open a ${next.lane} stream for ${next.task.id}: ${next.task.title}${next.critical ? " (critical)" : ""}.`);
+                if (next.action === "look")
+                    return reply(`Look at stream **${next.stream.id}**'s review findings first: ${next.findings.join(", ")} need the orchestrator's recommendation before its PR merges.`);
                 if (next.action === "finish")
                     return reply(`Finish stream **${next.stream.id}**: PR #${next.pr} is stuck and gets one fix task when the orchestrator next asks.`);
                 if (next.action === "plan")
@@ -2275,21 +2286,43 @@ export class ControlBot {
             const task = this.ledger.getTask(id);
             if (!task || task.status !== "inbox" || this.ledger.getSetting(`inbox:${id}`))
                 continue;
-            const from = task.parent ? ` (follow-up to ${task.parent})` : task.issue ? ` (issue ${this.links.issue(task.issue)})` : "";
-            const dup = like ? `\nLooks like **${like}**: ${this.ledger.getTask(like)?.title ?? ""}` : "";
-            const buttons = [
-                { id: `t:${id}:promote`, label: "Promote", style: "success" },
-                ...(like ? [{ id: `t:${id}:merge`, label: `Merge into ${like}`.slice(0, 80), style: "primary" }] : []),
-                { id: `t:${id}:drop`, label: "Drop", style: "danger" },
-            ];
             try {
-                const text = `**Inbox: ${id}**${from}${this.label}\n${task.title}\nLane ${task.lane}, severity ${task.severity}.${dup}`;
-                const msg = await this.client.sendWithButtons(this.ids.inbox, text, buttons);
+                const text = this.inboxText(task, like);
+                const msg = await this.client.sendWithButtons(this.ids.inbox, text, this.inboxButtons(id, like));
                 this.ledger.setSetting(`inbox:${id}`, JSON.stringify({ message: msg.id, like: like ?? null, text }));
             }
             catch (err) {
                 console.error("posting inbox item failed:", err.message);
             }
+        }
+    }
+    /** An inbox card: the item, then its relevance, impact and the orchestrator's recommendation (#623). */
+    inboxText(task, like) {
+        const from = task.parent ? ` (follow-up to ${task.parent})` : task.issue ? ` (issue ${this.links.issue(task.issue)})` : "";
+        const dup = like ? `\nLooks like **${like}**: ${this.ledger.getTask(like)?.title ?? ""}` : "";
+        return [`**Inbox: ${task.id}**${from}${this.label}`, task.title, ...inboxLines(this.ledger, task), `Lane ${task.lane}, severity ${task.severity}.${dup}`].join("\n");
+    }
+    inboxButtons(id, like) {
+        return [
+            { id: `t:${id}:promote`, label: "Promote", style: "success" },
+            ...(like ? [{ id: `t:${id}:merge`, label: `Merge into ${like}`.slice(0, 80), style: "primary" }] : []),
+            { id: `t:${id}:drop`, label: "Drop", style: "danger" },
+        ];
+    }
+    /** The orchestrator's recommendation came after the card: the card is re-drawn with it, in place. */
+    async onRecommended(id) {
+        const task = this.ledger.getTask(id);
+        const card = JSON.parse(this.ledger.getSetting(`inbox:${id}`) ?? "{}");
+        if (!task || task.status !== "inbox" || !card.message || card.admitted)
+            return;
+        const like = card.like ?? undefined;
+        const text = this.inboxText(task, like);
+        try {
+            await this.client.editMessage(this.ids.inbox, card.message, text, this.inboxButtons(id, like));
+            this.ledger.setSetting(`inbox:${id}`, JSON.stringify({ ...card, text }));
+        }
+        catch (err) {
+            console.error("updating inbox item failed:", err.message);
         }
     }
     /**
@@ -2303,7 +2336,7 @@ export class ControlBot {
         if (!task || this.ledger.getSetting(`inbox:${id}`))
             return;
         try {
-            const text = `**Added: ${id}** (follow-up to ${parent})${this.label}\n${task.title}\nFixes a failure in ${parent}'s work${evidence ? ` (${evidence})` : ""}. Planned work for the goal "${goal}", which ${parent} serves. Nothing to answer; Drop removes it.`;
+            const text = `**Added: ${id}** (follow-up to ${parent})${this.label}\n${task.title}\nFixes a failure in ${parent}'s work${evidence ? ` (${evidence})` : ""}. Planned work for ${getGoal(this.ledger, goal) ? `the goal "${goal}"` : goal}, which ${parent} serves. Nothing to answer; Drop removes it.`;
             const msg = await this.client.sendWithButtons(this.ids.inbox, text, [{ id: `t:${id}:drop`, label: "Drop", style: "danger" }]);
             this.ledger.setSetting(`inbox:${id}`, JSON.stringify({ message: msg.id, like: null, text, admitted: true }));
         }

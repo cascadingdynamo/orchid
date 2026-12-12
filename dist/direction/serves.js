@@ -128,22 +128,43 @@ export function admissionFor(ledger, ctx, facts) {
     const parent = ledger.getTask(facts.parent);
     if (!parent || parent.status === "dropped" || !parent.stream_id)
         return {};
-    const from = servesOf(ledger, parent.id);
+    const from = facts.reviewed ? authorityOf(ledger, parent) : servesOf(ledger, parent.id);
     const goal = from?.kind === "goal" ? getGoal(ledger, from.ref) : undefined;
-    if (!goal)
+    // A blind review's correction also finishes work the owner asked for directly (#623).
+    const request = !goal && facts.reviewed && from?.kind === "request" ? from : undefined;
+    if (!goal && !request)
         return {};
     const stream = ledger.getStream(parent.stream_id);
     if (parent.status === "done" && (!stream || stream.status === "merged" || stream.status === "dropped"))
+        return {};
+    // A review's correction is fixed without asking only before merge, inside the stream under review (#623).
+    if (facts.reviewed && (facts.reviewed.stream !== parent.stream_id || !stream || stream.status === "merged" || stream.status === "dropped"))
         return {};
     const review = ledger.listQuestions("open").find((q) => q.agent_id === followUpsTag(parent.id));
     if (review)
         return { why: `the owner is reviewing ${parent.id}'s follow-ups (question #${review.id})` };
     if (facts.stream && facts.stream !== parent.stream_id)
         return { why: `it is filed in stream ${facts.stream}, not ${parent.id}'s stream ${parent.stream_id}` };
+    const milestone = goal?.name ?? parent.milestone ?? undefined;
+    if (facts.reviewed) {
+        const r = facts.reviewed;
+        return { admitted: { goal: goal?.name ?? describeServes(request), ...(milestone ? { milestone } : {}), parent: parent.id, evidence: `reproduced by the blind review of ${r.stream}`, runs: [], claims: [`finding:${r.stream}:${r.head ?? ""}:${r.cause}`], stream: parent.stream_id } };
+    }
     const proof = failureEvidence(ledger, ctx, facts.serves.ref, parent.stream_id);
     if (!proof.proven)
         return proof.why ? { why: proof.why } : {};
-    return { admitted: { goal: goal.name, parent: parent.id, evidence: proof.evidence, runs: proof.runs.map((r) => r.id), claims: [...new Set(proof.runs.map(evidenceIdentity))], stream: parent.stream_id } };
+    return { admitted: { goal: goal.name, milestone: goal.name, parent: parent.id, evidence: proof.evidence, runs: proof.runs.map((r) => r.id), claims: [...new Set(proof.runs.map(evidenceIdentity))], stream: parent.stream_id } };
+}
+/** What authorizes a correction's parent: the nearest task up its parents that serves a goal or a request, not a bug (#623). */
+function authorityOf(ledger, task) {
+    const seen = new Set();
+    for (let t = task; t && !seen.has(t.id); t = t.parent ? ledger.getTask(t.parent) : undefined) {
+        seen.add(t.id);
+        const rec = taskServes(ledger, t);
+        if (rec && rec.kind !== "bug")
+            return rec;
+    }
+    return undefined;
 }
 /**
  * Where an agent's new task goes. `wanted` is the status it would have had (planned for roadmap
@@ -163,19 +184,21 @@ export function admitAgentTask(ledger, ctx, input) {
         return { status: "inbox", note: verdict.why };
     if (!verdict.ok)
         return { status: "inbox", milestone: NEXT_RELEASE, hint: verdict.hint };
-    if (verdict.unproven)
+    // A blind review's reproduction of a correction is judged below as its proof, against its parent's work.
+    if (verdict.unproven && !(input.reviewed && input.parent))
         return { status: "inbox", milestone: NEXT_RELEASE, record: verdict.record, hint: `A command and output, or a run in an agent's shell, are not proof of a failure: the owner decides, or real red CI on the stream's own work (orchid ci sync, then --serves bug:run:<id>) shows it.` };
     if (input.parent) {
         const wait = (why) => ({ status: "inbox", milestone: NEXT_RELEASE, record: verdict.record, hint: `Follow-ups wait in Next release until the owner promotes them.${why ? ` Not admitted: ${why}.` : ""}` });
         if (input.hold)
             return wait();
-        const { admitted, why } = admissionFor(ledger, ctx, { kind: input.kind, serves: verdict.record, parent: input.parent, stream: input.stream });
+        const { admitted, why } = admissionFor(ledger, ctx, { kind: input.kind, serves: verdict.record, parent: input.parent, stream: input.stream, reviewed: input.reviewed });
         if (!admitted)
             return wait(why);
         const taken = input.dry ? undefined : claimEvidence(ledger, admitted.claims, input.task);
         if (taken)
             return wait(taken);
-        return { status: "planned", milestone: admitted.goal, record: verdict.record, admitted };
+        // A pre-merge correction is worked at once in its live stream (`wanted` ready); any other admitted work is planned.
+        return { status: input.reviewed ? input.wanted : "planned", milestone: admitted.milestone, record: verdict.record, admitted };
     }
     return { status: input.wanted, milestone: input.milestone ?? (verdict.record.kind === "goal" ? verdict.record.ref : undefined), record: verdict.record };
 }
