@@ -10,6 +10,7 @@ import { FakeChatClient } from "../../src/discord/fake.js";
 import { FakeIssueSource, GhIssueSource } from "../../src/github/issues.js";
 import { makeForge } from "../../src/forge/forge.js";
 import { checkRoadmapDone, type IssueLookup } from "../../src/streams/roadmap-done.js";
+import { applyIntent, askIntent, foundInRepo } from "../../src/direction/intent.js";
 import { bindReviewer, checking, finishBlindReview } from "../../src/streams/blind-review.js";
 import { afterMerged } from "../../src/streams/merge.js";
 import { bindChecker, isCheckerFor, recordReproduction, recordVerification } from "../../src/streams/verify.js";
@@ -276,6 +277,32 @@ describe("Idle when the roadmap is done (#130)", () => {
     t.ledger.registerAgent({ id: "v9", role: "worker", kind: "reviewer", task_id: "F9", worktree_path: "/places/v9" });
     bindChecker(t.ledger, "v9", "F9", "verify");
     expect(workerStartRefusal(t.ledger, "F9", DEFAULT_CONFIG, checking(t.ledger, "v9", "F9")), "a verifier of work not landed").toMatch(/Orchid is in Maintenance/);
+  });
+
+  it("never flaps: what lets Maintenance start never ends it on the next check, nor posts a second notice (#621)", async () => {
+    // The owner answered what the next release should do, and it is applied; no goal or piece was drafted from it.
+    const t = doneProject();
+    const asked = askIntent(t.ledger, "proj", foundInRepo(t.repo)).asked.find((x) => x.subject === "intent:release")!;
+    t.ledger.answerQuestion(asked.id, "A hello CLI", { kind: "owner", id: "owner" });
+    applyIntent(t.ledger, path.join(t.repo, "ROADMAP.md"), { kind: "owner", id: "owner" }, "approvals");
+    const seen: (string | undefined)[] = [];
+    for (let i = 0; i < 4; i++) seen.push((await t.check()).changed);
+    // Nothing was planned from the answer yet: it is planned first, and nothing alternates.
+    expect(seen).toEqual([undefined, undefined, undefined, undefined]);
+    t.ledger.addTask({ id: "HELLO", title: "A hello CLI", milestone: "Phase 1", status: "done" });
+    expect((await t.check()).changed).toBe("entered");
+    expect(t.ledger.listEvents({ kind: "idle.entered" })).toHaveLength(1);
+  });
+
+  it("a release answer given during Maintenance leaves once and is planned before it settles again: one notice per change", async () => {
+    const t = doneProject();
+    const asked = askIntent(t.ledger, "proj", foundInRepo(t.repo)).asked.find((x) => x.subject === "intent:release")!;
+    expect((await t.check()).changed).toBe("entered");
+    t.ledger.answerQuestion(asked.id, "A hello CLI", { kind: "owner", id: "owner" });
+    expect((await t.check()).changed).toBe("left");
+    applyIntent(t.ledger, path.join(t.repo, "ROADMAP.md"), { kind: "owner", id: "owner" }, "approvals");
+    expect((await t.check()).changed, "the answer is planned first, not parked").toBeUndefined();
+    expect(t.ledger.listEvents({ kind: "idle.entered" })).toHaveLength(1);
   });
 
   it("posts one Discord notice with a Resume button", async () => {

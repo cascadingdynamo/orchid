@@ -258,6 +258,10 @@ describe("from an empty project to verified work on main", () => {
     expect(idleState(ledger)).toBeUndefined();
     await daemon.roadmap();
     expect(idleState(ledger)?.by).toBe("roadmap done");
+    // The next check, as the minute tick would run it, keeps it: no flapping, one notice (#621).
+    await daemon.roadmap();
+    expect(idleState(ledger)?.by).toBe("roadmap done");
+    expect(ledger.listEvents({ kind: "idle.entered" })).toHaveLength(1);
     daemon.checkOwners();
     expect(idleState(ledger)?.by).toBe("roadmap done");
     const kinds = ledger.listEvents({ limit: 100_000 }).map((e) => e.kind);

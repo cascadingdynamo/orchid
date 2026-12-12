@@ -80,3 +80,8 @@ flight lands and is checked. Wrap-up stays useful for stopping early with work i
 - Follow-up tasks are checked against their own plan; the parent carries the request.
 - The roadmap and Maintenance texts elsewhere (status line, orchestrator brief) still say "the
   roadmap is done".
+- **No flapping (fixed after the first merge).** An applied answer about the next release with no
+  goal or piece drafted yet ended Maintenance, while the roadmap path entered it regardless: each
+  check undid the last, so Maintenance and its notice came and went every minute (the local-landing
+  journey's flake). One rule now both ends Maintenance and holds its start: an owner answer not yet
+  applied, or pieces drafted or asked. "Nothing drafted yet" only holds a standalone objective's start.
