@@ -38,7 +38,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   // before the operand skip (permissions.ts), and a remote source's landing here is judged (writes.ts remotePath).
   ...([
     ["supervisor/permissions.ts", "if (!local(word)) continue;"],
-    ["supervisor/restricted.ts", "for (const target of targets) if (local(target)) never ??= outside(at.dir, target);"],
+    ["supervisor/restricted.ts", "for (const target of targets) if (local(target)) never ??= outside(at, { text: target });"],
     ["authority/destructive.ts", "if (!local(w)) return;"],
     ["authority/bash.ts", "if (!local(written.text) || (written.lands && !local(written.lands.target.text))) continue;"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "skips a word on another host (remote.ts localPathWords), which counts one only when bash leaves it as written (mayExpand)" })),
@@ -127,11 +127,14 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   { file: "authority/writes.ts", holds: "if (before.some((a) => /^--(base-directory|search-path)/.test(a.text)))", why: "fd's words before its command: fdExecAt stops at the first word bash may rewrite, which fdRead refuses" },
   { file: "authority/writes.ts", holds: 'const words = before.filter((a) => !a.text.startsWith("-"));', why: "fd's words before its command: fdExecAt stops at the first word bash may rewrite, which fdRead refuses" },
   { file: "authority/line-disk.ts", holds: 'return (process.platform === "win32" ? /[~$*?[{]/ : /[~$*?[{\\\\]/).test(text)', why: "a symbolic link's text read from disk (readlink), never a word bash expands: a letter Orchid would read otherwise makes it unknown" },
-  {
-    file: "supervisor/permissions.ts",
-    holds: 'target.startsWith("~/")',
-    why: "resolveTarget refuses a redirect target with any glob, brace, $ or backtick first (/[*?[\\]{}$`]/), so the text is what bash writes to",
-  },
+  // The one write-target reader (#634): it reads a word's glob source, whose marks say what bash expands.
+  ...([
+    ['shell/write-target.ts', 'if (rest !== "" && !rest.startsWith("/")) return undefined;'],
+    ['shell/write-target.ts', 'if (/[*?[\\]{}$`]/.test(text) || driveRelative(text)) return undefined;'],
+    ['shell/write-target.ts', 'const text = known.startsWith("~") ? homedir()'],
+  ] as const).map(([file, holds]) => ({ file, holds, why: "a glob source, or the text it names once mayExpandPastTilde said bash rewrites nothing in it but a leading ~ (an unmarked one is the home folder)" })),
+  { file: "shell/write-target.ts", holds: 'if (name === "function" || /\\(\\)$/.test(words[0] ?? ""))', why: "a function definition on the line: mktemp may be redefined, so its folder is not trusted; a name bash rewrites can't define one" },
+  { file: "shell/write-target.ts", holds: 'return (rel === "" ? self : !rel.startsWith("..")', why: "a resolved relative path" },
   { file: "supervisor/permissions.ts", holds: 'const absolute = (w: string) => w.startsWith("~")', why: "a glob source: an unmarked leading ~ is the home folder" },
   {
     file: "supervisor/permissions.ts",
@@ -324,11 +327,11 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["shell/walk.ts", ": a.dynamic && !/^(~|\\$HOME|\\$\\{HOME\\})/.test(a.text)"],
     ["shell/walk.ts", "const to = rest === undefined || rest.length > 1 ? UNKNOWN : rest[0]?.te"],
     ["shell/walk.ts", "const after = c > 0 && words[c + 1]?.text === \"--\" ? c + 2 : c + 1;"],
-    ["supervisor/permissions.ts", "const after = (to === undefined ? homedir() : to === \"-\" ? undefined : r"],
+    ["supervisor/permissions.ts", "const after = (to === undefined ? homedir() : to.text === \"-\" ? undefined"],
     ["authority/bash.ts", "const target = to === \"-\" ? UNKNOWN : expandPath(dir, to);"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "cdOperands: an operand bash may rewrite is placed UNKNOWN by literalPlace, and an option word with an expansion fails /^-[LPe@]+$/" })),
   ...([
-    ["shell/walk.ts", "if (a === \"-C\" || a === \"--chdir\") local.dir = expandPath(local.dir, wor"],
+    ["shell/walk.ts", "if (a === \"-C\" || a === \"--chdir\") goTo(local, expandPath(local.dir, w"],
     ["shell/walk.ts", "else if (a === \"-u\" || a === \"--unset\") i++;"],
     ["shell/walk.ts", "if (words[i]?.text === \"-c\" || words[i]?.text === \"--command\") return sc"],
     ["shell/walk.ts", "if ((name === \"timeout\" || name === \"nice\") && /^\\d/.test(words[i]?.text"],
@@ -417,7 +420,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   ...([
     ["authority/destructive.ts", '["rm", "rmdir", "unlink"].includes(name) || (name === "find"'],
     ["authority/destructive.ts", 'const findDeletes = (args: string[])'],
-    ["authority/destructive.ts", 'if (file === undefined && (unlisted ||'],
+    ["authority/destructive.ts", 'if (files === undefined && (unlisted ||'],
     ["authority/destructive.ts", 'if (unlisted && ((BLIND.has(name)'],
     ["authority/destructive.ts", 'if (name === "tee" || (name === "sed"'],
     ["authority/destructive.ts", 'else if (unlisted && name === "tee"'],

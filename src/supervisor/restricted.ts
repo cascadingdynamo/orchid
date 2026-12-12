@@ -4,7 +4,8 @@ import path from "node:path";
 import os from "node:os";
 import { normalizeCommand } from "../authority/approval.js";
 import { commandName, isOwnOrchid } from "../shell/command-name.js";
-import { assignedVariables, UNKNOWN, walkCommands, expandPath } from "../shell/walk.js";
+import { assignedVariables, UNKNOWN, walkCommands, expandPath, type Where } from "../shell/walk.js";
+import { writeTarget } from "../shell/write-target.js";
 import { asFileAdvice, mayExpand, mayStartWith } from "../shell/glob.js";
 import { readOnlyProblem } from "./readonly.js";
 import { tryReal } from "../authority/real-path.js";
@@ -247,10 +248,11 @@ export function restrictedTier(command: string, scope: RestrictedScope): Restric
   // it runs without asking; one that slipped in anyway is asked like any other.
   if (scope.allow.some((a) => normalizeCommand(a) === normalizeCommand(command) && !allowEntryProblem(a))) return { tier: "auto" };
   const tmp = scope.tmp ?? os.tmpdir();
-  const outside = (dir: string, word: string): string | undefined => {
-    const p = expandPath(dir, word);
-    if (p === UNKNOWN) return `\`${word}\` is a path Orchid cannot resolve before it runs`;
-    return within(scope.place, p) || within(tmp, p) ? undefined : `\`${word}\` is outside ${scope.place}`;
+  // The one write-target reader (src/shell/write-target.ts); restricted mode reads no variable (judgeBash refuses them).
+  const outside = (at: Where, word: { text: string; source?: string }): string | undefined => {
+    const t = writeTarget(word, at);
+    if (!t) return `\`${word.text}\` is a path Orchid cannot resolve before it runs`;
+    return t.paths.every((p) => within(scope.place, p) || within(tmp, p)) ? undefined : `\`${word.text}\` is outside ${scope.place}`;
   };
   let never: string | undefined;
   let asks: Ask | undefined;
@@ -272,7 +274,7 @@ export function restrictedTier(command: string, scope: RestrictedScope): Restric
         const targets = name === "touch" || name === "mkdir" || name === "tee" || name === "truncate" ? ops : name === "dd" ? words.filter((w) => w.startsWith("of=")).map((w) => w.slice(3)) : t > 0 ? [words[t]!.includes("=") ? words[t]!.split("=")[1]! : (words[t + 1] ?? "")] : ops.slice(-1);
         // A target on another host (`rsync src/ host::mod/`) is written there: asked as remote by the callback (#317).
         const local = localPathWords(words, sources);
-        for (const target of targets) if (local(target)) never ??= outside(at.dir, target);
+        for (const target of targets) if (local(target)) never ??= outside(at, { text: target });
       }
       // Orchid itself, by its bare name or its real install path; a program merely named orchid asks (#183).
       // The owner's hook command too, as long as nothing on the line changes the shell it runs in (lineSetsEnv).
@@ -292,7 +294,7 @@ export function restrictedTier(command: string, scope: RestrictedScope): Restric
     0,
     (r, at) => {
       const fd = /^\d+$|^-$/.test(r.target.text) && r.op.includes("&");
-      if (r.op.includes(">") && !fd && !/^\/dev\/(null|stdout|stderr)$/.test(r.target.text)) never ??= outside(at.dir, r.target.text);
+      if (r.op.includes(">") && !fd && !/^\/dev\/(null|stdout|stderr)$/.test(r.target.text)) never ??= outside(at, r.target);
       return undefined;
     },
   );

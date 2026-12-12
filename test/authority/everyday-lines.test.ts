@@ -197,7 +197,7 @@ const REFUSED: [Verdict, string][] = [
   ["worker", "for f in .* *; do rm -rf \"$f\"; done"],
   ["worker", "tmp=$(mktemp); rm -- \"$tmp\"; rm -f *.log"],
   ["worker", "find . -name '*.orig' -delete"],
-  ["worker", "f=a.ts; > \"$f\""],
+  ["worker", "read f < a.ts; > \"$f\""],
   ["worker", "mv a.ts b.ts && rm b.ts"],
   ["worker", "patch -p1 -i p.diff"],
   ["both", "$x foo"],
@@ -278,11 +278,11 @@ describe("everyday lines through both checks, sandboxed (#598, #599)", () => {
     };
     // The refused line, words its advice says, and the line that advice gives.
     const cases: [string, string, string][] = [
-      ['f=a.ts; printf x > "$f"', 'write under `"$TMPDIR/"`', 'printf x > "$TMPDIR/m/a.ts"'],
-      ["mkdir -p sub/d && cd sub/d && cat > a.md <<'E'\nx\nE\ncat > b.md <<'E'\ny\nE", "Name it from your worktree (`> sub/name`)", "mkdir -p sub/d && cat > sub/d/b.md <<'E'\ny\nE"],
-      ['cd "$TMPDIR"; printf x > u.txt', "join it to its `cd` with &&", 'cd "$TMPDIR" && printf x > u.txt'],
+      ['read f < a.ts; printf x > "$f"', 'write under `"$TMPDIR/"`', 'printf x > "$TMPDIR/m/a.ts"'],
+      ["mkdir -p sub/d && cd \"$X\" && cat > a.md <<'E'\nx\nE\ncat > b.md <<'E'\ny\nE", "Name it from your worktree (`sub/<name>`)", "mkdir -p sub/d && cat > sub/d/b.md <<'E'\ny\nE"],
+      ['cd "$X"; printf x > u.txt', "join it to its `cd` with &&", 'cd "$TMPDIR" && printf x > u.txt'],
       ['cd "$(echo sub)" && cp a.ts b.ts', 'or as `"$TMPDIR/<name>"`', 'cp a.ts "$TMPDIR/b.ts"'],
-      ['f=a.ts; printf x > "$f"', "a folder `d=$(mktemp -d)` made on this line", 'd=$(mktemp -d); printf x > "$d/a.ts"'],
+      ['read f < a.ts; printf x > "$f"', "a folder `d=$(mktemp -d)` made on this line", 'd=$(mktemp -d); printf x > "$d/a.ts"'],
       ["rm -f *.log", "name them: `rm a.log b.log`", "rm a.log b.log"],
       ["cp -t out a.ts", "with the folder last", "cp a.ts out/"],
       ["echo x | tee a.ts", "`tee -a`", "echo x | tee -a a.ts"],

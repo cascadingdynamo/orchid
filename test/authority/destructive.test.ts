@@ -52,7 +52,7 @@ describe("destructive commands: permanent deletion", () => {
       expect(judge(command), command).toMatchObject({ class: "never", problem: expect.stringMatching(/name them: `rm a\.log b\.log`|Name each file from your worktree/) });
     // Moved first, so the check can't see what goes; programs it can't read; names known only when the line runs.
     for (const command of ["mv sub other && rm -rf other", "mv work/new.txt out/ && rm -rf out", "ln -s work l && rm -rf l/", "mv work/new.txt t; mv out/a.txt t", "mv work/new.txt out/ && echo x > out/new.txt",
-      "busybox rm x", "dd if=/dev/null of=x", "install x y", "ln -sf x out/a.txt", "unzip x.zip", "patch -p1 -i p", "truncate -s 0 x", "shred x", "tee out/a.txt", 'tee "$f"', 'f=a.ts; > "$f"', "sed -i s/a/b/ .env*", "mv -t out x"])
+      "busybox rm x", "dd if=/dev/null of=x", "install x y", "ln -sf x out/a.txt", "unzip x.zip", "patch -p1 -i p", "truncate -s 0 x", "shred x", "tee out/a.txt", 'tee "$f"', 'read f < a.ts; > "$f"', "sed -i s/a/b/ .env*", "mv -t out x"])
       expect(judge(command), command).toMatchObject({ class: "never" });
     // A file mktemp made on the line is the temp folder's (#617); a variable set any other way is not known.
     expect(judge('tmp=$(mktemp); npm test > "$tmp"')).toBeUndefined();
@@ -72,6 +72,9 @@ describe("destructive commands: permanent deletion", () => {
     expect(destructiveCommand("mv a b && rm b; dd of=x; patch -i p", scope)).toBeUndefined();
     for (const command of ['cp "$f" out/', "cp *.txt out/", "rm out/a.txt"]) expect(judge(command), command).toBeUndefined();
     expect(judge("rm work/new.txt")).toMatchObject({ class: "ask" });
+    // A variable the line sets once to a literal path is followed (#634): judged as the path written out.
+    expect(judge('f=out/a.txt; > "$f"')).toBeUndefined();
+    expect(judge('f=work/new.txt; > "$f"')).toMatchObject({ class: "ask" });
   });
   it("never deletes the project, the worktree itself, git's files or anything outside", () => {
     expect(worker(`rm -rf ${bashPath(root)}`)).toMatchObject({ class: "never" });
