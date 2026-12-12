@@ -1,6 +1,8 @@
 import { existsSync } from "node:fs";
 import type { GateName } from "./gate-names.js";
 import { branchFiles } from "../bugs/bugs.js";
+import { isAncestor } from "../git/gate-read.js";
+import { mergeMainTarget } from "./task-ids.js";
 import type { Ledger, Task } from "./ledger.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 
@@ -209,10 +211,43 @@ function fixedDoneWhen(ledger: Ledger, task: string): string[] {
   }
 }
 
-/** The "Done when" lines a task must map: those fixed at planning, its plan's now, then its issue's (saved by the intake). */
+/** A merge-main task's built-in "Done when" (#638): it has no plan, and Orchid proves this line itself. */
+export const SYNC_DONE_WHEN = "Main is merged in and the checks pass on the merged commit";
+
+/** The "Done when" lines a task must map: those fixed at planning, its plan's now, then its issue's (saved by the intake); a merge-main task's built-in one. */
 export function taskDoneWhen(ledger: Ledger, task: Task): string[] {
   const issue = task.issue ? ledger.getSetting(`github.body:${task.issue}`) : undefined;
-  return [...new Set([...fixedDoneWhen(ledger, task.id), ...doneWhenLines(planText(task)), ...doneWhenLines(issue ?? undefined)])];
+  const own = mergeMainTarget(ledger, task) ? [SYNC_DONE_WHEN] : [];
+  return [...new Set([...own, ...fixedDoneWhen(ledger, task.id), ...doneWhenLines(planText(task)), ...doneWhenLines(issue ?? undefined)])];
+}
+
+/**
+ * Orchid's own self-check for a merge-main task (#638, gate run 2: one sat in verifying with no
+ * self-check, since its worker had no plan to check against). Recorded by the supervisor when
+ * the built-in line is its only one, main is in `commit` and its checks passed there (true); else why not, or undefined when the built-in does not apply.
+ */
+function recordSyncSelfCheck(ledger: Ledger, task: Task, cwd: string, base: string, commit: string | undefined, doneWhen: string[], changed: { docs: string[]; problem?: string }): true | string | undefined {
+  const target = mergeMainTarget(ledger, task);
+  if (!target || changed.problem || doneWhen.some((l) => l !== SYNC_DONE_WHEN)) return undefined;
+  if (!commit) return "Orchid can't read the head commit, so it can't tell whether main is merged in";
+  const main = target.main ?? base;
+  const holds = isAncestor(cwd, main, commit);
+  if (!holds.ok) return `Orchid can't tell whether main is merged in: ${holds.why}`;
+  if (!holds.out) return `main (${main}) is not merged into ${commit.slice(0, 10)} yet: merge it in and run the checks again`;
+  const run = ledger.passingRun(task.id, commit);
+  if (!run) return `no passing run on ${commit.slice(0, 10)}`;
+  recordSelfCheck(
+    ledger,
+    task.id,
+    {
+      doneWhen: [{ text: SYNC_DONE_WHEN, proof: `${main} is in ${commit.slice(0, 10)}, and run #${run.id} (${run.command}) passed on it` }],
+      failureModes: [{ text: "none credible: Orchid's own merge of main; the checks that passed on the merged commit are its proof", proof: "" }],
+      docPromises: changed.docs.map((doc) => ({ doc, text: "no promise changed: merging main in adds none; the stream's own tasks pin theirs", proof: "" })),
+      commit,
+    },
+    "supervisor",
+  );
+  return true;
 }
 
 /** Docs whose promises a self-check must pin: guides and hubs, not decision records or the changelog. */
@@ -245,9 +280,14 @@ export function selfCheckProblemsAt(check: SelfCheck | undefined, doneWhen: stri
 }
 
 /** The done gate's self-check rule. */
-export function selfCheckGate(ledger: Ledger, task: Task, cwd: string, base: string): { ok: false; reason: string; gate: GateName } | undefined {
-  const problems = selfCheckProblemsAt(selfCheck(ledger, task.id), taskDoneWhen(ledger, task), changedPromiseDocs(cwd, base));
+export function selfCheckGate(ledger: Ledger, task: Task, cwd: string, base: string, commit?: string): { ok: false; reason: string; gate: GateName } | undefined {
+  const doneWhen = taskDoneWhen(ledger, task);
+  const changed = changedPromiseDocs(cwd, base);
+  const problems = selfCheckProblemsAt(selfCheck(ledger, task.id), doneWhen, changed);
   if (!problems.length) return undefined;
+  const own = recordSyncSelfCheck(ledger, task, cwd, base, commit, doneWhen, changed);
+  if (own === true) return undefined;
+  if (own) return { ok: false, gate: "selfcheck", reason: `${task.id}'s self-check is not complete: ${own}. Orchid records it itself once main is merged in and the checks pass on the merged commit.` };
   return { ok: false, gate: "selfcheck", reason: `${task.id}'s self-check is not complete: ${problems.join("; ")}. Write it and record it: orchid task selfcheck ${task.id} --file - (the self-check on stdin; orchid task selfcheck ${task.id} --template prints one to fill in).` };
 }
 

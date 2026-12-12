@@ -5,7 +5,8 @@ import { runCli } from "../../src/cli/app.js";
 import { loadConfig } from "../../src/config.js";
 import { bringBackStreams } from "../../src/streams/bring-back.js";
 import { approveLanding, landApproved, landLocally, noteBuilt } from "../../src/streams/local-land.js";
-import { git, tempRepo, testEnv, testLedger } from "../helpers.js";
+import { SYNC_DONE_WHEN, selfCheck } from "../../src/ledger/selfcheck.js";
+import { git, runPassed, tempRepo, testEnv, testLedger } from "../helpers.js";
 
 /**
  * Merging main into a stream (#622): no worker after every merge for every other stream; a stream
@@ -138,5 +139,57 @@ describe("cleanup after a local merge (#622)", () => {
     const r = landLocally(p.env, "a", a);
     expect(r.merged && r.lines.join("\n")).toContain("a session may still work there");
     expect(existsSync(path.join(p.place("a"), "a.txt"))).toBe(true);
+  });
+});
+
+describe("Orchid's own merge-main task records its own self-check (#638)", () => {
+  /** b is held for main; its sync task is ready for a worker. */
+  async function held() {
+    const p = await project(["a", "b"]);
+    const a = p.commit("a", { "a.txt": "a\n" });
+    await p.done("A1");
+    expect(landLocally(p.env, "a", a)).toMatchObject({ merged: true });
+    const b = p.commit("b", { "b.txt": "b\n" });
+    await p.done("B1");
+    approveLanding(p.ledger, "b", b);
+    landApproved(p.env);
+    const sync = `b-sync-${p.main().slice(0, 12)}`;
+    expect(p.syncs()).toEqual([sync]);
+    p.ledger.updateTask(sync, { status: "verifying" });
+    const cli = async (argv: string[]) => {
+      const out: string[] = [];
+      const err: string[] = [];
+      const code = await runCli(argv, { cwd: p.place("b"), env: testEnv({ ORCHID_ROLE: "worker", ORCHID_TASK_ID: sync }), out: (t) => out.push(t), err: (t) => err.push(t), echoRuns: false });
+      return { code, out: out.join("\n"), err: err.join("\n") };
+    };
+    return { ...p, sync, cli };
+  }
+
+  it("a sync task that merges main cleanly and passes its checks reaches done with no agent-written self-check", async () => {
+    const p = await held();
+    mergeMain(p, "b");
+    await runPassed(p.cli(["run", "test", "--task", p.sync, "--", "true"]));
+    const r = await p.cli(["task", "done", p.sync]);
+    expect(r.code, r.err).toBe(0);
+    expect(p.ledger.getTask(p.sync)!.status).toBe("done");
+    expect(selfCheck(p.ledger, p.sync)?.doneWhen).toEqual([{ text: SYNC_DONE_WHEN, proof: expect.stringMatching(/is in [0-9a-f]{10}, and run #\d+ \(true\) passed on it/) }]);
+    expect(p.ledger.eventsSince(0, "task.selfcheck").at(-1)).toMatchObject({ actor: "supervisor", payload: { task: p.sync } });
+  });
+
+  it("one whose checks fail, or that did not merge main in, stays held", async () => {
+    const p = await held();
+    // Main not merged in, checks pass on the old head: held, saying what is missing.
+    await runPassed(p.cli(["run", "test", "--task", p.sync, "--", "true"]));
+    const unmerged = await p.cli(["task", "done", p.sync]);
+    expect(unmerged.code).toBe(1);
+    expect(unmerged.err).toMatch(/main \([0-9a-f]{12}\) is not merged into [0-9a-f]{10} yet: merge it in and run the checks again/);
+    // Merged, but its checks fail on the merged commit: held by the evidence gate.
+    mergeMain(p, "b");
+    await p.cli(["run", "test", "--task", p.sync, "--", "false"]);
+    const failing = await p.cli(["task", "done", p.sync]);
+    expect(failing.code).toBe(1);
+    expect(failing.err).toMatch(/has no passing run on [0-9a-f]{10}/);
+    expect(p.ledger.getTask(p.sync)!.status).not.toBe("done");
+    expect(selfCheck(p.ledger, p.sync)).toBeUndefined();
   });
 });
