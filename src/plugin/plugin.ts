@@ -33,35 +33,68 @@ export const ORCHID_PLUGIN = "orchid@orchid";
 /** The GitHub repository that is Orchid's plugin marketplace. */
 export const ORCHID_REPO = "cascadingdynamo/orchid";
 
-/**
- * The one install procedure for a plugin, as `claude` arguments in order (#566). Orchid's own
- * plugin needs its marketplace added first: a project's extraKnownMarketplaces entry is ignored
- * until the folder is trusted, so "plugin install orchid@orchid" alone fails on a fresh machine.
- * `marketplace` is where Orchid's marketplace comes from: the GitHub repo, or the Orchid checkout
- * for `orchid init --plugin-source local`. Every printed install command and setup's runner come from here.
- */
-export function pluginInstallSteps(plugin: string, marketplace = ORCHID_REPO): string[][] {
-  const install = ["plugin", "install", plugin, "--scope", "project"];
-  return plugin === ORCHID_PLUGIN ? [["plugin", "marketplace", "add", marketplace], install] : [install];
+/** A command for the owner to paste: `words` with each placeholder (a key of `values`, such as FOLDER) filled in. */
+export interface OwnerCommand {
+  words: string[];
+  values: Record<string, string>;
 }
 
 /**
- * One step as a command to paste. An argument outside a plain set (a checkout path with a space or
- * `$`) is single-quoted, literal in POSIX shells and PowerShell alike. One containing `'` has no
- * quoting that pastes the same in both, so no command is printed for it: the line says what to type.
+ * The one install procedure for a plugin, in order (#566). Orchid's own plugin needs its
+ * marketplace added first: a project's extraKnownMarketplaces entry is ignored until the folder is
+ * trusted, so "plugin install orchid@orchid" alone fails on a fresh machine. `marketplace` is where
+ * Orchid's marketplace comes from: the GitHub repo, or the Orchid checkout for
+ * `orchid init --plugin-source local`. Every printed install command and setup's runner come from here.
  */
-export function claudeCommand(args: string[]): string {
-  const awkward = args.find((a) => a.includes("'"));
-  if (awkward !== undefined) return `${claudeCommand(args.map((a) => (a === awkward ? "FOLDER" : a)))}, with FOLDER replaced by ${awkward} quoted for your shell (it has a ' in it, so Orchid can't print one command that pastes in every shell)`;
-  return `claude ${args.map((a) => (/^[\w@%+=:,./\\-]+$/.test(a) ? a : `'${a}'`)).join(" ")}`;
+export function pluginInstallSteps(plugin: string, marketplace = ORCHID_REPO): OwnerCommand[] {
+  const install = { words: ["claude", "plugin", "install", "PLUGIN", "--scope", "project"], values: { PLUGIN: plugin } };
+  return plugin === ORCHID_PLUGIN ? [{ words: ["claude", "plugin", "marketplace", "add", "FOLDER"], values: { FOLDER: marketplace } }, install] : [install];
+}
+
+/** A step's words with its values filled in, to run (not to print: that is ownerCommand). */
+export function commandArgs(c: OwnerCommand): string[] {
+  return c.words.map((w) => (Object.hasOwn(c.values, w) ? c.values[w]! : w));
+}
+
+/**
+ * A value that pastes as itself in bash, PowerShell and cmd.exe alike, unquoted: no quote of any
+ * kind (PowerShell also reads U+2018-U+201B as quotes), no space, `$`, `%`, `&`, backslash, control
+ * or non-ASCII character, and no leading `-` that would make it an option.
+ */
+const PASTE_SAFE = /^(?!-)[A-Za-z0-9@_+=:,./-]+$/;
+
+/** `s` on one visible line: control, bidi and zero-width characters shown as \x.. / \u{..}. */
+export function visibleText(s: string): string {
+  return s.replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, (c) => {
+    const n = c.charCodeAt(0);
+    return n < 0x100 ? `\\x${n.toString(16).padStart(2, "0")}` : `\\u{${n.toString(16)}}`;
+  });
+}
+
+/**
+ * The one printer of commands for the owner to paste. Values can come from a cloned repo or a
+ * session, and no quoting is safe in bash, PowerShell and cmd.exe at once, so a command is printed
+ * only when every value is PASTE_SAFE. Otherwise it prints an instruction naming the command with
+ * the placeholder left in and the value to put there, shown with control characters escaped.
+ * `inline` puts a pasteable command in backticks, for a sentence.
+ */
+export function ownerCommand(c: OwnerCommand, inline = false): string {
+  const odd = Object.entries(c.values).filter(([, v]) => !PASTE_SAFE.test(v));
+  if (!odd.length) {
+    const line = commandArgs(c).join(" ");
+    return inline ? `\`${line}\`` : line;
+  }
+  const template = c.words.map((w) => (odd.some(([k]) => k === w) ? w : Object.hasOwn(c.values, w) ? c.values[w]! : w)).join(" ");
+  const fill = odd.map(([k, v]) => `${k} replaced by ${visibleText(v)}`).join(" and ");
+  return `${inline ? "" : "Run "}\`${template}\` with ${fill} (quoted the way your shell needs)${inline ? "" : "."}`;
 }
 
 /**
  * The install commands for `plugins`, one per step, in order. Callers print them separately, never
  * joined by a shell separator: Windows PowerShell 5.1 rejects `&&`, and `;` runs on after a failure.
  */
-export function pluginInstallCommands(plugins: string[], marketplace?: string): string[] {
-  return plugins.flatMap((p) => pluginInstallSteps(p, marketplace)).map(claudeCommand);
+export function pluginInstallCommands(plugins: string[], marketplace?: string, inline = false): string[] {
+  return plugins.flatMap((p) => pluginInstallSteps(p, marketplace)).map((c) => ownerCommand(c, inline));
 }
 
 const same = samePlace;

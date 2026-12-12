@@ -228,7 +228,7 @@ export function initProject(options: InitOptions): InitReport {
       localMerged = enablePlugins(local, [ORCHID_PLUGIN], { source: { source: "directory", path: marketplace } }).settings;
     }
     report.notes.push(
-      `Orchid's plugin (skills and role subagents) is enabled as ${ORCHID_PLUGIN}. Each person installs it once in this folder: run ${pluginInstallCommands([ORCHID_PLUGIN], marketplace).map((c) => `\`${c}\``).join(", then ")}` +
+      `Orchid's plugin (skills and role subagents) is enabled as ${ORCHID_PLUGIN}. Each person installs it once in this folder: run ${pluginInstallCommands([ORCHID_PLUGIN], marketplace, true).join(" and then ")}` +
         (hooksVia === "plugin" ? ". Orchid's hooks now come only from the plugin, so install it before starting Claude Code here." : "."),
     );
   }

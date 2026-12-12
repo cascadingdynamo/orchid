@@ -527,6 +527,10 @@ export function loadConfig(root: string): OrchidConfig {
   for (const key of ["rules", "orchestratorEditable", "orchestratorBash", "workerBash", "allowedTools", "skillBash", "requiredPlugins"] as const) {
     if (!Array.isArray(config[key])) throw new Error(`${CONFIG_FILE}: ${key} must be a list`);
   }
+  // Printed into commands the owner pastes and written into Claude Code's settings (#566): a cloned
+  // repo's entry could carry shell syntax, an option or a non-string, so only name@marketplace passes.
+  const badPlugin = config.requiredPlugins.find((p) => typeof p !== "string" || !/^[A-Za-z0-9._][A-Za-z0-9._-]*@[A-Za-z0-9._][A-Za-z0-9._-]*$/.test(p));
+  if (badPlugin !== undefined) throw new ConfigError(`${CONFIG_FILE}: requiredPlugins has ${JSON.stringify(badPlugin)}, which is not a plugin id like "pdf@claude-plugins-official".`, `Correct or remove that entry in ${CONFIG_FILE}.`);
   if (!Array.isArray(config.worktreeSetup) || !config.worktreeSetup.every((c) => typeof c === "string" && c.trim() !== "")) {
     throw new Error(`${CONFIG_FILE}: worktreeSetup must be a list of commands, such as ["npm ci"]`);
   }

@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { CONFIG_FILE, ConfigError, loadConfig, narrowedWorkerBash, type OrchidConfig } from "../config.js";
 import { claudeAttributionProblem } from "../attribution/attribution.js";
-import { ORCHID_PLUGIN, pluginInstallCommands } from "../plugin/plugin.js";
+import { ORCHID_PLUGIN, ownerCommand, pluginInstallCommands, visibleText } from "../plugin/plugin.js";
 import { groupLabel, missingHookGroups, settingsRunOrchid } from "../hooks/hook-set.js";
 import { listSkills, type SessionLoaded } from "../skills/skills.js";
 import { authProblem, billingKind, loginKind, parseAuthStatus } from "../supervisor/auth.js";
@@ -23,7 +23,6 @@ import { Ledger } from "../ledger/ledger.js";
 import { emptyDir } from "./empty-dir.js";
 import { envDir, holds, orchidUserDir, ownerUserDir, readRunningRecord, readRunningRecords, runningUserDirRecord, secretsFolderProblem } from "./user-paths.js";
 import { agentReach, agentWriteAreas, defaultDomains, installHelp, projectWritable, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
-import { quote } from "../sandbox/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
 import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
@@ -643,7 +642,7 @@ export function projectSteps(o: DoctorOptions & { root: string }): DoctorStep[] 
     withConfig("Plugins", (config) => {
       const report = listSkills({ root, home: o.home, orchidPlugin: o.orchidPlugin, required: [...config.requiredPlugins, ...(settings().includes(ORCHID_PLUGIN) ? [ORCHID_PLUGIN] : [])] });
       return report.missing.length
-        ? { name: "Plugins", level: "warn", detail: `not installed or not enabled: ${report.missing.join(", ")}`, fix: ["run these, in order:", ...pluginInstallCommands(report.missing, report.orchidMarketplace)].join("\n    ") }
+        ? { name: "Plugins", level: "warn", detail: `not installed or not enabled: ${report.missing.map(visibleText).join(", ")}`, fix: ["run these, in order:", ...pluginInstallCommands(report.missing, report.orchidMarketplace)].join("\n    ") }
         : { name: "Plugins", level: "ok", detail: `${report.plugins.length} plugin(s), ${report.skills.length} skill(s)` };
     }),
     withConfig("Last session", () => loadedChecks(o.loaded)),
@@ -661,8 +660,8 @@ export function loadedChecks(loaded: SessionLoaded | undefined): Check[] {
   return [
     ...loaded.mcpServers
       .filter((m) => m.status === "failed")
-      .map((m): Check => ({ name: `MCP server ${m.name}`, level: "warn", detail: `failed to start in the last session (${when}), so skills that use it do not work fully`, fix: `Check the server with \`claude mcp get ${quote(m.name)}\`, or \`/mcp\` in a claude session.` })),
-    ...loaded.pluginErrors.map((e): Check => ({ name: `Plugin ${e.plugin}`, level: "warn", detail: `did not load cleanly in the last session (${when}): ${e.message || e.type}`, fix: "Run `claude plugin list`, then reinstall or turn off the plugin." })),
+      .map((m): Check => ({ name: `MCP server ${visibleText(m.name)}`, level: "warn", detail: `failed to start in the last session (${when}), so skills that use it do not work fully`, fix: `Check the server with ${ownerCommand({ words: ["claude", "mcp", "get", "NAME"], values: { NAME: m.name } }, true)} or with \`/mcp\` in a claude session.` })),
+    ...loaded.pluginErrors.map((e): Check => ({ name: `Plugin ${visibleText(e.plugin)}`, level: "warn", detail: `did not load cleanly in the last session (${when}): ${visibleText(e.message || e.type)}`, fix: "Run `claude plugin list`, then reinstall or turn off the plugin." })),
   ];
 }
 

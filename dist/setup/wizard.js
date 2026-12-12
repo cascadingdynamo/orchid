@@ -8,7 +8,7 @@ import { inviteUrl } from "../discord/invite.js";
 import { setupChannels } from "../discord/control.js";
 import { initProject } from "../init.js";
 import { firstRunProblem } from "../git/first-run.js";
-import { claudeCommand, ORCHID_PLUGIN, pluginInstallSteps } from "../plugin/plugin.js";
+import { commandArgs, ORCHID_PLUGIN, ownerCommand, pluginInstallSteps } from "../plugin/plugin.js";
 import { TEMPLATES } from "../templates.js";
 import { formatChecks, machineChecks, projectChecks } from "./doctor.js";
 import { orchidEnvFile, readEnvFile, writeEnvFile } from "./env.js";
@@ -81,7 +81,8 @@ export async function runWizard(o) {
     const install = o.installPlugin ?? yesNo(await ask("Install Orchid's Claude Code plugin (skills and role subagents) for this project? [Y/n] ", { default: "y" }), true);
     if (install && claude) {
         const steps = pluginInstallSteps(ORCHID_PLUGIN);
-        const failed = steps.findIndex((args) => {
+        const failed = steps.findIndex((step) => {
+            const args = commandArgs(step).slice(1);
             const r = o.shell.run(claude, args, o.root);
             if (r.code === 0 || /already/i.test(`${r.stdout}${r.stderr}`))
                 return false;
@@ -91,8 +92,8 @@ export async function runWizard(o) {
         if (failed < 0)
             o.out(`Plugin ${ORCHID_PLUGIN} is installed for this project.`);
         else
-            for (const args of steps.slice(failed))
-                o.out(`  ${claudeCommand(args)}`);
+            for (const step of steps.slice(failed))
+                o.out(`  ${ownerCommand(step)}`);
     }
     // Discord, optional.
     const file = orchidEnvFile(o.env);

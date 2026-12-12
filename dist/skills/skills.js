@@ -3,7 +3,7 @@ import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import os from "node:os";
 import path from "node:path";
 import { LINE_BREAK, readText } from "../text/lines.js";
-import { pluginInstallCommands } from "../plugin/plugin.js";
+import { pluginInstallCommands, visibleText } from "../plugin/plugin.js";
 import { samePlace } from "../authority/real-path.js";
 import { orchidRoot } from "../update/update.js";
 /** Where the ledger keeps the last supervised session's list. */
@@ -320,10 +320,10 @@ export function formatSkills(report) {
         lines.push("  none");
     for (const p of report.plugins) {
         const state = p.loaded ? "loaded" : p.enabled ? (p.installed ? (p.loaded === false ? "enabled, not loaded" : "enabled") : "enabled, not installed") : p.installed ? "installed, off" : "not installed";
-        lines.push(`  ${p.id}: ${state}${p.required ? " (required)" : ""}`);
+        lines.push(`  ${visibleText(p.id)}: ${state}${p.required ? " (required)" : ""}`);
     }
     if (report.missing.length) {
-        lines.push("", `Missing required plugins: ${report.missing.join(", ")}. Install them by running these, in order:`, ...pluginInstallCommands(report.missing, report.orchidMarketplace).map((c) => `  ${c}`));
+        lines.push("", `Missing required plugins: ${report.missing.map(visibleText).join(", ")}. Install them by running these, in order:`, ...pluginInstallCommands(report.missing, report.orchidMarketplace).map((c) => `  ${c}`));
     }
     return lines.join("\n");
 }
