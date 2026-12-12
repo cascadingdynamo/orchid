@@ -3,12 +3,13 @@ import { chmodSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, syml
 import net from "node:net";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { bwrapShimScript, writeBwrapShim } from "../../src/authority/bwrap-shim.js";
+import { bwrapShimScript, writeBwrapShim } from "../../src/supervisor/bwrap-shim.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { tryProgramPath } from "../../src/fs/program.js";
 import { writeOrchidShim } from "../../src/supervisor/session-env.js";
 import { planSandbox } from "../../src/supervisor/sandboxing.js";
 import { git, shq, stubHome, tempDir } from "../helpers.js";
+import { budget } from "../time-budget.js";
 import { noRealRun, realSandboxMissing, runLine, startRuntime } from "../real-sandbox.js";
 
 /**
@@ -153,7 +154,7 @@ describe("a hidden path that vanishes before the command starts (#629)", () => {
     } finally {
       loop.kill();
     }
-  }, 60_000);
+  }, budget(60_000, "launches the wrapper 100 times while a loop rewrites the temp folder"));
 
   it("never runs itself as the real bubblewrap", (ctx) => {
     if (process.platform !== "linux" || !real) return noRealRun(ctx, "not Linux, or no bwrap");

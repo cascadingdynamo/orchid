@@ -1,6 +1,6 @@
 import { BASE_ENV } from "../git/base-kept.js";
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { isBwrapShim, writeBwrapShim } from "../authority/bwrap-shim.js";
+import { isBwrapShim, writeBwrapShim } from "./bwrap-shim.js";
 import { tryProgramPath } from "../fs/program.js";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
