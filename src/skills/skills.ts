@@ -43,6 +43,8 @@ export interface SkillsReport {
   missing: string[];
   /** The session whose own list this is; unset when it is read from disk. */
   from?: { session: string; at: string };
+  /** Where the project's settings say Orchid's marketplace is (repo or checkout path); unset means the GitHub repo. */
+  orchidMarketplace?: string;
 }
 
 /**
@@ -202,6 +204,17 @@ function skillsOff(root: string, claudeDir: string): Set<string> {
   return off;
 }
 
+/** Orchid's marketplace as the settings name it (extraKnownMarketplaces.orchid, later scopes win): a GitHub repo or a directory. */
+function orchidMarketplace(root: string, claudeDir: string): string | undefined {
+  let out: string | undefined;
+  for (const [, file] of settingsFiles(root, claudeDir)) {
+    const source = ((readJson(file)?.extraKnownMarketplaces as Record<string, { source?: Record<string, unknown> }> | undefined)?.orchid?.source ?? {}) as Record<string, unknown>;
+    const where = source.source === "directory" ? source.path : source.source === "github" ? source.repo : undefined;
+    if (typeof where === "string") out = where;
+  }
+  return out;
+}
+
 function enabledIn(root: string, home: string, claudeDir = path.join(home, ".claude")): Map<string, string[]> {
   const out = new Map<string, string[]>();
   const sources = settingsFiles(root, claudeDir);
@@ -247,7 +260,8 @@ export function listSkills(options: SkillsOptions): SkillsReport {
     plugins,
     missing: plugins.filter((p) => p.required && !(p.installed && p.enabled)).map((p) => p.id),
   };
-  const report = options.loaded ? fromSession(disk, options.loaded, required) : disk;
+  const marketplace = orchidMarketplace(options.root, claudeDir);
+  const report = { ...(options.loaded ? fromSession(disk, options.loaded, required) : disk), ...(marketplace ? { orchidMarketplace: marketplace } : {}) };
   const filter = options.filter?.toLowerCase();
   return filter ? { ...report, skills: report.skills.filter((s) => s.name.toLowerCase().includes(filter) || (s.plugin ?? "").toLowerCase().includes(filter)) } : report;
 }
@@ -366,7 +380,7 @@ export function formatSkills(report: SkillsReport): string {
     lines.push(`  ${p.id}: ${state}${p.required ? " (required)" : ""}`);
   }
   if (report.missing.length) {
-    lines.push("", `Missing required plugins: ${report.missing.join(", ")}. Install with: ${pluginInstallCommands(report.missing)}`);
+    lines.push("", `Missing required plugins: ${report.missing.join(", ")}. Install them by running these, in order:`, ...pluginInstallCommands(report.missing, report.orchidMarketplace).map((c) => `  ${c}`));
   }
   return lines.join("\n");
 }

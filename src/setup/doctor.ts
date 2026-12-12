@@ -643,7 +643,7 @@ export function projectSteps(o: DoctorOptions & { root: string }): DoctorStep[] 
     withConfig("Plugins", (config) => {
       const report = listSkills({ root, home: o.home, orchidPlugin: o.orchidPlugin, required: [...config.requiredPlugins, ...(settings().includes(ORCHID_PLUGIN) ? [ORCHID_PLUGIN] : [])] });
       return report.missing.length
-        ? { name: "Plugins", level: "warn", detail: `not installed or not enabled: ${report.missing.join(", ")}`, fix: pluginInstallCommands(report.missing) }
+        ? { name: "Plugins", level: "warn", detail: `not installed or not enabled: ${report.missing.join(", ")}`, fix: ["run these, in order:", ...pluginInstallCommands(report.missing, report.orchidMarketplace)].join("\n    ") }
         : { name: "Plugins", level: "ok", detail: `${report.plugins.length} plugin(s), ${report.skills.length} skill(s)` };
     }),
     withConfig("Last session", () => loadedChecks(o.loaded)),

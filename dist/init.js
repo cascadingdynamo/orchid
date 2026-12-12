@@ -166,14 +166,16 @@ export function initProject(options) {
     const local = readSettings(localFile);
     let localMerged = local;
     if (options.plugin !== false) {
+        // The marketplace the printed steps add is the one written here: the repo, or the checkout.
+        let marketplace = ORCHID_REPO;
         if ((options.pluginSource ?? "github") === "github") {
             merged = enablePlugins(merged, [ORCHID_PLUGIN], { source: { source: "github", repo: ORCHID_REPO } }).settings;
         }
         else {
-            const dir = options.orchidRoot ?? orchidRoot();
-            localMerged = enablePlugins(local, [ORCHID_PLUGIN], { source: { source: "directory", path: dir } }).settings;
+            marketplace = options.orchidRoot ?? orchidRoot();
+            localMerged = enablePlugins(local, [ORCHID_PLUGIN], { source: { source: "directory", path: marketplace } }).settings;
         }
-        report.notes.push(`Orchid's plugin (skills and role subagents) is enabled as ${ORCHID_PLUGIN}. Each person installs it once in this folder: ${pluginInstallCommands([ORCHID_PLUGIN])}` +
+        report.notes.push(`Orchid's plugin (skills and role subagents) is enabled as ${ORCHID_PLUGIN}. Each person installs it once in this folder: run ${pluginInstallCommands([ORCHID_PLUGIN], marketplace).map((c) => `\`${c}\``).join(", then ")}` +
             (hooksVia === "plugin" ? ". Orchid's hooks now come only from the plugin, so install it before starting Claude Code here." : "."));
     }
     writeSettings(root, settingsFile, settings, merged, report);

@@ -133,6 +133,17 @@ function skillsOff(root, claudeDir) {
     }
     return off;
 }
+/** Orchid's marketplace as the settings name it (extraKnownMarketplaces.orchid, later scopes win): a GitHub repo or a directory. */
+function orchidMarketplace(root, claudeDir) {
+    let out;
+    for (const [, file] of settingsFiles(root, claudeDir)) {
+        const source = (readJson(file)?.extraKnownMarketplaces?.orchid?.source ?? {});
+        const where = source.source === "directory" ? source.path : source.source === "github" ? source.repo : undefined;
+        if (typeof where === "string")
+            out = where;
+    }
+    return out;
+}
 function enabledIn(root, home, claudeDir = path.join(home, ".claude")) {
     const out = new Map();
     const sources = settingsFiles(root, claudeDir);
@@ -177,7 +188,8 @@ export function listSkills(options) {
         plugins,
         missing: plugins.filter((p) => p.required && !(p.installed && p.enabled)).map((p) => p.id),
     };
-    const report = options.loaded ? fromSession(disk, options.loaded, required) : disk;
+    const marketplace = orchidMarketplace(options.root, claudeDir);
+    const report = { ...(options.loaded ? fromSession(disk, options.loaded, required) : disk), ...(marketplace ? { orchidMarketplace: marketplace } : {}) };
     const filter = options.filter?.toLowerCase();
     return filter ? { ...report, skills: report.skills.filter((s) => s.name.toLowerCase().includes(filter) || (s.plugin ?? "").toLowerCase().includes(filter)) } : report;
 }
@@ -304,7 +316,7 @@ export function formatSkills(report) {
         lines.push(`  ${p.id}: ${state}${p.required ? " (required)" : ""}`);
     }
     if (report.missing.length) {
-        lines.push("", `Missing required plugins: ${report.missing.join(", ")}. Install with: ${pluginInstallCommands(report.missing)}`);
+        lines.push("", `Missing required plugins: ${report.missing.join(", ")}. Install them by running these, in order:`, ...pluginInstallCommands(report.missing, report.orchidMarketplace).map((c) => `  ${c}`));
     }
     return lines.join("\n");
 }

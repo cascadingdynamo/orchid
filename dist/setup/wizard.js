@@ -8,7 +8,7 @@ import { inviteUrl } from "../discord/invite.js";
 import { setupChannels } from "../discord/control.js";
 import { initProject } from "../init.js";
 import { firstRunProblem } from "../git/first-run.js";
-import { ORCHID_PLUGIN, pluginInstallSteps } from "../plugin/plugin.js";
+import { claudeCommand, ORCHID_PLUGIN, pluginInstallSteps } from "../plugin/plugin.js";
 import { TEMPLATES } from "../templates.js";
 import { formatChecks, machineChecks, projectChecks } from "./doctor.js";
 import { orchidEnvFile, readEnvFile, writeEnvFile } from "./env.js";
@@ -80,14 +80,19 @@ export async function runWizard(o) {
     const claude = machine.find((c) => c.name === "Claude Code")?.detail.split(" at ").at(-1);
     const install = o.installPlugin ?? yesNo(await ask("Install Orchid's Claude Code plugin (skills and role subagents) for this project? [Y/n] ", { default: "y" }), true);
     if (install && claude) {
-        for (const args of pluginInstallSteps(ORCHID_PLUGIN)) {
+        const steps = pluginInstallSteps(ORCHID_PLUGIN);
+        const failed = steps.findIndex((args) => {
             const r = o.shell.run(claude, args, o.root);
-            if (r.code !== 0 && !/already/i.test(`${r.stdout}${r.stderr}`)) {
-                o.out(`Could not add the ${args[1] === "marketplace" ? "marketplace" : "plugin"} (${(r.stderr || r.stdout).trim().split(LINE_BREAK)[0]}). Run it yourself: claude ${args.join(" ")}`);
-                break;
-            }
-        }
-        o.out(`Plugin ${ORCHID_PLUGIN} is installed for this project.`);
+            if (r.code === 0 || /already/i.test(`${r.stdout}${r.stderr}`))
+                return false;
+            o.out(`Could not ${args[1] === "marketplace" ? "add the marketplace" : "install the plugin"} (${(r.stderr || r.stdout).trim().split(LINE_BREAK)[0]}). Run these yourself, in order:`);
+            return true;
+        });
+        if (failed < 0)
+            o.out(`Plugin ${ORCHID_PLUGIN} is installed for this project.`);
+        else
+            for (const args of steps.slice(failed))
+                o.out(`  ${claudeCommand(args)}`);
     }
     // Discord, optional.
     const file = orchidEnvFile(o.env);
