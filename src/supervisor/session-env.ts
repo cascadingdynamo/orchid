@@ -1,6 +1,6 @@
 import { BASE_ENV } from "../git/base-kept.js";
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { writeBwrapShim } from "../authority/bwrap-shim.js";
+import { isBwrapShim, writeBwrapShim } from "../authority/bwrap-shim.js";
 import { tryProgramPath } from "../fs/program.js";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
@@ -78,6 +78,12 @@ export function sessionEnv(input: SessionEnvInput): Record<string, string | unde
   };
 }
 
+/** The real bubblewrap on Orchid's PATH, past any Orchid bwrap (this project's or another's) on it. */
+function realBwrap(): string | undefined {
+  const dirs = (process.env.PATH ?? "").split(path.delimiter).filter((d) => d && !isBwrapShim(path.join(d, "bwrap")));
+  return tryProgramPath("bwrap", { ...process.env, PATH: dirs.join(path.delimiter) });
+}
+
 /**
  * Write `.orchid/bin/orchid`, a shell script that runs the configured command, and on Linux
  * `.orchid/bin/bwrap` (bwrap-shim.ts), and return their folder (under the project's root, which no
@@ -87,7 +93,7 @@ export function sessionEnv(input: SessionEnvInput): Record<string, string | unde
 export function writeOrchidShim(orchidDir: string, command: string): string | undefined {
   const dir = path.join(orchidDir, "bin");
   // Orchid's bwrap goes first on a session's PATH on Linux, where the sandbox runtime looks for it (#629).
-  const bwrap = process.platform === "linux" ? tryProgramPath("bwrap") : undefined;
+  const bwrap = process.platform === "linux" ? realBwrap() : undefined;
   if (command === "orchid" && !bwrap) return undefined;
   mkdirSync(dir, { recursive: true });
   const file = path.join(dir, "orchid");

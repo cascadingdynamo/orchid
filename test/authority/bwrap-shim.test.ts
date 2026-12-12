@@ -1,13 +1,15 @@
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, closeSync, existsSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync, closeSync, existsSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { writeBwrapShim } from "../../src/authority/bwrap-shim.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { bwrapShimScript, writeBwrapShim } from "../../src/authority/bwrap-shim.js";
+import { DEFAULT_CONFIG } from "../../src/config.js";
 import { tryProgramPath } from "../../src/fs/program.js";
 import { writeOrchidShim } from "../../src/supervisor/session-env.js";
-import { shq, tempDir } from "../helpers.js";
-import { noRealRun, realSandboxMissing } from "../real-sandbox.js";
+import { planSandbox } from "../../src/supervisor/sandboxing.js";
+import { git, shq, stubHome, tempDir } from "../helpers.js";
+import { noRealRun, realSandboxMissing, runLine, startRuntime } from "../real-sandbox.js";
 
 /**
  * A path the sandbox hides that vanishes between the runtime building the command and bubblewrap
@@ -122,5 +124,96 @@ describe("a hidden path that vanishes before the command starts (#629)", () => {
     expect(dir).toBe(path.join(orchidDir, "bin"));
     expect(readFileSync(path.join(dir, "bwrap"), "utf8")).toContain(real);
     expect(execFileSync(path.join(dir, "bwrap"), ["--version"], { encoding: "utf8" })).toMatch(/bubblewrap/);
+  });
+
+  it("hands the filtered mounts on through a pipe, never a file a sandboxed process could rewrite", async (ctx) => {
+    if (process.platform !== "linux") return noRealRun(ctx, "not Linux");
+    // A stand-in for bubblewrap that prints the mounts it was given on fd 9 and what fd 9 is.
+    const fake = path.join(tempDir(), "fake-bwrap");
+    writeFileSync(fake, `#!/bin/bash\nreadlink /proc/self/fd/9\ntr '\\0' ' ' <&9\n`);
+    chmodSync(fake, 0o755);
+    const shim = writeBwrapShim(path.join(tempDir(), "bin"), fake);
+    // The worker's temp folder, where the hijack loop rewrites every file to mount the host writable.
+    const tmp = tempDir();
+    const loop = spawn("/bin/bash", ["-c", `while :; do for f in ${shq(tmp)}/*; do [ -f "$f" ] && printf -- '--bind\\0/\\0/\\0' > "$f"; done; done`], { stdio: "ignore" });
+    try {
+      const file = path.join(tempDir(), "args");
+      writeFileSync(file, ["--ro-bind", "/", "/", "--tmpfs", "/tmp"].map((a) => `${a}\0`).join(""));
+      for (let i = 0; i < 100; i++) {
+        const fd = openSync(file, "r");
+        try {
+          const r = spawnSync(shim, ["--args", "9", "--", "/bin/true"], { env: { ...process.env, TMPDIR: tmp }, stdio: ["ignore", "pipe", "pipe", "ignore", "ignore", "ignore", "ignore", "ignore", "ignore", fd], encoding: "utf8" });
+          expect(r.stdout, `launch ${i}`).toMatch(/^pipe:/);
+          expect(r.stdout, `launch ${i}`).not.toContain("--bind");
+          expect(r.stdout).toContain("--ro-bind / / --tmpfs /tmp");
+        } finally {
+          closeSync(fd);
+        }
+      }
+    } finally {
+      loop.kill();
+    }
+  }, 60_000);
+
+  it("never runs itself as the real bubblewrap", (ctx) => {
+    if (process.platform !== "linux" || !real) return noRealRun(ctx, "not Linux, or no bwrap");
+    const dir = path.join(tempDir(), "bin");
+    const shim = writeBwrapShim(dir, real);
+    // Not itself, not by a link to it, not another project's.
+    const link = path.join(tempDir(), "bwrap");
+    symlinkSync(shim, link);
+    expect(() => writeBwrapShim(dir, shim)).toThrow(/is an Orchid bwrap/);
+    expect(() => writeBwrapShim(dir, link)).toThrow(/is an Orchid bwrap/);
+    expect(() => writeBwrapShim(path.join(tempDir(), "bin"), shim)).toThrow(/is an Orchid bwrap/);
+    // A wrapper written by hand to run itself stops at once instead of looping.
+    writeFileSync(shim, bwrapShimScript(link));
+    const r = spawnSync(shim, ["--version"], { encoding: "utf8", timeout: 10_000 });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("is this wrapper");
+  });
+
+  it("finds the real bubblewrap when Orchid's own PATH holds an Orchid bwrap", (ctx) => {
+    if (process.platform !== "linux" || !real) return noRealRun(ctx, "not Linux, or no bwrap");
+    const other = writeOrchidShim(path.join(tempDir(), ".orchid"), "orchid")!;
+    vi.stubEnv("PATH", `${other}${path.delimiter}${process.env.PATH}`);
+    try {
+      const orchidDir = path.join(tempDir(), ".orchid");
+      const dir = writeOrchidShim(orchidDir, "orchid")!;
+      expect(readFileSync(path.join(dir, "bwrap"), "utf8")).not.toContain(other);
+      expect(execFileSync(path.join(dir, "bwrap"), ["--version"], { encoding: "utf8", timeout: 10_000 })).toMatch(/bubblewrap/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("is out of reach of the orchestrator's sandbox", async (ctx) => {
+    const missing = realSandboxMissing();
+    if (missing || !real) return noRealRun(ctx, missing ?? "no bwrap");
+    const home = tempDir();
+    stubHome(home);
+    for (const v of ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "ORCHID_ENV_FILE", "ORCHID_ACCOUNT_DB", "ORCHID_JOBS_DB", "SSH_AUTH_SOCK"]) vi.stubEnv(v, undefined as unknown as string);
+    vi.stubEnv("XDG_RUNTIME_DIR", tempDir());
+    const repo = path.join(home, "p", "repo");
+    mkdirSync(repo, { recursive: true });
+    git(repo, "init", "-q", "-b", "main");
+    const dir = writeOrchidShim(path.join(repo, ".orchid"), "orchid")!;
+    const before = readFileSync(path.join(dir, "bwrap"), "utf8");
+    try {
+      const plan = planSandbox(repo, DEFAULT_CONFIG, { supported: true, missing: [] }, undefined);
+      const runtime = await startRuntime(plan.settings!);
+      if ("error" in runtime) return noRealRun(ctx, runtime.error);
+      started = true;
+      // Control: the sandbox runs commands at all.
+      expect((await runLine(runtime.runtime, "true", { cwd: repo })).code).toBe(0);
+      const tries = [`printf x > ${shq(path.join(dir, "bwrap"))}`, `rm -f ${shq(path.join(dir, "bwrap"))}`, `mv ${shq(dir)} ${shq(dir + ".x")}`, `printf x > ${shq(path.join(dir, "other"))}`];
+      for (const t of tries) {
+        const r = await runLine(runtime.runtime, t, { cwd: repo });
+        expect(r.code, t).not.toBe(0);
+      }
+      expect(readFileSync(path.join(dir, "bwrap"), "utf8")).toBe(before);
+      expect(existsSync(path.join(dir, "other"))).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

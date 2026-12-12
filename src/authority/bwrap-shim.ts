@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { quote } from "../sandbox/sandbox.js";
 
@@ -18,11 +18,33 @@ import { quote } from "../sandbox/sandbox.js";
  * (they stop a command creating a denied path). Arguments it does not know make it change nothing.
  * The mounts the runtime passes through a file (`--args <fd>`) are filtered the same way.
  */
+const MARKER = "# Orchid's bwrap (#629)";
+
+/** Whether `file` is an Orchid bwrap (this project's or another's), never the real bubblewrap. */
+export function isBwrapShim(file: string): boolean {
+  try {
+    const fd = openSync(file, "r");
+    try {
+      const head = Buffer.alloc(256);
+      return head.subarray(0, readSync(fd, head, 0, 256, 0)).toString("latin1").includes(MARKER);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
 export function bwrapShimScript(realBwrap: string): string {
   return `#!/usr/bin/env bash
-# Orchid's bwrap (#629): drops a mount over a path that vanished after the sandbox runtime built it,
+${MARKER}: drops a mount over a path that vanished after the sandbox runtime built it,
 # where bubblewrap could not make its mount point; everything else goes to the real bubblewrap as is.
 real=${quote(realBwrap)}
+# Never itself: a real bwrap that is this file would run it again and again.
+if [[ $(realpath -- "$real" 2>/dev/null) == "$(realpath -- "$0" 2>/dev/null)" ]]; then
+  echo "Orchid's bwrap: $real is this wrapper, not bubblewrap" >&2
+  exit 1
+fi
 gone() { [[ ! -e $1 && ! -L $1 ]]; }
 above() { local p=$1; while gone "$p" && [[ $p != / ]]; do p=$(dirname -- "$p"); done; printf '%s' "$p"; }
 # What the sandbox writes, from every mount at once (order aside): a folder counted that is not is safe,
@@ -85,10 +107,9 @@ kept=()
 filter given args; inline=$?
 if [[ -n $fd ]]; then
   filter from kept; [[ $? == 0 ]] || { kept=("\${from[@]}"); inline=1; }
-  tmp=$(mktemp) || exit 1
-  (( \${#kept[@]} )) && printf '%s\\0' "\${kept[@]}" > "$tmp"
-  eval "exec $fd<\\"\\$tmp\\""
-  rm -f -- "$tmp"
+  # Through a pipe, as the runtime passes them: never a file, which a sandboxed process could rewrite.
+  emit() { (( \${#kept[@]} )) && printf '%s\\0' "\${kept[@]}"; }
+  eval "exec $fd< <(emit)"
 fi
 # Anything unknown: the real bubblewrap gets exactly what was given (the file's mounts as they were).
 [[ $inline == 1 ]] && exec "$real" "$@"
@@ -98,8 +119,11 @@ exec "$real" "\${args[@]}"
 
 /** Write Orchid's `bwrap` into `dir` (a folder no agent writes), for the real one at `realBwrap`. */
 export function writeBwrapShim(dir: string, realBwrap: string): string {
+  // The real one resolved, so the wrapper never runs itself or another Orchid bwrap.
   mkdirSync(dir, { recursive: true });
   const file = path.join(dir, "bwrap");
+  const target = realpathSync(realBwrap);
+  if (target === path.join(realpathSync(dir), "bwrap") || isBwrapShim(target)) throw new Error(`${realBwrap} is an Orchid bwrap, not bubblewrap`);
   writeFileSync(file, bwrapShimScript(realBwrap));
   chmodSync(file, 0o755);
   return file;
