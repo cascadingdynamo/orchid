@@ -6,7 +6,7 @@ import { agentCacheDir, agentReach, expandHome, projectWritable, READ_TOOLS, rea
 import { homedir } from "node:os";
 import path from "node:path";
 import { credentialJudge, everyProblem, writeDeniedPath, destructiveCommand, destructiveRisk, editProblem, shellAuthorityProblems, unreadableLine } from "../authority/index.js";
-import { BRACE_CAP, braceWords, driveRelative, driveRelativeWord, expandWord, PlaceRule, UNKNOWN, walkCommands, windowsPath, workingDirs } from "../shell/walk.js";
+import { BRACE_CAP, braceWords, driveRelativeWord, expandWord, PlaceRule, UNKNOWN, walkCommands, windowsPath, workingDirs } from "../shell/walk.js";
 import { DIR_CAP, globEscape, globUnescape, hasGlob, LIT, MATCH_CAP, mayExpand, mayStartWith, toolPattern } from "../shell/glob.js";
 import { expandingOption, mayFollowLinks, maySet, optionText, mayHave, namesFromList, optionTables, programName, readings, surelyHas, unallowedOption } from "../shell/options.js";
 import { restrictedTier } from "./restricted.js";
@@ -22,6 +22,7 @@ import { gitSubcommand, parseGitArgs } from "../authority/git-args.js";
 import { localPathWords, rsyncRemote, tarRemote } from "../authority/remote.js";
 import { commandName } from "../shell/command-name.js";
 import { parseShell } from "../shell/shell.js";
+import { ADVICE, lineTargets, writeTarget } from "../shell/write-target.js";
 import { appMenuDirs, orchidStateDirs } from "../setup/user-paths.js";
 import { spawnModelRefusal } from "../models/pick.js";
 /** Tools that read or plan and never need asking. */
@@ -63,17 +64,11 @@ const startsWith = (words, prefix) => {
     const p = prefix.trim().split(/\s+/);
     return p.length <= words.length && p.every((w, i) => words[i] === w);
 };
-/** A path a redirect writes to, made absolute (`..` kept for real()), or undefined when Orchid cannot tell where it is. */
-function resolveTarget(target, cwd) {
-    if (/[*?[\]{}$`]/.test(target))
-        return undefined;
-    if (driveRelative(target))
-        return undefined;
-    const t = windowsPath(target === "~" || target.startsWith("~/") ? homedir() + target.slice(1) : target);
-    if (path.isAbsolute(t))
-        return t;
-    return cwd ? cwd + path.sep + t : undefined;
-}
+/** A path a redirect writes to, made absolute (`..` kept for real()), or undefined when Orchid cannot tell where it is: the one write-target reader's answer (strict mode has no variables). */
+const resolveTarget = (target, cwd) => {
+    const t = writeTarget(target, { dir: cwd ?? UNKNOWN });
+    return t?.paths.length === 1 ? t.paths[0] : undefined;
+};
 /** Whether a write to `file` stays in the worktree (not its .git), links followed as the OS walks them. */
 function writesInside(worktree, file) {
     const root = tryReal(worktree);
@@ -94,7 +89,7 @@ function redirectProblem(r, scope, cwd, disk) {
     const target = r.target.text;
     if (!WRITES.has(r.op) || DEVICES.has(target))
         return undefined;
-    const file = resolveTarget(target, cwd);
+    const file = resolveTarget(r.target, cwd);
     // Where a command of the line may change the links on the way, they are no proof: inside as every spelling is written too
     // (round 15, round 19); at or under a link the line makes, nowhere Orchid can tell (as the hook refuses it).
     const line = file ? disk.at(file) : undefined;
@@ -103,7 +98,7 @@ function redirectProblem(r, scope, cwd, disk) {
     if (scope.worktree && line?.linked)
         return `\`${r.op} ${target}\` may write through a link another command on this line makes, which Orchid can't follow before it is there. Run the command that makes the link on a line of its own first.`;
     return scope.worktree
-        ? `\`${r.op} ${target}\` writes ${file ? "outside your worktree" : "where Orchid cannot tell (use \"$TMPDIR/<name>\", an absolute path, or join a cd into your worktree to it with &&)"}. Write files inside ${scope.worktree}, or drop the redirect and read the output.`
+        ? `\`${r.op} ${target}\` writes ${file ? "outside your worktree" : `where Orchid cannot tell: name it ${ADVICE.worktreeName.say}, or ${ADVICE.joinCd.say}`}. Write files inside ${scope.worktree}, or drop the redirect and read the output.`
         : `\`${r.op} ${target}\` writes a file. Drop the redirect and read the output, or write the file with the Write tool.`;
 }
 /** Why a command may not run; `program` is set only when the program itself isn't allowed (#495). */
@@ -195,8 +190,8 @@ export function judgeBash(command, scope, worker = true) {
         if (first.words[0]?.text === "cd" && commands.length === 1 && !first.redirects.length) {
             if (first.words.length > 2)
                 say("`cd` takes one directory.");
-            const to = first.words[1]?.text;
-            const after = (to === undefined ? homedir() : to === "-" ? undefined : resolveTarget(to, cwd)) ?? UNKNOWN;
+            const to = first.words[1];
+            const after = (to === undefined ? homedir() : to.text === "-" ? undefined : resolveTarget(to, cwd)) ?? UNKNOWN;
             const placed = places.leave(pipeline, before, after);
             cwd = placed === UNKNOWN ? undefined : placed;
             continue;
@@ -228,14 +223,13 @@ const OWNERS = new Set([...INSTEAD[0][0], "sudo", "doas", "su", "pkexec"]);
  * a program named in plain text, not the owner's; and no write written outside the worktree.
  */
 function sandboxedLine(command, scope, say) {
-    const stray = (what, text, dir) => {
-        const file = resolveTarget(text, dir === UNKNOWN ? undefined : dir);
-        // A name only known when it runs: the sandbox decides.
-        if (!scope.worktree || !file || DEVICES.has(text) || tryReal(file) === tryReal(scope.worktree) || writesInside(scope.worktree, file))
-            return;
-        if (scope.writable?.some((w) => within(tryReal(file) ?? file, tryReal(w) ?? w)))
-            return;
-        say(`\`${what}\` writes outside your worktree (${scope.worktree}). Write inside it, or to "$TMPDIR/<name>".`);
+    const targets = lineTargets(command, scope.cwd ?? UNKNOWN, scope.tmp);
+    const stray = (what, word, at) => {
+        // A name only known when it runs: the sandbox decides. Each folder the shell may be in: judged from all.
+        const t = scope.worktree && !DEVICES.has(word.text) ? writeTarget(word, at, targets) : undefined;
+        const out = (t?.paths ?? []).find((file) => !(tryReal(file) === tryReal(scope.worktree) || writesInside(scope.worktree, file) || scope.writable?.some((w) => within(tryReal(file) ?? file, tryReal(w) ?? w))));
+        if (out !== undefined)
+            say(`\`${what}\` writes outside your worktree (${scope.worktree}). Write inside it, or to ${ADVICE.tmpName.say}.`);
     };
     const unsure = walkCommands(command, scope.cwd ?? UNKNOWN, (words, at, _depth, dynamic, _patterns, sources) => {
         const name = commandName(words[0]);
@@ -252,14 +246,14 @@ function sandboxedLine(command, scope, say) {
             if (typeof writes !== "string")
                 for (const w of writes)
                     if (!w.made && !w.unplaced && local(w.text))
-                        stray(`${name} ... ${w.text}`, w.text, at.dir);
+                        stray(`${name} ... ${w.text}`, w, at);
         }
         return undefined;
     }, () => true, 0, (r, at) => {
         if (WRITES.has(r.op))
-            stray(`${r.op} ${r.target.text}`, r.target.text, at.dir);
+            stray(`${r.op} ${r.target.text}`, r.target, at);
         return undefined;
-    });
+    }, undefined, { targets });
     // shellAuthorityProblems refuses such a line too, where it runs (scope.root).
     if (unsure && !scope.root)
         say(unreadableLine("a script or command whose words are only known when it runs"));
@@ -1322,7 +1316,7 @@ function bashDecision(command, context, config) {
     // Only a worker writes with redirects, and only in its own worktree; the orchestrator writes through the hook-guarded tools.
     const anyProgram = Boolean(context.sandboxed && worker && context.worktree);
     const writable = context.root ? [agentCacheDir(context.root), ...workerTmpRoots(), ...(config.agentSandbox?.extraWrite ?? []).map((p) => expandHome(p))] : [];
-    const verdict = judgeBash(command, { prefixes, worktree: worker ? context.worktree : undefined, cwd: context.cwd, root: context.root, base: baseOf(config), remote: remoteOf(config), sandboxed: context.sandboxed, anyProgram, writable }, worker);
+    const verdict = judgeBash(command, { prefixes, worktree: worker ? context.worktree : undefined, cwd: context.cwd, root: context.root, base: baseOf(config), remote: remoteOf(config), sandboxed: context.sandboxed, anyProgram, writable, ...(worker && context.tmp ? { tmp: context.tmp } : {}) }, worker);
     // A credential path the line names is the reason shown, ahead of the policy's (a write's landing, an alternate data
     // stream). One a word only holds or may reach (a drive root, a path Orchid can't resolve) keeps the policy's reason.
     if (!verdict.ok) {

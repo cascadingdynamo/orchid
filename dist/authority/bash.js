@@ -9,7 +9,7 @@ import { AGENT_MARKERS, OWNER_LABEL_VAR, SESSION_KEY_VAR } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { execOption, GIT_COMMANDS, gitSubcommand, lfsKind, parseGitArgs } from "./git-args.js";
 import { gitLineProblems, isGit, mayRunGit, sandboxedMayRunGit, shellOfTmpScript, UNREADABLE } from "./git-line.js";
-import { inSessionTmp, sessionTmp } from "./destructive.js";
+import { inSessionTmp, lineTargets, writeTarget } from "../shell/write-target.js";
 import { discoveredRepoProblem, namedRepoProblem, ownGitPlaces, PLANTED_ADVICE } from "./git-repo.js";
 import { protectedNames, protectedTopFiles, SETTINGS_NAME, shellWriteProblem } from "./paths.js";
 import { ownerDirection } from "./owner-files.js";
@@ -17,6 +17,19 @@ import { LineDisk, STEADY } from "./line-disk.js";
 import { oneLook, pathKey, PROCESS_WHY, processPath, real, tryReal, UnresolvablePath } from "./real-path.js";
 import { localPathWords } from "./remote.js";
 import { programHardLinks, programWrites, WRITER_NAMES } from "./writes.js";
+/**
+ * A word a command writes, its variables read out by the one write-target reader where the line makes
+ * them known (#634): judged as the path written out (`f=orchid.config.json; > "$f"` is that file). A
+ * folder mktemp made on the line: "fresh", which holds no protected file.
+ */
+function readOut(word, at, scope) {
+    if (!scope.targets || !mayExpand(word.source))
+        return word;
+    const t = writeTarget(word, at, scope.targets);
+    if (t?.tmp === "fresh")
+        return "fresh";
+    return t?.paths.length === 1 ? { ...word, text: t.paths[0], source: globEscape(t.paths[0]) } : word;
+}
 /**
  * Git config keys whose value is a program git runs, or that load more config. Matched in
  * lower case; `*` is one dotted part. A subsection may hold a CR or LF, which git keeps in the key,
@@ -1003,8 +1016,11 @@ function commandProblem(words, at, scope, dynamic, sources) {
     // A word that names another host (`host:file`) is no file here, on any host: the callback refuses it (round 20, remote.ts).
     // A write on another host (`rsync src/ host:x`) is the callback's to refuse; a remote source lands here as its remote path's name (writes.ts).
     const local = localPathWords(words, [words[0] ?? "", ...argWords.map((a) => a.source)]);
-    for (const written of writes) {
-        if (scope.unseen && written.text === "<stdin>")
+    for (const each of writes) {
+        if (scope.unseen && each.text === "<stdin>")
+            continue;
+        const written = each.lands || each.contents ? each : readOut(each, at, scope);
+        if (written === "fresh")
             continue;
         if (!local(written.text) || (written.lands && !local(written.lands.target.text)))
             continue;
@@ -1076,9 +1092,9 @@ function shellDecision(command, given) {
     const out = [];
     const start = given.cwd ?? (given.kind === "worker" ? (given.worktree ?? UNKNOWN) : given.root);
     const unseen = given.sandboxed && given.kind === "worker" && !namesProtected(command, given);
-    const scope = { ...given, unseen, linkFree: unseen && !namesLink(command, start) };
+    const scope = { ...given, unseen, linkFree: unseen && !namesLink(command, start), targets: lineTargets(command, start) };
     const parsed = parseShell(command);
-    const tmp = given.sandboxed && given.kind === "worker" ? sessionTmp(command, start) : undefined;
+    const tmp = given.sandboxed && given.kind === "worker" ? scope.targets : undefined;
     const git = tmp ? sandboxedMayRunGit(command, parsed, start, (w) => inSessionTmp(w, tmp)) : mayRunGit(command, parsed, start);
     if (git)
         out.push(...gitLineProblems(parsed, git, scope.sandboxed));
@@ -1102,7 +1118,9 @@ function shellDecision(command, given) {
         if (!WRITE_OPS.has(r.op) || /^\/dev\/(null|stdout|stderr)$/.test(r.target.text))
             return undefined;
         // bash writes a redirect to the one name its glob matches (`> R*` with only ROADMAP.md there): judged as every name it may be.
-        const target = { text: r.target.text, source: r.target.source ?? r.target.text };
+        const target = readOut({ text: r.target.text, source: r.target.source ?? r.target.text }, at, scope);
+        if (target === "fresh")
+            return undefined;
         const problem = writtenProblem(target, at.dir, { ...scope, disk: view });
         const said = problem ? `\`${r.op} ${r.target.text}\` writes a protected file: ${problem}` : undefined;
         if (said)

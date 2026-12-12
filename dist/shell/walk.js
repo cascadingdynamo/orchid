@@ -8,6 +8,7 @@ import { braceWords, globEscape, globMatches, globUnescape, hasGlob, LIT, mayExp
 import { commandName, isOrchid } from "./command-name.js";
 import { programName, readings } from "./options.js";
 import { parseShell } from "./shell.js";
+import { writeTarget } from "./write-target.js";
 /**
  * Walks every simple command a shell command runs, for guards that look for one kind of command
  * (git calls that land on main, deletes, `orchid stream merge`). It follows where each runs:
@@ -258,7 +259,21 @@ const FROM_STDIN = { text: "<stdin>", dynamic: true };
 const arg = (w) => ({ text: w.text, dynamic: w.expands || w.braces, pattern: w.pattern, source: w.source });
 /** A word's glob source; a word Orchid made (xargs' input) is read as written, its globs live. */
 const sourceOf = (a) => a.source ?? a.text;
-const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}), ...(at.tmpdir ? { tmpdir: at.tmpdir } : {}) });
+const clone = (at) => ({
+    dir: at.dir,
+    env: { ...at.env },
+    prev: at.prev,
+    stack: [...at.stack],
+    ...(at.cdpath ? { cdpath: true } : {}),
+    ...(at.targets ? { targets: at.targets } : {}),
+    ...(at.assigned ? { assigned: { ...at.assigned } } : {}),
+    ...(at.maybe ? { maybe: at.maybe } : {}),
+});
+/** Moves `at` to `dir`: any folders it may have been in instead are forgotten (only walkList sets them). */
+function goTo(at, dir) {
+    at.dir = dir;
+    delete at.maybe;
+}
 /**
  * Calls `visit` on every view of every simple command in `command`: as written, then with each
  * wrapper peeled off (`env`, `timeout 60`, `xargs`, `flock`, `orchid run ... --`), and inside
@@ -268,7 +283,7 @@ const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: 
 export function walkCommands(command, cwd, visit, unsure, depth = 0, redirect, assign, options = {}) {
     // A command that names CDPATH anywhere (`CDPATH=~ cd .ssh`, `export CDPATH`) may set it.
     const cdpath = options.cdpath === true || command.includes("CDPATH");
-    return walkScript(command, { dir: cwd, env: {}, stack: [], ...(cdpath ? { cdpath } : {}), ...(options.tmpdir ? { tmpdir: options.tmpdir } : {}) }, { visit, unsure, redirect, assign }, depth);
+    return walkScript(command, { dir: cwd, env: {}, stack: [], ...(cdpath ? { cdpath } : {}), ...(options.targets ? { targets: options.targets } : {}) }, { visit, unsure, redirect, assign }, depth);
 }
 function walkScript(command, at, w, depth) {
     if (depth >= LIMIT)
@@ -301,11 +316,19 @@ const samePlace = (a, b) => a === b || (a !== UNKNOWN && b !== UNKNOWN && path.r
 export class PlaceRule {
     start;
     prev;
+    /** Where the current `&&` chain may stop: its start, then the place after each pipeline (a cd may fail there). */
+    chain;
+    /**
+     * After leave: the folders the shell may be in where the place became UNKNOWN only because a chain
+     * of known folders broke at `;` or a newline (#634: `cd "$TMPDIR" && cd t` then a write on the next line).
+     */
+    maybe;
     /** In a loop: set by a loop word in this list, or by the list this one is the body of. */
     loop;
     constructor(start, loop = false) {
         this.start = start;
         this.loop = loop;
+        this.chain = [start];
     }
     /** Before `pl` runs: notes a loop it starts. */
     enter(pl) {
@@ -316,12 +339,19 @@ export class PlaceRule {
     leave(pl, before, after) {
         const lead = leadWord(pl);
         let place = after;
+        this.maybe = undefined;
         if (!samePlace(before, after) && (this.prev === "||" || this.loop || CONDITIONAL_WORDS.has(lead ?? "")))
             place = UNKNOWN;
+        this.chain.push(place);
         if (pl.then !== "&&") {
-            if (!samePlace(place, this.start))
+            if (!samePlace(place, this.start)) {
+                const known = [...new Set(this.chain)];
+                if (place !== UNKNOWN && known.length <= 8 && !known.includes(UNKNOWN))
+                    this.maybe = known;
                 place = UNKNOWN;
+            }
             this.start = place;
+            this.chain = [place];
         }
         this.prev = pl.then;
         return place;
@@ -365,7 +395,13 @@ function walkList(list, at, w, depth, loop = false) {
             if (found)
                 return found;
         }
-        at.dir = rule.leave(pl, before, at.dir);
+        const place = rule.leave(pl, before, at.dir);
+        // A place that stays UNKNOWN with nothing moved keeps the folders it may be (every move forgets them: goTo).
+        if (rule.maybe)
+            at.maybe = rule.maybe;
+        else if (place !== at.dir || place !== UNKNOWN)
+            delete at.maybe;
+        at.dir = place;
     }
     return undefined;
 }
@@ -385,7 +421,7 @@ function walkCase(item, at, w, depth, loop = false) {
         moved ||= here.dir !== at.dir;
     }
     if (moved)
-        at.dir = UNKNOWN;
+        goTo(at, UNKNOWN);
     return undefined;
 }
 /** The substitutions anywhere in `list`, walked without reading its words as commands. */
@@ -480,11 +516,18 @@ function wrappedAt(name, words) {
 const a0 = (args) => cdOperands(args)?.[0];
 /** A `cd`, `pushd` or `popd`: moves `at`; true when it was one. */
 function moveDir(name, args, at) {
-    const tmp = a0(args) && at.tmpdir ? /^\$\{?TMPDIR\}?((?:\/[\w.@+-]+)*)\/?$/.exec(a0(args).text) : null;
+    if (name !== "cd" && name !== "pushd" && name !== "popd")
+        return false;
+    // A variable the line makes known (`cd "$TMPDIR/x"`, `cd $R`) lands where writeTarget says, when that is one folder.
+    const known = (a) => {
+        const t = at.targets && a.dynamic ? writeTarget(a, { ...at, maybe: undefined }, at.targets) : undefined;
+        return t?.paths.length === 1 ? t.paths[0] : undefined;
+    };
+    delete at.maybe;
     const named = (a) => a === undefined
         ? homedir()
-        : tmp && a === a0(args) && !tmp[1].split("/").includes("..")
-            ? path.join(at.tmpdir, tmp[1])
+        : known(a) !== undefined
+            ? known(a)
             : a.dynamic && !/^(~|\$HOME|\$\{HOME\})/.test(a.text)
                 ? UNKNOWN
                 : at.cdpath && searchesCdpath(a.text)
@@ -543,7 +586,7 @@ function redefines(cmd) {
 function walkCommand(cmd, at, w, depth) {
     const found = walkCommandIn(cmd, at, w, depth);
     if (redefines(cmd))
-        at.dir = UNKNOWN;
+        goTo(at, UNKNOWN);
     return found;
 }
 function walkCommandIn(cmd, at, w, depth) {
@@ -571,14 +614,18 @@ function walkCommandIn(cmd, at, w, depth) {
             // HOME, and so does an expansion in the value (`x=$((HOME=1))`).
             for (const name of word.dynamic ? [...set, ...expansionAssignments(word.text)] : set) {
                 local.env[name] = value;
+                (local.assigned ??= {})[name] = sourceOf(word);
                 names.push(name);
             }
         }
         // A bare assignment (`PATH=x; git ...`) sets the shell's own variable: an exported one (PATH,
         // HOME) reaches every command after it, so later commands see it as theirs (#164 review).
         if (!words.length) {
-            if (guard === 0)
+            if (guard === 0) {
                 Object.assign(at.env, local.env);
+                if (local.assigned)
+                    at.assigned = { ...at.assigned, ...local.assigned };
+            }
             const found = names.length ? w.assign?.(names, local) : undefined;
             if (found)
                 return found;
@@ -593,7 +640,7 @@ function walkCommandIn(cmd, at, w, depth) {
         // A builtin is its exact word: `/usr/bin/cd` and `CD` are programs that move nothing. A first
         // word bash may still rewrite (`c?` with a file named cd there) may be cd: the place is unknown (round 11).
         if (builtin && mayExpand(sourceOf(words[0]))) {
-            at.dir = UNKNOWN;
+            goTo(at, UNKNOWN);
             break;
         }
         if (builtin && moveDir(words[0].text, words.slice(1), at))
@@ -621,9 +668,9 @@ function walkCommandIn(cmd, at, w, depth) {
                     return script([ENV, { text: split[1], dynamic: words[i].dynamic }, ...words.slice(i + 1)], local, w, depth);
                 const chdir = /^(?:--chdir=|-C)(.+)$/s.exec(a);
                 if (a === "-C" || a === "--chdir")
-                    local.dir = expandPath(local.dir, words[++i]?.text ?? "");
+                    goTo(local, expandPath(local.dir, words[++i]?.text ?? ""));
                 else if (chdir)
-                    local.dir = expandPath(local.dir, chdir[1]);
+                    goTo(local, expandPath(local.dir, chdir[1]));
                 else if (a === "-u" || a === "--unset")
                     i++;
                 else if (!a.startsWith("-"))
@@ -663,7 +710,7 @@ function walkCommandIn(cmd, at, w, depth) {
         // eval and source run commands in this shell that may move it (`eval cd src`, a sourced file):
         // after one, the place is unknown (round 10). `local` still holds where they start.
         if (name === "eval" || name === "source" || name === ".")
-            at.dir = UNKNOWN;
+            goTo(at, UNKNOWN);
         if (SHELLS.has(name) || name === "eval") {
             const c = words.findIndex((x, i) => i > 0 && /^-[a-z]*c[a-z]*$/.test(x.text));
             const after = c > 0 && words[c + 1]?.text === "--" ? c + 2 : c + 1;
