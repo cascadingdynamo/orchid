@@ -1,3 +1,4 @@
+import { carriedApprovals } from "../authority/approval.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -362,7 +363,7 @@ export class WorkerPool {
           config,
           cwd: place,
           sessionId: session,
-          systemPromptAppend: workerPrompt(type, ledger.getAgent(agent.id)!, config.hookCommand, plan.mode === "sandboxed" ? networkRule(config.agentSandbox.allowedDomains, ledger, config.hookCommand) : undefined),
+          systemPromptAppend: workerPrompt(type, ledger.getAgent(agent.id)!, config.hookCommand, plan.mode === "sandboxed" ? networkRule(config.agentSandbox.allowedDomains, ledger, config.hookCommand) : undefined, agent.task_id ? carriedApprovals(ledger, agent.task_id, place, agent.id) : []),
           firstMessage: req.prompt,
           life,
           env: { root, orchidDir: project.paths.dir, extra: this.o.env, identity: { role: "worker", session, agent: agent.id, task: agent.task_id ?? undefined, socket: r.server?.path, key } },
@@ -593,7 +594,7 @@ function isWorkerPlace(root: string, place: string): boolean {
 }
 
 /** What a worker session is told about itself, after its type's brief. */
-export function workerPrompt(type: WorkerType, agent: Agent, cmd: string, network?: string): string {
+export function workerPrompt(type: WorkerType, agent: Agent, cmd: string, network?: string, carried: { command: string; cwd: string }[] = []): string {
   const what = [agent.task_id ? `task ${agent.task_id}` : undefined, agent.stream_id ? `stream ${agent.stream_id}` : undefined].filter(Boolean).join(", ");
   return [
     type.brief,
@@ -609,6 +610,14 @@ export function workerPrompt(type: WorkerType, agent: Agent, cmd: string, networ
     "background, wait for it to finish before you write that message.",
     `If you ask the owner something, the answer is not sent to you. Go on with other work in your task, and look for it with \`${cmd} question list\``,
     "or by trying again. If nothing is left to do without it, commit what you have and end: a new worker goes on here once it is answered.",
+    // An Allow the worker before this one never used (#617): only the exact line can use it.
+    ...carried.flatMap((c) => [
+      "",
+      `The owner allowed this command for your task before you started, and it has not run. If you still need it, run it exactly as written, as its own command, from ${c.cwd}. It runs once; any other line asks the owner again.`,
+      "```",
+      c.command,
+      "```",
+    ]),
   ].join("\n");
 }
 

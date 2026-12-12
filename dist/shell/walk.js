@@ -258,7 +258,7 @@ const FROM_STDIN = { text: "<stdin>", dynamic: true };
 const arg = (w) => ({ text: w.text, dynamic: w.expands || w.braces, pattern: w.pattern, source: w.source });
 /** A word's glob source; a word Orchid made (xargs' input) is read as written, its globs live. */
 const sourceOf = (a) => a.source ?? a.text;
-const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}) });
+const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}), ...(at.tmpdir ? { tmpdir: at.tmpdir } : {}) });
 /**
  * Calls `visit` on every view of every simple command in `command`: as written, then with each
  * wrapper peeled off (`env`, `timeout 60`, `xargs`, `flock`, `orchid run ... --`), and inside
@@ -268,7 +268,7 @@ const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: 
 export function walkCommands(command, cwd, visit, unsure, depth = 0, redirect, assign, options = {}) {
     // A command that names CDPATH anywhere (`CDPATH=~ cd .ssh`, `export CDPATH`) may set it.
     const cdpath = options.cdpath === true || command.includes("CDPATH");
-    return walkScript(command, { dir: cwd, env: {}, stack: [], ...(cdpath ? { cdpath } : {}) }, { visit, unsure, redirect, assign }, depth);
+    return walkScript(command, { dir: cwd, env: {}, stack: [], ...(cdpath ? { cdpath } : {}), ...(options.tmpdir ? { tmpdir: options.tmpdir } : {}) }, { visit, unsure, redirect, assign }, depth);
 }
 function walkScript(command, at, w, depth) {
     if (depth >= LIMIT)
@@ -466,17 +466,32 @@ function cdOperands(args) {
     }
     return args.slice(i);
 }
+/** Where the command a plain wrapper (WRAPPERS) runs starts among its words: past its options, and timeout's or nice's number. */
+function wrappedAt(name, words) {
+    let i = 1;
+    while (i < words.length && words[i].text.startsWith("-"))
+        i += /^-(n|s|k|u|g|o|e|signal|kill-after)$/.test(words[i].text) ? 2 : 1;
+    // timeout and nice take a duration or a number before the command.
+    if ((name === "timeout" || name === "nice") && /^\d/.test(words[i]?.text ?? ""))
+        i++;
+    return i;
+}
+/** The first word after a cd's options: the folder it names. */
+const a0 = (args) => cdOperands(args)?.[0];
 /** A `cd`, `pushd` or `popd`: moves `at`; true when it was one. */
 function moveDir(name, args, at) {
+    const tmp = a0(args) && at.tmpdir ? /^\$\{?TMPDIR\}?((?:\/[\w.@+-]+)*)\/?$/.exec(a0(args).text) : null;
     const named = (a) => a === undefined
         ? homedir()
-        : a.dynamic && !/^(~|\$HOME|\$\{HOME\})/.test(a.text)
-            ? UNKNOWN
-            : at.cdpath && searchesCdpath(a.text)
+        : tmp && a === a0(args) && !tmp[1].split("/").includes("..")
+            ? path.join(at.tmpdir, tmp[1])
+            : a.dynamic && !/^(~|\$HOME|\$\{HOME\})/.test(a.text)
                 ? UNKNOWN
-                : a.source === undefined
-                    ? expandPath(at.dir, a.text)
-                    : literalPlace(at.dir, a.source);
+                : at.cdpath && searchesCdpath(a.text)
+                    ? UNKNOWN
+                    : a.source === undefined
+                        ? expandPath(at.dir, a.text)
+                        : literalPlace(at.dir, a.source);
     const target = (a) => cdPlace(named(a));
     if (name === "cd") {
         // No operand, or only `--`, is HOME; more than one is an error in bash and a substitution in zsh.
@@ -587,7 +602,9 @@ function walkCommandIn(cmd, at, w, depth) {
         // A wrapper's own options decide which word is the command it runs, and a shell's which is its
         // script (round 11): a word bash may still rewrite there (`timeout -* git push`, `sh -* x`) leaves
         // the command unknown, so the text checks below read only words bash leaves as written.
-        if ((name === "env" || name === "xargs" || name === "flock" || name === "watch" || WRAPPERS.has(name) || SHELLS.has(name)) && words.slice(1).some((x) => x.dynamic || mayExpand(sourceOf(x)))) {
+        // A plain wrapper's words after the command it runs are that command's own, judged on the next turn (#617: `timeout 60 node "$f"`).
+        const own = WRAPPERS.has(name) ? wrappedAt(name, words) + 1 : words.length;
+        if ((name === "env" || name === "xargs" || name === "flock" || name === "watch" || WRAPPERS.has(name) || SHELLS.has(name)) && words.slice(1, own).some((x) => x.dynamic || mayExpand(sourceOf(x)))) {
             return w.unsure("unknown");
         }
         if (name === "env") {
@@ -640,13 +657,7 @@ function walkCommandIn(cmd, at, w, depth) {
             return script(words.slice(i), local, w, depth);
         }
         if (WRAPPERS.has(name)) {
-            let i = 1;
-            while (i < words.length && words[i].text.startsWith("-"))
-                i += /^-(n|s|k|u|g|o|e|signal|kill-after)$/.test(words[i].text) ? 2 : 1;
-            // timeout and nice take a duration or a number before the command.
-            if ((name === "timeout" || name === "nice") && /^\d/.test(words[i]?.text ?? ""))
-                i++;
-            words = words.slice(i);
+            words = words.slice(wrappedAt(name, words));
             continue;
         }
         // eval and source run commands in this shell that may move it (`eval cd src`, a sourced file):

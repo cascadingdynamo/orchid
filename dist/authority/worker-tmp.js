@@ -67,14 +67,25 @@ export function workerTmpDir(root, agent, host) {
     const inCache = path.join(sessionCacheDir(root, agent), "tmp");
     if (tmpFits(inCache, h.platform))
         return inCache;
-    const project = hash(h.real(root));
-    const names = [...(PLAIN.test(agent) && agent !== "." && agent !== ".." ? [agent] : []), `h-${hash(agent)}`];
-    const candidates = workerTmpRoots(host).flatMap((r) => names.map((n) => path.posix.join(r, project, n)));
+    const candidates = tmpCandidates(h.real(root), agent, host);
     const fit = candidates.find((c) => tmpFits(c, h.platform));
     // Unreachable while /tmp is short: its candidate is under 70 bytes.
     if (!fit)
         throw new Error(`No temp folder for ${agent} leaves room for the sandbox's sockets within this system's limit of ${socketLimit(h.platform)} bytes (tried ${[inCache, ...candidates].join(", ")}).`);
     return fit;
+}
+/** The folders in the per-user roots workerTmpDir may choose for `agent` of the project whose real path is `real`. */
+function tmpCandidates(real, agent, host) {
+    const names = [...(PLAIN.test(agent) && agent !== "." && agent !== ".." ? [agent] : []), `h-${hash(agent)}`];
+    return workerTmpRoots(host).flatMap((r) => names.map((n) => path.posix.join(r, hash(real), n)));
+}
+/**
+ * Whether `dir` is a temp folder workerTmpDir may give `agent` of the project at `root` (#617). A
+ * hook reads the worker's TMPDIR from its environment; this holds it to that agent's own folder.
+ */
+export function isWorkerTmpOf(root, agent, dir, host) {
+    const h = host ?? thisHost();
+    return dir === path.join(sessionCacheDir(root, agent), "tmp") || tmpCandidates(h.real(root), agent, host).includes(dir);
 }
 /**
  * Make the per-user roots before any session's sandbox is planned, so every plan can hide them (a

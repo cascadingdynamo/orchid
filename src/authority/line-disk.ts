@@ -221,7 +221,7 @@ function nameOf(word: Arg, dir: string, spelled = true): Name[] | undefined {
 }
 
 /** The words of a command as the table reads them: a word Orchid made (xargs' input) may be any name. */
-function argsOf(words: string[], dynamic: boolean[], sources: string[]): Arg[] {
+export function argsOf(words: string[], dynamic: boolean[], sources: string[]): Arg[] {
   return words.slice(1).map((text, k) => {
     const source = sources[k + 1] ?? text;
     return dynamic[k + 1] && !mayExpand(source) ? { text, source: "*", made: true } : { text, source };

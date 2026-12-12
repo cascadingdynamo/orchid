@@ -24,7 +24,7 @@ import { SandboxStillWider, SessionLife, sessionStartOptions } from "./session-s
 import { giveTaskBack, refuseWorker, supervisedSpawnProblem, WorkerPool } from "./workers.js";
 import { SOCKET_VAR } from "../daemon/rpc.js";
 import { endedByEnvironment, healAfterFailure, noteStream } from "../streams/heal.js";
-import { decidePermission, sandboxIsControl } from "./permissions.js";
+import { decidePermission, sandboxIsControl, summarizeInput } from "./permissions.js";
 import { forgetSession, ORCHID_SUPERVISOR_ASKER, recordSession, tagWorkerCommand, untagWorkerCommand } from "../authority/index.js";
 import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
 import { orchidRoot } from "../update/update.js";
@@ -35,6 +35,7 @@ import { loadProblems, readLoaded, saveLoaded, skillNameOf, skillRunsCode } from
 import { CHECK_AGAIN, clearEnvHold, ENV_CAUSES, envCauseText, envResolvedText, envHolds, envFixParts, envTag, isCheckAgain, probePassed, probeUnresolved, setHoldQuestion, deferHeal, takeDeferredHeal, sinceText, startEnvCheck } from "../streams/env-hold.js";
 import { approve, backupTick, before, isSandboxFailure, planSandbox, prepareSandbox, sandboxStartFailure, WRITING_TOOLS } from "./sandboxing.js";
 import { askForHost, refusedHosts } from "../authority/network.js";
+import { workerTmpDir } from "../authority/worker-tmp.js";
 import { MODE_SETTING } from "../authority/sandbox.js";
 import { oneLine } from "../ledger/answer-how.js";
 /**
@@ -829,7 +830,7 @@ export class Supervisor {
             const watched = WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, this.ledger, (text) => this.alert("backupFailed", text)) : undefined;
             // The policy tells a worker by its agentId: a worker session's is its own session.
             const d = decidePermission(tool, asked, { ...ctx, agentId: worker?.session ?? ctx.agentId, worktree: agent?.worktree_path ?? undefined, cwd, root: project.paths.root, state: watched?.state, restricted: life.plan.mode === "restricted", // A subagent has no sandbox of its own, so nothing keeps it in its place.
-                sandboxed: (worker !== undefined || !ctx.agentId) && life.plan.mode === "sandboxed" && !input.dangerouslyDisableSandbox && sandboxIsControl(config, [cwd, project.paths.root], this.ownEnv()), env: this.ownEnv(), skill: codeSkill }, config);
+                sandboxed: (worker !== undefined || !ctx.agentId) && life.plan.mode === "sandboxed" && !input.dangerouslyDisableSandbox && sandboxIsControl(config, [cwd, project.paths.root], this.ownEnv()), env: this.ownEnv(), skill: codeSkill, tmp: worker ? workerTmpDir(project.paths.root, worker.agent) : undefined }, config);
             const allowed = () => (tool === "Bash" && ids ? { allow: true, updatedInput: { ...input, command: tagWorkerCommand(String(input.command ?? ""), ids) } } : { allow: true });
             if (d.allow)
                 return allowed();
@@ -2260,10 +2261,6 @@ export class Supervisor {
     }
 }
 export { writeOrchidShim } from "./session-env.js";
-function summarizeInput(input) {
-    const text = typeof input.command === "string" ? input.command : JSON.stringify(input);
-    return text.slice(0, 300);
-}
 function windowName(window) {
     switch (window) {
         case "five_hour":

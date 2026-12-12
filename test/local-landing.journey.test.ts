@@ -6,6 +6,7 @@ import { runCli } from "../src/cli/app.js";
 import { startDaemon, type Daemon } from "../src/daemon.js";
 import { FakeChatClient } from "../src/discord/fake.js";
 import { idleState } from "../src/actors/index.js";
+import { runningTicks } from "../src/db/ticks.js";
 import { FakeSessionRunner, type FakeSession } from "../src/supervisor/fake.js";
 import { git, stubHome, tempDir, testEnv } from "./helpers.js";
 import { noRealRun, realSandboxMissing, startRuntime } from "./real-sandbox.js";
@@ -141,6 +142,11 @@ async function world() {
   const runner = new FakeSessionRunner((_, s) => (s.options.env.ORCHID_ROLE === "worker" ? new Promise<void>((r) => turns.set(s, r)) : undefined));
   const daemon: Daemon = await startDaemon({ projects: [{ name: "proj", root }], runner, chat: { client: chat, ownerId: "owner" }, log: () => {} });
   const rp = daemon.projects[0]!;
+  // The journey runs the roadmap check itself (daemon.roadmap()): the minute tick that also runs it
+  // would land wherever a slow run reaches the minute, and turn Maintenance on before the step that checks it (#619).
+  const minute = runningTicks().filter((t) => t.label === "daemon schedules");
+  expect(minute).toHaveLength(1);
+  minute[0]!.stop();
   return {
     root, chat, runner, daemon, ledger: rp.project.ledger,
     orch: runner.sessions[0]!,

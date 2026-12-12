@@ -128,6 +128,8 @@ export interface EditRequest {
   root: string;
   /** A worker's worktree, when known. */
   worktree?: string;
+  /** A worker's own temp folder (its TMPDIR), when known: it may edit there too (#617). */
+  tmp?: string;
 }
 
 /**
@@ -520,6 +522,8 @@ function editProblemIn(req: EditRequest): string | undefined {
   if (device) return device;
   const abs = path.isAbsolute(file) ? file : (req.worktree ?? req.root) + path.sep + file;
   const inTree = req.worktree ? inside(req.worktree, abs) : undefined;
+  // The worker's own temp folder holds nothing of the owner's or of Orchid's; links are followed (inside reads real paths).
+  if (req.kind === "worker" && req.tmp && inTree === undefined && inside(req.tmp, abs) !== undefined) return undefined;
   if (req.kind === "worker" && req.worktree && inTree === undefined) return `${file} is outside your worktree (${req.worktree}). Workers edit only inside their own worktree.`;
   const rel = inTree ?? inside(req.root, abs);
   if (rel === undefined) return req.kind === "worker" ? undefined : `${file} is outside the project.`;

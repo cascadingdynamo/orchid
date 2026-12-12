@@ -120,6 +120,51 @@ export function mayRunGit(command, parsed, start) {
     }
     return undefined;
 }
+const SCRIPT_SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
+/** `bash "$TMPDIR/run.sh"`: a shell whose only words the shell works out name a file in the session's temp folder (`tmp`), so it runs a script as `bash ./run.sh` does. */
+export function shellOfTmpScript(words, dynamic, tmp) {
+    if (!SCRIPT_SHELLS.has(words[0] ?? ""))
+        return false;
+    // Plain options, never -c (a command string), then the script; its own arguments are the script's, as for `./x.sh "$PWD"`.
+    let i = 1;
+    while (i < words.length && !dynamic[i] && words[i].startsWith("-") && words[i] !== "--") {
+        if (/^-[a-zA-Z]*c|^--/.test(words[i]) && words[i] !== "--")
+            return false;
+        i++;
+    }
+    if (words[i] === "--")
+        i++;
+    return i < words.length && !!dynamic[i] && tmp(words[i]);
+}
+/**
+ * For a sandboxed worker in its own worktree (#617 review): whether git may run on a line Orchid
+ * parsed. Only a word that is git (any case, quotes removed), a command name the shell works out,
+ * `eval`, or a shell whose script a variable names (`tmp(word)` aside: the session's temp folder)
+ * counts; a wrapper's or shell's other words the walk can't follow don't, as the OS sandbox holds
+ * them. Unparsed lines keep mayRunGit's answer.
+ */
+export function sandboxedMayRunGit(command, parsed, start, tmp) {
+    const plain = mayRunGit(command, parsed, start);
+    if (!plain || !parsed.ok)
+        return plain;
+    let shellOfTmp = false;
+    const found = walkCommands(command, start, (words, _at, _depth, dynamic) => {
+        const name = words[0] ?? "";
+        shellOfTmp = false;
+        if (words.some((w) => /^git$/i.test(w.split(/[\\/]/).at(-1) ?? "")) || dynamic[0] || name === "eval")
+            return true;
+        if (SCRIPT_SHELLS.has(name) && words.slice(1).some((w, i) => dynamic[i + 1])) {
+            if (shellOfTmpScript(words, dynamic, tmp))
+                shellOfTmp = true;
+            else
+                return true;
+        }
+        return undefined;
+    }, 
+    // What the walk can't follow: only a shell running a script in the temp folder, just judged, is no sign of git.
+    () => !shellOfTmp);
+    return found ? plain : undefined;
+}
 /** Every way a line that may run git breaks the grammar. Assumes mayRunGit; git's own options are judged elsewhere. */
 export function gitLineProblems(parsed, how, sandboxed = false) {
     if (!parsed.ok)

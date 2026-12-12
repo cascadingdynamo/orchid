@@ -1,3 +1,4 @@
+import { isWorkerTmpOf } from "../authority/worker-tmp.js";
 import { HOOK_EVENTS, type HookName } from "./hook-set.js";
 import { checking } from "../streams/blind-review.js";
 import { execGit } from "../git/daemon-git.js";
@@ -7,7 +8,7 @@ import { isMainPlace, writeExclude } from "../git/admin.js";
 import { agentPlaceOf } from "../git/daemon-git.js";
 import { SANDBOX_PLACEHOLDERS } from "../git/owner-files.js";
 import { workerStartRefusal } from "../actors/index.js";
-import { bashPrograms, judgeBash, sandboxIsControl } from "../supervisor/permissions.js";
+import { bashPrograms, judgeBash, sandboxIsControl, summarizeInput } from "../supervisor/permissions.js";
 import { checkAfterEdit, editProblem, isAgentEnv, keepBeforeEdit, shellAuthorityProblem, tagWorkerCommand, tryReal, type Actor, type EditRequest } from "../authority/index.js";
 import { getPurpose, purposeSection } from "../direction/purpose.js";
 import { commentsInText } from "../maintenance/comments.js";
@@ -486,7 +487,9 @@ function editRequest(payload: HookPayload, ctx: HookContext): EditRequest {
   const role = hookRole(payload, ctx);
   const agent = hookAgent(payload, ctx);
   const worktree = role === "worker" ? (agent?.worktree_path ?? linkedWorktree(payload.cwd, ctx.project.paths.root)) : undefined;
-  return { kind: role, tool: payload.tool_name ?? "", input: (payload.tool_input ?? {}) as Record<string, unknown>, root: ctx.project.paths.root, worktree };
+  // Its TMPDIR, only Orchid sets it, and only when it is this agent's own temp folder (isWorkerTmpOf).
+  const tmp = role === "worker" && agent && ctx.env.TMPDIR && isWorkerTmpOf(ctx.project.paths.root, agent.id, ctx.env.TMPDIR) ? ctx.env.TMPDIR : undefined;
+  return { kind: role, tool: payload.tool_name ?? "", input: (payload.tool_input ?? {}) as Record<string, unknown>, root: ctx.project.paths.root, worktree, ...(tmp ? { tmp } : {}) };
 }
 
 /**
@@ -686,7 +689,7 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
         if (!all.ok) problem = all.problem;
       }
       if (problem) {
-        ctx.project.ledger.logEvent("guard.denied", { tool, rule: "shell_authority", command: String(input.command ?? "").slice(0, 300) }, "hook");
+        ctx.project.ledger.logEvent("guard.denied", { tool, rule: "shell_authority", command: summarizeInput(input), reason: problem }, "hook");
         return deny(`Orchid: ${problem}`);
       }
     }

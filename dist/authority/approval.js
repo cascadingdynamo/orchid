@@ -68,11 +68,35 @@ function fromEndedWorker(ledger, ask) {
     const me = started.filter((s) => s.agent === ask.agent).at(-1);
     if (!me?.task)
         return undefined;
-    const ended = new Set(started.filter((s) => s.agent !== ask.agent && s.task === me.task && s.place === me.place && !sessionOpen(ledger, String(s.session))).map((s) => s.agent));
+    const ended = endedPeers(ledger, me.task, String(me.place), ask.agent);
     const about = askDigest(ask);
     const last = ledger.eventsSince(0, "approval.asked").filter((e) => e.payload.about === about && (e.payload.agent === ask.agent || ended.has(String(e.payload.agent)))).at(-1);
     const q = last && ledger.getQuestion(Number(last.payload.question));
     return q && (q.status === "open" || (ownerAnswered(q) && !q.acted_at)) ? q : undefined;
+}
+/** The other workers started for `task` in `place` whose sessions Orchid no longer has open, by its own worker.started records. */
+function endedPeers(ledger, task, place, agent) {
+    const started = ledger.eventsSince(0, "worker.started").map((e) => e.payload);
+    return new Set(started.filter((s) => s.agent !== agent && s.task === task && s.place === place && !sessionOpen(ledger, String(s.session))).map((s) => s.agent));
+}
+/**
+ * The commands the owner allowed for an ended worker of `task` in `place` that never ran (#617): a
+ * restart ends the worker that asked, and its replacement writes its own line, which the carry-over
+ * (fromEndedWorker) can't match. Told to the replacement, so it can run the exact line once; any
+ * other line, or the same line once the circumstances changed, asks again.
+ */
+export function carriedApprovals(ledger, task, place, agent) {
+    const ended = endedPeers(ledger, task, place, agent);
+    const out = new Map();
+    for (const e of ledger.eventsSince(0, "approval.asked")) {
+        const p = e.payload;
+        if (!ended.has(p.agent) || !p.about || typeof p.command !== "string" || p.command.length >= 500)
+            continue;
+        const q = ledger.getQuestion(Number(p.question));
+        if (q?.answer === ALLOW && ownerAnswered(q) && !q.acted_at)
+            out.set(q.id, { question: q.id, command: p.command, cwd: String(p.cwd) });
+    }
+    return [...out.values()];
 }
 /**
  * Where this exact invocation stands: an owner answer not used yet (approved or denied, and now
