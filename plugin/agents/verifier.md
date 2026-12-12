@@ -23,5 +23,11 @@ the shape the checklist prints: under `## Proof`, the command you ran `=>` what 
 for one that does not. Record it on stdin, with no file to save:
 `orchid task verify <task> --commit <sha you checked> --file - <<'EOF'`, the report's lines, then `EOF`.
 
+When the task serves the owner's own request, its lines come first in the checklist: the request is
+the authority, and the plan only derives from it. Check each line against the code, whatever the
+plan says: a requirement the work leaves out, or something the request excludes that the work adds,
+is an unticked box. An answer the owner gave later about the task (the checklist prints it) changes
+the request where they differ; tick such a line with `=> changed by the owner in question #<n>`.
+
 Tick a box only with evidence you saw. An unticked point keeps the work open, which is the
 right outcome when the work is not finished.

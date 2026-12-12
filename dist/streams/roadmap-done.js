@@ -3,10 +3,19 @@ import { enterIdle, fixesAllowed, HOURS, idleState, leaveIdleOf, maintenanceKeep
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { roadmapRefs } from "../ledger/context.js";
 import { pendingBlindReviews } from "./blind-review.js";
-import { awaitingVerification } from "./verify.js";
+import { awaitingVerification, closeQuestion } from "./verify.js";
+import { isYes } from "../ledger/answers.js";
+import { objectiveOf } from "./checklist.js";
+import { workState } from "./work-state.js";
 import { nextWork, ROADMAP_MAY_BE_DONE } from "./next.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 import { roadmapPath } from "../authority/owner-files.js";
+import { ownerAnswered } from "../authority/tags.js";
+import { awaitedIntents, getIntent } from "../direction/intent.js";
+import { listGoals } from "../direction/goals.js";
+import { OwnerQueue } from "../discord/owner-queue.js";
+import { listPieces } from "../direction/plan-pieces.js";
+import { taskServes } from "../direction/serves.js";
 /** The roadmap's set of tasks when Orchid entered; after the owner resumes, the same set does not re-enter. */
 const FIRED_KEY = "idle.roadmapDone.fired";
 /** Set once the owner was told the forge could not confirm, so it is said once. */
@@ -41,32 +50,51 @@ export async function checkRoadmapDone(ledger, config, orchidDir, root, lookup, 
         // Queued work that is not a fix: a new ROADMAP task, or a task the owner added or promoted.
         const fresh = ledger.listTasks().find((t) => t.status !== "done" && t.status !== "dropped" && t.status !== "inbox" && !maintenanceKeeps(t));
         const section = fresh ? undefined : gaps(ledger, config, root)[0];
-        if (!fresh && !section)
+        // The owner answered a setup question they had left (#621): Orchid applies it outside Maintenance.
+        const plan = fresh || section ? false : planComing(ledger);
+        if (!fresh && !section && !plan)
             return {};
-        const what = fresh ? `${fresh.milestone || fresh.roadmap_ref ? "a new ROADMAP task" : "a new task"} (${fresh.id})` : `a new ROADMAP section (${section})`;
+        // Left for the owner's setup answer: if no task follows it, the same work may settle into Maintenance again.
+        if (plan)
+            ledger.setSetting(FIRED_KEY, undefined);
+        const what = fresh ? `${fresh.milestone || fresh.roadmap_ref ? "a new ROADMAP task" : "a new task"} (${fresh.id})` : section ? `a new ROADMAP section (${section})` : "the owner's answer about what comes next";
         return leaveIdleOf(ledger, ROADMAP_DONE, what) ? { changed: "left" } : {};
     }
-    // No roadmap, or nothing on it: nothing was planned, which is not the same as done.
-    if (!root || !existsSync(roadmapPath(root, config)) || !tasks.length)
+    // No ROADMAP task: an objective the owner asked for on its own (#621) is the planned work, once
+    // all of it is done. Nothing asked for and nothing on the roadmap is nothing planned, not done.
+    const roadmap = !!root && existsSync(roadmapPath(root, config)) && tasks.length > 0;
+    const asked = roadmap ? [] : requestedTasks(ledger);
+    if (!roadmap && (!asked.length || planComing(ledger)))
         return {};
     // Through a working-hours Idle: its "wait" says nothing about whether the roadmap is done (#415).
     const next = nextWork(ledger, config, orchidDir, root, { throughHours: true });
-    if (next.action !== "wait" || next.reason !== ROADMAP_MAY_BE_DONE)
+    if (next.action !== "wait" || !next.reason.startsWith(ROADMAP_MAY_BE_DONE))
         return {};
     if (ledger.listStreams().some((s) => s.status === "open" || s.status === "review"))
         return {};
-    if (ledger.listTasks().some((t) => t.status !== "done" && t.status !== "dropped"))
+    // An owner message not yet delivered, or whose turn is still running, may be new work.
+    if (new OwnerQueue(ledger).list().length)
         return {};
+    // Inbox items wait for the owner's promote; they are named in the line, never waited on (#621).
+    if (ledger.listTasks().some((t) => t.status !== "done" && t.status !== "dropped" && t.status !== "inbox"))
+        return {};
+    const inbox = ledger.listTasks().filter((t) => t.status === "inbox").length;
     // Work that landed is not done until it is checked: in Idle nobody would be started to check it (#608).
     if (awaitingVerification(ledger).length || pendingBlindReviews(ledger).length)
         return {};
-    const signature = tasks
+    // The whole request is checked on its objective's root (#620): not done until that check passed on main.
+    // A root the owner closed anyway through the close question is settled, with what was left unverified named (#620).
+    const roots = asked.filter((t) => objectiveOf(ledger, t)?.root.id === t.id && workState(ledger, t) !== "verified");
+    if (roots.some((t) => !isYes(closeQuestion(ledger, t))))
+        return {};
+    const unverified = roots.flatMap((t) => ledger.listEvents({ kind: "task.verify_failed", limit: 100_000 }).filter((e) => e.payload.task === t.id).at(-1)?.payload.wrong ?? []);
+    const signature = (roadmap ? tasks : asked)
         .map((t) => t.id)
         .sort()
         .join(",");
     if (ledger.getSetting(FIRED_KEY) === signature)
         return {};
-    const withIssue = tasks.filter((t) => t.issue !== null);
+    const withIssue = (roadmap ? tasks : asked).filter((t) => t.issue !== null);
     let problem;
     if (withIssue.length && !lookup)
         problem = "no forge is set up for this project";
@@ -92,8 +120,38 @@ export async function checkRoadmapDone(ledger, config, orchidDir, root, lookup, 
     }
     ledger.setSetting(UNCONFIRMED_KEY, undefined);
     ledger.setSetting(FIRED_KEY, signature);
-    return enterIdle(ledger, ROADMAP_DONE, now) ? { changed: "entered" } : {};
+    if (!enterIdle(ledger, ROADMAP_DONE, now, roadmap ? undefined : { asked: asked.map((t) => t.title), inbox, unverified }))
+        return {};
+    return roadmap ? { changed: "entered" } : { changed: "entered", say: requestDoneLine(asked.map((t) => t.title), inbox, unverified) };
 }
+/**
+ * The owner's own objective when there is no ROADMAP task (#621): the tasks that serve their request
+ * (a Discord message, an issue, a task they added or promoted), less fix work Maintenance keeps.
+ */
+function requestedTasks(ledger) {
+    return ledger.listTasks().filter((t) => t.status !== "dropped" && t.status !== "inbox" && !maintenanceKeeps(t) && !t.parent && taskServes(ledger, t)?.kind === "request");
+}
+/**
+ * New planned work is on its way: an answer the owner gave about the next release or scope that Orchid
+ * has not applied yet, or plan pieces still being drafted or asked. Setup questions the owner left
+ * open hold nothing: they are not asked again, and leaving them is not a plan.
+ */
+function planComing(ledger) {
+    const pieces = listPieces(ledger);
+    // An applied answer about the next release, with nothing drafted from it yet: the orchestrator drafts next.
+    const drafting = !!getIntent(ledger, "release") && !listGoals(ledger).length && !pieces.length;
+    return drafting || awaitedIntents(ledger).some(ownerAnswered) || pieces.some((p) => p.status === "draft" || p.status === "asked");
+}
+/** What the owner is told once, when the work they asked for is done and Orchid settles into Maintenance (#621). */
+export function requestDoneLine(titles, inbox = 0, unverified = []) {
+    const named = titles.slice(0, 3).join("; ") + (titles.length > 3 ? `; and ${titles.length - 3} more` : "");
+    const how = unverified.length ? `It is merged and reviewed. You closed it anyway with these requirements unverified: ${unverifiedList(unverified)}.` : "It is merged, verified and reviewed.";
+    return `What you asked for is done: ${named}. ${how} Orchid is in Maintenance: reproduced bug and security fixes still run. A new request goes to your inbox, and promoting it, or Resume, starts development again.${inboxLine(inbox)}`;
+}
+/** The requirements a closed-anyway check left, as the owner reads them. */
+export const unverifiedList = (wrong) => wrong.map((w) => `"${w}"`).join("; ");
+/** The inbox items still waiting for the owner, said with the completion (#621). */
+export const inboxLine = (n) => (n ? ` ${n} finding${n === 1 ? "" : "s"} in the inbox wait${n === 1 ? "s" : ""} for you to promote or drop.` : "");
 /** The terminal's line for the roadmap-done Idle: on entering, and at each start while it lasts. */
 export function roadmapDoneLine(cmd = "orchid") {
     return `The roadmap is done: every ROADMAP task's issue is closed, so Orchid is in Maintenance. Reproduced bug and security fixes still run and open PRs still land; new features wait. A new ROADMAP task or \`${cmd} idle off\` resumes development.`;

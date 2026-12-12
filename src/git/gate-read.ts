@@ -474,6 +474,16 @@ export function treeClean(root: string): GateRead<boolean> {
   return ok(r.out === "");
 }
 
+/**
+ * The ignored files named `.env` or `.env.*` at any depth in the checkout at `place` (#622): what
+ * Orchid never removes with a clone, as git there (the place's mirror) ignores them.
+ */
+export function ignoredSecrets(place: string): GateRead<string[]> {
+  const r = run(place, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard"]);
+  if (!r.ok) return fail(r, `git could not list the ignored files in ${place}`);
+  return ok(r.out.split("\0").filter((f) => /^\.env(\..*)?$/.test(f.split("/").at(-1) ?? "")));
+}
+
 /** The URL of the remote `name`, or undefined when there is no such remote (`remote get-url` exits 2). */
 export function remoteUrl(root: string, name: string): GateRead<string | undefined> {
   const r = run(root, ["remote", "get-url", "--", name], [2], true, /^error: No such remote /);
@@ -621,7 +631,7 @@ export function mergeConflicts(root: string, a: string, b: string, empty: string
   return merged.ok ? ok(merged.out.conflicts) : pass(merged);
 }
 
-/** mergeConflicts' merge, with the merged tree's id too: a local landing commits it when nothing conflicts. */
+/** mergeConflicts' merge, with the merged tree's id too: a local landing compares it with a sync merge (onlyMainMerged). */
 export function mergedTree(root: string, a: string, b: string, empty: string): GateRead<{ tree: string; conflicts: string[] }> {
   // Read right before the merge, by the merge itself: no caller can merge without the overrides.
   const drivers = mergeDrivers(root);

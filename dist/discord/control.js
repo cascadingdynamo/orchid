@@ -645,10 +645,11 @@ export class ControlBot {
         const card = m.channelId === this.ids.inbox;
         const url = card ? undefined : this.links.messageUrl(m.channelId, m.id);
         const linked = (t) => (url ? `[Their message: ${url}. A task they ask for in it is filed with --serves "request:${url}".]\n${t}` : t);
-        const ticket = sup.sendFromHuman(linked(text), true);
         // Never a question's card: its text is Orchid's, and a saved relay stands for the owner's own message (src/direction/serves.ts).
+        // Saved before it is sent, so a task the turn files for it can already name it (#620).
         if (!card)
             this.saveRelay(m.id, { channelId: m.channelId, text: original, done: false });
+        const ticket = sup.sendFromHuman(linked(text), true);
         if (!restored && !card)
             this.ledger.setSetting(`relay.latest:${m.channelId}`, m.id);
         if (!ticket)
@@ -1816,7 +1817,7 @@ export class ControlBot {
         const s = /^s:([^:]+):notnow$/.exec(customId);
         if (s)
             return this.onNotNow(s[1], reply);
-        const m = /^q:(\d+):(approve|reject|later|run|decline|change|note|form|o\d+)$/.exec(customId);
+        const m = /^q:(\d+):(approve|reject|later|run|decline|change|note|form|take|o\d+)$/.exec(customId);
         if (!m)
             return;
         const q = this.ledger.getQuestion(Number(m[1]));
@@ -1832,7 +1833,7 @@ export class ControlBot {
         if (action === "note")
             return form(`q:${q.id}:note`, `Note on question #${q.id}`, "Your note");
         if (action === "form")
-            return form(`q:${q.id}:form`, `Question #${q.id}`, q.text, q.status === "answered" ? (q.answer ?? undefined) : undefined);
+            return form(`q:${q.id}:form`, `Question #${q.id}`, q.text, q.status === "answered" ? (q.answer ?? undefined) : (q.recommended ?? undefined));
         if (action === "change") {
             if (!this.canChange(q)) {
                 await this.redraw(q);
@@ -1857,7 +1858,7 @@ export class ControlBot {
         }
         if (action === "run")
             return this.runOwnerAction(q, reply);
-        const answer = action === "approve" ? "Approved" : action === "reject" ? "Rejected" : action === "decline" ? "Declined" : q.options[Number(action.slice(1))];
+        const answer = action === "approve" ? "Approved" : action === "reject" ? "Rejected" : action === "decline" ? "Declined" : action === "take" ? (q.kind === "text" ? (q.recommended ?? undefined) : undefined) : q.options[Number(action.slice(1))];
         if (answer === undefined)
             return reply("That option no longer exists.");
         await this.settle(q, answer);

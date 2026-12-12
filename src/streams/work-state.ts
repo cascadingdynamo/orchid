@@ -68,6 +68,11 @@ export function clearLanding(ledger: Ledger, taskId: string): void {
   if (ledger.getSetting(verifiedKey(taskId))) ledger.setSetting(verifiedKey(taskId), "");
 }
 
+/** Forget a verification only: later work landed that it did not check (#620). */
+export function forgetVerification(ledger: Ledger, taskId: string): void {
+  if (ledger.getSetting(verifiedKey(taskId))) ledger.setSetting(verifiedKey(taskId), "");
+}
+
 export function verification(ledger: Ledger, taskId: string): Verification | undefined {
   return parse<Verification>(ledger.getSetting(verifiedKey(taskId)));
 }

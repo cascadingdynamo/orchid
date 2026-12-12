@@ -1,14 +1,14 @@
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { protectedHold, protectedFilesChanged, cleanUpMerged, markMerged, type LandEnv } from "./land.js";
-import { baseOf, landsLocally, streamTasks } from "./merge.js";
+import { baseOf, landsLocally, mainFirst, streamTasks } from "./merge.js";
 import { awaitingMerge } from "./next.js";
 import { preMergeHold } from "./pre-merge.js";
 import { spikeNeverLands } from "./spike.js";
 import { noteProtectedWrite } from "../authority/protected-write.js";
 import { runGit, spawnGit } from "../git/daemon-git.js";
 import { fromGit } from "../git/reported-path.js";
-import { blobAt, changedFiles, changes, commitAt, currentBranch, emptyTree, filteredFiles, isAncestor, mergedTree, mergeDrivers, mergeInputs, symbolicTarget, WORKTREE, type Checked } from "../git/gate-read.js";
+import { blobAt, changedFiles, changes, commitAt, currentBranch, emptyTree, filteredFiles, isAncestor, mergedTree, symbolicTarget, WORKTREE, type Checked } from "../git/gate-read.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { openWarnings } from "../ledger/warnings.js";
 import { GIT_OUTPUT, readText } from "../text/lines.js";
@@ -72,14 +72,20 @@ export function landApproved(env: LocalEnv): { stream: string; landing: LocalLan
   for (const { key, value } of ledger.settingsWithPrefix(LAND_APPROVED_PREFIX)) {
     const stream = key.slice(LAND_APPROVED_PREFIX.length);
     const s = ledger.getStream(stream);
-    if (!s || s.status === "merged" || s.status === "dropped" || builtCommit(ledger, root, stream) !== value) {
+    let sha = builtCommit(ledger, root, stream);
+    // A merge of main and nothing else (mainFirst's task): the owner's yes still covers it.
+    if (s && sha && sha !== value && awaitingMerge(ledger, s) && onlyMainMerged(root, env.config, value, sha)) {
+      ledger.setSetting(key, sha);
+      ledger.logEvent("stream.merge_approval_kept", { stream, approved: value, sha }, "supervisor");
+    } else sha = sha === value ? value : undefined;
+    if (!s || s.status === "merged" || s.status === "dropped" || !sha) {
       ledger.setSetting(key, undefined);
       ledger.setSetting(heldKey(stream), undefined);
       continue;
     }
     // Someone is at work in it again: what they make decides whether the yes still stands.
     if (!awaitingMerge(ledger, s)) continue;
-    const landing = landLocally(env, stream, value);
+    const landing = landLocally(env, stream, sha);
     if (landing.merged) {
       ledger.setSetting(key, undefined);
       ledger.setSetting(heldKey(stream), undefined);
@@ -91,6 +97,25 @@ export function landApproved(env: LocalEnv): { stream: string; landing: LocalLan
     out.push({ stream, landing });
   }
   return out;
+}
+
+/**
+ * Whether `built` is the approved commit with main merged in and nothing else: two parents, the
+ * approved one and a commit on main, and the very tree git's own merge of them makes. A conflict
+ * resolved by hand, or any fix after, changes the work, so it needs a new yes.
+ */
+function onlyMainMerged(root: string, config: LocalEnv["config"], approved: string, built: string): boolean {
+  const parents = runGit(["-C", root, "rev-list", "--parents", "-n", "1", "--end-of-options", built], { cwd: root, what: "git rev-list" });
+  if (!parents.ok) return false;
+  const [, ...ps] = parents.out.trim().split(" ");
+  const other = ps.length === 2 && ps.includes(approved) ? ps.find((x) => x !== approved) : undefined;
+  if (!other) return false;
+  const onMain = isAncestor(root, other, `refs/heads/${baseOf(config)}`);
+  const empty = emptyTree(root);
+  if (!onMain.ok || !onMain.out || !empty.ok) return false;
+  const merged = mergedTree(root, other, approved, empty.out);
+  const tree = runGit(["-C", root, "rev-parse", "--verify", "--end-of-options", `${built}^{tree}`], { cwd: root, what: "git rev-parse" });
+  return merged.ok && !merged.out.conflicts.length && tree.ok && tree.out.trim() === merged.out.tree;
 }
 
 const held = (who: LocalHold["who"], text: string): LocalLanding => ({ merged: false, hold: { who, text } });
@@ -134,19 +159,21 @@ export function landLocally(env: LocalEnv, stream: string, sha: string): LocalLa
   const onBranch = isAncestor(root, sha, `refs/heads/${s.branch}`);
   if (!onBranch.ok) return unread(onBranch);
   if (!onBranch.out) return held("stream", `${s.branch} no longer holds ${sha.slice(0, 7)}, the commit its checks passed on. Finish a task in the stream again.`);
+  const busy = gitUnderWay(root, base);
+  if (!busy.ok) return unread(busy);
+  if (busy.out) return held("owner", `You are in the middle of a Git ${busy.out}. Finish or abort it; Orchid then merges on its own.`);
+  // Its checks ran on an older main: main goes in and they run again before it lands (#622).
+  const behind = mainFirst(ledger, root, stream, sha, before);
+  if (behind) return held(behind.queued ? "orchid" : "stream", behind.text);
 
   const review = preMergeHold(ledger, root, config, stream, { headSha: sha, baseSha: before });
   if (review) return held(review.kind === "findings" ? "stream" : "orchid", review.text);
   const guarded = protectedHold(ledger, root, config, stream, { headSha: sha, baseSha: before });
   // Its question is the owner's one notice.
   if (guarded.hold) return held("orchid", guarded.hold);
-  const busy = gitUnderWay(root, base);
-  if (!busy.ok) return unread(busy);
-  if (busy.out) return held("owner", `You are in the middle of a Git ${busy.out}. Finish or abort it; Orchid then merges on its own.`);
 
-  const target = mergeTarget(root, before, sha, `Merge ${s.branch}`);
-  if ("hold" in target) return { merged: false, hold: target.hold };
-  const { commit } = target;
+  // main is in `sha` (mainFirst): main moves to the commit the checks passed on.
+  const commit = sha;
   const files = changedFiles(root, before, commit);
   if (!files.ok) return unread(files);
   const filtered = filteredFiles(root, before, commit);
@@ -187,27 +214,6 @@ export function landLocally(env: LocalEnv, stream: string, sha: string): LocalLa
   }
   const now = commitAt(root, baseRef);
   return now.ok && now.out === commit ? done(commit) : held("orchid", `Git did not move ${base} to ${commit.slice(0, 7)}.`);
-}
-
-/** The commit main moves to: the stream's own where main has not moved, else a merge of both, made without a checkout. */
-function mergeTarget(root: string, before: string, sha: string, message: string): { commit: string } | { hold: LocalHold } {
-  const bad = (r: Checked<unknown>) => ({ hold: { who: "orchid" as const, text: r.ok ? "" : `${r.why}. ${r.fix}` } });
-  const ff = isAncestor(root, before, sha);
-  if (!ff.ok) return bad(ff);
-  if (ff.out) return { commit: sha };
-  const empty = emptyTree(root);
-  if (!empty.ok) return bad(empty);
-  const drivers = mergeDrivers(root);
-  if (!drivers.ok) return bad(drivers);
-  const inputs = mergeInputs(root, before, sha, empty.out, drivers.out);
-  if (!inputs.ok) return bad(inputs);
-  if (inputs.out.picked.length) return { hold: { who: "owner", text: `Merging it would run merge programs your Git config names (${inputs.out.picked.join(", ")}) on the agents' work, outside the sandbox. Merge it yourself.` } };
-  const merged = mergedTree(root, before, sha, empty.out);
-  if (!merged.ok) return bad(merged);
-  const conflicts = [...new Set([...merged.out.conflicts, ...inputs.out.unmergeable])].sort();
-  if (conflicts.length) return { hold: { who: "stream", text: `It conflicts with main in ${listed(conflicts)}.` } };
-  const made = runGit(["-C", root, "commit-tree", merged.out.tree, "-p", before, "-p", sha, "-m", message], { cwd: root, what: "git commit-tree" });
-  return made.ok ? { commit: made.out.trim() } : { hold: { who: "owner", text: `${made.why}.` } };
 }
 
 const inTheWay = (files: string[]) =>

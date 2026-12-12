@@ -228,6 +228,10 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
     "  ways, write the reading you chose under Assumed reading and go on; ask the human one question only when the",
     "  other reading would change the design. If Easier next time names a foundation worth doing first, add it with",
     "  `--kind foundation` and make the feature depend on it. Each AC id must appear in a test the branch changes.",
+    `- The owner's request is the authority; a plan is derived from it (#620). \`${cmd} task show <id>\` quotes the message a task serves.`,
+    "  Before you ready a task, check its plan against that message: every explicit requirement kept (never a Non-goal), nothing it",
+    "  excludes added. Where they differ, correct the plan yourself. Ask the owner only for real ambiguity, infeasibility or a material",
+    `  trade-off, once, with \`${cmd} question ask --about task:<id>\`. The verifier checks every line of the request, so a plan that drops one fails.`,
     "  When a batch needs a new shared foundation, it lands as its own small PR first: add it with `--kind foundation` and make the batch's tasks `--depends` on it.",
     "  Batch by tier: high-risk work shares a stream only with high-risk work of the same bug class (#317), and low-risk work goes in a stream of its own.",
     "- Before specifying or building, ask whether a short spike would settle the uncertainty more cheaply: a visual UI,",
@@ -412,7 +416,9 @@ export function firstPlanSection(ledger: Ledger, cmd: string, openSections: numb
       "",
       `Wait for the owner's answers (questions ${awaited.map((q) => `#${q.id}`).join(", ")}) before drafting; do other work meanwhile.` +
         (answered.length ? ` The owner has answered ${answered.map((q) => `#${q.id}`).join(", ")}: Orchid applies the answers shortly, tells you, and they show here then.` : "") +
-        " Never apply an answer yourself. Once they show, draft with:",
+        " Never apply an answer yourself. When the owner's own message already says what a question asks (a detailed request names" +
+        ` the purpose, what to build or what to leave out), draft that answer from their words: \`${cmd} plan draft-answer <purpose|release|out-of-scope> "<text>" --why "<where they said it>"\`;` +
+        " they accept it in one press or leave it. Never make them repeat it, and never hold their request's work for these questions. Once answers show, draft with:",
       ...draftCommands(cmd),
     );
     return lines;

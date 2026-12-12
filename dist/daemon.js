@@ -9,7 +9,7 @@ import { builtCommit, landApproved, LAND_APPROVED_PREFIX, waitsForOwner } from "
 import { landReady } from "./streams/land.js";
 import { LAND_PASS_MS, landPassDone } from "./streams/pressure.js";
 import { bringBackStreams } from "./streams/bring-back.js";
-import { ledgerRecorder, liveBranches, openPrBranches, orchidBranches, tidyBranches } from "./git/branches.js";
+import { ledgerRecorder, liveBranches, openPrBranches, orchidBranches, placesInUse, tidyBranches } from "./git/branches.js";
 import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
@@ -231,7 +231,8 @@ export async function startDaemon(options) {
         const done = await checkRoadmapDone(r.project.ledger, cfg, r.project.paths.dir, r.project.paths.root, lookup);
         if (done.say)
             log(`[${r.entry.name}] ${done.say}`);
-        if (done.changed === "entered")
+        // A standalone objective's line (done.say) already says it is in Maintenance (#621).
+        if (done.changed === "entered" && !done.say)
             log(`[${r.entry.name}] ${roadmapDoneLine(cfg.hookCommand)}`);
         if (done.changed === "left")
             log(`[${r.entry.name}] new work is queued: Idle (roadmap done) is off, and development continues.`);
@@ -1081,7 +1082,7 @@ export async function startDaemon(options) {
                     const owned = orchidBranches(r.project.ledger);
                     const forge = options.forge ? options.forge(root) : projectForge(root, cfg);
                     const openPr = forge ? await openPrBranches(forge.pulls(), owned.keys()) : undefined;
-                    const report = tidyBranches({ root, remote: remoteOf(cfg), base: baseOf(cfg) }, { days: cfg.branches.archiveAfterDays, owned, openPr, keep: liveBranches(r.project.ledger), localOnly: spikeBranches(r.project.ledger), now, record: ledgerRecorder(r.project.ledger) });
+                    const report = tidyBranches({ root, remote: remoteOf(cfg), base: baseOf(cfg), inUse: placesInUse(r.project.ledger) }, { days: cfg.branches.archiveAfterDays, owned, openPr, keep: liveBranches(r.project.ledger), localOnly: spikeBranches(r.project.ledger), now, record: ledgerRecorder(r.project.ledger) });
                     if (report.done.length || report.left.length) {
                         r.project.ledger.logEvent("branches.tidied", { done: report.done, left: report.left }, "branchTidy");
                         act(r, "branchTidy", `Branches: ${[...report.done, ...report.left].join("; ")}.`);

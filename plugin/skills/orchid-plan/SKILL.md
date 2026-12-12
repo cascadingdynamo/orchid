@@ -7,8 +7,12 @@ description: Write the plan for an Orchid task before work starts (.orchid/plans
 
 Orchid's planned → ready gate reads this file, so the headings must be exactly these.
 
-1. Read the task: `orchid task show <id>` (title, roadmap section, linked issue), and the
-   stream's notes if it belongs to one (`.orchid/streams/<stream>/NOTES.md`).
+1. Read the task: `orchid task show <id>` (title, roadmap section, linked issue, and the owner's
+   request quoted when it serves one), and the stream's notes if it belongs to one
+   (`.orchid/streams/<stream>/NOTES.md`). The owner's request is the authority: keep every explicit
+   requirement in it (never under Non-goals) and add nothing it excludes. Where the request is
+   ambiguous, infeasible or a material trade-off, ask once (`orchid question ask --about task:<id>`); otherwise
+   decide and write the reading under Assumed reading. The verifier checks every line of the request.
 2. Look at what exists before planning anything new: `orchid catalog --query <words>`.
 3. Write `.orchid/plans/<id>.md`:
 

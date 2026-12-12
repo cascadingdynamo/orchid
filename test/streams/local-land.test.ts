@@ -101,27 +101,19 @@ describe("the owner's yes merges a finished stream into local main (#609)", () =
     expect(git(t.repo, "log", "-1", "--format=%s", "feat/web"), "the later commit is kept on its branch").toBe("feat: late");
   });
 
-  it("merges beside work that landed meanwhile", async () => {
-    const t = await built({ "shared.txt": "ONE\ntwo\nthree\n" });
-    writeFileSync(path.join(t.repo, "other.txt"), "other\n");
-    git(t.repo, "add", "other.txt");
-    git(t.repo, "commit", "-q", "-m", "other");
-    const between = t.main();
-    expect(landLocally(t.env, "web", t.sha)).toMatchObject({ merged: true });
-    expect(git(t.repo, "log", "-1", "--format=%P")).toBe(`${between} ${t.sha}`);
-    expect(readText(path.join(t.repo, "shared.txt"))).toBe("ONE\ntwo\nthree\n");
-    expect(git(t.repo, "status", "--short", "--untracked-files=no")).toBe("");
-  });
-
-  it("gives a conflict back to the stream", async () => {
-    const c = await built({ "shared.txt": "ONE\ntwo\nthree\n" });
-    writeFileSync(path.join(c.repo, "shared.txt"), "uno\ntwo\nthree\n");
-    git(c.repo, "commit", "-q", "-am", "uno");
-    const main = c.main();
-    expect(landLocally(c.env, "web", c.sha)).toMatchObject({ merged: false, hold: { who: "stream", text: "It conflicts with main in shared.txt." } });
-    expect(c.main()).toBe(main);
-    expect(readText(path.join(c.repo, "shared.txt"))).toBe("uno\ntwo\nthree\n");
-    expect(git(c.repo, "status", "--short", "--untracked-files=no")).toBe("");
+  it("never merges where main moved meanwhile, clean or conflicting: main goes into the stream and its checks run again first (#622)", async () => {
+    for (const mainText of ["one\ntwo\nthree\nfour\n", "uno\ntwo\nthree\n"]) {
+      const t = await built({ "shared.txt": "ONE\ntwo\nthree\n" });
+      writeFileSync(path.join(t.repo, "shared.txt"), mainText);
+      git(t.repo, "commit", "-q", "-am", "main moved");
+      const main = t.main();
+      // Moved by the owner's own commit, no stream merged: Orchid queues the merge of main itself.
+      expect(landLocally(t.env, "web", t.sha)).toMatchObject({ merged: false, hold: { who: "orchid", text: expect.stringContaining("Main has moved on since its checks ran") } });
+      expect(t.ledger.getTask(`web-sync-${main.slice(0, 12)}`)).toMatchObject({ stream_id: "web", status: "ready" });
+      expect(t.main()).toBe(main);
+      expect(readText(path.join(t.repo, "shared.txt"))).toBe(mainText);
+      expect(git(t.repo, "status", "--short", "--untracked-files=no")).toBe("");
+    }
   });
 
   it("never writes over the owner's uncommitted files, names them, and leaves other ones alone", async () => {
@@ -189,7 +181,8 @@ describe("the owner's yes merges a finished stream into local main (#609)", () =
     writeFileSync(path.join(t.repo, "shared.txt"), "both\n");
     git(t.repo, "add", "shared.txt");
     git(t.repo, "-c", "core.editor=true", "rebase", "--continue");
-    expect(landLocally(t.env, "web", t.sha)).toMatchObject({ merged: true });
+    // The rebase moved main: now it waits for main to go into the stream (#622), not for the owner.
+    expect(landLocally(t.env, "web", t.sha)).toMatchObject({ merged: false, hold: { text: expect.stringContaining("Main has moved on") } });
     expect(readText(path.join(t.repo, "shared.txt"))).toBe("both\n");
   });
 

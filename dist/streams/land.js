@@ -3,10 +3,10 @@ import { createHash } from "node:crypto";
 import { isProtectedPath, ownerFiles, protectedChange, protectedUnder } from "../authority/index.js";
 import { blobAt, treeDiff } from "../git/gate-read.js";
 import { actorRuns, trace } from "../actors/index.js";
-import { cleanupMerged, ledgerRecorder } from "../git/branches.js";
+import { cleanupMerged, ledgerRecorder, placesInUse } from "../git/branches.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { planDeparture } from "../ledger/spec.js";
-import { afterMerged, baseOf, currentPr, mergeStreamPr, missingLinks, openStreamPr, prLinks, prRequired, remoteOf, streamTasks, syncBase } from "./merge.js";
+import { afterMerged, baseOf, currentPr, mainFirst, mergeStreamPr, missingLinks, openStreamPr, prLinks, prRequired, remoteOf, streamTasks, syncBase } from "./merge.js";
 import { awaitingMerge } from "./next.js";
 import { changedAgainstBase, preMergeHold, REFETCH, unknownChanges } from "./pre-merge.js";
 import { isSpikeStream, spikeNeverLands } from "./spike.js";
@@ -211,7 +211,7 @@ export function cleanUpMerged({ ledger, root, config }, stream) {
     const s = ledger.getStream(stream);
     const after = [];
     if (config.branches.cleanup && actorRuns(ledger, config, "branchCleanup") && s.branch) {
-        const r = cleanupMerged({ root, remote: remoteOf(config), base: baseOf(config) }, s.branch, ledgerRecorder(ledger, "branchCleanup"));
+        const r = cleanupMerged({ root, remote: remoteOf(config), base: baseOf(config), inUse: placesInUse(ledger) }, s.branch, ledgerRecorder(ledger, "branchCleanup"));
         if (r.done.length)
             after.push(`Cleaned up: ${r.done.join("; ")}.${r.removed.length ? ` Undo with orchid branch restore ${s.branch}.` : ""}`);
         if (r.done.length)
@@ -235,6 +235,10 @@ export async function landStream(env, stream, o = {}) {
     const risky = o.owner ? [] : highRiskTasks(env.ledger, stream);
     let asked;
     const r = await mergeStreamPr(env, stream, (pr) => {
+        // CI ran on the PR against an older main: main goes into the branch and CI runs again first (#622).
+        const behind = mainFirst(env.ledger, env.root, stream, pr.headSha, pr.baseSha);
+        if (behind)
+            return { kind: "tasks", text: behind.text };
         const review = preMergeHold(env.ledger, env.root, env.config, stream, pr);
         if (review)
             return review;

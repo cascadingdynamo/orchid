@@ -108,15 +108,22 @@ Mon 09:00" or "Working; working hours end 18:00".
 Orchid also goes idle by itself when the roadmap is done (#130), as the `roadmap done` variant of
 the same Idle. Everywhere you see the state it is called **Maintenance**: the roadmap is done, so
 Orchid keeps fixing reproduced bugs and security issues and starts no feature work nobody asked
-for. The stored state and its settings keep their names (`idle.roadmapDone.fired`). It enters when the project has a ROADMAP file with at least one ROADMAP task (no
-roadmap means nothing was planned, not that it is done), `orchid next` finds nothing left ("the
-roadmap may be done"), no stream or task is open, everything that landed has its blind review and
+for. The stored state and its settings keep their names (`idle.roadmapDone.fired`). It enters when the project has a ROADMAP file with at least one ROADMAP task, or,
+with none, when the work you asked for on its own is done: the tasks that serve your request (a
+Discord message, an issue, a task you added or promoted), with no setup answer or plan piece on its
+way (setup questions you left open hold nothing) (#621). No roadmap and no request means nothing was
+planned, not that it is done. It also needs `orchid next` to find nothing left ("the
+roadmap may be done"), no stream or task open (findings in the inbox are yours to promote and do not
+hold it back; the notice counts them), everything that landed has its blind review and
 its verification, and the forge confirms every ROADMAP task's issue is closed (a task of a
 roadmap phase or section; fix-lane tasks are not roadmap work). If the forge can't be reached, or
 no forge is set up while a ROADMAP task has an issue, it does not enter and says so once. The
 check runs in Orchid itself, at the end of each issue sync pass, or every minute where no issues
 sync. `orchid next` only reads: agents run it, and no agent turns Idle on or off (#608). You get one Maintenance notice in #alerts, with the **Resume work** button, and the
-terminal says it when it enters and at each start while it lasts.
+terminal says it when it enters and at each start while it lasts. For a standalone objective the
+notice names what you asked for. A new request goes to your inbox; promoting it, Resume, or
+answering a setup question you had left starts development again. It does not enter while the
+orchestrator is still answering a message of yours.
 
 Following [what Orchid takes on after the roadmap](../decisions/2026-12-07-after-the-roadmap.md),
 this variant still lets fixes through:

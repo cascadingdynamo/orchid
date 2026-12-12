@@ -4,8 +4,8 @@ import { askOwnerOverride } from "../ledger/override.js";
 import { servesOf } from "../direction/record.js";
 import { isGeneratedId } from "../ledger/task-ids.js";
 import { isSpikeTask } from "./spike.js";
-import { uncovered } from "./checklist.js";
-import { verification, verifiedKey, workState } from "./work-state.js";
+import { objectiveOf, uncovered } from "./checklist.js";
+import { forgetVerification, verification, verifiedKey, workState } from "./work-state.js";
 import { LINE_BREAK } from "../text/lines.js";
 export { issueChecklist, taskChecklist } from "./checklist.js";
 /**
@@ -187,13 +187,32 @@ export function uncheckedPoints(ledger, task, checklist) {
 const wantedKey = (task) => `verify.wanted:${task}`;
 /** The stream's work landed: its tasks without an issue are verified too, against their plan (#609). Set as it lands, so work from before the rule is not asked for again. */
 export function wantVerification(ledger, stream) {
-    for (const t of ledger.streamTasks(stream))
-        if (t.status === "done" && !t.issue && !isGeneratedId(ledger, t.id) && !isSpikeTask(ledger, t.id))
-            ledger.setSetting(wantedKey(t.id), "1");
+    for (const t of ledger.streamTasks(stream)) {
+        if (t.status !== "done" || t.issue || isGeneratedId(ledger, t.id) || isSpikeTask(ledger, t.id))
+            continue;
+        ledger.setSetting(wantedKey(t.id), "1");
+        // Objective work landing after its whole-request check passed: that check runs again on main (#620).
+        const root = t.parent ? undefined : objectiveOf(ledger, t)?.root;
+        if (root && root.id !== t.id && verification(ledger, root.id)) {
+            forgetVerification(ledger, root.id);
+            ledger.setSetting(wantedKey(root.id), "1");
+        }
+    }
 }
 /** Landed tasks whose verification is missing or incomplete: work for the verifier. Not one the owner is asked about, or said to close. */
 export function awaitingVerification(ledger) {
-    return ledger.listTasks().filter((t) => (t.issue || ledger.getSetting(wantedKey(t.id))) && workState(ledger, t) === "landed" && !ledger.getSetting(`github.closed:${t.id}`) && !closeQuestion(ledger, t));
+    return ledger.listTasks().filter((t) => (t.issue || ledger.getSetting(wantedKey(t.id))) && workState(ledger, t) === "landed" && !ledger.getSetting(`github.closed:${t.id}`) && !closeQuestion(ledger, t) && !objectiveOpen(ledger, t));
+}
+/**
+ * The root of an owner's objective checks the whole request against main (#620), so it waits until
+ * every other task of the objective has landed: before then the request can't honestly hold.
+ */
+function objectiveOpen(ledger, task) {
+    const o = task.issue || task.parent ? undefined : objectiveOf(ledger, task);
+    if (!o || o.root.id !== task.id)
+        return false;
+    // An unpromoted inbox task is not a commitment (owner, 2026-12-11): the check runs on what landed.
+    return o.tasks.some((t) => t.id !== task.id && t.status !== "inbox" && (t.status !== "done" || !["landed", "verified"].includes(workState(ledger, t) ?? "")));
 }
 /** Whether a CI failure is in the task's reproducing test. */
 export function failsReproduction(r, failures) {
