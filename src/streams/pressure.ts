@@ -56,8 +56,9 @@ export interface Wait {
   blocker?: string;
 }
 
-const ACTIONABLE = new Set<WaitKind>(["changes", "changes-held", "findings", "ci-failed", "stale-head", "tasks", "orchestrator"]);
-const EXTERNAL = new Set<WaitKind>(["ci-queued", "ci-running", "review-pending", "owner"]);
+const ACTIONABLE = new Set<WaitKind>(["changes", "changes-held", "findings", "ci-failed", "stale-head", "tasks"]);
+// The orchestrator's look (#623) is its own step in `orchid next`, never a fix round: no slot is kept for it.
+const EXTERNAL = new Set<WaitKind>(["ci-queued", "ci-running", "review-pending", "owner", "orchestrator"]);
 
 export const isActionable = (k: WaitKind) => ACTIONABLE.has(k);
 
@@ -350,6 +351,7 @@ export function waitLabel(ledger: Ledger, stream: Stream): string {
   if (kinds.includes("ci-queued") && rec?.blocker) return "blocked: no CI runner";
   if (kinds.includes("conflict")) return "conflicts with another of Orchid's PRs";
   if (kinds.includes("review-pending")) return "waiting on review";
+  if (kinds.includes("orchestrator")) return "waiting for the orchestrator's look at review findings";
   if (kinds.includes("owner")) return "waiting for the owner";
   if (kinds.includes("ci-queued")) return "waiting on CI capacity";
   if (kinds.includes("ci-running")) return "CI running";

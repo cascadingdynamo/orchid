@@ -2154,6 +2154,7 @@ export class ControlBot {
         const next = nextWork(this.ledger, loadConfig(this.options.project.paths.root), this.options.project.paths.dir, this.options.project.paths.root);
         if (next.action === "continue") return reply(`Continue stream **${next.stream.id}** with ${next.task.id}: ${next.task.title}${next.resumed ? " (interrupted earlier)" : ""}.`);
         if (next.action === "open") return reply(`Open a ${next.lane} stream for ${next.task.id}: ${next.task.title}${next.critical ? " (critical)" : ""}.`);
+        if (next.action === "look") return reply(`Look at stream **${next.stream.id}**'s review findings first: ${next.findings.join(", ")} need the orchestrator's recommendation before its PR merges.`);
         if (next.action === "finish") return reply(`Finish stream **${next.stream.id}**: PR #${next.pr} is stuck and gets one fix task when the orchestrator next asks.`);
         if (next.action === "plan") return reply(`Plan ${next.task.id}: ${next.task.title}, then mark it ready.`);
         if (next.action === "roadmap") return reply(`Add the roadmap's tasks first: ${next.sections.length} section(s) have none (${next.sections.slice(0, 5).join(", ")}${next.sections.length > 5 ? ", …" : ""}).`);

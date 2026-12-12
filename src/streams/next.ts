@@ -1,3 +1,4 @@
+import { findingsToLook } from "./pre-merge.js";
 import { heldLabel, taskHold } from "./env-hold.js";
 import { MAINTENANCE_LANE } from "../maintenance/sweep.js";
 import { isSpikeStream } from "./spike.js";
@@ -70,6 +71,8 @@ export type NextResult =
   | { action: "roadmap"; sections: string[]; roadmap: string; waiting?: string }
   /** A stuck PR of an approved stream with no fix round under way: `orchid next` admits one fix task for it (finish.ts, #428). */
   | { action: "finish"; stream: Stream; pr: number; kinds: string[]; authorisedBy: string }
+  /** The orchestrator's own step (#623): pre-merge findings not called corrections need its recommendation, or a mark, before the PR merges. */
+  | { action: "look"; stream: Stream; findings: string[] }
   | { action: "wait"; reason: string };
 
 export function streamNotesPath(orchidDir: string, streamId: string): string {
@@ -267,6 +270,12 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
 
   const openQuestions = ledger.listQuestions("open");
 
+  // 0. The orchestrator's own look at pre-merge findings (#623): no slot, no worker, and its PR waits on it.
+  for (const stream of ledger.listStreams().filter((s) => s.status === "open")) {
+    const findings = findingsToLook(ledger, stream.id);
+    if (findings.length) return { action: "look", stream, findings };
+  }
+
   // 1. An open stream without a working editor continues with its best task.
   const open = ledger.listStreams().filter((s) => s.status === "open");
   const candidates: { stream: Stream; task: Task }[] = [];
@@ -409,7 +418,7 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
 /** The approved work that waits while nothing is running: what `orchid next` would offer, as a task or a stream. The caller knows the orchestrator is idle. */
 export function idleWork(ledger: Ledger, config: OrchidConfig, orchidDir: string, root: string): { task: Task } | { stream: Stream } | undefined {
   const next = nextWork(ledger, config, orchidDir, root);
-  if (next.action === "finish") return { stream: next.stream };
+  if (next.action === "finish" || next.action === "look") return { stream: next.stream };
   // A plan while ready work waits for a slot or usage pacing, or one that waits for the owner's yes, is no idle work.
   if (!("task" in next) || (next.action === "plan" && next.waiting)) return undefined;
   return tasksWithOpenQuestion(ledger.listQuestions("open"), (a) => ledger.getAgent(a)?.task_id).has(next.task.id) ? undefined : { task: next.task };

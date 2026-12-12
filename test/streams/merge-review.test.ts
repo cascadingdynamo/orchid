@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { landReady } from "../../src/streams/land.js";
 import { REFETCH } from "../../src/streams/pre-merge.js";
-import { headWaits } from "../../src/streams/pressure.js";
+import { headWaits, isActionable, waitLabel } from "../../src/streams/pressure.js";
 import { finishOffer } from "../../src/streams/finish.js";
 import { ownsPath } from "../../src/streams/next.js";
 import { blindBrief, blindReview, finishBlindReview, pendingBlindReviews, preMergeReview, recordFinding, requestPreMergeReview } from "../../src/streams/blind-review.js";
@@ -236,6 +236,11 @@ describe("review before merge for critical areas (#110)", () => {
     // The orchestrator's own to-do, never a finish task that could build the improvement into the PR.
     expect(headWaits(env.ledger, "parser")!.kinds).toEqual(["orchestrator"]);
     expect(finishOffer(env.ledger, env.config)).toBeUndefined();
+    // No slot is kept for a fix round that never comes, and the stream list says what it waits for.
+    expect(isActionable("orchestrator")).toBe(false);
+    expect(waitLabel(env.ledger, env.ledger.getStream("parser")!)).toBe("waiting for the orchestrator's look at review findings");
+    // The look can't wait forever: `orchid next` gives it to the orchestrator as its own step.
+    expect((await w.orchid("next")).out).toContain(`Look at the pre-merge findings of stream parser the blind review did not call corrections: ${later.id}. Its PR waits for you.`);
     expect((await w.orchid("task", "update", later.id, "--recommend", "note", "--why", "Wording only; nothing breaks.")).code).toBe(0);
     expect((await landReady(env))[0]!.action).toBe("merged");
     expect(w.pulls.prs[0]!.merged).toBe(true);
@@ -260,7 +265,7 @@ describe("review before merge for critical areas (#110)", () => {
     expect(String(env.ledger.listEvents({ kind: "stream.premerge_rounds" }).at(-1)?.payload.text ?? "")).toContain(`${real.id} (marked a correction by the orchestrator)`);
   });
 
-  it("a correction held in the inbox by the follow-up cap is said to be there, not in the stream (#623)", async () => {
+  it("a correction held in the inbox by the follow-up cap waits for the owner's decision, never a finish task (#623)", async () => {
     const { w, env } = await roundThree();
     const capped = { ...env, config: { ...env.config, followUpCap: 1 } };
     // A parent still at work: the cap pauses it once it has one open follow-up.
@@ -274,7 +279,10 @@ describe("review before merge for critical areas (#110)", () => {
     env.ledger.updateTask(first.id, { status: "done" });
     env.ledger.updateTask("T1", { status: "done" });
     const text = (await landReady(env))[0]!.lines.join(" ");
-    expect(text).toContain(`${first.id} for the stream to fix; ${held.id} waiting in the inbox for you`);
+    expect(text).toContain(`waits for your decision on ${held.id}`);
+    // The owner's wait: no finish task while they decide.
+    expect(headWaits(env.ledger, "parser")!.kinds).toEqual(["owner"]);
+    expect(finishOffer(env.ledger, env.config)).toBeUndefined();
     expect(w.pulls.prs[0]!.merged).toBe(false);
   });
 

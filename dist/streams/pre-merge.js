@@ -175,6 +175,18 @@ export function roundNotice(ledger, root, stream, rounds, pr) {
     }
     return text;
 }
+/**
+ * The pre-merge findings of `stream`'s latest review that wait for the orchestrator's look (#623):
+ * in the inbox, not a correction, with no recommendation yet. `orchid next` gives it as a step and
+ * the PR waits for it.
+ */
+export function findingsToLook(ledger, stream) {
+    const r = preMergeReview(ledger, stream);
+    const s = ledger.getStream(stream);
+    if (r?.status !== "done" || !s || s.status === "merged" || s.status === "dropped")
+        return [];
+    return r.findings.filter((id) => ledger.getTask(id)?.status === "inbox" && !isCorrection(ledger, id) && !inboxRecommendation(ledger, id));
+}
 /** What an open correction is, in the owner's words. */
 function seriousLabel(ledger, id) {
     const rel = findingEvidence(ledger, id)?.relevance;
@@ -230,7 +242,7 @@ export function preMergeHold(ledger, root, config, stream, pr) {
         return { kind: "review-pending", text: `It changes critical areas (${list}), so ${label} waits for a blind review of ${pr.headSha.slice(0, 7)} before it merges.${told}` };
     // A second party (#623): the orchestrator, with the request in view, gives each finding the reviewer
     // did not call a correction a recommendation (or marks it one) before the PR merges past it.
-    const unread = r.findings.filter((id) => ledger.getTask(id)?.status === "inbox" && !isCorrection(ledger, id) && !inboxRecommendation(ledger, id));
+    const unread = findingsToLook(ledger, stream);
     // Its own kind: no finish task may build an inbox improvement into the PR (finish.ts FINISHABLE).
     if (!fixes.length && unread.length)
         return { kind: "orchestrator", text: `${label} waits for the orchestrator's look at ${unread.join(", ")}, which the blind review did not call a correction: \`${config.hookCommand} task update <id> --recommend promote|note|drop --why "..."\`, or \`--correction\` when it is one.${told}` };
@@ -238,7 +250,11 @@ export function preMergeHold(ledger, root, config, stream, pr) {
         // Say where each correction is: a fix in the stream, or waiting in the inbox (the owner is reviewing its parent's follow-ups).
         const inbox = fixes.filter((id) => ledger.getTask(id)?.status === "inbox");
         const stream_ = fixes.filter((id) => !inbox.includes(id));
-        const where = [stream_.length ? `${stream_.join(", ")} for the stream to fix` : "", inbox.length ? `${inbox.join(", ")} waiting in the inbox for you` : ""].filter(Boolean).join("; ");
+        const openHere = stream_.filter((id) => !["done", "dropped"].includes(ledger.getTask(id)?.status ?? ""));
+        // Only the owner's decision moves an inbox correction: no finish task while they decide.
+        if (inbox.length && !openHere.length)
+            return { kind: "owner", text: `${label} waits for your decision on ${inbox.join(", ")}: a correction the blind review found before merge, waiting in the inbox.${told}` };
+        const where = [`${stream_.join(", ")} for the stream to fix`, inbox.length ? `${inbox.join(", ")} waiting in the inbox for you` : ""].filter(Boolean).join("; ");
         return { kind: "findings", text: `The blind review of ${label} before merge found ${fixes.length} problem(s): ${where}.${told}` };
     }
     return undefined;

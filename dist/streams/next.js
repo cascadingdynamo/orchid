@@ -1,3 +1,4 @@
+import { findingsToLook } from "./pre-merge.js";
 import { heldLabel, taskHold } from "./env-hold.js";
 import { MAINTENANCE_LANE } from "../maintenance/sweep.js";
 import { isSpikeStream } from "./spike.js";
@@ -241,6 +242,12 @@ export function nextWork(ledger, config, orchidDir, root, options = {}) {
     const byRank = taskOrder(tasks);
     const pressure = integrationPressure(ledger, config);
     const openQuestions = ledger.listQuestions("open");
+    // 0. The orchestrator's own look at pre-merge findings (#623): no slot, no worker, and its PR waits on it.
+    for (const stream of ledger.listStreams().filter((s) => s.status === "open")) {
+        const findings = findingsToLook(ledger, stream.id);
+        if (findings.length)
+            return { action: "look", stream, findings };
+    }
     // 1. An open stream without a working editor continues with its best task.
     const open = ledger.listStreams().filter((s) => s.status === "open");
     const candidates = [];
@@ -403,7 +410,7 @@ export function nextWork(ledger, config, orchidDir, root, options = {}) {
 /** The approved work that waits while nothing is running: what `orchid next` would offer, as a task or a stream. The caller knows the orchestrator is idle. */
 export function idleWork(ledger, config, orchidDir, root) {
     const next = nextWork(ledger, config, orchidDir, root);
-    if (next.action === "finish")
+    if (next.action === "finish" || next.action === "look")
         return { stream: next.stream };
     // A plan while ready work waits for a slot or usage pacing, or one that waits for the owner's yes, is no idle work.
     if (!("task" in next) || (next.action === "plan" && next.waiting))

@@ -1985,6 +1985,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           );
           break;
         }
+        case "look":
+          deps.out(
+            [
+              `Look at the pre-merge findings of stream ${next.stream.id} the blind review did not call corrections: ${next.findings.join(", ")}. Its PR waits for you.`,
+              `With the owner's request in view (\`${cmd} task show <id>\`), for each: ${cmd} task update <id> --recommend promote|note|drop --why "<one reason>", or --correction when it breaks the request, the plan or security.`,
+            ].join("\n"),
+          );
+          break;
         case "finish": {
           // The one way finishing work is admitted (#428): only the stream `orchid next` just named,
           // and admitFinish works the offer out again from the ledger before it writes.

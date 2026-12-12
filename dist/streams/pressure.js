@@ -38,8 +38,9 @@ export const WAIT_KINDS = [
     // Orchid sorts these out on its own next pass (no PR yet, links, the base can't be read).
     "setup",
 ];
-const ACTIONABLE = new Set(["changes", "changes-held", "findings", "ci-failed", "stale-head", "tasks", "orchestrator"]);
-const EXTERNAL = new Set(["ci-queued", "ci-running", "review-pending", "owner"]);
+const ACTIONABLE = new Set(["changes", "changes-held", "findings", "ci-failed", "stale-head", "tasks"]);
+// The orchestrator's look (#623) is its own step in `orchid next`, never a fix round: no slot is kept for it.
+const EXTERNAL = new Set(["ci-queued", "ci-running", "review-pending", "owner", "orchestrator"]);
 export const isActionable = (k) => ACTIONABLE.has(k);
 const waitKey = (stream) => `land.wait:${stream}`;
 function readWait(ledger, stream, fresh = true) {
@@ -270,6 +271,8 @@ export function waitLabel(ledger, stream) {
         return "conflicts with another of Orchid's PRs";
     if (kinds.includes("review-pending"))
         return "waiting on review";
+    if (kinds.includes("orchestrator"))
+        return "waiting for the orchestrator's look at review findings";
     if (kinds.includes("owner"))
         return "waiting for the owner";
     if (kinds.includes("ci-queued"))
