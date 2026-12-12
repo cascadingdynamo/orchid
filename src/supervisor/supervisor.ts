@@ -1273,7 +1273,8 @@ export class Supervisor {
   }
 
   private async onCrash(error?: string): Promise<void> {
-    if (this.sessionId) this.endRecordedSession(this.sessionId, "crash");
+    // The last usage seen is the crashed session's size and window; the dead session can't be asked.
+    if (this.sessionId) this.endRecordedSession(this.sessionId, "crash", this.lastUsage);
     this.session = undefined;
     // Paused meanwhile: stay paused; no restart, and no word of crash restart being off.
     if (isPaused(this.ledger)) {

@@ -61,7 +61,7 @@ also at a task boundary, once a delegation round has finished, if it uses at lea
 task-boundary clear never happens below 150k tokens when 150k is under the clear threshold: in a 1M
 window the default 15% is 150k already, in a 400k window the boundary clear waits for 150k rather
 than 60k, and in a 200k window, where 150k would pass the 120k threshold, 15% (30k) applies as set.
-Each `session.ended` event in the ledger records the session's window (`window_tokens`) and what
+Each `session.ended` event in the ledger records the session's window (`window_tokens`, when known) and what
 ended it (`trigger`: `task_boundary`, `context`, `compaction`, `manual` or `update` for a clear;
 otherwise the end reason, such as `stop` or `limit`).
 

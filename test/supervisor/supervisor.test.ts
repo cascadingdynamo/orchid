@@ -538,6 +538,17 @@ describe("Supervisor", () => {
     await t.supervisor.stop();
   });
 
+  it("records the last seen size and window in a crashed session's session.ended", async () => {
+    const t = setup(obedient(() => t.project, (_m, s) => { s.usage = { fraction: 0.1, totalTokens: 20_000, maxTokens: 200_000 }; }));
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    t.runner.current!.crash();
+    await waitFor(() => t.runner.sessions.length === 2, "restart");
+    const ended = t.ledger.eventsSince(0, "session.ended").at(-1)!.payload;
+    expect(ended).toMatchObject({ reason: "crash", tokens_at_end: 20_000, window_tokens: 200_000 });
+    await t.supervisor.stop();
+  });
+
   it("marks sessions left open by a dead supervisor as crashed on start", async () => {
     const t = setup();
     t.ledger.startSession("left-over", "startup");
