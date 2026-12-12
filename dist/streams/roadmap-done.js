@@ -64,10 +64,11 @@ export async function checkRoadmapDone(ledger, config, orchidDir, root, lookup, 
     // all of it is done. Nothing asked for and nothing on the roadmap is nothing planned, not done.
     const roadmap = !!root && existsSync(roadmapPath(root, config)) && tasks.length > 0;
     const asked = roadmap ? [] : requestedTasks(ledger);
-    // The same rule that ends Maintenance holds its start, in both modes, so one check never undoes the last (no flapping).
-    if (answerPending(ledger))
+    // What ends Maintenance, and an answer nothing was planned from yet, hold its start in both modes:
+    // one check never undoes the last, and the owner's answer is planned before work settles (no parked answer).
+    if (planComing(ledger))
         return {};
-    if (!roadmap && (!asked.length || planComing(ledger)))
+    if (!roadmap && !asked.length)
         return {};
     // Through a working-hours Idle: its "wait" says nothing about whether the roadmap is done (#415).
     const next = nextWork(ledger, config, orchidDir, root, { throughHours: true });
@@ -140,9 +141,13 @@ function requestedTasks(ledger) {
  * open hold nothing: they are not asked again, and leaving them is not a plan.
  */
 function planComing(ledger) {
-    // An applied answer about the next release, with nothing drafted from it yet: the orchestrator drafts next.
-    // It holds a standalone objective's start only; it never ends Maintenance (it is a steady state, not news).
-    const drafting = !!getIntent(ledger, "release") && !listGoals(ledger).length && !listPieces(ledger).length;
+    // An applied answer about the next release with nothing planned from it yet (no goal, no piece, no task
+    // since the owner answered): the orchestrator drafts next. It holds Maintenance's start; it never ends
+    // Maintenance (a steady state, not news), so the two can't alternate.
+    const release = getIntent(ledger, "release");
+    const answered = release ? ledger.getQuestion(release.question)?.answered_at ?? release.at : undefined;
+    const planned = !!answered && ledger.listTasks().some((t) => t.status !== "dropped" && !maintenanceKeeps(t) && t.created_at >= answered);
+    const drafting = !!release && !planned && !listGoals(ledger).length && !listPieces(ledger).length;
     return drafting || answerPending(ledger);
 }
 /**

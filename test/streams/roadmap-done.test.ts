@@ -287,7 +287,21 @@ describe("Idle when the roadmap is done (#130)", () => {
     applyIntent(t.ledger, path.join(t.repo, "ROADMAP.md"), { kind: "owner", id: "owner" }, "approvals");
     const seen: (string | undefined)[] = [];
     for (let i = 0; i < 4; i++) seen.push((await t.check()).changed);
-    expect(seen).toEqual(["entered", undefined, undefined, undefined]);
+    // Nothing was planned from the answer yet: it is planned first, and nothing alternates.
+    expect(seen).toEqual([undefined, undefined, undefined, undefined]);
+    t.ledger.addTask({ id: "HELLO", title: "A hello CLI", milestone: "Phase 1", status: "done" });
+    expect((await t.check()).changed).toBe("entered");
+    expect(t.ledger.listEvents({ kind: "idle.entered" })).toHaveLength(1);
+  });
+
+  it("a release answer given during Maintenance leaves once and is planned before it settles again: one notice per change", async () => {
+    const t = doneProject();
+    const asked = askIntent(t.ledger, "proj", foundInRepo(t.repo)).asked.find((x) => x.subject === "intent:release")!;
+    expect((await t.check()).changed).toBe("entered");
+    t.ledger.answerQuestion(asked.id, "A hello CLI", { kind: "owner", id: "owner" });
+    expect((await t.check()).changed).toBe("left");
+    applyIntent(t.ledger, path.join(t.repo, "ROADMAP.md"), { kind: "owner", id: "owner" }, "approvals");
+    expect((await t.check()).changed, "the answer is planned first, not parked").toBeUndefined();
     expect(t.ledger.listEvents({ kind: "idle.entered" })).toHaveLength(1);
   });
 
