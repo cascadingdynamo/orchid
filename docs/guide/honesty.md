@@ -52,7 +52,7 @@ logged as `claim.checked`.
 The last check at done (gate `selfcheck`) wants the worker's self-check,
 recorded with `orchid task selfcheck <id> --file <file>`, or `--file -` to read it from stdin (an agent's file lies in its worktree:
 Orchid reads agents' files only inside the project and its worktrees). `--template` prints one with the task's
-"Done when" lines (from its plan's `## Done when` section and its issue) and changed docs filled in:
+"Done when" lines (the bullets under its plan's `## Done when` heading or `Done when:` line, and its issue's) and changed docs filled in:
 
 ```
 ## Done when

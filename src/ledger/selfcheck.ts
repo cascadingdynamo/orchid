@@ -75,8 +75,9 @@ export function parseSelfCheck(text: string): SelfCheck {
 }
 
 /**
- * "Done when" lines in a plan or an issue body: the bullets under a "Done when" heading, and
- * sentences that start "Done when". Several "Done when" points in one sentence stay one line.
+ * "Done when" lines in a plan or an issue body: the bullets under a "Done when" heading or a
+ * "Done when:" lead-in line, and sentences that start "Done when". Several "Done when" points in
+ * one sentence stay one line. "for each Done when line" mid-sentence is not one (#639).
  */
 export function doneWhenLines(text: string | undefined): string[] {
   if (!text) return [];
@@ -84,8 +85,8 @@ export function doneWhenLines(text: string | undefined): string[] {
   let inSection = false;
   for (const line of text.replace(/```[\s\S]*?```/g, "").split(LINE_BREAK)) {
     const h = /^#{1,4}\s+(.+?)\s*:?\s*$/.exec(line);
-    if (h) {
-      inSection = /^done when$/i.test(h[1]!);
+    if (h || /^\s*\**done when\**:?\**\s*$/i.test(line)) {
+      inSection = !h || /^done when$/i.test(h[1]!);
       continue;
     }
     if (inSection) {
@@ -94,7 +95,7 @@ export function doneWhenLines(text: string | undefined): string[] {
       else if (line.trim() && !/^\s/.test(line) && out.length) inSection = false;
       continue;
     }
-    for (const m of line.matchAll(/\bDone when:?\s+([^.]+(?:\.(?=\S)[^.]*)*)\.?/gi)) out.push(m[1]!.trim());
+    for (const m of line.matchAll(/(?:^\s*(?:(?:[-*+]|\d+[.)])\s+)?|[.!?]\s+)\**Done when\**:?\**\s+([^.]+(?:\.(?=\S)[^.]*)*)\.?/gi)) out.push(m[1]!.trim());
   }
   return [...new Set(out)];
 }

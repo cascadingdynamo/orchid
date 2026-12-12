@@ -363,3 +363,63 @@ describe("the self-check gate when git can't list what the branch changed (#293)
     l.close();
   });
 });
+
+// #639: the exact plan from gate run 2 (REV-mdlinkcheck-2.md). Its Done when lines sit under a
+// "Done when:" lead-in line, not a heading; its Test plan says "for each Done when line".
+const REV_MDLINKCHECK_2 = `# REV-mdlinkcheck-2: Heading anchors wrong for _underscore_ emphasis: valid #links reported broken
+
+## Scope
+Heading slugs are made from the heading's rendered text, as GitHub does: emphasis markers
+(\`_x_\`, \`__x__\`, \`*x*\`, \`**x**\`) are removed before slugging, while underscores inside a
+word (\`snake_case\`) stay, since GitHub keeps them.
+
+Done when:
+- \`## _Emphasised_ heading\` gives anchor \`emphasised-heading\`; \`## __Bold__ words\` gives \`bold-words\`.
+- \`## snake_case name\` still gives \`snake_case-name\`.
+- The existing 30 tests still pass.
+
+## Risk
+low. Slug function change in a stdlib CLI; no security, data or compatibility impact.
+
+## Test plan
+- Add tests in tests/test_mdlinkcheck.py for each Done when line.
+- Run with \`orchid run test --task REV-mdlinkcheck-2 -- python3 -m unittest discover -s tests -v\`.
+
+## Files
+- src/mdlinkcheck/parse.py
+- tests/test_mdlinkcheck.py
+`;
+
+describe("Done when parsing: inline Markdown and lead-in lines are never structure (#639)", () => {
+  it("reads the exact REV-mdlinkcheck-2 plan: the three bullets under 'Done when:', not 'line' from the Test plan", () => {
+    expect(doneWhenLines(REV_MDLINKCHECK_2)).toEqual([
+      "`## _Emphasised_ heading` gives anchor `emphasised-heading`; `## __Bold__ words` gives `bold-words`.",
+      "`## snake_case name` still gives `snake_case-name`.",
+      "The existing 30 tests still pass.",
+    ]);
+  });
+
+  it("keeps items that start with, contain or are entirely a code span, beside an ordinary item", () => {
+    const items = [
+      "`--strict` makes warnings errors",
+      "a lone `-` or `*` in a span: `- * : #` stays text",
+      "`## Heading` in a span is not a heading",
+      "`* not a bullet`",
+      "`key: value`",
+      "the CLI prints `# 3 checked` at the end",
+      "an ordinary item",
+    ];
+    for (const lead of ["## Done when", "Done when:", "**Done when:**"]) {
+      expect(doneWhenLines(`# T\n\n${lead}\n${items.map((i) => `- ${i}`).join("\n")}\n\n## Files\n- a.ts\n`), lead).toEqual(items);
+    }
+  });
+
+  it("a 'Done when' mid-sentence is not a Done when line; one that starts a sentence or bullet still is", () => {
+    expect(doneWhenLines("- Add tests for each Done when line.\nRe-read the Done when list.")).toEqual([]);
+    expect(doneWhenLines("Fix it. Done when: `orchid run test` passes.\n- Done when the CLI exits 0.\n**Done when:** the doc says so.")).toEqual([
+      "`orchid run test` passes",
+      "the CLI exits 0",
+      "the doc says so",
+    ]);
+  });
+});
