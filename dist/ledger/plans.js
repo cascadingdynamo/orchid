@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { HIGH_RISK_MEANS, planPath } from "./gates.js";
+import { DONE_WHEN_GUIDE, HIGH_RISK_MEANS, planPath } from "./gates.js";
 import { SPEC_TEMPLATE } from "./spec.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 import { roadmapPath } from "../authority/owner-files.js";
@@ -114,6 +114,9 @@ export function draftPlanText(task, roadmap, kind = "normal") {
         "",
         "## Scope",
         section ? `From the roadmap (${task.roadmap_ref}):\n\n${section}` : `${task.title}.${task.roadmap_ref ? ` (Roadmap: ${task.roadmap_ref}; no matching heading was found.)` : ""}`,
+        "",
+        "## Done when",
+        DONE_WHEN_GUIDE,
         "",
         "## Risk",
         "medium. This is Orchid's guess: change it if the task is riskier or safer, and say why.",

@@ -22,6 +22,11 @@ Orchid's planned → ready gate reads this file, so the headings must be exactly
 ## Scope
 What changes, and what is deliberately left out.
 
+## Done when
+- One bullet per thing that must be true when the task is done. Each bullet is required at
+  the done gate, with the test or command that proves it. Bullets only: Orchid can't read a
+  paragraph or a table here, and the done gate says so.
+
 ## Risk
 low | medium | high, and why. Medium blocks on every gate; high is strict and waits for
 the owner's approval of this plan. High risk means it touches security, permissions or

@@ -62,10 +62,15 @@ export const HIGH_RISK_MEANS = "High risk means it touches security, permissions
     "or it can lose data; or it is a consequential architecture change that is hard to reverse, " +
     "or a compatibility break or data migration that is hard to undo for users or their data. " +
     "Ordinary engineering (refactors, internal changes, tests) is not high risk.";
+/** The plan's Done when section guide: the template and the draft share it, so the format is one shape (#650). */
+export const DONE_WHEN_GUIDE = "<!-- One bullet per thing that must be true when the task is done. Each bullet is required at the done gate, with the test or command that proves it. -->";
 export const PLAN_TEMPLATE = `# <task id>: <title>
 
 ## Scope
 What changes, and what is deliberately left out.
+
+## Done when
+${DONE_WHEN_GUIDE}
 
 ## Risk
 low | medium | high, and why. High-risk plans wait for the owner's approval.

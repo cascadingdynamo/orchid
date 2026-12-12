@@ -815,7 +815,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     // The gate's patch field by field, never spread: every updateTask patch names its fields (#332 item 5).
     p.ledger.updateTask(id, { status: to, plan_path: result.patch?.plan_path, risk: result.patch?.risk });
     // Only a re-plan by the owner or the orchestrator replaces the fixed lines; a worker, or a caller that dropped its agent variables, keeps them.
-    if (to === "ready") fixDoneWhen(p.ledger, p.ledger.getTask(id)!, ["owner", "orchestrator"].includes(who().kind));
+    if (to === "ready") {
+      const unread = fixDoneWhen(p.ledger, p.ledger.getTask(id)!, ["owner", "orchestrator"].includes(who().kind));
+      if (unread) deps.err(unread);
+    }
     // Going ready from planning (not back from running or blocked): a change to a shared foundation tells the work it reaches (#339 P7).
     if (to === "ready" && (task.status === "planned" || task.status === "inbox")) noteFoundation(ctx, p.ledger.getTask(id)!);
     if (to === "done") {
@@ -1032,7 +1035,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // Created straight at ready: fix its Done when lines now, so a later ready move can't take them from a plan the worker edited.
       if (status === "ready") {
         const added = { ...open().ledger.getTask(id)!, plan_path: planPath(open().paths.dir, id) };
-        fixDoneWhen(open().ledger, added, true);
+        const unread = fixDoneWhen(open().ledger, added, true);
+        if (unread) deps.err(unread);
         noteFoundation({ ledger: open().ledger, root, config, orchidDir: open().paths.dir }, added);
       }
       refresh();
