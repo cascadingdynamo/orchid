@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { writeBwrapShim } from "../../src/authority/bwrap-shim.js";
 import { tryProgramPath } from "../../src/fs/program.js";
 import { writeOrchidShim } from "../../src/supervisor/session-env.js";
-import { tempDir } from "../helpers.js";
+import { shq, tempDir } from "../helpers.js";
 import { noRealRun, realSandboxMissing } from "../real-sandbox.js";
 
 /**
@@ -81,7 +81,7 @@ describe("a hidden path that vanishes before the command starts (#629)", () => {
     writeFileSync(path.join(dir, "secret"), "s3cret");
     try {
       // A denied folder that is there stays hidden; a denied path missing inside a written folder stays unmakeable.
-      const r = await wrapThenRun({ allowWrite: [work], denyWrite: [path.join(work, "hooks")], denyRead: [dir] }, `cat ${dir}/secret; mkdir ${work}/hooks/x 2>/dev/null && echo made`, () => {}, shim);
+      const r = await wrapThenRun({ allowWrite: [work], denyWrite: [path.join(work, "hooks")], denyRead: [dir] }, `cat ${shq(path.join(dir, "secret"))}; mkdir ${shq(path.join(work, "hooks", "x"))} 2>/dev/null && echo made`, () => {}, shim);
       expect(r.err).not.toContain("bwrap:");
       expect(r.out).not.toContain("s3cret");
       expect(r.out).not.toContain("made");
@@ -104,7 +104,7 @@ describe("a hidden path that vanishes before the command starts (#629)", () => {
     writeFileSync(file, ["--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", path.dirname(gone), "--tmpfs", there].map((a) => `${a}\0`).join(""));
     const fd = openSync(file, "r");
     try {
-      const r = spawnSync(shim, ["--args", "9", "--", "/bin/sh", "-c", `ls ${there}`], { stdio: ["ignore", "pipe", "pipe", "ignore", "ignore", "ignore", "ignore", "ignore", "ignore", fd], encoding: "utf8" });
+      const r = spawnSync(shim, ["--args", "9", "--", "/bin/sh", "-c", `ls ${shq(there)}`], { stdio: ["ignore", "pipe", "pipe", "ignore", "ignore", "ignore", "ignore", "ignore", "ignore", fd], encoding: "utf8" });
       expect(r.stderr).toBe("");
       expect(r.status).toBe(0);
       // The mask over the folder that is there still applies: empty inside.
