@@ -4,7 +4,7 @@ import { loadConfig } from "../config.js";
 import { dropGoal, listGoals, NEXT_RELEASE, setGoal } from "../direction/goals.js";
 import { notNow, notNowText } from "../direction/not-now.js";
 import { applyIntent } from "../direction/intent.js";
-import { awaitedIntents, intentTag } from "../direction/intent.js";
+import { awaitedIntents, draftIntentAnswer, intentTag } from "../direction/intent.js";
 import { applyPieces, askPieces, getPiece, goalPieceId, PIECE_BATCH, planView, proposeGoal, proposeTask } from "../direction/plan-pieces.js";
 import { getPurpose, setPurpose } from "../direction/purpose.js";
 import { roadmapView } from "../direction/view.js";
@@ -102,6 +102,17 @@ export function registerDirectionCommands(program, stream, roadmap, ctx) {
         .command("show", { isDefault: true })
         .description("Each drafted goal with its tasks under it, and where each stands: draft, asked, accepted or dropped.")
         .action(() => deps.out(planView(ctx.open().ledger)));
+    plan
+        .command("draft-answer <kind> <text>")
+        .description("Draft the answer to an open setup question (purpose, release or out-of-scope) from what the owner already said. The owner takes it in one press, or answers their own way.")
+        .requiredOption("--why <line>", "where the owner said it, in a line")
+        .action((kind, text, opts) => {
+        const ledger = ctx.open().ledger;
+        drafter();
+        const q = draftIntentAnswer(ledger, kind, text, opts.why, who().actor);
+        ctx.refresh();
+        deps.out(`Drafted an answer to question #${q.id}. The owner takes it in one press, or answers their own way.`);
+    });
     plan
         .command("propose-goal <name>")
         .description("Draft a release goal for the owner to accept, change or drop. It becomes a goal only when they accept it.")

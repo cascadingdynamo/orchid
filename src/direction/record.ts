@@ -116,6 +116,26 @@ export function servesOf(ledger: Ledger, taskId: string): ServesRecord | undefin
 }
 
 /**
+ * The owner's own words behind a Discord request link: the message the bot relayed (`relay:<id>`,
+ * written only for the owner's messages, and updated when they edit it), or undefined when the link
+ * is not one. Agent text never gets here: only the control bot writes `relay:` keys (#620).
+ */
+export function relayedText(ledger: Ledger, ref: string): string | undefined {
+  const msg = /\/channels\/[^/]+\/([^/\s]+)\/([^/\s]+)$/.exec(ref);
+  const raw = msg ? ledger.getSetting(`relay:${msg[2]}`) : undefined;
+  if (!raw) return undefined;
+  const r = JSON.parse(raw) as { channelId?: string; text?: string };
+  return r.channelId === msg![1] && typeof r.text === "string" ? r.text : undefined;
+}
+
+/** The owner's request a task serves, verbatim, when it is a message they sent Orchid (#620). */
+export function ownerRequest(ledger: Ledger, taskId: string): { ref: string; text: string } | undefined {
+  const rec = servesOf(ledger, taskId);
+  const text = rec?.kind === "request" ? relayedText(ledger, rec.ref) : undefined;
+  return text?.trim() ? { ref: rec!.ref, text } : undefined;
+}
+
+/**
  * Work Orchid generated itself (a sweep's finding, a recurring bug, a follow-up): into the inbox,
  * in Next release, recorded as Orchid's, and never started until the owner promotes it.
  */

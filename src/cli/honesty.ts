@@ -2,7 +2,11 @@ import { existsSync } from "node:fs";
 import { checkWorktreePath } from "../git/check-worktree.js";
 import type { Command } from "commander";
 import path from "node:path";
-import { agentPath, callerOf } from "../authority/index.js";
+import { agentPath, callerOf, ownerAnswered } from "../authority/index.js";
+import { ownerRequest } from "../direction/record.js";
+import { objectiveOf, requestContext } from "../streams/checklist.js";
+import type { Task } from "../ledger/ledger.js";
+import { askedAbout } from "../streams/worker-status.js";
 import { maintenanceKeeps } from "../actors/index.js";
 import { reachLines } from "../docs/hits.js";
 import { loadConfig } from "../config.js";
@@ -126,9 +130,14 @@ export function registerHonestyCommands(program: Command, task: Command, ctx: Ct
       const t = taskOf(p, id);
       const r = reproduction(p.ledger, t.id);
       const left = uncheckedPoints(p.ledger, t, taskChecklist(p.ledger, t));
+      // The owner's request is the authority, and their answers about the task amend it (#620).
+      const request = t.issue ? undefined : ownerRequest(p.ledger, t.id);
+      const decided = p.ledger.listQuestions("answered").filter((q) => ownerAnswered(q) && askedAbout(p.ledger, q) === t.id);
       deps.out(
         [
           `${id}: ${t.title}${t.issue ? ` (issue #${t.issue})` : ""}, ${statusLabel(p.ledger, t)}.`,
+          ...(request ? requestNote(p, t, request) : []),
+          ...decided.map((q) => `The owner decided in question #${q.id} ("${q.text}"): ${q.answer}. That answer changes the request where they differ.`),
           r ? `Proof to re-run on the default branch: ${r.command}${r.test ? ` (test ${r.test})` : ""}; it showed: ${r.output}` : "No reproduction recorded: re-run the task's tests on the default branch.",
           "## Proof",
           "- <the command you re-ran on the default branch> => <what it printed>",
@@ -200,4 +209,15 @@ export function registerHonestyCommands(program: Command, task: Command, ctx: Ct
       const what = r.when === "before-merge" ? `Blind review of ${stream} before merge` : `Blind review of ${stream}`;
       deps.out(r.findings.length ? `${what}: ${r.findings.length} finding(s), ${r.findings.join(", ")}.` : `${what}: nothing it could break${r.when === "before-merge" ? "; its PR may merge" : ""}.`);
     });
+}
+
+/** What the verifier is told about the owner's request (#620): the whole of it on the objective's root, the exclusions on every other task. */
+function requestNote(p: Project, t: Task, request: { ref: string; text: string }): string[] {
+  const root = objectiveOf(p.ledger, t)?.root;
+  if (root && root.id !== t.id) return [`This task serves the owner's request (${request.ref}) with others: check its own plan, and that it adds nothing the request excludes. The whole request is checked on ${root.id} once all its tasks have landed.`];
+  const context = requestContext(request.text);
+  return [
+    `The owner's request (${request.ref}) is the checklist, each line a point, checked on main now that all its tasks have landed: an explicit requirement left out, or something it excludes added, fails its point, whatever the plan says.`,
+    ...(context.length ? [`Context about how to work, not checked: ${context.map((c) => `"${c}"`).join(" ")}`] : []),
+  ];
 }

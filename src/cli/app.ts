@@ -105,7 +105,7 @@ import { registerMaintenanceCommands } from "./maintain.js";
 import { registerDirectionCommands } from "./direction.js";
 import { listGoals, NEXT_RELEASE } from "../direction/goals.js";
 import { getPurpose, withPurposeSection } from "../direction/purpose.js";
-import { admittedLock, assignStream, streamLock } from "../direction/record.js";
+import { admittedLock, assignStream, ownerRequest, streamLock } from "../direction/record.js";
 import { markPromoted } from "../direction/serves.js";
 import { fileTask } from "../direction/admit.js";
 import { registerDocsCommands } from "./docs.js";
@@ -1252,6 +1252,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           `Status ${statusLabel(p.ledger, t)}${proofNote(p.ledger, t)} · lane ${t.lane}${t.stream_id ? ` · stream ${t.stream_id}` : ""}${t.risk ? ` · ${t.risk} risk` : ""}${t.issue ? ` · issue #${t.issue}` : ""}`,
           `Gate mode: ${mode}${mode === "strict" ? " (block, no ratchet exceptions, a clean adversarial review and evidence on the final commit)" : ""}`,
           t.plan_path ? `Plan: ${t.plan_path}` : "",
+          ...requestLines(p.ledger, t.id),
           t.depends_on.length ? `Depends on: ${t.depends_on.join(", ")}` : "",
           ...(runs.length ? ["Runs:", ...runs.map((r) => `  #${r.id} ${r.kind} ${r.exit_code === 0 ? "passed" : r.exit_code === null ? "running" : `failed (${r.exit_code})`} on ${r.commit_sha?.slice(0, 10) ?? "?"}${runTreeNote(r)}: ${r.command}`)] : []),
           ...(check ? formatSelfCheck(check) : t.status === "verifying" || t.status === "done" ? ["Self-check: none recorded."] : []),
@@ -1957,7 +1958,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             [
               `Continue stream ${next.stream.id} with ${t.id}: ${t.title}${next.resumed ? " (interrupted earlier; check its worktree for uncommitted work)" : ""}.`,
               `Register its editor: ${cmd} agent register --role worker --kind implementer --task ${t.id}`,
-              `Point the agent at: the stream notes ${next.notes}${t.plan_path ? `, the plan ${t.plan_path}` : ""}${next.stream.worktree ? `, worktree ${next.stream.worktree}` : ""}.`,
+              `Point the agent at: the stream notes ${next.notes}${t.plan_path ? `, the plan ${t.plan_path}` : ""}${next.stream.worktree ? `, worktree ${next.stream.worktree}` : ""}${ownerRequest(p.ledger, t.id) ? `, and the owner's request it serves (\`${cmd} task show ${t.id}\` quotes it; it wins over the plan)` : ""}.`,
               ...reachLines(p.paths.root, config.docs, taskFiles(p.paths.dir, p.paths.root, t, next.stream.owned_paths), "task"),
             ].join("\n"),
           );
@@ -1994,6 +1995,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
                 ? [`Reproduce issue #${t.issue} first: register an agent (\`${cmd} agent register --role worker --kind reviewer --reproduce ${t.id}\`: Orchid makes its worktree on the default branch) and start an orchid:verifier worker there, never the implementer. It records \`${cmd} task repro ${t.id} --command "..." --output "..." --test "..."\`, or \`--cant "<why>"\`.`]
                 : []),
               `Plan ${t.id}: ${t.title}${next.waiting ? ` (meanwhile ${next.waiting})` : ""}.`,
+              ...requestLines(p.ledger, t.id),
               `${next.exists ? "Its plan" : "Orchid drafted its plan from the roadmap"}: ${file}. Check Scope, Risk, Test plan and Files, delete the draft line if there is one, then run:`,
               `${cmd} task ready ${t.id}`,
             ].join("\n"),
@@ -3157,4 +3159,16 @@ export function choiceAnswer(q: (Question & { revision: number }) | undefined, c
   const r = pickChoices(q, choice, stamp);
   if ("problem" in r) throw new Error(r.problem);
   return r.answer;
+}
+
+/**
+ * The owner's request a task serves, verbatim (#620): the plan is derived from it, never the other
+ * way round. Each line is quoted, so the owner's words are shown as theirs.
+ */
+function requestLines(ledger: Ledger, taskId: string): string[] {
+  const request = ownerRequest(ledger, taskId);
+  if (!request) return [];
+  // Not a question's text: the owner's own message, quoted line by line.
+  const { ref, text } = request;
+  return [`The owner's request (${ref}), which the plan must keep: every explicit requirement in it, and nothing it excludes. Verification checks each line.`, ...text.split(LINE_BREAK).map((l) => `> ${l}`)];
 }

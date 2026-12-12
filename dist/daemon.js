@@ -231,7 +231,8 @@ export async function startDaemon(options) {
         const done = await checkRoadmapDone(r.project.ledger, cfg, r.project.paths.dir, r.project.paths.root, lookup);
         if (done.say)
             log(`[${r.entry.name}] ${done.say}`);
-        if (done.changed === "entered")
+        // A standalone objective's line (done.say) already says it is in Maintenance (#621).
+        if (done.changed === "entered" && !done.say)
             log(`[${r.entry.name}] ${roadmapDoneLine(cfg.hookCommand)}`);
         if (done.changed === "left")
             log(`[${r.entry.name}] new work is queued: Idle (roadmap done) is off, and development continues.`);

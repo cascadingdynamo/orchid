@@ -29,13 +29,13 @@ export function isIdle(ledger) {
  * variant replaces a working-hours Idle (the owner's Idle, idle.after, roadmap done, a forgery's
  * Idle), so the start of working hours can never end it; working hours never replace another.
  */
-export function enterIdle(ledger, by, now = new Date()) {
+export function enterIdle(ledger, by, now = new Date(), detail = {}) {
     return ledger.transaction(() => {
         const was = idleState(ledger);
         if (was && !(was.by === HOURS && by !== HOURS))
             return false;
         ledger.setSetting(KEY, JSON.stringify({ since: now.toISOString(), by }));
-        ledger.logEvent("idle.entered", was ? { by, replaced: was.by } : { by }, by);
+        ledger.logEvent("idle.entered", { ...detail, by, ...(was ? { replaced: was.by } : {}) }, by);
         return true;
     });
 }

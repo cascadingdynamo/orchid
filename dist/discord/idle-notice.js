@@ -1,4 +1,5 @@
 import { HOURS, ROADMAP_DONE, whoText } from "../actors/index.js";
+import { inboxLine, unverifiedList } from "../streams/roadmap-done.js";
 export { whoText };
 /** The custom id of the notice's one button. */
 export const IDLE_RESUME = "idle:resume";
@@ -16,11 +17,18 @@ export async function idleNotice(client, ledger, channelId, e) {
         return;
     try {
         if (e.kind === "idle.entered") {
-            const text = by === ROADMAP_DONE
-                ? `**Maintenance** since ${at(e.ts)}: the roadmap is done, and every ROADMAP task's issue is closed. Reproduced bug and security fixes still run, open PRs still land, ` +
-                    "and the orchestrator answers chat. New features, planning and upkeep wait; what you ask for goes to the inbox. A new ROADMAP task resumes development."
-                : `**Idle** since ${at(e.ts)}, turned on by ${whoText(by)}. The orchestrator keeps its context and answers chat. ` +
-                    "No new streams, workers, task starts or releases; what you ask for goes to the inbox. Running work finishes.";
+            const asked = e.payload.asked;
+            const unverified = e.payload.unverified;
+            const left = Array.isArray(unverified) && unverified.length ? `merged and reviewed; you closed it anyway with these requirements unverified: ${unverifiedList(unverified)}` : "merged, verified and reviewed";
+            const text = by === ROADMAP_DONE && Array.isArray(asked)
+                ? `**Maintenance** since ${at(e.ts)}: what you asked for is done (${asked.slice(0, 3).join("; ")}${asked.length > 3 ? `; and ${asked.length - 3} more` : ""}), ${left}. ` +
+                    "Reproduced bug and security fixes still run and open PRs still land. A new request goes to your inbox, and promoting it, Resume, or answering a setup question starts development again." +
+                    inboxLine(Number(e.payload.inbox ?? 0))
+                : by === ROADMAP_DONE
+                    ? `**Maintenance** since ${at(e.ts)}: the roadmap is done, and every ROADMAP task's issue is closed. Reproduced bug and security fixes still run, open PRs still land, ` +
+                        "and the orchestrator answers chat. New features, planning and upkeep wait; what you ask for goes to the inbox. A new ROADMAP task resumes development."
+                    : `**Idle** since ${at(e.ts)}, turned on by ${whoText(by)}. The orchestrator keeps its context and answers chat. ` +
+                        "No new streams, workers, task starts or releases; what you ask for goes to the inbox. Running work finishes.";
             const { id } = await client.sendWithButtons(channelId, text, [{ id: IDLE_RESUME, label: "Resume work", style: "primary" }]);
             ledger.setSetting(KEY, JSON.stringify({ id, text }));
             return;
