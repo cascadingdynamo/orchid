@@ -100,6 +100,19 @@ export function checkpointInstruction(cmd) {
  * ends with its turn; a worker's lasts the window, since a worker can outlive the turn that started it.
  */
 const SKILL_WINDOW_MS = 10 * 60_000;
+/** No task-boundary clear below this many tokens, in a window where that is still under the clear threshold (#637). */
+export const BOUNDARY_FLOOR_TOKENS = 150_000;
+/**
+ * The task-boundary clear as a fraction of the window: `fraction`, raised to BOUNDARY_FLOOR_TOKENS
+ * when the floor sits below the clear threshold. A large window (400k, 1M) is not cleared at a few
+ * percent; a small one (200k), where the floor would pass the threshold, keeps `fraction` as set.
+ */
+export function boundaryFraction(fraction, threshold, maxTokens) {
+    if (!maxTokens)
+        return fraction;
+    const floor = BOUNDARY_FLOOR_TOKENS / maxTokens;
+    return floor < threshold ? Math.max(fraction, floor) : fraction;
+}
 const FORCED = new Set(["compaction", "manual", "update"]);
 /** When Claude Code gives no reset time, wait 15, then 30, then 60 minutes between tries. */
 /** Waits before what Orchid sent is sent again after its turn failed; then the owner is told. */
@@ -344,8 +357,8 @@ export class Supervisor {
      * session running, undefined, and the call is a nameless worker's.
      */
     /** End an orchestrator session in the ledger and forget its record, so its key names no one any more. */
-    endRecordedSession(id, reason, tokens) {
-        this.ledger.endSession(id, reason, tokens);
+    endRecordedSession(id, reason, usage, trigger) {
+        this.ledger.endSession(id, reason, usage?.totalTokens, { windowTokens: usage?.maxTokens, trigger });
         forgetSession(this.ledger, id);
     }
     orchestratorCaller() {
@@ -1133,8 +1146,9 @@ export class Supervisor {
         });
     }
     async onCrash(error) {
+        // The last usage seen is the crashed session's size and window; the dead session can't be asked.
         if (this.sessionId)
-            this.endRecordedSession(this.sessionId, "crash");
+            this.endRecordedSession(this.sessionId, "crash", this.lastUsage);
         this.session = undefined;
         // Paused meanwhile: stay paused; no restart, and no word of crash restart being off.
         if (isPaused(this.ledger)) {
@@ -1222,9 +1236,10 @@ export class Supervisor {
     thresholds(usage) {
         const { config } = this.options;
         const max = usage?.maxTokens;
+        const threshold = config.contextThresholdTokens && max ? config.contextThresholdTokens / max : config.contextThreshold;
         return {
-            threshold: config.contextThresholdTokens && max ? config.contextThresholdTokens / max : config.contextThreshold,
-            boundary: config.boundaryMinTokens && max ? config.boundaryMinTokens / max : config.boundaryMinFraction,
+            threshold,
+            boundary: config.boundaryMinTokens && max ? config.boundaryMinTokens / max : boundaryFraction(config.boundaryMinFraction, threshold, max),
         };
     }
     /** Say once what the clear settings mean for this model's context window. */
@@ -1308,7 +1323,7 @@ export class Supervisor {
         const usage = (await session.contextUsage()) ?? this.lastUsage;
         this.intentionalClose.add(session);
         session.close();
-        this.endRecordedSession(from, "clear", usage?.totalTokens);
+        this.endRecordedSession(from, "clear", usage, reason);
         this.launch("clear");
         this.emit("cleared", { reason, from, to: this.sessionId, checkpoint });
         // Messages that arrived during the clear go to the fresh orchestrator after its first turn.
@@ -1945,7 +1960,7 @@ export class Supervisor {
                         (this.lastText ? ` The orchestrator's last message was:\n\n${this.lastText.slice(-2000)}` : ""),
                     next_steps: pausedTasks.length ? [`Pick up the interrupted tasks first: ${pausedTasks.join(", ")}`] : [],
                 });
-                this.endRecordedSession(from, end, usage?.totalTokens);
+                this.endRecordedSession(from, end, usage);
             }
             record();
         });
@@ -2255,7 +2270,7 @@ export class Supervisor {
             const usage = (await session.contextUsage().catch(() => undefined)) ?? this.lastUsage;
             // Closed already (a shutdown out of order, a test's teardown): nothing to record it in.
             if (this.ledger.isOpen)
-                this.endRecordedSession(this.sessionId, "stop", usage?.totalTokens);
+                this.endRecordedSession(this.sessionId, "stop", usage);
         }
         this.session = undefined;
     }

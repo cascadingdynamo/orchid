@@ -942,7 +942,12 @@ export class Ledger {
     })();
   }
 
-  endSession(id: string, reason: SessionEndReason, tokensAtEnd?: number): void {
+  /**
+   * `windowTokens` is the session's context window, and `trigger` what ended it (for a clear: the
+   * clear trigger, such as task_boundary or context; otherwise `reason`), so a run report can say
+   * why each session ended (#637).
+   */
+  endSession(id: string, reason: SessionEndReason, tokensAtEnd?: number, detail: { windowTokens?: number; trigger?: string } = {}): void {
     this.db.transaction(() => {
       const row = this.getSession(id);
       if (!row) this.db.prepare("INSERT INTO sessions (id, started_at) VALUES (?, ?)").run(id, this.ts());
@@ -950,7 +955,7 @@ export class Ledger {
       this.db
         .prepare("UPDATE sessions SET ended_at = ?, end_reason = ?, tokens_at_end = ? WHERE id = ?")
         .run(this.ts(), reason, tokensAtEnd ?? null, id);
-      this.event("session.ended", { id, reason, tokens_at_end: tokensAtEnd ?? null });
+      this.event("session.ended", { id, reason, trigger: detail.trigger ?? reason, tokens_at_end: tokensAtEnd ?? null, window_tokens: detail.windowTokens ?? null });
     })();
   }
 

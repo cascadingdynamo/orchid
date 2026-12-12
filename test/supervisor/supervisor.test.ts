@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { Project } from "../../src/ledger/project.js";
 import { FakeSessionRunner, type FakeScript, type FakeSession } from "../../src/supervisor/fake.js";
-import { plainTimestamps, type ClearReason } from "../../src/supervisor/supervisor.js";
+import { boundaryFraction, plainTimestamps, type ClearReason } from "../../src/supervisor/supervisor.js";
 import { runningTicks } from "../../src/db/ticks.js";
 import { bashPath, tempDir, tempRepo, testProject } from "../helpers.js";
 import { testSupervisor } from "../test-supervisor.js";
@@ -403,6 +403,65 @@ describe("Supervisor", () => {
     await t.supervisor.stop();
   });
 
+  // Class (#637): a clear threshold set as a fraction, read without regard to the real window.
+  describe("task-boundary clear floor follows the real window (#637)", () => {
+    function atBoundary(maxTokens: number) {
+      let t!: ReturnType<typeof setup>;
+      let round = 0;
+      t = setup(
+        obedient(() => t.project, (_m, s) => {
+          s.usage = { fraction: 75_000 / maxTokens, totalTokens: 75_000, maxTokens };
+          if (round++ === 0) {
+            const a = t.ledger.registerAgent({ role: "worker", status: "running" });
+            t.ledger.updateAgent(a.id, { status: "done", last_summary: "merged" });
+          }
+        }),
+      );
+      return t;
+    }
+
+    // 400k: 75k is 19%, over boundaryMinFraction, so only the floor holds the clear back.
+    it.each([1_000_000, 400_000])("does not clear a %i-token-window orchestrator at 75k at a task boundary", async (window) => {
+      const t = atBoundary(window);
+      await t.supervisor.start();
+      await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+      t.supervisor.sendFromHuman("carry on");
+      await waitFor(() => t.runner.current!.received.includes("carry on") && !t.supervisor.status().turnActive, "second turn");
+      await new Promise((r) => setTimeout(r, 50));
+      expect(t.clears).toHaveLength(0);
+      expect(t.alerts.find((a) => a.startsWith("Context window:"))).toContain(`at a task boundary once it uses 150k (${Math.round(15_000_000 / window)}%)`);
+      await t.supervisor.stop();
+    });
+
+    it("clears a 200k-window orchestrator at 75k at a task boundary, as boundaryMinFraction says", async () => {
+      const t = atBoundary(200_000);
+      await t.supervisor.start();
+      await waitFor(() => t.clears.length === 1, "clear");
+      expect(t.clears[0]!.reason).toBe("task_boundary");
+      expect(t.alerts.find((a) => a.startsWith("Context window:"))).toContain("at a task boundary once it uses 30k (15%)");
+      await t.supervisor.stop();
+    });
+
+    it("keeps the floor only where it sits below the clear threshold", () => {
+      expect(boundaryFraction(0.15, 0.6, 1_000_000)).toBe(0.15);
+      expect(boundaryFraction(0.1, 0.6, 1_000_000)).toBe(0.15);
+      expect(boundaryFraction(0.15, 0.6, 400_000)).toBe(0.375);
+      expect(boundaryFraction(0.15, 0.6, 200_000)).toBe(0.15);
+      expect(boundaryFraction(0.15, 0.6, undefined)).toBe(0.15);
+    });
+
+    it("records the window and the trigger in session.ended for every clear", async () => {
+      const t = atBoundary(200_000);
+      await t.supervisor.start();
+      await waitFor(() => t.clears.length === 1, "clear");
+      const ended = t.ledger.eventsSince(0, "session.ended");
+      expect(ended.at(-1)!.payload).toMatchObject({ reason: "clear", trigger: "task_boundary", tokens_at_end: 75_000, window_tokens: 200_000 });
+      await t.supervisor.stop();
+      const stopped = t.ledger.eventsSince(0, "session.ended").at(-1)!.payload;
+      expect(stopped).toMatchObject({ reason: "stop", trigger: "stop", window_tokens: 200_000 });
+    });
+  });
+
   it("does not treat a round as finished while another agent is still running", async () => {
     let t!: ReturnType<typeof setup>;
     t = setup(
@@ -476,6 +535,17 @@ describe("Supervisor", () => {
     await t.supervisor.resume();
     expect(t.runner.sessions).toHaveLength(4);
     expect(t.supervisor.state).toBe("running");
+    await t.supervisor.stop();
+  });
+
+  it("records the last seen size and window in a crashed session's session.ended", async () => {
+    const t = setup(obedient(() => t.project, (_m, s) => { s.usage = { fraction: 0.1, totalTokens: 20_000, maxTokens: 200_000 }; }));
+    await t.supervisor.start();
+    await waitFor(() => !t.supervisor.status().turnActive, "first turn");
+    t.runner.current!.crash();
+    await waitFor(() => t.runner.sessions.length === 2, "restart");
+    const ended = t.ledger.eventsSince(0, "session.ended").at(-1)!.payload;
+    expect(ended).toMatchObject({ reason: "crash", tokens_at_end: 20_000, window_tokens: 200_000 });
     await t.supervisor.stop();
   });
 

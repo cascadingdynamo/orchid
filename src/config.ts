@@ -183,7 +183,8 @@ export interface OrchidConfig {
   roleNote?: string;
   /**
    * Skip a task-boundary clear while context use is below this fraction, so a
-   * nearly empty session is not thrown away after every small round.
+   * nearly empty session is not thrown away after every small round. Raised to 150k tokens
+   * where 150k is still under the clear threshold (a 400k or 1M window; #637).
    */
   boundaryMinFraction: number;
   /** Passed to the Agent SDK for the orchestrator session, for example "acceptEdits". */
