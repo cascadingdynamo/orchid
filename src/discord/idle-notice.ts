@@ -1,7 +1,7 @@
 import type { Ledger, LedgerEvent } from "../ledger/ledger.js";
 import type { ChatClient } from "./chat.js";
 import { HOURS, ROADMAP_DONE, whoText } from "../actors/index.js";
-import { inboxLine } from "../streams/roadmap-done.js";
+import { inboxLine, unverifiedList } from "../streams/roadmap-done.js";
 
 export { whoText };
 
@@ -24,9 +24,11 @@ export async function idleNotice(client: ChatClient, ledger: Ledger, channelId: 
   try {
     if (e.kind === "idle.entered") {
       const asked = (e.payload as { asked?: unknown }).asked;
+      const unverified = (e.payload as { unverified?: unknown }).unverified;
+      const left = Array.isArray(unverified) && unverified.length ? `merged and reviewed; you closed it anyway with these requirements unverified: ${unverifiedList(unverified as string[])}` : "merged, verified and reviewed";
       const text =
         by === ROADMAP_DONE && Array.isArray(asked)
-          ? `**Maintenance** since ${at(e.ts)}: what you asked for is done (${asked.slice(0, 3).join("; ")}${asked.length > 3 ? `; and ${asked.length - 3} more` : ""}), merged, verified and reviewed. ` +
+          ? `**Maintenance** since ${at(e.ts)}: what you asked for is done (${asked.slice(0, 3).join("; ")}${asked.length > 3 ? `; and ${asked.length - 3} more` : ""}), ${left}. ` +
             "Reproduced bug and security fixes still run and open PRs still land. A new request goes to your inbox, and promoting it, Resume, or answering a setup question starts development again." +
             inboxLine(Number((e.payload as { inbox?: unknown }).inbox ?? 0))
           : by === ROADMAP_DONE

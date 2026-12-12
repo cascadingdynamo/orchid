@@ -1,5 +1,5 @@
 import { HOURS, ROADMAP_DONE, whoText } from "../actors/index.js";
-import { inboxLine } from "../streams/roadmap-done.js";
+import { inboxLine, unverifiedList } from "../streams/roadmap-done.js";
 export { whoText };
 /** The custom id of the notice's one button. */
 export const IDLE_RESUME = "idle:resume";
@@ -18,8 +18,10 @@ export async function idleNotice(client, ledger, channelId, e) {
     try {
         if (e.kind === "idle.entered") {
             const asked = e.payload.asked;
+            const unverified = e.payload.unverified;
+            const left = Array.isArray(unverified) && unverified.length ? `merged and reviewed; you closed it anyway with these requirements unverified: ${unverifiedList(unverified)}` : "merged, verified and reviewed";
             const text = by === ROADMAP_DONE && Array.isArray(asked)
-                ? `**Maintenance** since ${at(e.ts)}: what you asked for is done (${asked.slice(0, 3).join("; ")}${asked.length > 3 ? `; and ${asked.length - 3} more` : ""}), merged, verified and reviewed. ` +
+                ? `**Maintenance** since ${at(e.ts)}: what you asked for is done (${asked.slice(0, 3).join("; ")}${asked.length > 3 ? `; and ${asked.length - 3} more` : ""}), ${left}. ` +
                     "Reproduced bug and security fixes still run and open PRs still land. A new request goes to your inbox, and promoting it, Resume, or answering a setup question starts development again." +
                     inboxLine(Number(e.payload.inbox ?? 0))
                 : by === ROADMAP_DONE
