@@ -54,7 +54,8 @@ async function socketFolder(): Promise<{ dir: string; close: () => void }> {
   return { dir, close: () => server.close() };
 }
 
-describe("a hidden path that vanishes before the command starts (#629)", () => {
+// Linux only: Orchid writes its bwrap there alone, and there is no bubblewrap elsewhere.
+describe.skipIf(process.platform !== "linux")("a hidden path that vanishes before the command starts (#629)", () => {
   it("fails the command with the plain bubblewrap, and runs it with Orchid's", async (ctx) => {
     const missing = realSandboxMissing();
     if (missing || !real) return noRealRun(ctx, missing ?? "no bwrap");
@@ -68,7 +69,11 @@ describe("a hidden path that vanishes before the command starts (#629)", () => {
         rmSync(dir, { recursive: true, force: true });
       }, first);
       if (ok) expect(r, r.err).toMatchObject({ code: 0 });
-      else expect(r.err).toMatch(/bwrap: Can't create file .*Read-only file system/);
+      // Bubblewrap's wording differs by version ("Can't create file", "Can't mkdir"): only that it refused.
+      else {
+        expect(r.code, r.err).not.toBe(0);
+        expect(r.err).toMatch(/^bwrap: /m);
+      }
       const { SandboxManager } = await import("@anthropic-ai/sandbox-runtime");
       await SandboxManager.reset();
     }
@@ -119,7 +124,7 @@ describe("a hidden path that vanishes before the command starts (#629)", () => {
   });
 
   it("goes first on a session's PATH on Linux, in the folder Orchid writes and agents don't", (ctx) => {
-    if (process.platform !== "linux" || !real) return noRealRun(ctx, "not Linux, or no bwrap");
+    if (!real) return noRealRun(ctx, "no bwrap");
     const orchidDir = path.join(tempDir(), ".orchid");
     const dir = writeOrchidShim(orchidDir, "orchid")!;
     expect(dir).toBe(path.join(orchidDir, "bin"));
@@ -128,7 +133,6 @@ describe("a hidden path that vanishes before the command starts (#629)", () => {
   });
 
   it("hands the filtered mounts on through a pipe, never a file a sandboxed process could rewrite", async (ctx) => {
-    if (process.platform !== "linux") return noRealRun(ctx, "not Linux");
     // A stand-in for bubblewrap that prints the mounts it was given on fd 9 and what fd 9 is.
     const fake = path.join(tempDir(), "fake-bwrap");
     writeFileSync(fake, `#!/bin/bash\nreadlink /proc/self/fd/9\ntr '\\0' ' ' <&9\n`);
@@ -157,7 +161,7 @@ describe("a hidden path that vanishes before the command starts (#629)", () => {
   }, budget(60_000, "launches the wrapper 100 times while a loop rewrites the temp folder"));
 
   it("never runs itself as the real bubblewrap", (ctx) => {
-    if (process.platform !== "linux" || !real) return noRealRun(ctx, "not Linux, or no bwrap");
+    if (!real) return noRealRun(ctx, "no bwrap");
     const dir = path.join(tempDir(), "bin");
     const shim = writeBwrapShim(dir, real);
     // Not itself, not by a link to it, not another project's.
@@ -174,7 +178,7 @@ describe("a hidden path that vanishes before the command starts (#629)", () => {
   });
 
   it("finds the real bubblewrap when Orchid's own PATH holds an Orchid bwrap", (ctx) => {
-    if (process.platform !== "linux" || !real) return noRealRun(ctx, "not Linux, or no bwrap");
+    if (!real) return noRealRun(ctx, "no bwrap");
     const other = writeOrchidShim(path.join(tempDir(), ".orchid"), "orchid")!;
     vi.stubEnv("PATH", `${other}${path.delimiter}${process.env.PATH}`);
     try {

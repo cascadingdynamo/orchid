@@ -194,8 +194,9 @@ describe("Supervisor", () => {
     const s = t.runner.current!;
     // Plain `orchid` needs no shim; on Linux Orchid's bwrap goes first (#629).
     const bin = s.options.env.PATH!.split(path.delimiter)[0]!;
-    expect(s.options.env.PATH).toBe(existsSync(path.join(bin, "bwrap")) ? sessionPath(bin) : sessionPath());
-    expect(existsSync(path.join(bin, "orchid"))).toBe(false);
+    const shim = process.platform === "linux" && existsSync(path.join(bin, "bwrap"));
+    expect(s.options.env.PATH).toBe(shim ? sessionPath(bin) : sessionPath());
+    if (shim) expect(existsSync(path.join(bin, "orchid"))).toBe(false);
     const ask = s.options.canUseTool!;
     expect(await ask("Bash", { command: "orchid status" }, {})).toEqual({ allow: true });
     const denied = await ask("Bash", { command: "npm install left-pad" }, {});

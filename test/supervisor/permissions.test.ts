@@ -210,8 +210,11 @@ describe("writeOrchidShim", () => {
     const out = execFileSync(posixShell(), [path.join(bin, "orchid"), "status", "--json"], { encoding: "utf8" }).trim();
     expect(out).toBe("status --json");
     // Plain `orchid` needs no script; the folder stays only for Orchid's bwrap on Linux (#629).
+    // There the folder is on the session's PATH, so the old script goes; elsewhere nothing changes.
     const plain = writeOrchidShim(dir, "orchid");
-    expect(existsSync(path.join(bin, "orchid"))).toBe(false);
-    expect(plain).toBe(existsSync(path.join(bin, "bwrap")) ? bin : undefined);
+    if (existsSync(path.join(bin, "bwrap"))) {
+      expect(plain).toBe(bin);
+      expect(existsSync(path.join(bin, "orchid"))).toBe(false);
+    } else expect(plain).toBeUndefined();
   });
 });
