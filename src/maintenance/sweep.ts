@@ -11,7 +11,7 @@ import { areaOf, measure, projectAreas } from "./health.js";
 import { docAreas, staleDocs } from "../docs/docs.js";
 import { healthConfig } from "./health-config.js";
 import { sizeTier } from "./file-size.js";
-import { sentence } from "../text/sentence.js";
+import { appendStop } from "../text/sentence.js";
 
 /**
  * The weekly health sweep (design doc, "Maintenance"): the largest files, hotspots where churn
@@ -121,7 +121,7 @@ export function fileFindings(ledger: Ledger, candidates: Candidate[]): { added: 
     const owner = streams.find((s) => s.id === c.area || (s.owned_paths.length && ownsPath(s.owned_paths, `${c.area}/x`)));
     const task = addFoundTask(
       ledger,
-      { id, title: `${sentence(c.title)} Cost: ${c.cost}. Benefit: ${c.benefit} (${c.why}).`.slice(0, 300), lane: MAINTENANCE_LANE, ...(owner ? { stream_id: owner.id } : {}) },
+      { id, title: `${appendStop(c.title)} Cost: ${c.cost}. Benefit: ${c.benefit} (${c.why}).`.slice(0, 300), lane: MAINTENANCE_LANE, ...(owner ? { stream_id: owner.id } : {}) },
       { kind: "bug", ref: `bug#${bugId}`, observed: c.why },
     );
     ledger.setSetting(`sweep:${c.key}`, id);

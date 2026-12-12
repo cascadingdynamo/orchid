@@ -55,7 +55,7 @@ export function setGoal(ledger, name, input, who) {
             kind: "action",
             run: goalCommand(name, input),
             subject: `goal:${key}`,
-            text: `${sentence(`${before ? `Change the release goal "${before.name}"` : `Make "${name.trim()}" a release goal`}${text ? `: ${text}` : ""}`, "?")}${input.servesPurpose ? ` It serves the purpose by: ${sentence(input.servesPurpose)}` : ""} Work that serves it can then start; until then it waits in ${NEXT_RELEASE}.`,
+            text: `${before ? `Change the release goal "${before.name}"` : `Make "${name.trim()}" a release goal`}${text ? `: ${sentence(text, "?")}` : "?"}${input.servesPurpose ? ` It serves the purpose by: ${sentence(input.servesPurpose)}` : ""} Work that serves it can then start; until then it waits in ${NEXT_RELEASE}.`,
             unblocks: `work for ${name.trim()}`,
             recommend: "run",
             why: "An agent proposed it as the goal its work serves; you can change or drop it later.",

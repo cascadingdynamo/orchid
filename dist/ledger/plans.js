@@ -4,7 +4,7 @@ import { HIGH_RISK_MEANS, planPath } from "./gates.js";
 import { SPEC_TEMPLATE } from "./spec.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 import { roadmapPath } from "../authority/owner-files.js";
-import { sentence } from "../text/sentence.js";
+import { appendStop } from "../text/sentence.js";
 /**
  * Draft plans (round 3 report). A roadmap task starts planned and needs a plan file before it
  * is ready, but nothing wrote one, so roadmap work never started. Orchid now drafts the plan
@@ -114,7 +114,7 @@ export function draftPlanText(task, roadmap, kind = "normal") {
         `# ${task.id}: ${task.title}`,
         "",
         "## Scope",
-        section ? `From the roadmap (${task.roadmap_ref}):\n\n${section}` : `${sentence(task.title)}${task.roadmap_ref ? ` (Roadmap: ${task.roadmap_ref}; no matching heading was found.)` : ""}`,
+        section ? `From the roadmap (${task.roadmap_ref}):\n\n${section}` : `${appendStop(task.title)}${task.roadmap_ref ? ` (Roadmap: ${task.roadmap_ref}; no matching heading was found.)` : ""}`,
         "",
         "## Risk",
         "medium. This is Orchid's guess: change it if the task is riskier or safer, and say why.",

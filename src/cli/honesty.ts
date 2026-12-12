@@ -22,7 +22,7 @@ import { awaitingVerification, CANT_REPRODUCE_LABEL, checkRecorderProblem, close
 import { statusLabel } from "../streams/work-state.js";
 import type { CliDeps } from "./app.js";
 import { readText } from "../text/lines.js";
-import { sentence } from "../text/sentence.js";
+import { appendStop } from "../text/sentence.js";
 
 /**
  * The honesty commands (docs/guide/honesty.md): the done self-check, the verifier's reproduction
@@ -138,7 +138,7 @@ export function registerHonestyCommands(program: Command, task: Command, ctx: Ct
         [
           `${id}: ${t.title}${t.issue ? ` (issue #${t.issue})` : ""}, ${statusLabel(p.ledger, t)}.`,
           ...(request ? requestNote(p, t, request) : []),
-          ...decided.map((q) => `The owner decided in question #${q.id} ("${q.text}"): ${sentence(q.answer ?? "")} That answer changes the request where they differ.`),
+          ...decided.map((q) => `The owner decided in question #${q.id} ("${q.text}"): ${appendStop(q.answer ?? "")} That answer changes the request where they differ.`),
           r ? `Proof to re-run on the default branch: ${r.command}${r.test ? ` (test ${r.test})` : ""}; it showed: ${r.output}` : "No reproduction recorded: re-run the task's tests on the default branch.",
           "## Proof",
           "- <the command you re-ran on the default branch> => <what it printed>",

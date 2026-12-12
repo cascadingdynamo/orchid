@@ -274,7 +274,7 @@ export function pieceQuestionText(p: Piece): string {
 
 function pieceAsk(p: Piece): string {
   if (p.kind === "goal") {
-    const head = `${sentence(`Accept the goal "${p.name}"${p.text ? `: ${p.text}` : ""}`, "?")}${p.serves_purpose ? ` It serves the purpose by: ${sentence(p.serves_purpose)}` : ""}`;
+    const head = `Accept the goal "${p.name}"${p.text ? `: ${sentence(p.text, "?")}` : "?"}${p.serves_purpose ? ` It serves the purpose by: ${sentence(p.serves_purpose)}` : ""}`;
     if (!p.listed?.length) return [head, "Accept makes it a release goal; its tasks come next, each asked on its own. Change lets you reword it. Drop discards it."].join("\n");
     const more = p.more ? [`${p.more} more drafted task${p.more === 1 ? "" : "s"} will be asked on ${p.more === 1 ? "its" : "their"} own once the goal is accepted.`] : [];
     return [
@@ -286,7 +286,7 @@ function pieceAsk(p: Piece): string {
     ].join("\n");
   }
   return [
-    sentence(`Accept the task ${p.task} "${p.name}" for the goal "${p.goal}"${p.text ? `: ${p.text}` : ""}`, "?"),
+    `Accept the task ${p.task} "${p.name}" for the goal "${p.goal}"${p.text ? `: ${sentence(p.text, "?")}` : "?"}`,
     "Accept adds it as planned work for that goal. Change lets you reword it. Drop discards it.",
   ].join("\n");
 }
