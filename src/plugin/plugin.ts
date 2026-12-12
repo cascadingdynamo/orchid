@@ -58,14 +58,15 @@ export function commandArgs(c: OwnerCommand): string[] {
 
 /**
  * A value that pastes as itself in bash, PowerShell and cmd.exe alike, unquoted: no quote of any
- * kind (PowerShell also reads U+2018-U+201B as quotes), no space, `$`, `%`, `&`, backslash, control
- * or non-ASCII character, and no leading `-` that would make it an option.
+ * kind (PowerShell also reads U+2018-U+201B as quotes), no space, `$`, `%`, `&`, `,` (a PowerShell
+ * array: two arguments), backslash, control or non-ASCII character; it is one argument, and does not
+ * start with `-` (an option), `@` (PowerShell splatting, `@env:X`) or `=` (zsh `=word` expansion).
  */
-const PASTE_SAFE = /^(?!-)[A-Za-z0-9@_+=:,./-]+$/;
+const PASTE_SAFE = /^(?![-@=])[A-Za-z0-9@_+=:./-]+$/;
 
 /** `s` on one visible line: control, bidi and zero-width characters shown as \x.. / \u{..}. */
 export function visibleText(s: string): string {
-  return s.replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, (c) => {
+  return s.replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\u061c]/g, (c) => {
     const n = c.charCodeAt(0);
     return n < 0x100 ? `\\x${n.toString(16).padStart(2, "0")}` : `\\u{${n.toString(16)}}`;
   });
@@ -75,7 +76,8 @@ export function visibleText(s: string): string {
  * The one printer of commands for the owner to paste. Values can come from a cloned repo or a
  * session, and no quoting is safe in bash, PowerShell and cmd.exe at once, so a command is printed
  * only when every value is PASTE_SAFE. Otherwise it prints an instruction naming the command with
- * the placeholder left in and the value to put there, shown with control characters escaped.
+ * the placeholder left in and the value to put there, in "..." so it can't read as Orchid's own
+ * words, with `"` and control characters escaped (\x..): a Windows path keeps single backslashes.
  * `inline` puts a pasteable command in backticks, for a sentence.
  */
 export function ownerCommand(c: OwnerCommand, inline = false): string {
@@ -85,7 +87,7 @@ export function ownerCommand(c: OwnerCommand, inline = false): string {
     return inline ? `\`${line}\`` : line;
   }
   const template = c.words.map((w) => (odd.some(([k]) => k === w) ? w : Object.hasOwn(c.values, w) ? c.values[w]! : w)).join(" ");
-  const fill = odd.map(([k, v]) => `${k} replaced by ${visibleText(v)}`).join(" and ");
+  const fill = odd.map(([k, v]) => `${k} replaced by "${visibleText(v).replaceAll('"', "\\x22")}"`).join(" and ");
   return `${inline ? "" : "Run "}\`${template}\` with ${fill} (quoted the way your shell needs)${inline ? "" : "."}`;
 }
 

@@ -38,4 +38,9 @@ describe("requiredPlugins entries are plugin ids, nothing else (#566)", () => {
       expect(load({ requiredPlugins: ["pdf@official", bad] })).toThrow(/requiredPlugins has .*not a plugin id/);
     }
   });
+
+  it("shows the refused entry with bidi, zero-width and C1 characters escaped and long entries cut at 80 characters", () => {
+    expect(load({ requiredPlugins: ["evil\u202egpj.exe\u200b\x9b@m"] })).toThrow('requiredPlugins has "evil\\u{202e}gpj.exe\\u{200b}\\x9b@m", which');
+    expect(load({ requiredPlugins: ["x".repeat(200)] })).toThrow(`requiredPlugins has "${"x".repeat(79)}…, which`);
+  });
 });

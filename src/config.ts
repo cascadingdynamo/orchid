@@ -2,6 +2,7 @@ import { DEFAULT_IDENTITY, identityConfig, type IdentityConfig } from "./identit
 import { DEFAULT_RELEASE, releaseConfig, type ReleaseConfig } from "./release/config.js";
 import { releaseDefault, resolveBaseBranch, type BaseBranch, type ConfiguredBase } from "./git/base-branch.js";
 import { docsConfig, type DocsConfig } from "./docs/docs-config.js";
+import { visibleText } from "./plugin/plugin.js";
 import { existsSync } from "node:fs";
 import { notRegularFile, PROJECT_FILE_MAX, readRegularFile } from "./fs/regular-file.js";
 import path from "node:path";
@@ -438,6 +439,12 @@ function ownerApproved(root: string, file: string): Record<string, unknown> | un
   return withOwnerKeys(disk ?? trusted.config, trusted.config);
 }
 
+/** A config entry for an error message: control, bidi and zero-width characters escaped, at most ~80 characters. */
+function shownEntry(v: unknown): string {
+  const s = visibleText(JSON.stringify(v) ?? String(v));
+  return s.length > 80 ? `${s.slice(0, 80)}…` : s;
+}
+
 export function loadConfig(root: string): OrchidConfig {
   const file = path.join(root, CONFIG_FILE);
   const approved = ownerApproved(root, file);
@@ -530,7 +537,7 @@ export function loadConfig(root: string): OrchidConfig {
   // Printed into commands the owner pastes and written into Claude Code's settings (#566): a cloned
   // repo's entry could carry shell syntax, an option or a non-string, so only name@marketplace passes.
   const badPlugin = config.requiredPlugins.find((p) => typeof p !== "string" || !/^[A-Za-z0-9._][A-Za-z0-9._-]*@[A-Za-z0-9._][A-Za-z0-9._-]*$/.test(p));
-  if (badPlugin !== undefined) throw new ConfigError(`${CONFIG_FILE}: requiredPlugins has ${JSON.stringify(badPlugin)}, which is not a plugin id like "pdf@claude-plugins-official".`, `Correct or remove that entry in ${CONFIG_FILE}.`);
+  if (badPlugin !== undefined) throw new ConfigError(`${CONFIG_FILE}: requiredPlugins has ${shownEntry(badPlugin)}, which is not a plugin id like "pdf@claude-plugins-official".`, `Correct or remove that entry in ${CONFIG_FILE}.`);
   if (!Array.isArray(config.worktreeSetup) || !config.worktreeSetup.every((c) => typeof c === "string" && c.trim() !== "")) {
     throw new Error(`${CONFIG_FILE}: worktreeSetup must be a list of commands, such as ["npm ci"]`);
   }

@@ -414,6 +414,6 @@ describe("orchid doctor and what the last session loaded (#266)", () => {
     const at = "2026-12-08T10:00:00.000Z";
     const fix = (name: string) => loadedChecks({ session: "s1", at, skills: [], plugins: [], mcpServers: [{ name, status: "failed" }], pluginErrors: [] })[0]!.fix!;
     expect(fix("tracker")).toBe("Check the server with `claude mcp get tracker` or with `/mcp` in a claude session.");
-    expect(fix("my server; rm -rf ~")).toBe("Check the server with `claude mcp get NAME` with NAME replaced by my server; rm -rf ~ (quoted the way your shell needs) or with `/mcp` in a claude session.");
+    expect(fix("my server; rm -rf ~")).toBe("Check the server with `claude mcp get NAME` with NAME replaced by \"my server; rm -rf ~\" (quoted the way your shell needs) or with `/mcp` in a claude session.");
   });
 });
