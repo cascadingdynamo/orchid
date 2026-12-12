@@ -1,5 +1,5 @@
 import { setPaused } from "../../src/actors/index.js";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { OWNER } from "../../src/authority/index.js";
 import { describe, expect, it, vi } from "vitest";
@@ -192,7 +192,10 @@ describe("Supervisor", () => {
     const t = setup();
     await t.supervisor.start();
     const s = t.runner.current!;
-    expect(s.options.env.PATH).toBe(sessionPath()); // plain `orchid` needs no shim
+    // Plain `orchid` needs no shim; on Linux Orchid's bwrap goes first (#629).
+    const bin = s.options.env.PATH!.split(path.delimiter)[0]!;
+    expect(s.options.env.PATH).toBe(existsSync(path.join(bin, "bwrap")) ? sessionPath(bin) : sessionPath());
+    expect(existsSync(path.join(bin, "orchid"))).toBe(false);
     const ask = s.options.canUseTool!;
     expect(await ask("Bash", { command: "orchid status" }, {})).toEqual({ allow: true });
     const denied = await ask("Bash", { command: "npm install left-pad" }, {});

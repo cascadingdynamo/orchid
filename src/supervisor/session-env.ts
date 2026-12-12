@@ -1,5 +1,7 @@
 import { BASE_ENV } from "../git/base-kept.js";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { writeBwrapShim } from "../authority/bwrap-shim.js";
+import { tryProgramPath } from "../fs/program.js";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
 import { agentGitEnv } from "../git/safe.js";
@@ -77,16 +79,23 @@ export function sessionEnv(input: SessionEnvInput): Record<string, string | unde
 }
 
 /**
- * Write `.orchid/bin/orchid`, a shell script that runs the configured command, and return its
- * folder. Skipped when the command is plain `orchid`. On Windows too: agents' commands run in Git
+ * Write `.orchid/bin/orchid`, a shell script that runs the configured command, and on Linux
+ * `.orchid/bin/bwrap` (bwrap-shim.ts), and return their folder (under the project's root, which no
+ * agent writes). The `orchid` script is skipped when the command is plain `orchid`. On Windows too: agents' commands run in Git
  * for Windows' bash there (src/shell/posix.ts), which runs the script by its #! line.
  */
 export function writeOrchidShim(orchidDir: string, command: string): string | undefined {
-  if (command === "orchid") return undefined;
   const dir = path.join(orchidDir, "bin");
+  // Orchid's bwrap goes first on a session's PATH on Linux, where the sandbox runtime looks for it (#629).
+  const bwrap = process.platform === "linux" ? tryProgramPath("bwrap") : undefined;
+  if (command === "orchid" && !bwrap) return undefined;
   mkdirSync(dir, { recursive: true });
   const file = path.join(dir, "orchid");
-  writeFileSync(file, `#!/bin/sh\nexec ${command} "$@"\n`);
-  chmodSync(file, 0o755);
+  if (command === "orchid") rmSync(file, { force: true });
+  else {
+    writeFileSync(file, `#!/bin/sh\nexec ${command} "$@"\n`);
+    chmodSync(file, 0o755);
+  }
+  if (bwrap) writeBwrapShim(dir, bwrap);
   return dir;
 }

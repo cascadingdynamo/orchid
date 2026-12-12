@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
@@ -209,6 +209,9 @@ describe("writeOrchidShim", () => {
     // Run as an agent's shell runs it: by its #! line (Git for Windows' bash on Windows).
     const out = execFileSync(posixShell(), [path.join(bin, "orchid"), "status", "--json"], { encoding: "utf8" }).trim();
     expect(out).toBe("status --json");
-    expect(writeOrchidShim(dir, "orchid")).toBeUndefined();
+    // Plain `orchid` needs no script; the folder stays only for Orchid's bwrap on Linux (#629).
+    const plain = writeOrchidShim(dir, "orchid");
+    expect(existsSync(path.join(bin, "orchid"))).toBe(false);
+    expect(plain).toBe(existsSync(path.join(bin, "bwrap")) ? bin : undefined);
   });
 });
