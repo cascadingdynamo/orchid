@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { LINE_BREAK, readText } from "../text/lines.js";
 import { pluginInstallCommands } from "../plugin/plugin.js";
+import { samePlace } from "../authority/real-path.js";
+import { orchidRoot } from "../update/update.js";
 /** Where the ledger keeps the last supervised session's list. */
 export const LOADED_SETTING = "session.loaded";
 /** Save a session's list, once per change: the same list from the next session rewrites nothing. */
@@ -133,16 +135,21 @@ function skillsOff(root, claudeDir) {
     }
     return off;
 }
-/** Orchid's marketplace as the settings name it (extraKnownMarketplaces.orchid, later scopes win): a GitHub repo or a directory. */
-function orchidMarketplace(root, claudeDir) {
-    let out;
-    for (const [, file] of settingsFiles(root, claudeDir)) {
-        const source = (readJson(file)?.extraKnownMarketplaces?.orchid?.source ?? {});
-        const where = source.source === "directory" ? source.path : source.source === "github" ? source.repo : undefined;
-        if (typeof where === "string")
-            out = where;
+/**
+ * Orchid's own checkout as the marketplace to print, when settings.local.json names this running
+ * checkout (what `orchid init --plugin-source local` writes); otherwise unset, meaning the GitHub repo.
+ * Project files never choose the printed command (#566): a cloned repo's settings could name a
+ * shell-injecting path or another repo, so any other value is ignored and only our own path is printed.
+ */
+function orchidMarketplace(root) {
+    const source = readJson(path.join(root, ".claude", "settings.local.json"))?.extraKnownMarketplaces?.orchid?.source;
+    const own = orchidRoot();
+    try {
+        return source?.source === "directory" && typeof source.path === "string" && samePlace(source.path, own) ? own : undefined;
     }
-    return out;
+    catch {
+        return undefined;
+    }
 }
 function enabledIn(root, home, claudeDir = path.join(home, ".claude")) {
     const out = new Map();
@@ -188,7 +195,7 @@ export function listSkills(options) {
         plugins,
         missing: plugins.filter((p) => p.required && !(p.installed && p.enabled)).map((p) => p.id),
     };
-    const marketplace = orchidMarketplace(options.root, claudeDir);
+    const marketplace = orchidMarketplace(options.root);
     const report = { ...(options.loaded ? fromSession(disk, options.loaded, required) : disk), ...(marketplace ? { orchidMarketplace: marketplace } : {}) };
     const filter = options.filter?.toLowerCase();
     return filter ? { ...report, skills: report.skills.filter((s) => s.name.toLowerCase().includes(filter) || (s.plugin ?? "").toLowerCase().includes(filter)) } : report;

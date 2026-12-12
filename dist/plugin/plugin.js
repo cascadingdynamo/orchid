@@ -42,9 +42,16 @@ export function pluginInstallSteps(plugin, marketplace = ORCHID_REPO) {
     const install = ["plugin", "install", plugin, "--scope", "project"];
     return plugin === ORCHID_PLUGIN ? [["plugin", "marketplace", "add", marketplace], install] : [install];
 }
-/** One step as a command to paste; an argument with a space (a checkout path) is double-quoted. */
+/**
+ * One step as a command to paste. An argument outside a plain set (a checkout path with a space or
+ * `$`) is single-quoted, literal in POSIX shells and PowerShell alike. One containing `'` has no
+ * quoting that pastes the same in both, so no command is printed for it: the line says what to type.
+ */
 export function claudeCommand(args) {
-    return `claude ${args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(" ")}`;
+    const awkward = args.find((a) => a.includes("'"));
+    if (awkward !== undefined)
+        return `${claudeCommand(args.map((a) => (a === awkward ? "FOLDER" : a)))}, with FOLDER replaced by ${awkward} quoted for your shell (it has a ' in it, so Orchid can't print one command that pastes in every shell)`;
+    return `claude ${args.map((a) => (/^[\w@%+=:,./\\-]+$/.test(a) ? a : `'${a}'`)).join(" ")}`;
 }
 /**
  * The install commands for `plugins`, one per step, in order. Callers print them separately, never
