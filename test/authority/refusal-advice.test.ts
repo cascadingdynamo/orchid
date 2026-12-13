@@ -31,7 +31,7 @@ function setup() {
   mkdirSync(path.join(tmp, "t"), { recursive: true });
   /** Every checker's answer for a sandboxed worker: undefined when the line runs, else the refusal (or the owner's question). */
   const verdict = (template: string, state: WorkState = clean): string | undefined => {
-    const command = template.replaceAll("ROOT", root);
+    const command = template.replaceAll("ROOT", root).replaceAll("PLACE", place);
     const scope = { root, worktree: place, cwd: place, sandboxed: true };
     const hook = shellAuthorityProblem(command, { kind: "worker", ...scope });
     if (hook) return `hook: ${hook}`;
@@ -89,6 +89,72 @@ describe("one write-target reader (#634)", () => {
     for (const line of ['f=orchid.config.json; echo x > "$f"', 'f=.env; cp a.ts "sub/$f"', 'f=.git/hooks; cp a.ts "$f/pre-commit"']) expect(verdict(line), line).toBeDefined();
   });
 
+  it.skipIf(process.platform === "win32")("an assignment that may not have run, a mktemp that may have failed, IFS and bash specials are never read as set (#648 review)", () => {
+    const { root, place, verdict, restricted } = setup();
+    const dirty: WorkState = { ...clean, changed: [{ path: "a.ts", status: "M" }] };
+    const hookUnsandboxed = (command: string) => shellAuthorityProblem(command.replaceAll("ROOT", root).replaceAll("PLACE", place), { kind: "worker", root, worktree: place, cwd: place, sandboxed: false });
+    const at = (t: string) => t.replaceAll("PLACE", place);
+    // A protected file: [must be refused by the hook, sandboxed and not, and the supervisor; the same shape that runs]
+    const protectedPairs: [string, string][] = [
+      ["false && D=$(mktemp -d); echo x > $D/ROOT/.git/hooks/pre-commit", "D=$(mktemp -d) && echo x > $D/pre-commit"],
+      ["false && D=$(mktemp -d); echo x > $D/ROOT/orchid.config.json", "D=$(mktemp -d) && echo x > $D/orchid.config.json"],
+      ["false && D=$(mktemp -d); echo x > $D/PLACE/.git", "D=$(mktemp -d) && echo x > $D/.git"],
+      ["false && f=sub; echo x > $f/ROOT/orchid.config.json", "f=sub; echo x > $f/notes.md"],
+      ['chmod 000 "$TMPDIR"; D=$(mktemp -d); echo x > $D/ROOT/.git/hooks/pre-commit', 'chmod 700 "$TMPDIR"; D=$(mktemp -d); echo x > $D/pre-commit'],
+      ["D=$(mktemp -d) || true; echo x > $D/ROOT/.git/hooks/pre-commit", "D=$(mktemp -d) || true; echo x > $D/notes.md"],
+      ["false && D=$(mktemp -d); echo x | tee $D/ROOT/.git/hooks/pre-commit", "D=$(mktemp -d) && echo x | tee -- $D/pre-commit"],
+    ];
+    // Uncommitted work in a.ts (the sandboxed supervisor's destructive check): [must be refused or asked; the same shape that runs]
+    const workPairs: [string, string][] = [
+      ["false && D=$TMPDIR/x; rm -f $D/PLACE/a.ts", "D=$TMPDIR/x; rm -f $D/PLACE/a.ts"],
+      ["if false; then D=$TMPDIR/x; fi; echo x > $D/PLACE/a.ts", "if false; then :; fi; D=$TMPDIR/x; echo x > $D/PLACE/a.ts"],
+      ["for i in; do D=$TMPDIR/x; done; echo x > $D/PLACE/a.ts", "D=$TMPDIR/x; for i in; do :; done; echo x > $D/PLACE/a.ts"],
+      ["while false; do D=$TMPDIR/x; done; echo x > $D/PLACE/a.ts", "D=$TMPDIR/x; while false; do :; done; echo x > $D/PLACE/a.ts"],
+      ["false && D=$(mktemp -d); echo x > $D/PLACE/a.ts", "D=$(mktemp -d) && echo x > $D/a.ts"],
+      ["IFS=:; F=$TMPDIR/a:a.ts; rm -f $F", "F=$TMPDIR/a; rm -f $F"],
+      ["IFS=:; F=$TMPDIR/a:PLACE/a.ts; echo x | tee $F", "F=$TMPDIR/a; echo x | tee $F"],
+      ["_=$TMPDIR/x; rm -f $_/PLACE/a.ts", "u=$TMPDIR/x; rm -f $u/PLACE/a.ts"],
+      ["D=$(mktemp -d); rm -rf $D/", 'D=$(mktemp -d); rm -rf "$D"'],
+    ];
+    const wrong: string[] = [];
+    for (const [no, runs] of protectedPairs) {
+      if (verdict(at(no)) === undefined) wrong.push(`allowed (sandboxed): ${no}`);
+      if (!hookUnsandboxed(no)) wrong.push(`allowed (hook, unsandboxed): ${no}`);
+      if (restricted(at(no.replaceAll("ROOT", root))) === undefined) wrong.push(`allowed (restricted): ${no}`);
+      const ok = verdict(at(runs));
+      if (ok !== undefined) wrong.push(`refused: ${runs} -> ${ok}`);
+      const okHook = hookUnsandboxed(runs);
+      if (okHook) wrong.push(`refused (hook, unsandboxed): ${runs} -> ${okHook}`);
+    }
+    for (const [no, runs] of workPairs) {
+      if (verdict(at(no), dirty) === undefined) wrong.push(`allowed (sandboxed, a.ts dirty): ${no}`);
+      if (restricted(at(no)) === undefined) wrong.push(`allowed (restricted): ${no}`);
+      const ok = verdict(at(runs), dirty);
+      if (ok !== undefined) wrong.push(`refused: ${runs} -> ${ok}`);
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")("every checker judges a write target through writeTarget: a variable holding a path is judged as that path (#648 review)", () => {
+    // If a check read a target its own way, `f=X; <write> "$f"` and `<write> X` would get different answers from it.
+    const { root, place, verdict } = setup();
+    const dirty: WorkState = { ...clean, changed: [{ path: "a.ts", status: "M" }] };
+    const hook = (command: string, sandboxed: boolean) => shellAuthorityProblem(command.replaceAll("ROOT", root), { kind: "worker", root, worktree: place, cwd: place, sandboxed });
+    const writes: ((t: string) => string)[] = [(t) => `printf x > ${t}`, (t) => `cp README.md ${t}`, (t) => `mv README.md ${t}`, (t) => `printf x | tee ${t}`, (t) => `rm -f ${t}`, (t) => `sed -i s/a/b/ ${t}`];
+    const wrong: string[] = [];
+    for (const target of ["ROOT/orchid.config.json", "ROOT/.git/hooks/pre-commit", "sub/.env", "a.ts", "ROOT/a.ts", "sub/new.md"])
+      for (const write of writes) {
+        const literal = write(target);
+        const named = `f=${target}; ${write('"$f"')}`;
+        const answers = (c: string) => [hook(c, true), verdict(c, dirty)].map((v) => (v === undefined ? "runs" : "stops"));
+        const [a, b] = [answers(literal), answers(named)];
+        if (String(a) !== String(b)) wrong.push(`${named}: ${b} but ${literal}: ${a}`);
+        // The unsandboxed hook refuses a word bash may make an option of (`"$f"` for cp, tee, rm), so it may stop more, never less.
+        if (hook(literal, false) && !hook(named, false)) wrong.push(`${named} runs unsandboxed, ${literal} doesn't`);
+      }
+    expect(wrong).toEqual([]);
+  });
+
   it.skipIf(process.platform === "win32")("a refusal never rejects its own advice", () => {
     const { verdict, restricted } = setup();
     type How = (target: string) => string;
@@ -97,6 +163,24 @@ describe("one write-target reader (#634)", () => {
       ["heredoc", (t) => `cat > ${t} <<'E'\nx\nE`],
       ["cp", (t) => `cp a.ts ${t}`],
       ["mixed quotes", (t) => `sed -n 's|a|'"$TMPDIR"'|p' -- x.py > ${t}`],
+      // Sources named from the worktree, so a form that cds first still names them.
+      ["mv", (t) => `mv PLACE/x.py ${t}`],
+      ["cp -r", (t) => `cp -r PLACE/src ${t}`],
+      ["cp -a", (t) => `cp -a PLACE/src ${t}`],
+      ["tee", (t) => `printf x | tee ${t}`],
+      ["ln", (t) => `ln -s a.ts ${t}`],
+    ];
+    /**
+     * Refusals whose advice is no write place, deliberately out of the ADVICE table: ln's where it can't
+     * tell what a link replaces (use cp, mv or the Edit tool), and tee's over a file it can't name (use
+     * `tee -a` or the Edit tool). Neither names a place to write, so there is no form to write it as.
+     */
+    const noPlace = [/`ln` may write over or delete files/, /`tee .*` may write over a file\. Use the Edit tool, or `tee -a`/];
+    // Combined advice forms, each written for every writer and name: they must run.
+    const combined: ((how: How, name: string) => string)[] = [
+      (how, name) => `d=$(mktemp -d) && cd "$d" && ${how(`"${name}"`)}`,
+      (how, name) => `cd "$TMPDIR" && mkdir -p fx && cd fx && ${how(`"${name}"`)}`,
+      (how, name) => `cd "$TMPDIR" && mkdir -p t && cd t\nprintf x > a.md\ncd "$TMPDIR" && mkdir -p u && cd u\n${how(`"${name}"`)}`,
     ];
     const names = ["u.txt", "my file.md", "deep/er/n.md", ".hidden"];
     // Lines refused because Orchid can't tell, or won't allow, where they write.
@@ -104,25 +188,40 @@ describe("one write-target reader (#634)", () => {
       ["a variable it can't know", (how) => `read f < a.ts; ${how('"$f"')}`],
       ["a cd to a place it can't know", (how, name) => `cd "$X"; ${how(`"${name}"`)}`],
       ["outside the worktree", (how, name) => how(`~/"${name}"`)],
+      // An unrelated move on the line keeps $TMPDIR the session's own (the advised forms below keep it too).
+      ["a variable it can't know, beside a move", (how) => `mv README.md R.md; read f < a.ts; ${how('"$f"')}`],
     ];
     const keys = Object.keys(ADVICE) as (keyof typeof ADVICE)[];
     const wrong: string[] = [];
     const used = new Set<string>();
     let refusals = 0;
+    // A link maker beside another writer is line-disk.ts's own refusal (run the link maker on a line of its own): no move beside ln.
+    const beside = (writer: string) => writer !== "ln";
+    // The writers added for the #648 review get two names each, and the forms below one, to stay within the test's time budget.
+    const namesOf = (writer: string) => (writers.findIndex(([w]) => w === writer) < 4 ? names : names.slice(1, 3));
     for (const [seed, line] of seeds)
       for (const [writer, how] of writers)
-        for (const name of names) {
+        for (const name of namesOf(writer)) {
+          if (seed.includes("beside a move") && (!beside(writer) || name !== "my file.md")) continue;
           const refusal = verdict(line(how, name));
           if (refusal === undefined) continue;
           refusals++;
           const advised = keys.filter((k) => refusal.includes(ADVICE[k].say));
-          if (!advised.length) wrong.push(`no advice (${seed}, ${writer}): ${refusal}`);
+          if (!advised.length && !noPlace.some((r) => r.test(refusal))) wrong.push(`no advice (${seed}, ${writer}): ${refusal}`);
           for (const k of advised) {
             used.add(k);
-            const form = ADVICE[k].write(how, name);
-            const v = verdict(form);
-            if (v !== undefined) wrong.push(`${k} (${seed}, ${writer}, ${name}): ${form} -> ${v}`);
+            for (const form of [ADVICE[k].write(how, name), ...(beside(writer) && name === "my file.md" ? [`mv README.md R.md; ${ADVICE[k].write(how, name)}`] : [])]) {
+              const v = verdict(form);
+              if (v !== undefined) wrong.push(`${k} (${seed}, ${writer}, ${name}): ${form} -> ${v}`);
+            }
           }
+        }
+    for (const [writer, how] of writers.filter(([w]) => w !== "ln"))
+      for (const name of ["my file.md"])
+        for (const make of combined) {
+          const form = make(how, name);
+          const v = verdict(form);
+          if (v !== undefined) wrong.push(`combined (${writer}, ${name}): ${form} -> ${v}`);
         }
     // Restricted mode's strict grammar gives its own advice: written as it says, that runs there too.
     for (const [writer, how] of writers.slice(0, 2))

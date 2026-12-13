@@ -351,7 +351,7 @@ function redirectEffect(op: string, target: { text: string; source?: string }, a
   if (!WRITE_OPS.has(op) || DEVICES.test(target.text)) return NONE;
   // Its variables read out by the one write-target reader, where the line makes them known (#634).
   const t = target.source !== undefined && mayExpand(target.source) ? writeTarget(target, at, line) : undefined;
-  const word = t?.paths.length === 1 ? { text: t.paths[0]!, source: globEscape(t.paths[0]!) } : { text: target.text, source: target.source ?? target.text };
+  const word = t?.paths.length === 1 && !t.emptied && !t.vanishes ? { text: t.paths[0]!, source: globEscape(t.paths[0]!) } : { text: target.text, source: target.source ?? target.text };
   const n = nameOf(word, at.dir);
   return n === undefined ? ANYWHERE : { ...NONE, names: n };
 }

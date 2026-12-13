@@ -232,11 +232,28 @@ function commandVerdicts(words: string[], at: Where, scope: DestructiveScope, so
     const all = new Set(words.flatMap((x, k) => (x === w ? [sources[k] ?? x] : [])));
     return all.size === 1 ? [...all][0] : undefined;
   };
-  const target = (w: string) => (w === "<stdin>" || sourceOf(w) === undefined ? undefined : writeTarget({ text: w, source: sourceOf(w) }, at, scope.targets));
-  const single = (w: string) => (sourceOf(w) === undefined ? undefined : resolvePath(at, w, scope.targets, sourceOf(w)));
+  const boundary = place(scope.worktree ?? scope.root);
+  // Every reading of the word (write-target.ts), less those with a variable empty (mktemp failed) that land
+  // outside the worktree and don't hold it: a write there is the OS sandbox's to stop, as for the
+  // sandboxed line's own check (permissions.ts). `receives` (a cp or mv target): an existing folder
+  // outside only receives, so the copy lands outside too (`cp a "$d/"` with d empty is `cp a /`).
+  const readings = (w: string, receives = false): Target | undefined => {
+    const t = w === "<stdin>" || sourceOf(w) === undefined ? undefined : writeTarget({ text: w, source: sourceOf(w) }, at, scope.targets);
+    if (!t?.emptied || boundary === undefined) return t;
+    const outside = (p: string) => {
+      const f = tryReal(p);
+      return f !== undefined && !within(boundary, f) && (!within(f, boundary) || (receives && isFolder(f) === true));
+    };
+    return { ...t, paths: t.paths.filter((p) => !(t.emptied!.includes(p) && outside(p))) };
+  };
+  const target = (w: string) => readings(w);
+  const single = (w: string, receives = false) => {
+    const all = reals(readings(w, receives));
+    return all?.length === 1 ? all[0] : undefined;
+  };
   // What the session's own temp folder holds is no work (#617).
-  const free = (w: string) => {
-    const t = target(w);
+  const free = (w: string, receives = false) => {
+    const t = readings(w, receives);
     return t?.tmp !== undefined && inOwnTmp(t, scope.ownTmp);
   };
   // A word bash may turn into an option (`find . ?delete` with a file named -delete there, round 12):
@@ -255,7 +272,8 @@ function commandVerdicts(words: string[], at: Where, scope: DestructiveScope, so
   const del = (w: string, how = name) => {
     if (!local(w)) return;
     const t = target(w);
-    if (t?.tmp === "fresh") return;
+    // A fresh folder with no path to name it by holds nothing; every other reading (an empty one too) is judged.
+    if (t && !t.paths.length && (t.tmp === "fresh" || t.vanishes)) return;
     // Each folder the shell may be in (a cd before it that may have failed): judged from all.
     const files = reals(t);
     // A glob alone still asks where the owner listed the program, as everywhere else.
@@ -271,12 +289,14 @@ function commandVerdicts(words: string[], at: Where, scope: DestructiveScope, so
   if (unlisted && ((BLIND.has(name) && !args.includes("--dry-run") && !(name === "unzip" && args[0] === "-l")) || (name === "ln" && args.some((a) => /^-[a-zA-Z]*f|^--force/.test(a) || single(a) === undefined))))
     return [refuse(`\`${name}\` may write over or delete files Orchid can't see. Use cp, mv, rm or the Edit tool, and name each file.`)];
   if (name === "tee" || (name === "sed" && args.some((a) => /^-[a-zA-Z]*i|^--in-place/.test(a))))
-    for (const w of positional(args)) {
-      const file = single(w);
+    // Each place the word may be (after a cd that may have failed): the first that gives a verdict.
+    for (const w of positional(args)) for (const file of reals(readings(w)) ?? [undefined]) {
+      const before = out.length;
       const secrets = file && file !== LOOP && isFolder(file) === false ? secretsAt(file, scope) : [];
       if (secrets.length) out.push(secretsAsk(`${name} ${w}`, secrets));
       else if (unlisted && name === "tee" && !args.includes("-a") && !/^\/dev\//.test(w) && !free(w) && (file === undefined || (file !== LOOP && existsSync(file) && within(place(scope.worktree ?? scope.root) ?? "", file)))) out.push(refuse(`\`tee ${w}\` may write over a file. Use the Edit tool, or \`tee -a\` to add to it.`));
       else if (scope.unlisted && file === undefined && /\.env/.test(w)) out.push(nameThem(`${name} ${w}`));
+      if (out.length > before) break;
     }
   if (["rm", "rmdir", "unlink", "shred"].includes(name)) for (const w of positional(args)) del(w);
   else if (name === "truncate") for (const w of positional(args).filter((_, i, a) => a[i - 1] !== "-s")) del(w);
@@ -293,24 +313,24 @@ function commandVerdicts(words: string[], at: Where, scope: DestructiveScope, so
     const p = positional(args);
     const target = p.at(-1);
     if (p.length >= 2 && target) {
-      const file = single(target);
-      const boundary = place(scope.worktree ?? scope.root);
+      const file = single(target, true);
       const tmp = place(scope.tmp ?? os.tmpdir());
       // Overwriting a file that holds uncommitted work loses it; a folder target only receives.
       const holdsWork = (f: string) => scope.state.changed.some((c) => c.status !== "D" && boundary !== undefined && place(path.join(boundary, c.path)) === f);
       // Which names land there is unknown: any file there may be written over.
       if (unlisted && args.some((a) => /^-[a-zA-Z]*t|^--target-directory/.test(a))) return [refuse(`Write \`${name}\` with the folder last, not with -t, so Orchid can tell what it writes over.`)];
-      const over = file === undefined && free(target) ? undefined : deleteVerdict(file, target, scope, "cp over");
-      if (unlisted && p.slice(0, -1).some((w) => single(w) === undefined && !free(w)) && over) return [nameThem(words.join(" "))];
-      if (file === undefined && free(target)) {
+      const over = file === undefined && free(target, true) ? undefined : deleteVerdict(file, target, scope, "cp over");
+      // A source Orchid can't place (each place it may be, after a cd that may have failed, is placed).
+      if (unlisted && p.slice(0, -1).some((w) => reals(readings(w)) === undefined && !free(w)) && over) return [nameThem(words.join(" "))];
+      if (file === undefined && free(target, true)) {
         // Into the session's own temp folder: nothing there is work.
       } else if (file === undefined || file === LOOP || boundary === undefined || holdsWork(file) || (existsSync(file) && !lstatSync(file).isDirectory() && secretsAt(file, scope).length)) del(target, `${name} over`);
       else if (!within(boundary, file) && !(tmp !== undefined && within(tmp, file)) && !(scope.ownTmp && within(place(scope.ownTmp) ?? "\0", file))) del(target, `${name} over`);
     }
-    // Into a folder: what has the same name there is written over, or merged into.
-    const folder = p.length >= 2 && target ? single(target) : undefined;
+    // Into a folder: what has the same name there is written over, or merged into. Each folder the target may be.
     const top = place(scope.worktree ?? scope.root);
-    if (folder && top && isFolder(folder))
+    for (const folder of p.length >= 2 && target ? (reals(readings(target, true)) ?? []) : [])
+      if (folder !== LOOP && top && isFolder(folder))
       for (const w of p.slice(0, -1)) {
         const into = args.includes("-T") || args.includes("--no-target-directory") ? folder : resolvePath(folder, path.basename(w));
         const from = single(w);

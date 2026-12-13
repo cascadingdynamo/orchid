@@ -279,7 +279,7 @@ describe("everyday lines through both checks, sandboxed (#598, #599)", () => {
     // The refused line, words its advice says, and the line that advice gives.
     const cases: [string, string, string][] = [
       ['read f < a.ts; printf x > "$f"', 'write under `"$TMPDIR/"`', 'printf x > "$TMPDIR/m/a.ts"'],
-      ["mkdir -p sub/d && cd \"$X\" && cat > a.md <<'E'\nx\nE\ncat > b.md <<'E'\ny\nE", "Name it from your worktree (`sub/<name>`)", "mkdir -p sub/d && cat > sub/d/b.md <<'E'\ny\nE"],
+      ["mkdir -p sub/d && cd \"$X\" && cat > a.md <<'E'\nx\nE\ncat > b.md <<'E'\ny\nE", "Name it from your worktree (`<folder>/<name>`)", "mkdir -p sub/d && cat > sub/d/b.md <<'E'\ny\nE"],
       ['cd "$X"; printf x > u.txt', "join it to its `cd` with &&", 'cd "$TMPDIR" && printf x > u.txt'],
       ['cd "$(echo sub)" && cp a.ts b.ts', 'or as `"$TMPDIR/<name>"`', 'cp a.ts "$TMPDIR/b.ts"'],
       ['read f < a.ts; printf x > "$f"', "a folder `d=$(mktemp -d)` made on this line", 'd=$(mktemp -d); printf x > "$d/a.ts"'],

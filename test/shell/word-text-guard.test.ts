@@ -55,7 +55,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["supervisor/permissions.ts", "if (scope.sandboxed && words.length === 2 && TOOLS"],
     ["authority/git-line.ts", "if (CHANGES_SHELL.has(name) ||"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "a word that expands never matches the plain text asked for, and falls to the refusal" })),
-  { file: "supervisor/permissions.ts", holds: "for (const w of writes) if (!w.made && !w.unplaced && local(", why: "skips a word on another host (remote.ts localPathWords); one bash makes is the OS sandbox's" },
+  { file: "supervisor/permissions.ts", holds: "for (const w of writes) if (!w.unplaced && local(w.text)) stray(", why: "skips a word on another host (remote.ts localPathWords); one holding a variable goes through writeTarget, which leaves what it can't follow to the OS sandbox" },
   { file: "authority/bash.ts", holds: "lstatSync(path.resolve(dir, w),", why: "finds a name written on the line; one bash makes is the OS sandbox's" },
   ...([
     'while (i < words.length && !dynamic[i] && words[i]!.startsWith("-")',
@@ -135,6 +135,8 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   ] as const).map(([file, holds]) => ({ file, holds, why: "a glob source, or the text it names once mayExpandPastTilde said bash rewrites nothing in it but a leading ~ (an unmarked one is the home folder)" })),
   { file: "shell/write-target.ts", holds: 'if (name === "function" || /\\(\\)$/.test(words[0] ?? ""))', why: "a function definition on the line: mktemp may be redefined, so its folder is not trusted; a name bash rewrites can't define one" },
   { file: "shell/write-target.ts", holds: 'return (rel === "" ? self : !rel.startsWith("..")', why: "a resolved relative path" },
+  { file: "shell/write-target.ts", holds: 'return rel === "" ? self : !rel.startsWith("..")', why: "a resolved relative path" },
+  { file: "shell/write-target.ts", holds: "const special = (name: string) => SPECIAL.has(name) || /^(BASH|COMP_|READLINE_|HIST)/.test(name);", why: "a variable's name, never a word bash expands" },
   { file: "supervisor/permissions.ts", holds: 'const absolute = (w: string) => w.startsWith("~")', why: "a glob source: an unmarked leading ~ is the home folder" },
   {
     file: "supervisor/permissions.ts",
@@ -324,8 +326,8 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   ...([
     ["shell/walk.ts", "const searchesCdpath = (text: string) => !/^(\\/|\\\\|[A-Za-z]:|~|\\$HOME\\b|"],
     ["shell/walk.ts", "if (t === \"--\") return args.slice(i + 1);"],
-    ["shell/walk.ts", ": a.dynamic && !/^(~|\\$HOME|\\$\\{HOME\\})/.test(a.text)"],
-    ["shell/walk.ts", "const to = rest === undefined || rest.length > 1 ? UNKNOWN : rest[0]?.te"],
+    ["shell/walk.ts", "if (a.dynamic && !/^(~|\\$HOME|\\$\\{HOME\\})/.test(a.text)) return [UNKNOWN];"],
+    ["shell/walk.ts", "const to = rest === undefined || rest.length > 1 ? [UNKNOWN] : rest[0]?.text === \"-\""],
     ["shell/walk.ts", "const after = c > 0 && words[c + 1]?.text === \"--\" ? c + 2 : c + 1;"],
     ["supervisor/permissions.ts", "const after = (to === undefined ? homedir() : to.text === \"-\" ? undefined"],
     ["authority/bash.ts", "const target = to === \"-\" ? UNKNOWN : expandPath(dir, to);"],

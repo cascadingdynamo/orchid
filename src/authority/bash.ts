@@ -60,14 +60,15 @@ export interface ShellScope {
 
 /**
  * A word a command writes, its variables read out by the one write-target reader where the line makes
- * them known (#634): judged as the path written out (`f=orchid.config.json; > "$f"` is that file). A
- * folder mktemp made on the line: "fresh", which holds no protected file.
+ * them known (#634): judged as each path it may be written out as (`f=orchid.config.json; > "$f"` is
+ * that file; `D=$(mktemp -d); > $D/x` is a fresh folder's x, or /x where mktemp failed). A fresh folder
+ * with no path to name it by holds no protected file: nothing to judge. Unknown: the word as written.
  */
-function readOut<T extends { text: string; source: string }>(word: T, at: Where, scope: ShellScope): T | "fresh" {
-  if (!scope.targets || !mayExpand(word.source)) return word;
+function readOut<T extends { text: string; source: string }>(word: T, at: Where, scope: ShellScope): T[] {
+  if (!scope.targets || !mayExpand(word.source)) return [word];
   const t = writeTarget(word, at, scope.targets);
-  if (t?.tmp === "fresh") return "fresh";
-  return t?.paths.length === 1 ? { ...word, text: t.paths[0]!, source: globEscape(t.paths[0]!) } : word;
+  if (!t || (!t.paths.length && !t.vanishes && t.tmp !== "fresh")) return [word];
+  return t.paths.map((p) => ({ ...word, text: p, source: globEscape(p) }));
 }
 
 /**
@@ -974,8 +975,7 @@ function commandProblem(words: string[], at: Where, scope: ShellScope, dynamic?:
   const local = localPathWords(words, [words[0] ?? "", ...argWords.map((a) => a.source)]);
   for (const each of writes) {
     if (scope.unseen && each.text === "<stdin>") continue;
-    const written = each.lands || each.contents ? each : readOut(each, at, scope);
-    if (written === "fresh") continue;
+    for (const written of each.lands || each.contents ? [each] : readOut(each, at, scope)) {
     if (!local(written.text) || (written.lands && !local(written.lands.target.text))) continue;
     // A move is written whole where what it moves may be a folder (writes.ts treeIf).
     const file = written.treeIf?.some((s) => folderNow(s, at.dir, scope) !== false) ? { ...written, tree: true } : written;
@@ -985,6 +985,7 @@ function commandProblem(words: string[], at: Where, scope: ShellScope, dynamic?:
     const into = file.lands ? ` (where it lands in ${file.lands.target.text})` : "";
     if (problem) return `\`${name}\` writes ${file.text}${into}: ${problem}`;
     if (file.link?.how === "link" && underOrchid(file.text, at.dir, scope.root)) return `\`ln\` makes a link under .orchid/ (${file.text}); agents make no links in Orchid's state. Write the file itself.`;
+    }
   }
   return undefined;
 }
@@ -1077,11 +1078,11 @@ function shellDecision(command: string, given: ShellScope): string[] {
       const view = line.redirect();
       if (!WRITE_OPS.has(r.op) || /^\/dev\/(null|stdout|stderr)$/.test(r.target.text)) return undefined;
       // bash writes a redirect to the one name its glob matches (`> R*` with only ROADMAP.md there): judged as every name it may be.
-      const target = readOut({ text: r.target.text, source: r.target.source ?? r.target.text }, at, scope);
-      if (target === "fresh") return undefined;
-      const problem = writtenProblem(target, at.dir, { ...scope, disk: view });
-      const said = problem ? `\`${r.op} ${r.target.text}\` writes a protected file: ${problem}` : undefined;
-      if (said) out.push(view !== STEADY ? becauseOfLine(said, view, `${r.op} ${r.target.text}`, writtenProblem(target, at.dir, { ...scope, disk: STEADY })) : said);
+      for (const target of readOut({ text: r.target.text, source: r.target.source ?? r.target.text }, at, scope)) {
+        const problem = writtenProblem(target, at.dir, { ...scope, disk: view });
+        const said = problem ? `\`${r.op} ${r.target.text}\` writes a protected file: ${problem}` : undefined;
+        if (said) return void out.push(view !== STEADY ? becauseOfLine(said, view, `${r.op} ${r.target.text}`, writtenProblem(target, at.dir, { ...scope, disk: STEADY })) : said);
+      }
       return undefined;
     },
   );

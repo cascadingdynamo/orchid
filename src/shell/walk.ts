@@ -41,8 +41,17 @@ export interface Where {
   cdpath?: boolean;
   /** What the line makes known about its variables (write-target.ts lineTargets, #634): `cd "$TMPDIR/x"` or `cd $R` lands where they say. */
   targets?: LineTargets;
-  /** Per variable set by a bare assignment before here, that assignment word's glob source (`R=$TMPDIR/fx`): what writeTarget follows. */
+  /**
+   * Per variable set by a bare assignment before here, that assignment word's glob source (`R=$TMPDIR/fx`):
+   * what writeTarget follows. UNKNOWN where it is not certain to have run (PlaceRule: `false && D=x; ...`).
+   */
   assigned?: Record<string, string>;
+  /** Which command of the walk this is, numbered in walk order (the same for every walk of a line); undefined outside a command (a redirect). */
+  seq?: number;
+  /** The walk's command count, shared by every place of one walk. */
+  count?: { n: number };
+  /** Variables whose bare assignment's substitution surely succeeded on every path here (`d=$(mktemp -d) && ...`, PlaceRule): never empty. */
+  filled?: string[];
   /**
    * Where `dir` is UNKNOWN only because a `cd` that may have failed ran before a `;` or a newline: the
    * folders the shell may be in (PlaceRule). Only writeTarget reads it, judging a write from each.
@@ -56,6 +65,8 @@ export interface Arg {
   dynamic: boolean;
   /** An unquoted glob or `~` in it: bash rewrites the word (shell.ts Word.pattern). */
   pattern?: boolean;
+  /** Every expansion in it is quoted: it stays one word, an empty one too (shell.ts Word.single). */
+  single?: boolean;
   /** The word as a glob source, its quoted characters marked literal (shell.ts Word.source); absent for a word Orchid made. */
   source?: string;
 }
@@ -288,7 +299,7 @@ const WRAPPERS = new Set(["command", "exec", "nohup", "builtin", "noglob", "stdb
 /** Arguments xargs adds from its input: unknown, so a git call under xargs is judged as one with unknown values. */
 const FROM_STDIN: Arg = { text: "<stdin>", dynamic: true };
 
-const arg = (w: Word): Arg => ({ text: w.text, dynamic: w.expands || w.braces, pattern: w.pattern, source: w.source });
+const arg = (w: Word): Arg => ({ text: w.text, dynamic: w.expands || w.braces, pattern: w.pattern, source: w.source, ...(w.single ? { single: true } : {}) });
 
 /** A word's glob source; a word Orchid made (xargs' input) is read as written, its globs live. */
 const sourceOf = (a: Arg) => a.source ?? a.text;
@@ -300,6 +311,8 @@ const clone = (at: Where): Where => ({
   ...(at.cdpath ? { cdpath: true } : {}),
   ...(at.targets ? { targets: at.targets } : {}),
   ...(at.assigned ? { assigned: { ...at.assigned } } : {}),
+  ...(at.filled ? { filled: at.filled } : {}),
+  ...(at.count ? { count: at.count } : {}),
   ...(at.maybe ? { maybe: at.maybe } : {}),
 });
 
@@ -347,7 +360,7 @@ export function walkCommands<T>(
 ): T | undefined {
   // A command that names CDPATH anywhere (`CDPATH=~ cd .ssh`, `export CDPATH`) may set it.
   const cdpath = options.cdpath === true || command.includes("CDPATH");
-  return walkScript(command, { dir: cwd, env: {}, stack: [], ...(cdpath ? { cdpath } : {}), ...(options.targets ? { targets: options.targets } : {}) }, { visit, unsure, redirect, assign }, depth);
+  return walkScript(command, { dir: cwd, env: {}, stack: [], count: { n: 0 }, ...(cdpath ? { cdpath } : {}), ...(options.targets ? { targets: options.targets } : {}) }, { visit, unsure, redirect, assign }, depth);
 }
 
 function walkScript<T>(command: string, at: Where, w: Walk<T>, depth: number): T | undefined {
@@ -378,23 +391,41 @@ const samePlace = (a: string, b: string) => a === b || (a !== UNKNOWN && b !== U
  *   the last run left it. `a && cd x && cmd` and `(a || b) && cd x && cmd` keep x: every path to
  *   cmd ran the cd.
  * - eval and source run unseen commands in this shell: after one, the place is unknown (walkCommand).
+ *
+ * The same rule says when a bare assignment is certain to have run (#634): one on some paths only
+ * (after `||`, `!`, in an if, while or until condition or body, in a loop) may not have; after `;` or
+ * a newline only what the chain's first pipeline assigned surely ran (`false && D=x; ...` did not).
+ * An assignment, unlike a cd, takes effect wherever it runs, so the first pipeline's always counts.
+ * One that may not have run is UNKNOWN in Where.assigned. And `d=$(mktemp -d) && ...` reaches what
+ * follows only where the substitution succeeded (a bare assignment's status is its substitution's):
+ * d is filled (never empty) up to the end of the `&&` chain.
  */
 export class PlaceRule {
   private start: string;
   private prev: Pipeline["then"];
-  /** Where the current `&&` chain may stop: its start, then the place after each pipeline (a cd may fail there). */
-  private chain: string[];
+  /** Where the current `&&` chain may stop: its start, then the place after each pipeline (a cd may fail there); undefined where unknown, else every folder it may be. */
+  private chain: (string[] | undefined)[];
   /**
-   * After leave: the folders the shell may be in where the place became UNKNOWN only because a chain
-   * of known folders broke at `;` or a newline (#634: `cd "$TMPDIR" && cd t` then a write on the next line).
+   * After leave: the folders the shell may be in where the place is UNKNOWN only because a cd may
+   * have failed (#634: `cd "$TMPDIR" && cd t` then a write on the next line) or a cd's word may name
+   * one of a few folders (`cd "$d"` where d may be empty).
    */
   maybe: string[] | undefined;
   /** In a loop: set by a loop word in this list, or by the list this one is the body of. */
   loop: boolean;
-  constructor(start: string, loop = false) {
+  /** After leave: the assignments certain to have run, and the variables surely filled, for what follows. */
+  vars: Pick<Where, "assigned" | "filled">;
+  /** What the current chain surely set: its start's, plus what its first pipeline assigned. */
+  private sure: Where["assigned"];
+  /** Filled on every path into this list. */
+  private readonly base: string[] | undefined;
+  constructor(start: string, loop = false, from: Pick<Where, "maybe" | "assigned" | "filled"> = {}) {
     this.start = start;
     this.loop = loop;
-    this.chain = [start];
+    this.chain = [start === UNKNOWN ? from.maybe : [start]];
+    this.vars = { ...(from.assigned ? { assigned: from.assigned } : {}), ...(from.filled ? { filled: from.filled } : {}) };
+    this.sure = from.assigned;
+    this.base = from.filled;
   }
 
   /** Before `pl` runs: notes a loop it starts. */
@@ -402,25 +433,53 @@ export class PlaceRule {
     if (LOOP_WORDS.has(leadWord(pl) ?? "")) this.loop = true;
   }
 
-  /** After `pl`, which moved the place from `before` to `after`: where what follows it runs. */
-  leave(pl: Pipeline, before: string, after: string): string {
+  /**
+   * After `pl`, which moved the place from `before` to `after`: where what follows it runs. `more`
+   * (the walk's): the folders `after` may be where it is UNKNOWN, and the assignments after `pl`.
+   */
+  leave(pl: Pipeline, before: string, after: string, more?: { maybe?: string[]; assigned?: Record<string, string> }): string {
     const lead = leadWord(pl);
+    const somePaths = this.prev === "||" || this.loop || CONDITIONAL_WORDS.has(lead ?? "");
     let place = after;
-    this.maybe = undefined;
-    if (!samePlace(before, after) && (this.prev === "||" || this.loop || CONDITIONAL_WORDS.has(lead ?? ""))) place = UNKNOWN;
-    this.chain.push(place);
+    let here = after === UNKNOWN ? more?.maybe : [after];
+    const prior = this.chain.at(-1);
+    const moved = !samePlace(before, after) || (after === UNKNOWN && String(prior) !== String(here));
+    if (moved && somePaths) (place = UNKNOWN), (here = undefined);
+    let assigned = more ? (somePaths ? forget(this.vars.assigned, more.assigned) : more.assigned) : this.vars.assigned;
+    let filled = this.vars.filled;
+    if (this.chain.length === 1) this.sure = assigned;
+    if (more && pl.then === "&&" && soleAssignment(pl)) filled = [...(filled ?? []), ...changed(this.vars.assigned, assigned)];
+    this.chain.push(here);
+    this.maybe = place === UNKNOWN ? here : undefined;
     if (pl.then !== "&&") {
-      if (!samePlace(place, this.start)) {
-        const known = [...new Set(this.chain)];
-        if (place !== UNKNOWN && known.length <= 8 && !known.includes(UNKNOWN)) this.maybe = known;
+      if (place === UNKNOWN || !samePlace(place, this.start)) {
+        const all = this.chain.every(Boolean) ? [...new Set(this.chain.flat() as string[])] : undefined;
+        this.maybe = all && all.length <= 8 ? all : undefined;
         place = UNKNOWN;
       }
+      if (more) (assigned = forget(this.sure, assigned)), (filled = this.base);
       this.start = place;
-      this.chain = [place];
+      this.chain = [place === UNKNOWN ? this.maybe : [place]];
     }
+    this.vars = { ...(assigned ? { assigned } : {}), ...(filled?.length ? { filled } : {}) };
     this.prev = pl.then;
     return place;
   }
+}
+
+/** `after` with each assignment that differs from `before` marked UNKNOWN: it may not have run. */
+function forget(before: Where["assigned"], after: Where["assigned"]): Where["assigned"] {
+  const gone = changed(before, after);
+  return gone.length ? { ...after, ...Object.fromEntries(gone.map((n) => [n, UNKNOWN])) } : after;
+}
+
+/** The variables whose assignment differs between `before` and `after`. */
+const changed = (before: Where["assigned"], after: Where["assigned"]) => Object.keys(after ?? {}).filter((n) => after![n] !== before?.[n]);
+
+/** A pipeline that is one bare assignment word and nothing else: its status is its substitution's. */
+function soleAssignment(pl: Pipeline): boolean {
+  const c = pl.items[0];
+  return pl.items.length === 1 && c?.kind === "command" && c.words.length === 1 && !c.redirects.length && assignmentWord(c.words[0]!.text) !== undefined;
 }
 
 /** The word a pipeline starts with, as written (a reserved word such as `!` or `if` included). */
@@ -430,7 +489,7 @@ function leadWord(pl: Pipeline): string | undefined {
 }
 
 function walkList<T>(list: List, at: Where, w: Walk<T>, depth: number, loop = false): T | undefined {
-  const rule = new PlaceRule(at.dir, loop);
+  const rule = new PlaceRule(at.dir, loop, at);
   for (const pl of list.pipelines) {
     rule.enter(pl);
     const before = at.dir;
@@ -459,11 +518,12 @@ function walkList<T>(list: List, at: Where, w: Walk<T>, depth: number, loop = fa
             : walkList(item.body, item.kind === "subshell" ? clone(here) : here, w, depth, rule.loop);
       if (found) return found;
     }
-    const place = rule.leave(pl, before, at.dir);
-    // A place that stays UNKNOWN with nothing moved keeps the folders it may be (every move forgets them: goTo).
+    at.dir = rule.leave(pl, before, at.dir, { ...(at.maybe ? { maybe: at.maybe } : {}), ...(at.assigned ? { assigned: at.assigned } : {}) });
     if (rule.maybe) at.maybe = rule.maybe;
-    else if (place !== at.dir || place !== UNKNOWN) delete at.maybe;
-    at.dir = place;
+    else delete at.maybe;
+    delete at.assigned;
+    delete at.filled;
+    Object.assign(at, rule.vars);
   }
   return undefined;
 }
@@ -575,31 +635,28 @@ const a0 = (args: Arg[]) => cdOperands(args)?.[0];
 /** A `cd`, `pushd` or `popd`: moves `at`; true when it was one. */
 function moveDir(name: string, args: Arg[], at: Where): boolean {
   if (name !== "cd" && name !== "pushd" && name !== "popd") return false;
-  // A variable the line makes known (`cd "$TMPDIR/x"`, `cd $R`) lands where writeTarget says, when that is one folder.
-  const known = (a: Arg) => {
-    const t = at.targets && a.dynamic ? writeTarget(a, { ...at, maybe: undefined }, at.targets) : undefined;
-    return t?.paths.length === 1 ? t.paths[0] : undefined;
+  // From `dir`, every folder `a` may name: a variable the line makes known (`cd "$TMPDIR/x"`, `cd $R`)
+  // lands in each reading writeTarget gives; one that may read empty stays put quoted (`cd ""`) and
+  // goes home unquoted (`cd $d` is `cd`).
+  const named = (a: Arg | undefined, dir: string): string[] => {
+    if (a === undefined) return [homedir()];
+    const t = at.targets && a.dynamic ? writeTarget(a, { ...at, dir, maybe: undefined }, at.targets) : undefined;
+    if (t && (t.paths.length || t.vanishes)) return [...t.paths, ...(t.vanishes ? [a.single ? dir : homedir()] : [])];
+    if (a.dynamic && !/^(~|\$HOME|\$\{HOME\})/.test(a.text)) return [UNKNOWN];
+    if (at.cdpath && searchesCdpath(a.text)) return [UNKNOWN];
+    return [a.source === undefined ? expandPath(dir, a.text) : literalPlace(dir, a.source)];
   };
+  // From each folder the shell may be in, after a cd that may have failed (#634).
+  const from = at.dir === UNKNOWN && at.maybe ? at.maybe : [at.dir];
   delete at.maybe;
-  const named = (a: Arg | undefined) =>
-    a === undefined
-      ? homedir()
-      : known(a) !== undefined
-        ? known(a)!
-      : a.dynamic && !/^(~|\$HOME|\$\{HOME\})/.test(a.text)
-        ? UNKNOWN
-        : at.cdpath && searchesCdpath(a.text)
-          ? UNKNOWN
-          : a.source === undefined
-            ? expandPath(at.dir, a.text)
-            : literalPlace(at.dir, a.source);
-  const target = (a: Arg | undefined) => cdPlace(named(a));
+  const target = (a: Arg | undefined) => cdPlace(named(a, at.dir).length === 1 ? named(a, at.dir)[0]! : UNKNOWN);
   if (name === "cd") {
     // No operand, or only `--`, is HOME; more than one is an error in bash and a substitution in zsh.
     const rest = cdOperands(args);
-    const to = rest === undefined || rest.length > 1 ? UNKNOWN : rest[0]?.text === "-" ? (at.prev ?? UNKNOWN) : target(rest[0]);
+    const to = rest === undefined || rest.length > 1 ? [UNKNOWN] : rest[0]?.text === "-" ? [at.prev ?? UNKNOWN] : [...new Set(from.flatMap((d) => named(rest[0], d).map(cdPlace)))];
     at.prev = at.dir;
-    at.dir = to;
+    at.dir = to.length === 1 ? to[0]! : UNKNOWN;
+    if (to.length > 1 && to.length <= 8 && !to.includes(UNKNOWN)) at.maybe = to;
     return true;
   }
   const rest = cdOperands(args) ?? [{ text: "-?", dynamic: false }];
@@ -685,6 +742,7 @@ function walkCommandIn<T>(cmd: Command, at: Where, w: Walk<T>, depth: number): T
       if (found) return found;
       break;
     }
+    if (local.count) local.seq = ++local.count.n;
     const found = w.visit(
       words.map((x) => x.text),
       local,

@@ -19,16 +19,39 @@ the same line, and two refused a line written exactly as their own advice said.
   the line's disk view (line-disk.ts) and the walk's `cd` all ask it.
 - It reads a word from its glob source, so mixed quoting reads as bash reads it. The parser now marks
   a quoted letter right after `$NAME` (`"$TMPDIR"'b'`), so the name ends where bash ends it.
-- It follows `$TMPDIR` and a variable the line sets exactly once, by a bare `NAME=value` before the
-  word, to `$TMPDIR/...`, `$(mktemp)`/`$(mktemp -d)`, or a plain literal path. A literal path is
-  judged as if written out, so protected paths and writes outside the worktree stay refused. Any other
-  variable (set later, twice, by `read`, `+=`, a loop, or holding `$HOME`) stays unknown and the checks
+- It follows `$TMPDIR` and a variable the line sets exactly once, by a bare `NAME=value` certain to
+  have run before the word, to `$TMPDIR/...`, `$(mktemp)`/`$(mktemp -d)`, or a plain literal path. A
+  literal path is judged as if written out, so protected paths and writes outside the worktree stay
+  refused. Any other variable (set later, twice, by `read`, `+=`, a loop, holding `$HOME`, a bash
+  special such as `_`, `PWD` or `RANDOM`, or on a line that sets IFS) stays unknown and the checks
   fail closed, as before. A `..` after a variable is not followed.
+- **Certain to have run** (#648 review) is the cd rule (walk.ts PlaceRule), one rule for both: an
+  assignment on some paths only (after `||`, `!`, in an if, while or until condition or body, in a
+  loop) may not have run; after `;` or a newline only what the `&&` chain's first pipeline assigned
+  surely ran, so `false && D=x; ... $D` is unknown, while `false && D=x && ... $D` is known. An
+  assignment, unlike a cd, always takes effect where it runs, so the chain's first pipeline counts.
+- **Every reading** (#648 review): a word has one reading per value it may have, and every check
+  judges all of them. A value from a command substitution may be empty: `D=$(mktemp -d)` where mktemp
+  fails, so `$D/x` also reads as `/x`. Only `&&` after the assignment rules that out
+  (`d=$(mktemp -d) && ...`: a bare assignment's status is its substitution's). "Fresh" means nothing
+  was there before, for the set reading only; it never skips a check. The empty reading is judged
+  where it lands: inside the worktree or on a protected path as any write is; outside the worktree,
+  where the OS sandbox stops it, the sandboxed line's own check and the destructive check leave it to
+  the sandbox (so the advised `d=$(mktemp -d); cp a "$d/x"` still runs). A cd to such a word may
+  land in the fresh folder, stay put (`cd ""`) or, unquoted, go home; a write after it is judged
+  from each.
+- **Links on the line** (#648 review): a link, copy or move on the line no longer makes `$TMPDIR`
+  unknown for the whole line. Only a path at or under a name such a command may put a link at, in
+  or above the temp folder, is unknown for every other command of the line; a copy or move puts a
+  link under its target only where its source holds one, and at it only where the source is a link,
+  missing or unplaceable. Without the worker's folder (the hook), any link still makes `$TMPDIR`
+  unknown, as before.
 - A dynamic sed script whose only expansion is `$TMPDIR` is read with the worker's folder put in, so it
   no longer counts as a command that may make links.
 - Where a `cd` that may have failed leaves the shell in one of a few known folders (a `&&` chain broken
   by `;` or a newline), a write is judged from each of them. This does not assume `cd "$TMPDIR"` works:
-  the start folder is one of them.
+  the start folder is one of them. The list is carried across later breaks and extended by later
+  cds (relative ones from each folder), up to 8 folders.
 - Restoring a backup over a tracked file (`cp "$TMPDIR/p.py" src/x.py`) runs when the file holds no
   uncommitted work. Over uncommitted work it asks the owner (recommending Allow), the ordinary rule for
   losing work, rather than refusing.
@@ -39,7 +62,13 @@ the same line, and two refused a line written exactly as their own advice said.
 
 - `test/authority/refusal-advice.test.ts`: the run-2 lines and each #634 case beside the same shape
   that must still be refused; "a refusal never rejects its own advice", a generated table over
-  refused lines, writers and names, in sandboxed and restricted mode.
+  refused lines, writers (redirect, heredoc, cp, cp -r, cp -a, mv, tee, ln, mixed quotes) and names,
+  in sandboxed and restricted mode, with and without an unrelated `mv` on the line, plus combined
+  forms (`d=$(mktemp -d) && cd "$d" && ...`, cd chains across several breaks). ln's and tee's own
+  refusals name no write place and are listed there as out of scope; the security repros of the
+  #648 review each sit beside their legitimate counterpart; and "every checker judges a write target
+  through writeTarget" checks that `f=X; <write> "$f"` gets the same answer as `<write> X` from the
+  hook and the supervisor, for redirect, cp, mv, tee, rm and sed -i.
 - `test/shell/write-target.test.ts`: what the reader follows and leaves unknown, and source guards that
   no other module reads a `$NAME/...` word, `$TMPDIR` or a mktemp folder, and that every module judging
   a write redirect calls `writeTarget`.
