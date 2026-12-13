@@ -10,7 +10,8 @@ import { Account, accountFromEnv } from "../src/streams/account.js";
 import { usageReadings, type SavedReading } from "../src/streams/usage.js";
 import { tempDir, tempRepo, testLedger } from "./helpers.js";
 import { spawn } from "node:child_process";
-import { DAEMON_CLAIM, otherDaemonProblem } from "../src/authority/daemon-claim.js";
+import { DAEMON_CLAIM } from "../src/authority/daemon-claim.js";
+import { WORKER_STARTING } from "../src/supervisor/workers.js";
 import { processStart } from "../src/fs/process-holder.js";
 import os from "node:os";
 import { writeSupervisorLock } from "../src/authority/index.js";
@@ -221,6 +222,8 @@ describe("daemon", () => {
     const db = path.join(a, ".orchid", "orchid.db");
     const seed = testLedger(db);
     seed.registerAgent({ id: "old", role: "worker", session_id: "s-old", status: "running" });
+    // As the pool marks the row it starts (src/supervisor/workers.ts).
+    seed.logEvent(WORKER_STARTING, { agent: "old", session: "s-old" }, "supervisor");
     seed.close();
     // Another daemon's lock, naming a live process with its start time.
     const other = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
@@ -230,8 +233,8 @@ describe("daemon", () => {
       claim.setSetting(DAEMON_CLAIM, JSON.stringify({ pid: other.pid!, host: os.hostname(), start: processStart(other.pid!) ?? "", token: "ab12" }));
       claim.close();
       await expect(startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} })).rejects.toThrow(
-        // How to stop it depends on where the test runs (a CI runner's processes are in its service); its wording is tested in test/authority/daemon-claim.test.ts.
-        otherDaemonProblem({ pid: other.pid! }),
+        // The child shares its parent's cgroup on every host, so it is no service's top process: pid advice, never a unit.
+        `Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, press Ctrl+C in the terminal running it, or run \`kill ${other.pid}\`.`,
       );
       const look = testLedger(db);
       expect(look.getAgent("old")!.status).toBe("running");
@@ -267,8 +270,8 @@ describe("daemon", () => {
     try {
       writeSupervisorLock(orchidDir, { pid: other.pid!, token: osProcessProbe.startToken(other.pid!) ?? null, discord: false, at: new Date().toISOString() });
       await expect(startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} })).rejects.toThrow(
-        // How to stop it depends on where the test runs (a CI runner's processes are in its service); its wording is tested in test/authority/daemon-claim.test.ts.
-        otherDaemonProblem({ pid: other.pid! }),
+        // The child shares its parent's cgroup on every host, so it is no service's top process: pid advice, never a unit.
+        `Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, press Ctrl+C in the terminal running it, or run \`kill ${other.pid}\`.`,
       );
       const look = testLedger(path.join(orchidDir, "orchid.db"));
       expect(look.getSetting(DAEMON_CLAIM)).toBeUndefined();

@@ -48,12 +48,20 @@ export function releaseDaemonClaim(dbFile, mine) {
         db.close();
     }
 }
-/** What to tell the owner when `other` holds the project, with how to stop it. */
-export function otherDaemonProblem(other, view = osProcessView) {
+/**
+ * What to tell the owner when `other` holds the project, with how to stop it. A unit is named only
+ * when the daemon is its top process (its parent is outside the unit, so systemd started it): a
+ * daemon run from a terminal app's or tmux's service, or from a CI runner's, shares that unit with
+ * its parent, and stopping the unit would end the terminal or runner. A user unit is named only for
+ * this user's own systemd. Anywhere else: Ctrl+C where it runs, or `kill` (SIGTERM stops it cleanly).
+ */
+export function otherDaemonProblem(other, view = osProcessView, uid = process.getuid?.()) {
     const cgroup = view.linux ? view.cgroup(other.pid) : undefined;
-    const unit = isServiceCgroup(cgroup) ? cgroup : undefined;
-    // A unit under the owner's own systemd (user@<uid>.service) is a user unit; any other service is a system one.
-    const systemctl = unit && /\/user@\d+\.service\//.test(unit) ? "systemctl --user" : "sudo systemctl";
-    const stop = unit ? `run \`${systemctl} stop ${unit.split("/").pop()}\`` : `press Ctrl+C in the terminal running it (pid ${other.pid})`;
+    const parent = isServiceCgroup(cgroup) ? view.parent(other.pid) : undefined;
+    const up = parent === undefined ? undefined : view.cgroup(parent);
+    const unit = up !== undefined && up !== cgroup && !up.startsWith(`${cgroup}/`) ? cgroup : undefined;
+    const user = unit?.match(/\/user@(\d+)\.service\//)?.[1];
+    const systemctl = user === undefined ? "sudo systemctl" : Number(user) === uid ? "systemctl --user" : undefined;
+    const stop = unit && systemctl ? `run \`${systemctl} stop ${unit.split("/").pop()}\`` : `press Ctrl+C in the terminal running it, or run \`kill ${other.pid}\``;
     return `Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, ${stop}.`;
 }

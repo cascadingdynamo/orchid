@@ -47,14 +47,6 @@ describe("host-dependent patterns (#317 class 4)", () => {
     expect(raw.filter((h) => h.startsWith("test/"))).toEqual([]);
   });
 
-  it("states how to stop another daemon only through otherDaemonProblem, never as a literal for a real process (#274)", () => {
-    // The advice follows the other process's cgroup: on a GitHub Ubuntu runner every process is in
-    // the runner's systemd service, so a literal "press Ctrl+C" for a spawned process went red there
-    // (run 49057551520). Only the wording test, which passes a made-up process view, writes it out.
-    const raw = hits(/terminal running it|systemctl (--user )?stop/, ["test/authority/daemon-claim.test.ts", "test/env/host-neutral.test.ts"]);
-    expect(raw.filter((h) => h.startsWith("test/"))).toEqual([]);
-  });
-
   it("undoes a test helper's work through onCleanup, never an afterEach of the helper's own", () => {
     // Hooks run last registered first, so a helper module's own afterEach ran before or after
     // test/helpers.ts's folder removal by which module the test file imported first: in

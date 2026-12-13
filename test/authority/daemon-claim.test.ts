@@ -13,7 +13,14 @@ const LEDGER_MODULE = path.resolve("src/ledger/ledger.ts");
 const CLAIM_MODULE = path.resolve("src/authority/daemon-claim.ts");
 
 const row = (pid: number) => JSON.stringify({ pid, host: os.hostname(), start: "", token: "ab12" });
-const view = (cgroup: string): ProcessView => ({ linux: true, self: () => 1, parent: () => undefined, environ: () => undefined, cgroup: () => cgroup });
+/** A Linux view where the daemon (pid 4242) is in `cgroup` and its parent (pid 4000) in `parentCgroup`. */
+const view = (cgroup: string, parentCgroup: string): ProcessView => ({
+  linux: true,
+  self: () => 1,
+  parent: (pid) => (pid === 4242 ? 4000 : 1),
+  environ: () => undefined,
+  cgroup: (pid) => (pid === 4242 ? cgroup : pid === 4000 ? parentCgroup : "/init.scope"),
+});
 
 /**
  * A child that, once `go` exists, claims the project on the ledger at `file`, prints won or lost,
@@ -93,17 +100,30 @@ describe("one daemon claims a project, in one ledger write transaction (#274)", 
     ledger.close();
   });
 
-  it("says how to stop the other daemon: systemctl --user for a user unit, sudo systemctl for a system unit, Ctrl+C for a terminal", () => {
-    const h = { pid: 4242, host: os.hostname(), start: "", token: "ab" };
-    expect(otherDaemonProblem(h, view("/user.slice/user-1000.slice/user@1000.service/app.slice/orchid.service"))).toBe(
-      "Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, run `systemctl --user stop orchid.service`.",
-    );
-    // A system unit (as on a CI runner, where every process is in the runner's service) is not stopped with --user.
-    expect(otherDaemonProblem(h, view("/system.slice/orchid.service"))).toBe(
-      "Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, run `sudo systemctl stop orchid.service`.",
-    );
-    expect(otherDaemonProblem(h, view("/user.slice/user-1000.slice/session-3.scope"))).toBe(
-      "Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, press Ctrl+C in the terminal running it (pid 4242).",
-    );
+  const LEAD = "Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, ";
+  const PID_ADVICE = `${LEAD}press Ctrl+C in the terminal running it, or run \`kill 4242\`.`;
+  const MANAGER = "/user.slice/user-1000.slice/user@1000.service/init.scope";
+
+  it("names the daemon's unit when systemd started it: systemctl --user for this user's unit, sudo systemctl for a system unit", () => {
+    const h = { pid: 4242 };
+    expect(otherDaemonProblem(h, view("/user.slice/user-1000.slice/user@1000.service/app.slice/orchid.service", MANAGER), 1000)).toBe(`${LEAD}run \`systemctl --user stop orchid.service\`.`);
+    expect(otherDaemonProblem(h, view("/system.slice/orchid.service", "/init.scope"), 1000)).toBe(`${LEAD}run \`sudo systemctl stop orchid.service\`.`);
+  });
+
+  it("guard: a daemon whose parent shares its service is not that service, so the advice never names the unit (#274)", () => {
+    const h = { pid: 4242 };
+    // KDE starts each app as a transient service: stopping Konsole's would end the owner's terminal.
+    const konsole = "/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.kde.konsole@a1b2.service";
+    expect(otherDaemonProblem(h, view(konsole, konsole), 1000)).toBe(PID_ADVICE);
+    // A CI runner's agent, with the daemon spawned somewhere under it.
+    expect(otherDaemonProblem(h, view("/system.slice/hosted-compute-agent.service", "/system.slice/hosted-compute-agent.service"), 1000)).toBe(PID_ADVICE);
+    // tmux run from a user unit, its server in a child cgroup of the unit.
+    const tmux = "/user.slice/user-1000.slice/user@1000.service/app.slice/tmux.service";
+    expect(otherDaemonProblem(h, view(tmux, `${tmux}/server`), 1000)).toBe(PID_ADVICE);
+    // Another user's user unit: neither systemctl --user nor sudo systemctl reaches it.
+    expect(otherDaemonProblem(h, view("/user.slice/user-1001.slice/user@1001.service/app.slice/orchid.service", MANAGER.replaceAll("1000", "1001")), 1000)).toBe(PID_ADVICE);
+    // A terminal scope, and a host with no cgroups (macOS under launchd, nohup): no terminal assumed.
+    expect(otherDaemonProblem(h, view("/user.slice/user-1000.slice/session-3.scope", "/user.slice/user-1000.slice/session-3.scope"), 1000)).toBe(PID_ADVICE);
+    expect(otherDaemonProblem(h, { ...view("", ""), linux: false }, 1000)).toBe(PID_ADVICE);
   });
 });

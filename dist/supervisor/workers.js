@@ -30,6 +30,8 @@ import { sessionModel } from "../models/session.js";
  */
 /** Orchid's worker types are its plugin's agents, named `orchid:<file>` (plugin/agents/<file>.md). */
 export const WORKER_TYPE_PREFIX = "orchid:";
+/** Logged with the row marked running, so a start killed before worker.started still names its session as the pool's (#274). */
+export const WORKER_STARTING = "worker.starting";
 /** The worker types Orchid's plugin at `pluginDir` defines. */
 export function workerTypes(pluginDir) {
     const dir = pluginDir ? path.join(pluginDir, "agents") : undefined;
@@ -233,7 +235,11 @@ export class WorkerPool {
         };
         // From the reservation on, every way out settles r.started: a restart waits on it (unwinding).
         try {
-            ledger.updateAgent(agent.id, { session_id: session, status: "running" }, "supervisor");
+            // Marked as the pool's in the same write: a daemon killed before worker.started still leaves a row the next start knows it ran (#274).
+            ledger.transaction(() => {
+                ledger.updateAgent(agent.id, { session_id: session, status: "running" }, "supervisor");
+                ledger.logEvent(WORKER_STARTING, { agent: agent.id, session }, "supervisor");
+            });
             const key = recordSession(ledger, { session, role: "worker", agent: agent.id });
             // A stopped start of this agent may still be serving its socket: its path is free once it has ended.
             const previous = this.unwinding.get(agent.id);

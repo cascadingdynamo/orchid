@@ -22,7 +22,7 @@ import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { questionRefs, taskWaitsFor, workerStatuses } from "../streams/worker-status.js";
 import { DELIVERED_KEY, DRAFT_NOTICE_KEY, ownerDecisions, tellingActs } from "./owner-decisions.js";
 import { SandboxStillWider, SessionLife, sessionStartOptions } from "./session-start.js";
-import { giveTaskBack, refuseWorker, supervisedSpawnProblem, WorkerPool } from "./workers.js";
+import { giveTaskBack, refuseWorker, supervisedSpawnProblem, WORKER_STARTING, WorkerPool } from "./workers.js";
 import { SOCKET_VAR } from "../daemon/rpc.js";
 import { endedByEnvironment, healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission, sandboxIsControl, summarizeInput } from "./permissions.js";
@@ -648,18 +648,19 @@ export class Supervisor {
         this.launch("startup", this.startEnvCheck("start"));
     }
     /**
-     * Worker rows that claim a live session this start's pool does not hold have none now: the daemon
-     * that ran them stopped, cleanly or not (#615, #274). Each row ends, abandoned with a reason that
-     * spends no retry, its worker session row ends as crashed, and its task is offered again. Whether
-     * its session ever logged worker.started does not matter: a daemon killed mid-start left a running
-     * row without one. A row naming no session claims none, and a row whose recorded pid is alive is
-     * left alone. The daemon starts this only once
-     * no other live daemon holds the project's lock (src/daemon.ts).
+     * Worker rows the pool started (worker.starting, logged with the row marked running, or
+     * worker.started) that still claim a live session this start's pool does not hold: the daemon that
+     * ran them stopped, cleanly or not (#615, #274). Each row ends, abandoned with a reason that spends
+     * no retry, its worker session row ends as crashed, and its task is offered again. A row the pool
+     * never started is left alone: without a supervisor, the subagent-start hook binds the owner's
+     * session's subagents to worker rows, and those still run; so is a row whose recorded pid is alive. The daemon starts this only once no
+     * other live daemon holds the project's claim (src/daemon.ts).
      */
     giveBackLost() {
         const { ledger } = this;
+        const pool = new Set([WORKER_STARTING, "worker.started"].flatMap((kind) => ledger.eventsSince(0, kind).map((e) => String(e.payload.session))));
         const probe = new PidSessionProbe();
-        const lost = (a) => !!a && a.role === "worker" && !!a.session_id && AGENT_STATUS_HOLDS_SESSION[a.status] && !this.workers.get(a.id) && probe.liveness(a) !== "live";
+        const lost = (a) => !!a && a.role === "worker" && !!a.session_id && pool.has(a.session_id) && AGENT_STATUS_HOLDS_SESSION[a.status] && !this.workers.get(a.id) && probe.liveness(a) !== "live";
         let given = 0;
         ledger.transaction(() => {
             for (const t of ledger.tasksWithStatus(["running"])) {
