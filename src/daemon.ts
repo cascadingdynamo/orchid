@@ -378,8 +378,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   // Git this process runs (status, diffs, landing, pushes) runs no hooks or monitors from a worktree.
   makeProcessGitSafe(ownerGlobalConfig());
   const checks: (() => void)[] = [];
-  /** Resume advice for halts, on the surface the owner uses. */
-  const resumeHow = options.chat ? "send /orchid resume" : "restart orchid supervise";
   const startCommand = options.startCommand ?? START_NO_DISCORD;
   /** Without Discord: per project, the last ledger event whose question the terminal has shown. */
   const told = new Map<Project, number>();
@@ -615,10 +613,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
       running.push({ entry, project, supervisor, bot, syncIssues: sync, watch, agents });
       starting = undefined;
-      // A halt at start runs nothing: say so, after the alert with its reason and fix (#111). That alert
-      // is the event and carries the owner's mark; this is the start's state line, so it is not marked again (#503).
-      if (supervisor?.state === "halted") log(`[${entry.name}] halted: nothing runs until you fix the above and ${resumeHow}.`);
-      else if (supervisor?.state === "paused") log(`[${entry.name}] paused: nothing runs until you ${options.chat ? "send /orchid resume in Discord" : "stop Orchid, run `orchid resume`, and start it again"}.`);
+      // A halt or pause at start runs nothing. The supervisor's alert is the event and the one writer of
+      // what to do (#111, #503, #541); this start line only adds which checkout, never the steps again.
+      if (supervisor?.state === "halted") log(`[${entry.name}] halted in ${project.paths.root}: nothing runs until the above is fixed.`);
+      else if (supervisor?.state === "paused") log(`[${entry.name}] paused in ${project.paths.root}.`);
       else log(`[${entry.name}] ${supervisor ? "supervising" : "watching"} ${project.paths.root}`);
       // A lasting state, so the terminal says it at each start (Discord's notice is posted once, on entering).
       if (fixesAllowed(project.ledger)) log(`[${entry.name}] ${roadmapDoneLine(config.hookCommand)}`);
