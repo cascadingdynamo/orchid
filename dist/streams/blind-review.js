@@ -334,6 +334,10 @@ export function recordFinding(ledger, stream, f, actor, by, at) {
     });
     if (same) {
         const e = findingEvidence(ledger, same.id);
+        // The same finding sent again (a reviewer that re-ran the command) is already recorded: nothing changes (#635).
+        const repeat = (x) => x.scenario === f.scenario && x.evidence === f.evidence;
+        if (repeat(e) || (e.also ?? []).some(repeat))
+            return same;
         // The joined task takes the more serious relevance; a correction found before merge is fixed in the stream.
         const relevance = graver(e.relevance, f.relevance);
         ledger.transaction(() => {

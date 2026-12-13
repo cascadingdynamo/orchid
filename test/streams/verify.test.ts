@@ -121,18 +121,21 @@ describe("close: every point checked on the default branch", () => {
     const check = (commit: string, evidence = "they count as two") => recordVerification(ledger, ledger.getTask("A")!, { commit, ...parseVerification(`## Proof\n- npm test => ran\n## Checklist\n- [ ] Tabs => ${evidence}\n`), actor: "v1" }, owner);
     const rows = () => ledger.listEvents({ kind: "task.verified" });
     check("c1");
+    expect(ledger.getTask("A")!.status).toBe("planned");
     // The verifier re-runs the command (it exits 1 while a point is left) with other wording: one row, one failed check.
-    ledger.updateTask("A", { status: "done" });
     check("c1", "still two");
     expect(rows()).toHaveLength(1);
     expect(ledger.listEvents({ kind: "task.verify_failed" })).toHaveLength(1);
-    // Landed again, the same commit is a new check.
+    // Done again, or landed again, the same commit is a new check.
+    ledger.updateTask("A", { status: "done" });
+    check("c1");
+    expect(rows()).toHaveLength(2);
     clearLanding(ledger, "A");
     recordLanding(ledger, "A", { commit: "c1" });
     check("c1");
-    expect(rows()).toHaveLength(2);
-    check("c2");
     expect(rows()).toHaveLength(3);
+    check("c2");
+    expect(rows()).toHaveLength(4);
   });
 
   it("the third failed check asks the owner instead of planning the task again; their answer settles it, and other work goes on (#613 review)", () => {

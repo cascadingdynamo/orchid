@@ -1162,8 +1162,9 @@ export class ControlBot {
     }
     /**
      * One short line in #orchestrator per event that matters to the owner, written by Orchid from
-     * the ledger, never by the model: a task started, finished, got blocked or paused, or a stream
-     * finished and waits to be merged.
+     * the ledger, never by the model: a task finished, got blocked or paused. A start has no line:
+     * the orchestrator's own message is its notice, and the board shows the work and what its worker
+     * is doing (#635: one start was posted three times).
      */
     async feedLine(task, status) {
         // A task blocked with its own open question has one notice: that question's card (#285 F6).
@@ -1173,10 +1174,15 @@ export class ControlBot {
         // cause on its own thread and the board: no feed line, and no 🔁 that would start into it (#500).
         if (taskHold(this.ledger, task.id))
             return;
-        const where = task.stream_id ? ` in ${this.ledger.getStream(task.stream_id)?.display_name ?? task.stream_id}` : "";
+        const spike = isSpikeTask(this.ledger, task.id);
+        // The last open task of a stream that lands: the stream's merge post is the one notice (offerMerges).
+        if (status === "done" && !spike && task.stream_id && this.ledger.streamTasks(task.stream_id).every((t) => t.id === task.id || t.status === "done" || t.status === "dropped"))
+            return;
+        const stream = task.stream_id ? (this.ledger.getStream(task.stream_id)?.display_name ?? task.stream_id) : undefined;
+        // A stream named as its task is said once.
+        const where = stream && stream !== task.id && stream !== task.title ? ` in ${stream}` : "";
         const line = {
-            running: `Started ${this.taskName(task)}${where}.`,
-            done: isSpikeTask(this.ledger, task.id) ? `Explored: ${this.taskName(task)}${where}. It is a spike: nothing lands, and its finding is in the stream notes.` : `Built: ${this.taskName(task)}${where}, not landed yet.`,
+            done: spike ? `Explored: ${this.taskName(task)}${where}. It is a spike: nothing lands, and its finding is in the stream notes.` : `Built: ${this.taskName(task)}${where}, not landed yet.`,
             // Nothing is posted to #alerts for a blocked task, so the line does not point there (#500).
             blocked: `Blocked: ${this.taskName(task)}${where}.`,
             paused: `Paused: ${this.taskName(task)}${where}.`,
@@ -1184,15 +1190,10 @@ export class ControlBot {
         const said = line[status];
         if (!said)
             return;
-        // A stream's first mention here opens with why it exists (#86), once.
-        const firstMention = task.stream_id && !this.ledger.getSetting(`why:said:${task.stream_id}`);
-        if (firstMention)
-            this.ledger.setSetting(`why:said:${task.stream_id}`, "1");
-        const text = firstMention ? `${whyLine(this.ledger, task.stream_id)}\n${said}` : said;
         if (status === "blocked" || status === "paused")
-            await this.postWithShortcut(`${text} React 🔁 to retry it.`, "🔁", { action: "retry", task: task.id });
+            await this.postWithShortcut(`${said} React 🔁 to retry it.`, "🔁", { action: "retry", task: task.id });
         else
-            await this.post("orchestrator", text);
+            await this.post("orchestrator", said);
     }
     /**
      * Each finished stream's one post in #orchestrator: Orchid merges its PR, or asks the owner. Read

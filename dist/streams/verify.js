@@ -318,7 +318,14 @@ export function retryUnclosed(ledger) {
 export function recordVerification(ledger, task, v, who) {
     const full = { ...v, at: new Date().toISOString() };
     writeCheckRecord(ledger, task, who, "verify", verifiedKey(task.id), JSON.stringify(full));
-    ledger.logEvent("task.verified", { task: task.id, commit: v.commit, ok: v.points.every((p) => p.ok), unchecked: v.points.filter((p) => !p.ok).map((p) => p.text) }, v.actor);
+    const payload = { task: task.id, commit: v.commit, ok: v.points.every((p) => p.ok), unchecked: v.points.filter((p) => !p.ok).map((p) => p.text) };
+    // The same verdict on the same commit, with no landing and no done since (a verifier that re-ran
+    // the command, which exits 1 while a point is left), is one check: recorded and counted once (#635).
+    const last = ledger.listEvents({ kind: "task.verified", task: task.id, limit: 1 })[0];
+    const redone = (e) => (e.kind === "task.landed" && e.payload.task === task.id) || (e.kind === "task.updated" && e.payload.id === task.id && e.payload.to?.status === "done");
+    if (last && JSON.stringify(last.payload) === JSON.stringify(payload) && !ledger.eventsSince(last.id).some(redone))
+        return full;
+    ledger.logEvent("task.verified", payload, v.actor);
     failedCheck(ledger, ledger.getTask(task.id), full);
     return full;
 }
