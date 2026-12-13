@@ -482,7 +482,8 @@ const a0 = (args) => cdOperands(args)?.[0];
 /** A `cd`, `pushd` or `popd`: moves `at`; true when it was one. */
 function moveDir(name, args, at) {
     if (["cd", "pushd", "popd"].includes(name)) {
-        at.lastCd = [name, ...args.map((a) => a.text)].join(" ").slice(0, 60);
+        const folder = a0(args);
+        at.lastCd = { shown: [name, ...args.map((a) => a.text)].join(" ").slice(0, 60), ...(folder?.dynamic ? { folder: { text: folder.text, source: sourceOf(folder) } } : {}) };
     }
     const tmp = a0(args) && at.targets ? tmpdirPlace(a0(args), at.targets) : undefined;
     const named = (a) => a === undefined

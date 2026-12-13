@@ -504,10 +504,9 @@ Every check reads a word holding a variable, where a write lands, through one re
 line's disk view still read with every name a glob may match. A refusal names what in the target is
 unknown (a variable, `..`, a link out of the temp folder, a `cd` that may fail), and every command on
 the line that stops Orchid trusting `$TMPDIR` (`export PATH=...`, a move that may put a link there, an
-in-place edit's backup of a link). It shows only the rewritten lines the same check lets run ("This
-runs: ..."): the target in the temp folder or the worktree, a `cd` joined with `&&`, the distrusting
-command dropped, a move as a copy and a delete; or, where none runs, a script under `$TMPDIR` run with
-`bash "$TMPDIR/run.sh"` (`src/shell/advice.ts`, `test/authority/refusal-advice.test.ts`).
+in-place edit's backup of a link). Each cause comes with a short fixed instruction (write the name out,
+join the cd to the write with `&&`, run that command on its own), never a rewritten command
+(`src/shell/advice.ts`, `test/authority/refusal-advice.test.ts`).
 
 A `.env` under `node_modules` or `.git` isn't looked for. Orchid can't see what a script or an
 interpreter (`node`, `python`) deletes or writes; snapshots are what covers that.

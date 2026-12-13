@@ -361,10 +361,13 @@ class Parser {
                     w.pattern = true;
                 if (c === "[" && bracket < 0)
                     bracket = w.source.length;
-                if (c === "~" && (this.pos === start || /[=:]/.test(this.s[this.pos - 1])))
+                // Bash expands a leading `~` only when its whole prefix up to the first `/` is unquoted: `~""/x`,
+                // `~"/x"`, `~\/x` and `~$U/x` keep it a letter (cut review 3, P1).
+                const quotedPrefix = c === "~" && this.pos === start && /['"\\$`]/.test(/^[^\s;&|()<>/]*/.exec(this.s.slice(this.pos + 1))[0]);
+                if (c === "~" && !quotedPrefix && (this.pos === start || /[=:]/.test(this.s[this.pos - 1])))
                     w.pattern = true;
                 // LIT itself in the command is text, never a mark.
-                if (c === LIT)
+                if (c === LIT || quotedPrefix)
                     literal(w, c);
                 else
                     bare(w, c);
@@ -375,7 +378,6 @@ class Parser {
             w.pattern = true;
         if (w.expands && !bareExpansion && !w.braces && !w.pattern && !/\$(?:[@]|\{[^}]*@)/.test(w.text))
             w.single = true;
-        w.at = [start, this.pos];
         return w;
     }
     /** Double-quoted text up to the closing quote; with `toEnd`, a heredoc body to its end. */

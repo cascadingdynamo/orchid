@@ -41,8 +41,8 @@ export interface Where {
   cdpath?: boolean;
   /** What the line makes known about its variables (write-target.ts lineTargets, #617, #634): `cd "$TMPDIR/x"` lands where the reader says. */
   targets?: LineTargets;
-  /** The last cd, pushd or popd before here, as written (a refusal names it, advice.ts). */
-  lastCd?: string;
+  /** The last cd, pushd or popd before here, as written, and its folder's word where bash works it out (a refusal names both, advice.ts). */
+  lastCd?: { shown: string; folder?: { text: string; source: string } };
 }
 
 /** One word as the visitor sees it: its text, and whether it holds an expansion (its value is unknown). */
@@ -536,7 +536,8 @@ const a0 = (args: Arg[]) => cdOperands(args)?.[0];
 /** A `cd`, `pushd` or `popd`: moves `at`; true when it was one. */
 function moveDir(name: string, args: Arg[], at: Where): boolean {
   if (["cd", "pushd", "popd"].includes(name)) {
-    at.lastCd = [name, ...args.map((a) => a.text)].join(" ").slice(0, 60);
+    const folder = a0(args);
+    at.lastCd = { shown: [name, ...args.map((a) => a.text)].join(" ").slice(0, 60), ...(folder?.dynamic ? { folder: { text: folder.text, source: sourceOf(folder) } } : {}) };
   }
   const tmp = a0(args) && at.targets ? tmpdirPlace(a0(args)!, at.targets) : undefined;
   const named = (a: Arg | undefined) =>

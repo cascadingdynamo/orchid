@@ -6,7 +6,7 @@ import path from "node:path";
 import { commandName } from "../shell/command-name.js";
 import { mayExpand, mayStartWith, textSource } from "../shell/glob.js";
 import { UNKNOWN, walkCommands } from "../shell/walk.js";
-import { checkedAdvice, type Check } from "../shell/advice.js";
+import { namedCauses } from "../shell/advice.js";
 import { holdsNoWork, inSessionTmp, lineTargets, sourceOf, writeTarget, type LineTargets } from "../shell/write-target.js";
 import { gitSubcommand, parseGitArgs } from "./git-args.js";
 import { tryReal } from "./real-path.js";
@@ -68,8 +68,6 @@ export interface DestructiveScope {
   ownTmp?: string;
   /** What the line makes known about its variables (write-target.ts lineTargets): set by destructiveCommand. */
   targets?: LineTargets;
-  /** The same checker in the same mode, asked of each form a refusal would advise (advice.ts); none for a check made to judge one. */
-  check?: Check;
 }
 
 /** Whether `p` is in `dir`, as written: both must already be resolved (resolvePath, place). */
@@ -143,24 +141,23 @@ function secretsAt(file: string, scope: DestructiveScope): string[] {
 
 const secretsAsk = (how: string, secrets: string[]): DestructiveVerdict => ({ class: "ask", kind: "delete", what: `${how}: ${secrets.join(", ")} may hold keys, and no snapshot keeps an ignored file`, lost: secrets, ownWork: false });
 
-/** Where a command runs, for a refusal's advice: the whole line, whether its folder is known, the cd before it. */
+/** Where a command runs, for a refusal's advice: whether its folder is known, the cd before it. */
 export interface Here {
-  command: string;
   dirKnown: boolean;
-  cd?: string;
+  cd?: { shown: string; folder?: { text: string; source: string } };
 }
 
 /**
  * A worker can write the names out, so a delete Orchid can't place is refused with that advice; the owner isn't asked.
- * Given the word Orchid can't place, the advice names every unknown part of the line and shows only forms
- * the same checker lets run (advice.ts checkedAdvice, `scope.check`).
+ * Given the word Orchid can't place, the advice names every unknown part of the line, each with a fixed
+ * instruction (advice.ts namedCauses).
  */
 const nameThemOn = (shown: string, scope: DestructiveScope, here?: Here, writer?: readonly string[], word?: { text: string; source?: string }): DestructiveVerdict => {
   const head = `Orchid can't tell which files \`${shown.slice(0, 80)}\` deletes or writes over.`;
   const folder = /^rm\b.* ([\w.-][\w./-]*)\/\*$/.exec(shown)?.[1];
   // A glob alone, its folder known: the files are listed, or the folder deleted.
   const globOnly = word !== undefined && !/[$`]/.test(word.text) && here?.dirKnown;
-  if (word && here && !globOnly) return refuse(`${head}${checkedAdvice({ ...here, target: word, ...(writer ? { writer } : {}), ...(scope.targets ? { line: scope.targets } : {}) }, scope.check)}`);
+  if (word && here && !globOnly) return refuse(`${head}${namedCauses({ ...here, target: word, ...(writer ? { writer: writer.join(" ") } : {}), ...(scope.targets ? { line: scope.targets } : {}) })}`);
   return refuse(`${head} ${folder && !/^\.+$/.test(folder) ? `Delete the folder instead: \`rm -rf ${folder}\`.` : "List the files, then name them: `rm a.log b.log`."}`);
 };
 
@@ -466,7 +463,7 @@ export function destructiveCommand(command: string, scope: DestructiveScope): De
     (words, at, _depth, _dynamic, _patterns, sources) => {
       const name = commandName(words[0] ?? "");
       const args = words.slice(1);
-      const verdicts = commandVerdicts(words, at.dir, now, sources, { command, dirKnown: at.dir !== UNKNOWN, ...(at.lastCd ? { cd: at.lastCd } : {}) });
+      const verdicts = commandVerdicts(words, at.dir, now, sources, { dirKnown: at.dir !== UNKNOWN, ...(at.lastCd ? { cd: at.lastCd } : {}) });
       found.push(...(moved && (deletes(name, args) || verdicts.some((v) => v.class === "ask" && v.kind === "delete")) ? [runAlone(words.join(" "))] : verdicts));
       if (!scope.unlisted || !moves(name, args)) return undefined;
       moved = true;
@@ -486,7 +483,7 @@ export function destructiveCommand(command: string, scope: DestructiveScope): De
       const file = resolvePath(at.dir, r.target.text, r.target.source);
       // The session's own temp folder holds no work.
       const temp = holdsNoWork(r.target, targets);
-      if (file === undefined && scope.unlisted && !temp) found.push(refuse(`Orchid can't tell which file \`> ${r.target.text}\` empties.${checkedAdvice({ command, target: r.target, line: targets, dirKnown: at.dir !== UNKNOWN, ...(at.lastCd ? { cd: at.lastCd } : {}) }, scope.check)}`));
+      if (file === undefined && scope.unlisted && !temp) found.push(refuse(`Orchid can't tell which file \`> ${r.target.text}\` empties.${namedCauses({ target: r.target, line: targets, dirKnown: at.dir !== UNKNOWN, ...(at.lastCd ? { cd: at.lastCd } : {}) })}`));
       const boundary = place(scope.worktree ?? scope.root);
       if (file && file !== LOOP && boundary !== undefined && within(boundary, file)) {
         const relp = path.relative(boundary, file).split(path.sep).join("/");

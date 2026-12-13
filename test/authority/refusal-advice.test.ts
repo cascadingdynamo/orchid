@@ -6,14 +6,12 @@ import { shellAuthorityProblem, worktreesRoot, type WorkState } from "../../src/
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
 import { workerTmpDir } from "../../src/authority/worker-tmp.js";
+import { INSTRUCTIONS } from "../../src/shell/advice.js";
 import { tempRepo } from "../helpers.js";
 import { budget } from "../time-budget.js";
 
-/** The lines a refusal says run (advice.ts checkedAdvice): "This runs: `a`, or `b`.", or the script fallback. */
-export function shownForms(refusal: string): string[] {
-  const m = /(?:This runs|then this runs): `([\s\S]*?)`\.(?: |$)/.exec(refusal);
-  return m ? m[1]!.split("`, or `") : [];
-}
+/** The causes a refusal names (advice.ts namedCauses): the text after "Orchid can't place it.", or "" for none. */
+const causes = (refusal: string): string => /Orchid can't place it\. ([\s\S]*)$/.exec(refusal)?.[1] ?? "";
 
 /**
  * #634: the command reader could not follow a safe write target, so it refused, twice on a line that
@@ -81,19 +79,19 @@ describe("one write-target reader (#634)", () => {
     expect(verdict('cp "$TMPDIR/p.py" ROOT/a.ts')).toMatch(/^(hook|supervisor): /);
   });
 
-  it.skipIf(process.platform === "win32")("refuses #634 rows 1 and 3 as main does, with advice that runs when followed (following them is #665)", () => {
+  it.skipIf(process.platform === "win32")("refuses #634 rows 1 and 3 as main does, naming what is unknown with what to do (following them is #665)", () => {
     const { verdict } = setup();
     // Row 1: a copy into a mktemp folder held in a variable. Main follows such a variable for a redirect only; so does the cut.
     const row1 = verdict('D=$(mktemp -d); cp README.md "$D/"');
     expect(row1).toMatch(/^supervisor: [\s\S]*`\$D` in `\$D\/` is known only when the line runs/);
-    expect(shownForms(row1!)).toEqual(['D=$(mktemp -d); cp README.md "$TMPDIR/out.txt"', 'D=$(mktemp -d); cp README.md "out.txt"']);
-    // mktemp is not what Orchid blames: the forms keep it, as they keep the rest of the line.
-    expect(row1!.split("This runs")[0]).not.toContain("mktemp");
+    expect(causes(row1!)).toContain(INSTRUCTIONS.nameOut.say);
+    // mktemp is not what Orchid blames.
+    expect(causes(row1!)).not.toContain("mktemp");
     expect(verdict('cp README.md "$TMPDIR/README.md"')).toBeUndefined();
     expect(verdict('D=$(mktemp -d); printf x > "$D/x"')).toBeUndefined();
     // Row 3: a cd into the scratch folder, then writes on later lines, where the cd may have failed.
     const row3 = verdict('cd "$TMPDIR" && mkdir -p t && cd t\nprintf x > a/a.md');
-    expect(shownForms(row3!)).toContain('cd "$TMPDIR" && mkdir -p t && cd t && printf x > a/a.md');
+    expect(causes(row3!)).toContain(`\`cd t\` before it may fail, and the shell then stays where it was: ${INSTRUCTIONS.joinCd.say}`);
     expect(verdict('cd "$TMPDIR" && mkdir -p t && cd t && printf x > a.md')).toBeUndefined();
     expect(verdict('printf x > "sub/a.md"')).toBeUndefined();
   });
@@ -111,12 +109,13 @@ describe("one write-target reader (#634)", () => {
     // A bare PATH may change what every later command is: the refusal says so, and the advised split runs.
     const why = verdict('export PATH="$PWD/node_modules/.bin:$PATH"; vitest run > "$TMPDIR/vt4.log"');
     expect(why).toContain("`export PATH=$PWD/node_modules/.bin:$PATH` sets PATH");
-    expect(shownForms(why!)).toContain('vitest run > "$TMPDIR/vt4.log"');
+    expect(causes(why!)).toContain(INSTRUCTIONS.ownCommand.say);
     expect(verdict('vitest run > "$TMPDIR/vt4.log"')).toBeUndefined();
-    // Where the writing command itself is the cause, it is never dropped: a move becomes a copy and a delete.
+    // Where the writing command itself is the cause, running it on its own changes nothing: the worktree is the instruction.
     const self = verdict('mv x.py "$TMPDIR/x.py"');
     expect(self).toContain("may make or move a link");
-    expect(shownForms(self!)).toContain('cp x.py "$TMPDIR/x.py" && rm -f x.py');
+    expect(causes(self!)).toContain(INSTRUCTIONS.intoWorktree.say);
+    expect(causes(self!)).not.toContain(INSTRUCTIONS.ownCommand.say);
     expect(verdict('mv x.py "sub/x.py"')).toBeUndefined();
   });
 
@@ -187,6 +186,10 @@ describe("one write-target reader (#634)", () => {
       if (verdict(`${edit}; echo x > sub/n.txt`) === undefined) wrong.push(`allowed: ${edit}`);
       if (verdict(`${edit.replace("hk", "x.py")}; echo x > sub/n.txt`) !== undefined) wrong.push(`refused: ${edit.replace("hk", "x.py")}`);
     }
+    // Cut review 3, hole 1: -F takes its pattern only from its own word, so a -i after it is in place.
+    for (const edit of ["perl -F -i -e 1 hk", "perl -F -pi -e 1 hk", "perl -aF -i -e 1 hk", "perl -anF -i -e 1 hk", "perl '-F' -i -e 1 hk", "perl -F -i.bak -e 1 hk"])
+      if (verdict(`${edit}; echo x > sub/n.txt`) === undefined) wrong.push(`allowed: ${edit}`);
+    if (verdict("perl -F, -ane 1 x.py; echo x > sub/n.txt") !== undefined) wrong.push("refused: perl -F, -ane 1 x.py");
     // Item 3: sed's quoted short suffix is read as written; the #672 line is refused.
     for (const line of ["sed -i'sub/*' s/a/a/ hk; cp x.py sub/hk", "sed -i'*.bak' s/a/a/ hk; echo x > hk.bak", "sed -i.bak -f /dev/null hk; echo x > hk.bak"]) if (verdict(line) === undefined) wrong.push(`allowed: ${line}`);
     // Item 4: a backup of a plain file moves no link: these run, as on main.
@@ -201,15 +204,16 @@ describe("one write-target reader (#634)", () => {
     const { root, place } = setup();
     symlinkSync(path.join(root, ".git", "hooks"), path.join(place, "sub", "~"));
     const hook = (command: string) => shellAuthorityProblem(command, { kind: "worker", root, worktree: place, cwd: place, sandboxed: false });
-    for (const line of ['cd sub && echo x > "~/pre-commit"', "cd sub && echo x > \\~/pre-commit", 'cd sub && cp x.py "~/pre-commit"']) expect(hook(line), line).toBeDefined();
+    // Cut review 3, P1: a quote anywhere in the prefix up to the first `/` keeps `~` a letter too.
+    for (const line of ['cd sub && echo x > "~/pre-commit"', "cd sub && echo x > \\~/pre-commit", 'cd sub && cp x.py "~/pre-commit"', 'cd sub && echo x > ~"/pre-commit"', 'cd sub && echo x > ~""/pre-commit', "cd sub && echo x > ~''/pre-commit", "cd sub && echo x > ~\\/pre-commit", "cd sub && echo x > ~'/'pre-commit", 'cd sub && rm -f ~""/pre-commit', 'cd sub && cp x.py ~""'])
+      expect(hook(line), line).toBeDefined();
     expect(hook('cd sub && echo x > "notes.md"')).toBeUndefined();
   });
 
-  it.skipIf(process.platform === "win32")("a refusal never rejects its own advice", () => {
-    const { verdict: judge, restricted, tmp: own, root } = setup();
+  it.skipIf(process.platform === "win32")("each refusal names causes that are on the line, each with an instruction whose example runs in every mode", () => {
+    const { verdict: judge, restricted, tmp: own, root, place } = setup();
     // A link in the worker's temp folder that leads out of it, into the main checkout.
     symlinkSync(root, path.join(own, "out"));
-    // An advised form depends only on the advice, the writer and the name, so the same line recurs across seeds: each distinct line is judged once.
     const seen = new Map<string, string | undefined>();
     const verdict = (line: string): string | undefined => {
       if (!seen.has(line)) seen.set(line, judge(line));
@@ -279,41 +283,67 @@ describe("one write-target reader (#634)", () => {
       ["a link out of the temp folder", (n) => ({ target: `"$TMPDIR/out/${n}"` })],
     ];
     const wrong: string[] = [];
-    let refusals = 0;
-    let shown = 0;
-    const checkForms = (where: string, refused: string, refusal: string, judge: (l: string) => string | undefined) => {
-      const forms = shownForms(refusal);
-      shown += forms.length;
-      for (const form of forms) {
-        if (form === refused) wrong.push(`advises the refused line itself (${where}): ${refused}`);
-        else if (judge(form) !== undefined) wrong.push(`${where}: ${form} -> ${judge(form)}`);
+    // Every instruction's example runs in every mode; the worktree-only ones in restricted mode too.
+    for (const [key, { examples }] of Object.entries(INSTRUCTIONS))
+      for (const example of examples) {
+        for (const state of [clean, dirty]) if (judge(example, state) !== undefined) wrong.push(`${key}'s example is refused: ${example} -> ${judge(example, state)}`);
+        if (["nameOutHere", "noDotDot", "fromTop", "joinCd", "cdOut"].includes(key) && restricted(example) !== undefined) wrong.push(`${key}'s example is refused in restricted mode: ${example}`);
       }
-      return forms.length;
+    const says = Object.values(INSTRUCTIONS).map((i) => i.say);
+    const plain = (line: string) => line.replace(/["']/g, "");
+    let refusals = 0;
+    let named = 0;
+    const checkCauses = (where: string, refused: string, refusal: string) => {
+      const text = causes(refusal);
+      if (!text) return false;
+      named++;
+      // Each part names a cause and its instruction; every word it quotes, the instructions' own aside, is on the line.
+      let rest = text;
+      for (const say of says) rest = rest.split(say).join("");
+      if (rest === text) wrong.push(`no instruction (${where}): ${refusal}`);
+      for (const [, quoted] of rest.matchAll(/`([^`]+)`/g)) if (quoted !== "$TMPDIR" && !plain(refused).includes(quoted!)) wrong.push(`names \`${quoted}\`, which isn't on the line (${where}): ${refused} -> ${refusal}`);
+      return true;
     };
     for (const [seed, make] of seeds)
       for (const [writer, how] of writers)
         for (const name of names) {
           const s = make(name);
-          const refused = (s.prefix ?? "") + how(s.target) + (s.suffix ?? "");
+          const refused = ((s.prefix ?? "") + how(s.target) + (s.suffix ?? "")).replaceAll("PLACE", place);
           const refusal = verdict(refused);
           if (refusal === undefined) continue;
           refusals++;
-          // A refusal of a write gives a line that runs, or says what in the line Orchid can't place, or is one of the noPlace kinds.
-          if (!checkForms(`${seed}, ${writer}, ${name}`, refused, refusal, verdict) && !/Orchid can't place it: /.test(refusal) && !noPlace.some((r) => r.test(refusal))) wrong.push(`no advice (${seed}, ${writer}): ${refusal}`);
+          // A refusal of a write names what is unknown, or says the place is outside, or is one of the noPlace kinds.
+          if (!checkCauses(`${seed}, ${writer}, ${name}`, refused, refusal) && !/writes outside your worktree/.test(refusal) && !noPlace.some((r) => r.test(refusal))) wrong.push(`no cause (${seed}, ${writer}): ${refusal}`);
         }
-    // Restricted mode checks its advice in restricted mode.
     for (const [writer, how] of writers.slice(0, 2))
       for (const name of names.filter((n) => !n.includes(" "))) {
-        const refused = `cd sub; ${how(name)}`;
+        const refused = `cd "$X"; ${how(name)}`;
         const refusal = restricted(refused);
         if (refusal === undefined) continue;
         refusals++;
-        checkForms(`restricted, ${writer}`, refused, refusal, restricted);
+        checkCauses(`restricted, ${writer}`, refused, refusal);
       }
     expect(wrong).toEqual([]);
     expect(refusals).toBeGreaterThan(20);
-    expect(shown).toBeGreaterThan(20);
+    expect(named).toBeGreaterThan(20);
   }, budget(30_000, "judges a few hundred distinct generated lines through the hook and the supervisor (each parses and walks the line, the supervisor several times); about 2 s on an idle machine"));
+
+  it.skipIf(process.platform === "win32")("costs about the same to refuse a long line as to judge it (cut review 3: no advice generation)", () => {
+    const { verdict } = setup();
+    const line = (name: (k: number) => string) => Array.from({ length: 150 }, (_, k) => `echo x > ${name(k)}`).join("; ");
+    const time = (command: string) => {
+      const t0 = performance.now();
+      const v = verdict(command);
+      return { v, ms: performance.now() - t0 };
+    };
+    time(line((k) => `"$TMPDIR/f${k}"`));
+    const allowed = time(line((k) => `"$TMPDIR/f${k}"`));
+    const refused = time(line((k) => `"$TMPDIR/$f${k}"`));
+    expect(allowed.v).toBeUndefined();
+    expect(refused.v).toMatch(/is known only when the line runs/);
+    // Main judges such a line in about 20 ms per 60 redirects; the refusal adds only its text.
+    expect(refused.ms).toBeLessThan(allowed.ms * 3 + 200);
+  });
 
   it("lists every advice text outside advice.ts with the reason it isn't a write place to test", () => {
     // [file, the advice's words, why the property test above doesn't write it as a form]

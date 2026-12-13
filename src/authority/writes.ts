@@ -915,10 +915,11 @@ function backups(file: Arg, suffix: Arg): Written[] {
   return [named, path.posix.join(path.posix.dirname(file.text), named)].map((text) => ({ text, source: mayExpand(file.source) ? `${globEscape(path.posix.dirname(text))}/*` : globEscape(text), link }));
 }
 
-/** Perl's switches that take the rest of their word, or the next word when nothing follows (perlrun). */
+/** Perl's switches that take the rest of their word (perlrun); only -e, -E, -I, -M and -m take the next word when nothing follows. */
 const PERL_REST = new Set(["e", "E", "I", "M", "m", "x", "C", "F", "d", "D", "V"]);
-/** Perl's switches that take nothing. */
-const PERL_FLAGS = new Set([..."acnpsStTuUvwWXh"]);
+const PERL_NEXT = new Set(["e", "E", "I", "M", "m"]);
+/** Perl's switches that take nothing (perlrun; -g is -0777 since 5.36). */
+const PERL_FLAGS = new Set([..."acfgnpsStTuUvwWXh"]);
 
 /**
  * perl's switches read as perl reads them (perlrun, cut review 2: `-0777pi` is in place): a bundle of
@@ -956,7 +957,8 @@ function perlSwitches(args: Arg[]): { inPlace?: Arg | string; files: Arg[] } {
         break;
       } else if (PERL_REST.has(c)) {
         if (c === "e" || c === "E") script = true;
-        if (j === t.length - 1 && !["x", "C", "d", "D", "V"].includes(c)) k++;
+        // `-F` takes its pattern only from its own word: `perl -F -i …` is in place (cut review 3).
+        if (j === t.length - 1 && PERL_NEXT.has(c)) k++;
         break;
       } else if (!PERL_FLAGS.has(c)) {
         // A switch Orchid doesn't know: what follows it in the word may be anything, an `i` included.

@@ -135,9 +135,6 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   { file: "shell/write-target.ts", holds: 'return rel !== "" && !rel.startsWith("..")', why: "a resolved relative path" },
   { file: "shell/write-target.ts", holds: 'if (typeof word === "string" && /[*?[\\]{}~]/.test(word)) return false;', why: "text whose quoting is lost: any glob or ~ letter, quoted or not, is read as bash's, so the word is refused as a temp name (stricter than the source)" },
   { file: "authority/destructive.ts", holds: "const globOnly = word !== undefined && !/[$`]/.test(word.text)", why: "advice only: which refusal text a word Orchid already couldn't place gets" },
-  // Cut review 2: advice.ts matches the line's own parsed words to rewrite it there; the checker then judges the rewritten line.
-  { file: "shell/advice.ts", holds: "const prefix = sp.words.find((w) => w.text === d.command && /^\\w+=/.test(w.text));", why: "advice only: finds the prefix word lineTargets named, to write the line without it; the form is judged in full before it is shown" },
-  { file: "shell/advice.ts", holds: 'if (ws.length !== 3 || ws.map((w) => w.text).join("\\0") !== r.writer.join("\\0") || ws.some((w) => w.text.startsWith("-") || !w.at)) continue', why: "advice only: finds the refused mv to write as a copy; the form is judged in full before it is shown" },
   // Cut review 2, P4: a word whose source says no expansion, starting with a literal ~, is a relative name: `./` keeps the next reader from taking it as home.
   { file: "authority/bash.ts", holds: "const problem = plain(alt.startsWith(`${LIT}~`) ? `./${globUnescape(alt)}` : globUnescape(alt));", why: "a glob source: a ~ marked literal is a folder named ~" },
   { file: "authority/bash.ts", holds: 'const p = expandPath(dir, word.text.startsWith("~") ? `./${word.text}` : word.text);', why: "reached only where mayExpand(word.source) said bash rewrites nothing: a leading ~ there is literal" },
