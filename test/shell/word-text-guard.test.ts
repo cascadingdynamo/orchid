@@ -139,7 +139,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   { file: "shell/write-target.ts", holds: 'const fromTmp = name === "mv" && sources.slice(1, -1).some((s, k) => !words[k + 1]!.startsWith("-")', why: "advice only: whether an mv moves out of the temp folder (its instruction: cp, then rm); the source is read by namesTmpdir" },
   // Cut review 5: a leading `~` the line may have set to anything ends perl's switches only as the last word.
   { file: "authority/writes.ts", holds: 'a.source.startsWith("~")', why: "advice only: a perl word whose glob source starts with an unmarked ~ gets its own cause" },
-  { file: "authority/writes.ts", holds: 'if (a.source.startsWith("~")) return k === args.length - 1;', why: "perl's reader: a word whose glob source starts with an unmarked ~ (the source, not the text, is read)" },
+  { file: "authority/writes.ts", holds: 'if (a.source.startsWith("~")) return k === args.length - 1 && braceWords(a.source)?.length === 1;', why: "perl's reader: a word whose glob source starts with an unmarked ~ (the source, not the text, is read)" },
   { file: "authority/writes.ts", holds: 'files: args.slice(from).filter((a) => !literal(a) || !a.text.startsWith("-"))', why: "perl read as in place where Orchid can't be sure: every word that may be a file is one (a word bash works out counts)" },
   { file: "authority/writes.ts", holds: 'if (c === "V" ? rest.startsWith(":") : /^t?[:=]/.test(rest)) break;', why: "perl's switch letters, in a word already checked literal (perlSwitches)" },
   // Cut review 2, P4: a word whose source says no expansion, starting with a literal ~, is a relative name: `./` keeps the next reader from taking it as home.

@@ -77,7 +77,10 @@ splits into a second assignment). Each round's fix was a larger grammar (`steady
   perl ~/bin/t.pl a.ts`, `perl -ne 'print' ~/notes.txt a.ts`; in short, a `~` script or file followed by any
   word). Its refusal names that cause and says to write the path out (cut review 7); a value word's tilde
   prefix may hold no glob (`~*/x` may vanish under nullglob), so only `~/…`, `~+/…`, `~-/…` and `~name/…`
-  count. Every letter of every bundle is one whose rest-of-word reading was checked
+  count. A last `~` word counts only without braces (`~{,+/hk}` is two words), a tilde
+  prefix holding a quote stays a pattern when it holds a brace too (bash expands the braces first), and a word
+  with an unquoted `$` or backtick never ends perl's switches: its fields split, and a glob before them may
+  vanish (`X=" -pi hk"; shopt -s nullglob; perl -e1 zz*$X`; cut review 8). Every letter of every bundle is one whose rest-of-word reading was checked
   against perl's source (perl.c `moreswitches`): `-V` and `-d` go on to the next letter unless `:` (or
   `t:`, `=`) follows, so `-Vpi`, `-dpi` and `-dtpi` edit in place (the reviewer ran them on a scratch
   file); `-F`, `-C` and `-D` take their word only up to whitespace, so only a literal rest without any is

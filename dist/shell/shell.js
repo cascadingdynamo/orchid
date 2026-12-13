@@ -366,7 +366,8 @@ class Parser {
                 // Bash expands a leading `~` only when its whole prefix up to the first `/` is unquoted: `~""/x`,
                 // `~"/x"`, `~\/x` and `~$U/x` keep it a letter (cut review 3, P1); bash drops `\⏎` first, so `~\⏎/x`
                 // is home (cut review 4). After `=` or `:` only in a word shaped like an assignment (`a=~/x`, not `sub/a:~b`).
-                const quotedPrefix = c === "~" && this.pos === start && /['"\\$`]/.test(/^[^\s;&|()<>/]*/.exec(this.s.slice(this.pos + 1).replace(/\\\n/g, ""))[0]);
+                // Braces expand first and each alternative's tilde on its own (`~{"q",+/hk}` holds `$PWD/hk`): such a prefix stays a pattern.
+                const quotedPrefix = c === "~" && this.pos === start && ((p) => /['"\\$`]/.test(p) && !p.includes("{"))(/^[^\s;&|()<>/]*/.exec(this.s.slice(this.pos + 1).replace(/\\\n/g, ""))[0]);
                 if (c === "~" && !quotedPrefix && (this.pos === start || afterAssignment(this.s.slice(start, this.pos))))
                     w.pattern = true;
                 // LIT itself in the command is text, never a mark.

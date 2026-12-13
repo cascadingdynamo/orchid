@@ -938,7 +938,7 @@ const PERL_FLAGS = new Set([..."acfgnpsStTuUvwWXh"]);
  * isn't plainly a switch is then an edited file, with a backup whose place can't be read (UNSURE).
  * `files`: the words after the switches and the script.
  */
-function perlSwitches(args: Arg[]): { inPlace?: Arg; files: Arg[]; why?: string } {
+function perlSwitches(args: Arg[]): { inPlace?: Arg; files: Arg[]; why?: string; sure?: { inPlace: Arg; files: Arg[] } } {
   const literal = (a: Arg | undefined) => a !== undefined && !a.made && !mayExpand(a.source);
   // A word bash works out ends the switches only if every word it may become can't start with `-` and it
   // can't vanish, or vanishing leaves a word that ends them too: braces with an empty choice (`{,}`) and
@@ -947,7 +947,10 @@ function perlSwitches(args: Arg[]): { inPlace?: Arg; files: Arg[]; why?: string 
   const plainWord = (k: number): boolean => {
     const a = args[k]!;
     if (a.made || mayStartWith(a.source, "-") || braceWords(a.source)?.some((w) => w === "") !== false) return false;
-    if (a.source.startsWith("~")) return k === args.length - 1;
+    // An unquoted expansion's fields split, and a glob before them may vanish (nullglob): `zz*$X` may be `-pi hk`.
+    if (a.single !== true && unmarked(a.source, "$`") >= 0) return false;
+    // A brace makes several words, each with its own tilde (`~{,+/hk}` is `$HOME $PWD/hk`).
+    if (a.source.startsWith("~")) return k === args.length - 1 && braceWords(a.source)?.length === 1;
     const next = args[k + 1];
     return !hasGlob(a.source) || next === undefined || (literal(next) ? !mayStartWith(next.source, "-") : plainWord(k + 1));
   };
@@ -962,10 +965,14 @@ function perlSwitches(args: Arg[]): { inPlace?: Arg; files: Arg[]; why?: string 
     files: args.slice(from).filter((a) => !literal(a) || !a.text.startsWith("-")),
     why: `${why}, so Orchid reads perl as editing every later word in place. ${fix}`,
   });
-  // A word bash works out where perl still reads switches; a leading `~` has its own cause and fix.
+  // A word bash works out where perl still reads switches; a leading `~` has its own cause and fix. Read as the
+  // path it most likely is, an in-place switch before it still edits the later words (`sure`): their own refusals hold.
   const unknownWord = (a: Arg) =>
     a.source.startsWith("~")
-      ? unsure(`\`${a.text}\` stands where perl still reads switches, and bash makes it from HOME, PWD or OLDPWD, which the line may set to a switch or to nothing`, k, "Write the path out.")
+      ? {
+          ...unsure(`\`${a.text}\` stands where perl still reads switches, and bash makes it from HOME, PWD or OLDPWD, which the line may set to a switch or to nothing`, k, "Write the path out."),
+          ...(inPlace !== undefined ? { sure: { inPlace, files: args.slice(script ? k : k + 1) } } : {}),
+        }
       : unsure(`\`${a.text}\` is known only when the line runs, and may be or hide one of perl's switches`);
   let inPlace: Arg | undefined;
   let script = false;
@@ -1021,10 +1028,11 @@ function perlSwitches(args: Arg[]): { inPlace?: Arg; files: Arg[]; why?: string 
 
 /** perl -i[SUFFIX]: the files it edits in place, and the backup each keeps (backups). */
 function perlInPlace(args: Arg[]): Writes {
-  const { inPlace, files, why } = perlSwitches(args);
+  const { inPlace, files, why, sure } = perlSwitches(args);
   if (inPlace === undefined) return [];
-  const written: Written[] = inPlace.text === "" ? files : files.flatMap((f) => [f, ...backups(f, inPlace)]);
-  return why ? written.map((w) => ({ ...w, why })) : written;
+  const edits = (suffix: Arg, edited: Arg[]): Written[] => (suffix.text === "" ? edited : edited.flatMap((f) => [f, ...backups(f, suffix)]));
+  const written = edits(inPlace, files);
+  return why ? [...written.map((w) => ({ ...w, why })), ...(sure ? edits(sure.inPlace, sure.files) : [])] : written;
 }
 
 /** Whether a command edits files in place (sed -i, perl -i): its backups may move a link (line-disk.ts). */

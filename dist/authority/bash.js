@@ -1004,6 +1004,7 @@ function commandProblem(words, at, scope, dynamic, sources, singles) {
     // A word that names another host (`host:file`) is no file here, on any host: the callback refuses it (round 20, remote.ts).
     // A write on another host (`rsync src/ host:x`) is the callback's to refuse; a remote source lands here as its remote path's name (writes.ts).
     const local = localPathWords(words, [words[0] ?? "", ...argWords.map((a) => a.source)]);
+    let cause;
     for (const each of writes) {
         if (scope.unseen && each.text === "<stdin>")
             continue;
@@ -1018,12 +1019,15 @@ function commandProblem(words, at, scope, dynamic, sources, singles) {
             return `\`${name}\` writes ${file.text} from the folder of each file find finds, which Orchid can't place. Use -exec from a known folder, or absolute paths.`;
         const problem = file.lands ? landedProblem(file, at.dir, scope) : file.contents ? contentsProblem(file, at.dir, scope) : writtenProblem(file, at.dir, scope, file.tree === true);
         const into = file.lands ? ` (where it lands in ${file.lands.target.text})` : "";
-        if (problem)
-            return file.why ?? `\`${name}\` writes ${file.text}${into}: ${problem}`;
+        // A perl read as in place only where Orchid can't be sure (writes.ts `why`) says so first, then any write that holds on every reading.
+        if (problem && file.why)
+            cause ??= file.why;
+        else if (problem)
+            return `${cause ? `${cause} Judged that way: ` : ""}\`${name}\` writes ${file.text}${into}: ${problem}`;
         if (file.link?.how === "link" && underOrchid(file.text, at.dir, scope.root))
             return `\`ln\` makes a link under .orchid/ (${file.text}); agents make no links in Orchid's state. Write the file itself.`;
     }
-    return undefined;
+    return cause;
 }
 const WRITE_OPS = new Set([">", ">>", ">|", "&>", "&>>"]);
 /**
