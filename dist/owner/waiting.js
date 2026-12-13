@@ -5,13 +5,15 @@ import path from "node:path";
 import { joinStamps, resolveGitDirs, StampCache, stampPaths } from "../fs/stamp-cache.js";
 import { CI_PATHS, prRequired } from "../streams/merge.js";
 import { awaitingMerge } from "../streams/next.js";
-import { LAND_APPROVED_PREFIX } from "../streams/local-land.js";
+import { builtCommit, LAND_APPROVED_PREFIX, landHold } from "../streams/local-land.js";
 import { isSpikeStream } from "../streams/spike.js";
 import { LINE_BREAK } from "../text/lines.js";
 /** Discord's markers, kept in the ledger's settings (src/discord/control.ts). */
 export const SETTING_REMINDED = (id) => `remind:${id}`;
 /** Discord's post about a finished stream: one to react ✅ to has a `react:<id>` shortcut, else it says why it can't be merged yet. */
 export const SETTING_MERGE_POST = (stream) => `merge-wait:${stream}`;
+/** Discord's #alerts post saying why the owner's ✅'d merge is held on the owner. */
+export const SETTING_HELD_POST = (stream) => `merge-held:${stream}`;
 const firstLine = (s) => s.split(LINE_BREAK)[0].trim();
 /** A question that runs or applies something once answered. */
 function isApproval(q) {
@@ -79,15 +81,27 @@ export function waitingOnOwner(src, now = Date.now()) {
         });
     }
     // Only the streams the owner lands, the ones Discord offers a merge for (offerMerges): Orchid merges
-    // PRs itself, the orchestrator merges a PR with no CI, a spike never lands, and an approved one is landing.
+    // PRs itself, the orchestrator merges a PR with no CI, and a spike never lands.
     // Asked only once a stream waits, and kept while git config and CI files are unchanged (ownerLands), since prRequired reads git and the daemon and Discord read this every few seconds (#539).
-    const finished = ledger
-        .listStreams()
-        .filter((s) => awaitingMerge(ledger, s) && !isSpikeStream(ledger, s) && ledger.streamTasks(s.id).some((t) => t.status === "done") && !ledger.getSetting(`${LAND_APPROVED_PREFIX}${s.id}`));
+    const finished = ledger.listStreams().filter((s) => awaitingMerge(ledger, s) && !isSpikeStream(ledger, s) && ledger.streamTasks(s.id).some((t) => t.status === "done"));
     const ownersToLand = finished.length > 0 && (src.root === undefined || src.config === undefined || ownerLands(src.root, src.config));
     for (const s of ownersToLand ? finished : []) {
+        let held;
+        if (ledger.getSetting(`${LAND_APPROVED_PREFIX}${s.id}`)) {
+            // ✅'d: it is landing, or held; listed only while the hold is the owner's to clear (landApproved).
+            const hold = landHold(ledger, s.id);
+            if (hold?.who !== "owner")
+                continue;
+            held = firstLine(hold.text);
+        }
+        else if (src.root !== undefined && !builtCommit(ledger, src.root, s.id)) {
+            // No commit to merge: a task has to be finished again, the orchestrator's work (offerMerges says so).
+            // shortcut: a stream finished before Orchid kept its built commit reads git here on each look; cache it if such streams linger.
+            continue;
+        }
         const post = ledger.getSetting(SETTING_MERGE_POST(s.id)) ?? undefined;
-        entries.push({ key: `merge:${s.id}`, kind: "merge", critical: false, title: `Merge ${s.display_name}?`, from: s.display_name, since: s.updated_at, overdue: false, stream: { id: s.id, name: s.display_name, post } });
+        const alert = held ? (ledger.getSetting(SETTING_HELD_POST(s.id)) ?? undefined) : undefined;
+        entries.push({ key: `merge:${s.id}`, kind: "merge", critical: false, title: `Merge ${s.display_name}?`, from: s.display_name, since: s.updated_at, overdue: false, stream: { id: s.id, name: s.display_name, post, held, alert } });
     }
     // A blocked task with its own open question is listed once, as that question.
     const asked = tasksWithOpenQuestion(open, agentTask);

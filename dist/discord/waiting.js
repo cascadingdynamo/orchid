@@ -1,8 +1,8 @@
 import { actionLabel } from "../ledger/owner-actions.js";
-import { SETTING_MERGE_POST, SETTING_REMINDED } from "../owner/waiting.js";
+import { SETTING_HELD_POST, SETTING_MERGE_POST, SETTING_REMINDED } from "../owner/waiting.js";
 import { blockedReason } from "../streams/worker-status.js";
 import { LINE_BREAK } from "../text/lines.js";
-export { SETTING_MERGE_POST, SETTING_REMINDED };
+export { SETTING_HELD_POST, SETTING_MERGE_POST, SETTING_REMINDED };
 function verb(q) {
     switch (q.kind) {
         case "action":
@@ -28,7 +28,7 @@ function short(text, n = 90) {
  * owner's state is Blocked. Discord's own marks (a question's post, a merge's post, a reminder) are
  * read here as they are now, since the entries may be up to a sync old.
  */
-export function waitingItems(entries, ledger, links, inboxId, orchestratorId) {
+export function waitingItems(entries, ledger, links, inboxId, orchestratorId, alertsId) {
     return entries.flatMap((e) => {
         const q = e.question && ledger.getQuestion(e.question.id);
         if (q && (e.kind === "question" || e.kind === "approval")) {
@@ -44,11 +44,13 @@ export function waitingItems(entries, ledger, links, inboxId, orchestratorId) {
         if (e.kind === "merge" && e.stream) {
             const post = ledger.getSetting(SETTING_MERGE_POST(e.stream.id));
             const unblocks = "its slot, and streams that wait for it";
-            // A post with a ✅ shortcut is one to react to; any other says why Orchid can't merge it yet.
+            if (e.stream.held) {
+                const alert = ledger.getSetting(SETTING_HELD_POST(e.stream.id));
+                return [{ key: e.key, action: `**${e.stream.name}** is not merged yet: ${short(e.stream.held)}`, where: alert ? links.message("its alert", alertsId, alert) : "#alerts", unblocks, overdue: false, since: e.since }];
+            }
+            // Only a post with a ✅ shortcut is one to react to.
             if (post && ledger.getSetting(`react:${post}`))
                 return [{ key: e.key, action: `React ✅ to merge **${e.stream.name}**`, where: links.message("post", orchestratorId, post), unblocks, overdue: false, since: e.since }];
-            if (post)
-                return [{ key: e.key, action: `Merge **${e.stream.name}**: see its post`, where: links.message("post", orchestratorId, post), unblocks, overdue: false, since: e.since }];
             return [{ key: e.key, action: `Merge **${e.stream.name}**: waiting for its post`, where: "#orchestrator", unblocks, overdue: false, since: e.since }];
         }
         if (e.kind === "blocked" && e.task) {

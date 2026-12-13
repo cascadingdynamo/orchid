@@ -24,7 +24,7 @@ import { discordActor, EDIT_RESTORED, OWNER, ownerOnlyProblem } from "../authori
 import { DISCORD_OWNER_LABEL, withOwnerInteraction } from "../authority/applied.js";
 import { FORUM_TAGS, streamState, streamTags, tagIdsFor, taskTags, tasksWaitingOnOwner } from "./forum-tags.js";
 import { answerBadge, answerFromReply, fromSelectValue, questionButtons, questionText, selectOptions } from "./question-view.js";
-import { SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from "./waiting.js";
+import { SETTING_HELD_POST, SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from "./waiting.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { activeEditor, idleWork, nextWork, usageBudget, holdsSlot, awaitingMerge } from "../streams/next.js";
 import { integrationPressure, pressureLines, waitLabel } from "../streams/pressure.js";
@@ -263,6 +263,7 @@ export const COMMANDS = [
 /** On the owner's message once its files are saved. */
 const CLIP = "📎";
 const URGENT = new Set(["inbox", "alerts"]);
+const MERGE_RETRY_MAX_MS = 5 * 60_000;
 /**
  * Phase 5: Discord as the whole remote interface. Mirrors the ledger into channels
  * and the tasks forum, puts questions in #inbox with buttons, runs slash commands,
@@ -282,6 +283,8 @@ export class ControlBot {
     inFlight;
     /** Supervisor alerts being posted; stop() waits for them. */
     alertPosts = new Set();
+    /** A merge post Discord did not take: when to try again, and how long the last wait was (offerMerges). */
+    mergeRetry = new Map();
     names;
     /** Inbox items seen in this sync, with a likely duplicate if one was flagged. */
     pendingInbox = new Map();
@@ -911,8 +914,14 @@ export class ControlBot {
                 break;
             case "stream.merge_held": {
                 const line = `Stream ${this.streamName(String(p.stream))} is not merged yet. ${String(p.why)}`;
-                if (p.who === "owner")
-                    await this.post("alerts", line);
+                if (p.who === "owner") {
+                    // Its id is what the pin links for the held merge (src/discord/waiting.ts); unsent, the push fallback still tells the owner.
+                    const id = await this.sendTo("alerts", line);
+                    if (id)
+                        this.ledger.setSetting(SETTING_HELD_POST(String(p.stream)), id);
+                    else
+                        await this.post("alerts", line);
+                }
                 else
                     await this.streamLine(String(p.stream), p.who === "stream" ? `${line} The orchestrator has it fixed, then Orchid asks you again.` : line);
                 break;
@@ -1198,6 +1207,9 @@ export class ControlBot {
             const offered = `merge.offered:${stream.id}`;
             if (this.ledger.getSetting(offered) === (sha ?? "none"))
                 continue;
+            const retry = this.mergeRetry.get(stream.id);
+            if (retry && Date.now() < retry.at)
+                continue;
             const pr = JSON.parse(this.ledger.getSetting(`pr:${stream.id}`) ?? "null");
             const thread = this.ledger.getSetting(`forum:stream:${stream.id}`);
             const head = `Stream ${thread ? this.links.thread(stream.display_name, thread) : stream.display_name} has finished all its tasks and waits to be merged (branch ${stream.branch ?? "?"}${pr ? `, ${this.links.pr(pr.number)}` : ""}). Its slot is free.`;
@@ -1212,9 +1224,14 @@ export class ControlBot {
                 post = await this.postWithShortcut(`${head} React ✅ and Orchid merges commit ${sha.slice(0, 7)} into main.`, "✅", { action: "merge", stream: stream.id, sha });
             else
                 post = await this.sendOrchestrator(`${head} Orchid can't merge it yet: it has no record of a commit whose checks passed, so a task in it has to be finished again.`);
-            // One Discord did not take is offered again next sync; one it took is what the pin links (src/discord/waiting.ts).
-            if (!post)
+            // One Discord did not take is offered again, after 2 s, then twice as long each time up to 5 min (one error logged per try);
+            // one it took is what the pin links (src/discord/waiting.ts).
+            if (!post) {
+                const wait = Math.min((retry?.wait ?? 1000) * 2, MERGE_RETRY_MAX_MS);
+                this.mergeRetry.set(stream.id, { at: Date.now() + wait, wait });
                 continue;
+            }
+            this.mergeRetry.delete(stream.id);
             this.ledger.setSetting(SETTING_MERGE_POST(stream.id), post);
             this.ledger.setSetting(offered, sha ?? "none");
         }
@@ -1233,12 +1250,16 @@ export class ControlBot {
         return id;
     }
     /** One message in #orchestrator: its id, or undefined when Discord did not take it. */
-    async sendOrchestrator(text, linkRefs = true) {
+    sendOrchestrator(text, linkRefs = true) {
+        return this.sendTo("orchestrator", linkRefs ? this.links.refs(text) : text);
+    }
+    /** One message: its id, or undefined when Discord did not take it. */
+    async sendTo(channel, text) {
         try {
-            return (await this.client.send(this.ids.orchestrator, linkRefs ? this.links.refs(text) : text)).id;
+            return (await this.client.send(this.ids[channel], text)).id;
         }
         catch (err) {
-            console.error(`Discord send to #${this.names.orchestrator} failed:`, err.message);
+            console.error(`Discord send to #${this.names[channel]} failed:`, err.message);
             return undefined;
         }
     }
@@ -1897,7 +1918,7 @@ export class ControlBot {
         const due = this.reminded.splice(0).filter((id) => this.ledger.getQuestion(id)?.status === "open" && !this.ledger.getSetting(SETTING_REMINDED(id)));
         for (const id of due)
             this.ledger.setSetting(SETTING_REMINDED(id), "1");
-        const items = waitingItems(this.ownerNow().waiting, this.ledger, this.links, this.ids.inbox, this.ids.orchestrator);
+        const items = waitingItems(this.ownerNow().waiting, this.ledger, this.links, this.ids.inbox, this.ids.orchestrator, this.ids.alerts);
         const text = waitingText(items, this.label);
         const id = this.ledger.getSetting("discord.waitingMessage");
         if (this.ledger.getSetting("discord.waitingText") !== text || !id) {

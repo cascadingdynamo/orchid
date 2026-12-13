@@ -37,6 +37,17 @@ export function approveLanding(ledger, stream, sha) {
     ledger.logEvent("stream.merge_approved", { stream, sha, via: "discord" }, "owner");
 }
 const heldKey = (stream) => `land.held:${stream}`;
+/** Why the owner's ✅'d merge of `stream` is held, and whose move it is (landApproved); none while it is not held. */
+export function landHold(ledger, stream) {
+    const raw = ledger.getSetting(heldKey(stream));
+    try {
+        return raw ? JSON.parse(raw) : undefined;
+    }
+    catch {
+        // Kept as bare text before who held it was kept: told again once, now with who.
+        return undefined;
+    }
+}
 /**
  * Merge every stream the owner approved. One that can't merge yet keeps its approval and is tried
  * again on the next pass, so a file the owner puts away lets it through; the reason is told once.
@@ -70,9 +81,10 @@ export function landApproved(env) {
             ledger.setSetting(heldKey(stream), undefined);
         }
         else {
-            if (ledger.getSetting(heldKey(stream)) === landing.hold.text)
+            const hold = JSON.stringify({ who: landing.hold.who, text: landing.hold.text });
+            if (ledger.getSetting(heldKey(stream)) === hold)
                 continue;
-            ledger.setSetting(heldKey(stream), landing.hold.text);
+            ledger.setSetting(heldKey(stream), hold);
             ledger.logEvent("stream.merge_held", { stream, who: landing.hold.who, why: landing.hold.text }, "supervisor");
         }
         out.push({ stream, landing });

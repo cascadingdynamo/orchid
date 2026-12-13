@@ -1,5 +1,5 @@
 import { idleStatus, isPaused } from "../actors/index.js";
-import { workerStatuses } from "../streams/worker-status.js";
+import { taskWaitsFor, workerStatuses } from "../streams/worker-status.js";
 import { usageBudget } from "../streams/usage.js";
 import { holdReason } from "../streams/usage-hold.js";
 import { LINE_BREAK } from "../text/lines.js";
@@ -16,7 +16,7 @@ export function waitingName(e) {
         case "approval":
             return `question #${e.question.id} ${quoted(e.title)}`;
         case "merge":
-            return `stream ${e.stream.name} waits for your merge`;
+            return e.stream.held ? `stream ${e.stream.name} is not merged yet: ${e.stream.held.replace(/\.$/, "")}` : `stream ${e.stream.name} waits for your merge`;
         case "blocked":
             return `task ${e.task.id} is blocked (${quoted(e.task.title)})`;
         case "halted":
@@ -92,7 +92,9 @@ export function ownerState(src, now = Date.now()) {
         agentsRunning: workersWorking,
         waiting,
         usageHold: () => {
-            if (!ledger.tasksWithStatus(["ready"]).length)
+            // Ready work, or paused work no worker holds that the orchestrator picks up next (orchid next), unless it waits on the owner.
+            const open = ledger.listQuestions("open");
+            if (!ledger.tasksWithStatus(["ready", "paused"]).some((t) => t.status === "ready" || (!t.owner_agent && !taskWaitsFor(ledger, t, open).length)))
                 return undefined;
             const b = usageBudget(ledger, config, now);
             const reason = b.level === "limited" || b.level === "hard" ? holdReason(b, config.usage, { cmd: config.hookCommand }) : undefined;
@@ -102,7 +104,7 @@ export function ownerState(src, now = Date.now()) {
     return { ...owner, waiting, workersWorking };
 }
 /** Which limit holds the work back, in a word or two: pacing is Orchid's choice, a limit is not. */
-function holdShort(b) {
+export function holdShort(b) {
     switch (b.hold?.kind) {
         case "pace":
         case "soft":
