@@ -377,9 +377,11 @@ export function enforce(
   if (mode === "warn") {
     // The warn-mode standard: a specific warning with an id; an agent goes ahead only with a reason.
     const raised = raiseWarning(ledger, input, { hookCommand: options.hookCommand });
-    const stored = getWarning(ledger, raised.id)!;
-    if (!stored.reason && options.reason) acknowledge(ledger, raised.id, options.reason, options.actor ?? "agent");
-    const known = getWarning(ledger, raised.id)!;
+    const stored = getWarning(ledger, raised.id);
+    if (stored && !stored.reason && options.reason) acknowledge(ledger, raised.id, options.reason, options.actor ?? "agent");
+    // Nothing stored: a reason accepted on another task of the stream covers it (raiseWarning's `covered`).
+    const known = getWarning(ledger, raised.id) ?? raised.covered;
+    if (!known) throw new Error(`Orchid stored no warning ${raised.id} for this move and found no reason that covers it.`);
     if (options.requireReason && !known.reason) {
       ledger.logEvent("gate.would_block", { ...payload, warning: raised.id, held: true }, options.actor);
       return { ...result, applied: false, warning: `${formatWarning(known, options.hookCommand)} Or rerun this move with --reason "<reason>".` };

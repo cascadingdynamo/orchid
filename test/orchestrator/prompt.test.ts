@@ -114,6 +114,8 @@ describe("mechanisms earn their place (#103, rules 1-3; #140, the owner's princi
     }
     expect(flat(readFileSync(path.join(orchidRoot(), "plugin", "agents", "blind-reviewer.md"), "utf8"))).toContain(wrappedRun("orchid", "test", null));
     expect(wrapAdvice("npm test", "test", "orchid", "T3")).toContain(wrappedRun("orchid", "test", "T3", "npm test"));
+    // An agent with no task (a blind reviewer) is told the same command as its brief: no --task.
+    expect(wrapAdvice("npm test", "test", "orchid", null)).toContain(`\`${wrappedRun("orchid", "test", null, "npm test")}\``);
   });
 
   it("the implementer brief carries the same rules", () => {

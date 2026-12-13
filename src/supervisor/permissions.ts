@@ -300,6 +300,8 @@ export function bashAllowed(command: string, prefixes: string[], scope: Omit<Bas
 /** Context for one tool call: who, where, and (when Orchid has them) the snapshot state and the mode. */
 export interface PermissionContext {
   agentId?: string;
+  /** The agent's task, for advice that names it; none for an agent with no task (a blind reviewer). */
+  task?: string;
   skill?: string;
   worktree?: string;
   cwd?: string;
@@ -1405,7 +1407,7 @@ function bashDecision(command: string, context: PermissionContext, config: Orchi
   const worker = Boolean(context.agentId);
   // Same rule as the PreToolUse hook, in case the project's hooks are not installed.
   const kind = gateMode(config, "unwrapped_run") === "block" ? unwrappedKind(command, config) : undefined;
-  if (kind) return { allow: false, reason: wrapAdvice(command, kind, config.hookCommand) };
+  if (kind) return { allow: false, reason: wrapAdvice(command, kind, config.hookCommand, context.agentId ? (context.task ?? null) : undefined) };
   const prefixes = bashPrograms(config, worker ? "worker" : "orchestrator", !!context.skill);
   // Only a worker writes with redirects, and only in its own worktree; the orchestrator writes through the hook-guarded tools.
   const anyProgram = Boolean(context.sandboxed && worker && context.worktree);
