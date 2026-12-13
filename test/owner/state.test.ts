@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { OWNER } from "../../src/authority/index.js";
@@ -12,12 +12,14 @@ import { Links } from "../../src/discord/links.js";
 import { waitingItems, waitingText } from "../../src/discord/waiting.js";
 import { gitsStarted } from "../../src/git/process.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { OWNER_STATE_SETTING, keepOwnerState, ownerState, ownerWaiting, ownerStateOf, type StateInput } from "../../src/owner/snapshot.js";
+import { OWNER_STATE_SETTING, holdShort, keepOwnerState, ownerState, ownerWaiting, ownerStateOf, type StateInput } from "../../src/owner/snapshot.js";
 import type { WaitingEntry } from "../../src/owner/waiting.js";
 import { workSummary } from "../../src/schedule/summary.js";
+import { noteBuilt } from "../../src/streams/local-land.js";
+import type { Budget } from "../../src/streams/usage.js";
 import { noteToolCall } from "../../src/streams/worker-status.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
-import { tempRepo, testEnv } from "../helpers.js";
+import { git, tempRepo, testEnv } from "../helpers.js";
 import { budget } from "../time-budget.js";
 import { FIXTURES, NOW } from "./fixtures.js";
 
@@ -58,6 +60,32 @@ async function daemonOn(o: { chat?: FakeChatClient; before?: (root: string) => v
   return { daemon, root, lines, ledger: daemon.projects[0]!.project.ledger, window: () => lines.filter((l) => l.startsWith("[app] state: ")).at(-1)?.replace("[app] state: ", "") };
 }
 
+const CHANS = { inbox: "i", orchestrator: "o", alerts: "a", activity: "ac" };
+
+/** A stream Web whose one task is done; with `built`, the commit its checks passed on. */
+function finishWeb(ledger: Ledger, built?: string, branch?: string): void {
+  ledger.addStream({ id: "web", display_name: "Web", lane: "feature", ...(branch ? { branch } : {}) });
+  ledger.addTask({ id: "W1", title: "Page", stream_id: "web", status: "done" });
+  if (built) noteBuilt(ledger, "web", built);
+}
+
+/** What every surface says after a sync and a look: the window, `orchid status`, the dashboard, the presence, the pin, and the last merge post. */
+async function surfaces(o: { daemon: Daemon; root: string; ledger: Ledger; window: () => string | undefined }, client: FakeChatClient) {
+  const r = o.daemon.projects[0]!;
+  await r.bot!.sync();
+  o.daemon.tellState();
+  const owner = ownerState({ ledger: o.ledger, root: o.root, config: loadConfig(o.root), supervisor: r.supervisor });
+  return {
+    owner,
+    window: o.window(),
+    status: await statusLine(o.root),
+    dashboard: projectView({ name: "app", root: o.root, ledger: o.ledger, config: loadConfig(o.root), supervisor: r.supervisor }, Date.now()).waiting.map((w) => w.key),
+    presence: client.statuses.at(-1),
+    pin: o.ledger.getSetting("discord.waitingText")!,
+    post: client.sent.filter((m) => m.channelId === "o" && m.content.includes("waits to be merged")).at(-1),
+  };
+}
+
 describe("ownerStateOf: five states, each beside its counterpart", () => {
   it("says Waiting on you with the count and the question's number while nothing runs, and Working while a turn runs", () => {
     const waiting = [q(7, "Ship the site?")];
@@ -81,6 +109,24 @@ describe("ownerStateOf: five states, each beside its counterpart", () => {
     // Ready work held back by usage pacing is Blocked with the hold's words; with nothing held it is Idle.
     expect(ownerStateOf({ ...base, usageHold: () => ({ reason: "92% of the weekly limit is used: no new streams until Mon 09:00.", short: "Blocked: usage pacing" }) })).toMatchObject({ state: "blocked", line: "Blocked: 92% of the weekly limit is used: no new streams until Mon 09:00.", short: "Blocked: usage pacing" });
     expect(ownerStateOf({ ...base, usageHold: () => undefined }).line).toBe(IDLE);
+  });
+});
+
+describe("a usage hold names its limit, and counts the work the orchestrator picks up next", () => {
+  it("says which limit in plain words", () => {
+    const short = (hold: object) => holdShort({ hold } as unknown as Budget);
+    expect([{ kind: "pace" }, { kind: "hard" }, { kind: "limited" }, { kind: "limited", apiBudget: true }].map(short)).toEqual(["Blocked: usage pacing", "Blocked: usage hard limit", "Blocked: usage limit", "Blocked: API budget"]);
+  });
+
+  it("is Blocked by a usage limit with a paused task no worker holds (a crashed worker's, given back), and Idle when its worker still holds it", () => {
+    const f = FIXTURES.empty!();
+    const sup = { state: "running", status: () => ({ context: null, limit: null }) };
+    f.ledger.setSetting("usage.limit", JSON.stringify({ resumeAt: NOW + 3_600_000 }));
+    f.ledger.addTask({ id: "T1", title: "Parser", status: "paused" });
+    expect(ownerState({ ledger: f.ledger, root: f.root, config: f.config, supervisor: sup }, NOW)).toMatchObject({ state: "blocked", short: "Blocked: usage limit" });
+    f.ledger.registerAgent({ role: "worker", id: "w1", task_id: "T1", status: "running" });
+    f.ledger.updateTask("T1", { owner_agent: "w1" });
+    expect(ownerState({ ledger: f.ledger, root: f.root, config: f.config, supervisor: sup }, NOW).state).not.toBe("blocked");
   });
 });
 
@@ -186,35 +232,14 @@ describe("every surface prints the one owner state (#539)", () => {
   });
 
   it("guard: a finished stream the owner does not land waits on no one; one the owner lands names the post that went up, on every surface", async () => {
-    const finish = (ledger: Ledger) => {
-      ledger.addStream({ id: "web", display_name: "Web", lane: "feature" });
-      ledger.addTask({ id: "W1", title: "Page", stream_id: "web", status: "done" });
-    };
-    const surfaces = async (o: { daemon: Daemon; root: string; ledger: Ledger; window: () => string | undefined }, client: FakeChatClient) => {
-      const r = o.daemon.projects[0]!;
-      await r.bot!.sync();
-      o.daemon.tellState();
-      const owner = ownerState({ ledger: o.ledger, root: o.root, config: loadConfig(o.root), supervisor: r.supervisor });
-      return {
-        owner,
-        window: o.window(),
-        status: await statusLine(o.root),
-        dashboard: projectView({ name: "app", root: o.root, ledger: o.ledger, config: loadConfig(o.root), supervisor: r.supervisor }, Date.now()).waiting.map((w) => w.key),
-        presence: client.statuses.at(-1),
-        pin: o.ledger.getSetting("discord.waitingText")!,
-        post: client.sent.filter((m) => m.channelId === "o" && m.content.includes("waits to be merged")).at(-1),
-      };
-    };
-    const chans = { inbox: "i", orchestrator: "o", alerts: "a", activity: "ac" };
-
     // Hand mode: a remote and a forge, no CI. The orchestrator merges its PR, so it waits on no one.
-    const hand = new FakeChatClient(chans, ["tasks"]);
+    const hand = new FakeChatClient(CHANS, ["tasks"]);
     const h = await daemonOn({ chat: hand, before: (root) => {
       execFileSync("git", ["remote", "add", "origin", "https://example.invalid/demo.git"], { cwd: root });
       writeFileSync(path.join(root, CONFIG_FILE), JSON.stringify({ github: { repo: "me/demo" } }));
     } });
     try {
-      finish(h.ledger);
+      finishWeb(h.ledger, "1111111111111111111111111111111111111111");
       const s = await surfaces(h, hand);
       expect(s.post?.content).toContain("the orchestrator merges its PR");
       expect(s.owner.waiting.map((e) => e.key)).toEqual([]);
@@ -223,23 +248,82 @@ describe("every surface prints the one owner state (#539)", () => {
       await h.daemon.stop();
     }
 
-    // Its counterpart, local landing with no commit whose checks passed: the owner's to merge, and the pin links the post that says why not yet.
-    const local = new FakeChatClient(chans, ["tasks"]);
+    // Local landing with no commit whose checks passed: no one can merge it until a task is finished again (the orchestrator's), so it waits on no one.
+    const unbuilt = new FakeChatClient(CHANS, ["tasks"]);
+    const u = await daemonOn({ chat: unbuilt });
+    try {
+      finishWeb(u.ledger);
+      const s = await surfaces(u, unbuilt);
+      expect(s.post?.content).toContain("Orchid can't merge it yet");
+      expect([s.window, s.status, s.dashboard, s.presence, s.pin.split("\n")[0]]).toEqual([IDLE, `State: ${IDLE}`, [], "Nothing to do", "**Waiting on you** · 0"]);
+    } finally {
+      await u.daemon.stop();
+    }
+
+    // Its counterpart, local landing with a built commit: the owner's to merge, and the pin links the ✅ post that went up.
+    const local = new FakeChatClient(CHANS, ["tasks"]);
     const l = await daemonOn({ chat: local });
     try {
-      // The first post Discord does not take is offered again, not marked offered.
+      // A post Discord does not take is not marked offered, and is tried again only after a wait (2 s, doubling).
       local.failSends = true;
-      finish(l.ledger);
-      await l.daemon.projects[0]!.bot!.sync();
+      finishWeb(l.ledger, "1111111111111111111111111111111111111111");
+      const bot = l.daemon.projects[0]!.bot!;
+      await bot.sync();
       expect(l.ledger.getSetting("merge.offered:web")).toBeUndefined();
       local.failSends = false;
+      await bot.sync();
+      expect(local.sent.some((m) => m.content.includes("waits to be merged")), "tried again before the wait").toBe(false);
+      await new Promise((r) => setTimeout(r, 2100));
       const s = await surfaces(l, local);
-      expect(s.post?.content).toContain("Orchid can't merge it yet");
+      expect(s.post?.content).toContain("React ✅ and Orchid merges commit 1111111");
       const line = "Waiting on you (1): stream Web waits for your merge.";
       expect([s.window, s.status, s.dashboard, s.presence]).toEqual([line, `State: ${line}`, ["merge:web"], "1 waiting on you"]);
-      expect(s.pin).toContain(`1. Merge **Web**: see its post ([post](<${local.messageUrl("o", s.post!.id)}>)`);
+      expect(s.pin).toContain(`1. React ✅ to merge **Web** ([post](<${local.messageUrl("o", s.post!.id)}>)`);
     } finally {
       await l.daemon.stop();
+    }
+  });
+
+  it("guard: a merge the owner ✅'d that is held on the owner waits on the owner, naming why, on every surface; one held on the stream waits on no one", async () => {
+    for (const who of ["owner", "stream"] as const) {
+      const client = new FakeChatClient(CHANS, ["tasks"]);
+      const d = await daemonOn({ chat: client });
+      try {
+        const { root, ledger } = d;
+        git(root, "checkout", "-q", "-b", "orchid/web");
+        writeFileSync(path.join(root, "web.txt"), "web\n");
+        git(root, "add", ".");
+        git(root, "commit", "-q", "-m", "web");
+        let sha = git(root, "rev-parse", "HEAD").trim();
+        git(root, "checkout", "-q", "main");
+        if (who === "stream") {
+          // The commit its checks passed on is no longer on its branch: the stream's to fix.
+          git(root, "checkout", "-q", "-b", "other");
+          writeFileSync(path.join(root, "other.txt"), "other\n");
+          git(root, "add", ".");
+          git(root, "commit", "-q", "-m", "other");
+          sha = git(root, "rev-parse", "HEAD").trim();
+          git(root, "checkout", "-q", "main");
+        } else mkdirSync(path.join(root, ".git", "rebase-merge"));
+        finishWeb(ledger, sha, "orchid/web");
+        const bot = d.daemon.projects[0]!.bot!;
+        await bot.sync();
+        const offer = client.sent.filter((m) => m.content.includes("React ✅")).at(-1)!;
+        await client.react(offer.id, "✅", DISCORD_OWNER);
+        const s = await surfaces(d, client);
+        expect(ledger.getStream("web")!.status, who).not.toBe("merged");
+        if (who === "stream") {
+          expect([s.window, s.status, s.dashboard, s.presence, s.pin.split("\n")[0]]).toEqual([IDLE, `State: ${IDLE}`, [], "Nothing to do", "**Waiting on you** · 0"]);
+          continue;
+        }
+        const alert = client.sent.filter((m) => m.channelId === "a" && m.content.includes("is not merged yet")).at(-1)!;
+        expect(alert.content).toContain("You are in the middle of a Git rebase");
+        const line = "Waiting on you (1): stream Web is not merged yet: You are in the middle of a Git rebase. Finish or abort it; Orchid then merges on its own.";
+        expect([s.owner.line, s.window, s.status, s.dashboard, s.presence]).toEqual([line, line, `State: ${line}`, ["merge:web"], "1 waiting on you"]);
+        expect(s.pin).toContain(`1. **Web** is not merged yet: You are in the middle of a Git rebase. Finish or abort it; Orchid then merges on its own. ([its alert](<${client.messageUrl("a", alert.id)}>)`);
+      } finally {
+        await d.daemon.stop();
+      }
     }
   });
 

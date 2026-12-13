@@ -5,7 +5,10 @@ import { waitingRows } from "../../src/dashboard-view.js";
 import { Links } from "../../src/discord/links.js";
 import { waitingItems, waitingText } from "../../src/discord/waiting.js";
 import { ownerWaiting } from "../../src/owner/snapshot.js";
+import { LAND_APPROVED_PREFIX, noteBuilt } from "../../src/streams/local-land.js";
+import { DEFAULT_CONFIG } from "../../src/config.js";
 import { waitingOnOwner } from "../../src/owner/waiting.js";
+import { tempRepo, testProject } from "../helpers.js";
 import { FIXTURES, NOW } from "./fixtures.js";
 
 /**
@@ -70,5 +73,56 @@ describe("Waiting on you, one source for Discord's pin and the dashboard", () =>
       expect(code, `${file} reads open questions itself; read waitingOnOwner (src/owner/waiting.ts) instead`).not.toMatch(/listQuestions\(\s*["']open["']\s*\)/);
       expect(code, `${file} collects blocked tasks or merges itself`).not.toMatch(/tasksWithStatus\(|awaitingMerge\(/);
     }
+  });
+
+  it("guard: lists a finished stream only while merging it is the owner's move (each beside one that is)", () => {
+    const root = tempRepo();
+    const ledger = testProject(root).ledger;
+    const finished = (id: string, built = true) => {
+      ledger.addStream({ id, display_name: id, lane: "feature" });
+      ledger.addTask({ id: `${id}-1`, title: "Work", stream_id: id, status: "done" });
+      if (built) noteBuilt(ledger, id, "1111111111111111111111111111111111111111");
+    };
+    finished("ready");
+    // A spike never lands, so there is nothing to merge.
+    finished("spike");
+    ledger.setSetting("task.kind:spike-1", "spike");
+    // Every task dropped: nothing in it to merge.
+    ledger.addStream({ id: "dropped", display_name: "dropped", lane: "feature" });
+    ledger.addTask({ id: "dropped-1", title: "Work", stream_id: "dropped", status: "dropped" });
+    noteBuilt(ledger, "dropped", "1111111111111111111111111111111111111111");
+    // No commit whose checks passed: a task has to be finished again, the orchestrator's work.
+    finished("unbuilt", false);
+    // ✅'d and landing, or held where the stream or Orchid has the next move: nothing for the owner.
+    finished("approved");
+    ledger.setSetting(`${LAND_APPROVED_PREFIX}approved`, "1111111111111111111111111111111111111111");
+    finished("streamheld");
+    ledger.setSetting(`${LAND_APPROVED_PREFIX}streamheld`, "1111111111111111111111111111111111111111");
+    ledger.setSetting("land.held:streamheld", JSON.stringify({ who: "stream", text: "Tasks not done." }));
+    // ✅'d and held on the owner: listed, with why, and the pin links the #alerts post.
+    finished("ownerheld");
+    ledger.setSetting(`${LAND_APPROVED_PREFIX}ownerheld`, "1111111111111111111111111111111111111111");
+    ledger.setSetting("land.held:ownerheld", JSON.stringify({ who: "owner", text: "You are in the middle of a Git rebase. Finish or abort it; Orchid then merges on its own." }));
+    ledger.setSetting("merge-held:ownerheld", "m-alert");
+    const entries = ownerWaiting({ ledger, root, config: DEFAULT_CONFIG }, NOW);
+    expect(entries.map((e) => e.key)).toEqual(["merge:ready", "merge:ownerheld"]);
+    const pin = waitingItems(entries, ledger, links, "inbox", "orch", "alerts").map((i) => `${i.action} (${i.where})`);
+    expect(pin).toEqual([
+      "Merge **ready**: waiting for its post (#orchestrator)",
+      "**ownerheld** is not merged yet: You are in the middle of a Git rebase. Finish or abort it; Orchid then merges on its own. ([its alert](<https://discord.test/alerts/m-alert>))",
+    ]);
+  });
+
+  it("links a blocked task's own post, never one that moved into a stream", () => {
+    const root = tempRepo();
+    const ledger = testProject(root).ledger;
+    for (const id of ["T1", "T2"]) {
+      ledger.addTask({ id, title: "Parser" });
+      ledger.updateTask(id, { status: "blocked" });
+      ledger.setSetting(`forum:${id}`, `th-${id}`);
+    }
+    ledger.setSetting("forum:T2:moved", "1");
+    const where = waitingItems(ownerWaiting({ ledger, root, config: DEFAULT_CONFIG }, NOW), ledger, links, "inbox", "orch").map((i) => i.where);
+    expect(where).toEqual(["[its post](<https://discord.test/th-T1/th-T1>)", "#orchestrator"]);
   });
 });

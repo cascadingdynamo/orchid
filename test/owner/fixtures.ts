@@ -2,6 +2,7 @@ import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import type { SupervisorLike } from "../../src/dashboard-view.js";
 import type { Ledger } from "../../src/ledger/ledger.js";
 import { SETTING_MERGE_POST, SETTING_REMINDED } from "../../src/discord/waiting.js";
+import { noteBuilt } from "../../src/streams/local-land.js";
 import { tempRepo, testProject } from "../helpers.js";
 
 /**
@@ -42,6 +43,9 @@ function full(): Fixture {
   ledger.addStream({ id: "docs", display_name: "Docs", lane: "docs" });
   ledger.addTask({ id: "W1", title: "Page", stream_id: "web", status: "done" });
   ledger.addTask({ id: "A1", title: "Endpoint", stream_id: "api", status: "done" });
+  // Each finished where its checks passed, so there is a commit for the owner to merge.
+  noteBuilt(ledger, "web", "1111111111111111111111111111111111111111");
+  noteBuilt(ledger, "api", "2222222222222222222222222222222222222222");
   ledger.addTask({ id: "T3", title: "Tag check fails on macOS", severity: "critical", stream_id: "docs" });
   ledger.updateTask("T3", { status: "blocked" });
   ledger.addTask({ id: "T4", title: "Parser", status: "blocked" });
