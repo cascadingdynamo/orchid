@@ -4,7 +4,7 @@ import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { runGit } from "./daemon-git.js";
 import type { Checked, Failure, FailureKind } from "./process.js";
-import { REFETCH } from "./process.js";
+import { gitsStarted, REFETCH } from "./process.js";
 import { GIT_OUTPUT } from "../text/lines.js";
 import { fromGit } from "./reported-path.js";
 import { EXCLUDE_ORCHID } from "./own-state.js";
@@ -64,8 +64,38 @@ type Run = { ok: true; out: string; status: number } | ({ ok: false } & Failure)
  * review). Callers prove the "no" further where git can't (refAbsent, notShallow).
  */
 function run(root: string, args: string[], answers: number[] = [], literal = true, quiet?: RegExp, input?: string): Run {
+  const key = JSON.stringify([root, args, answers, literal, quiet?.source, input]);
+  // Any git started since the last read here may have been a write: nothing read before it is used again.
+  if (shared && shared.gits !== gitsStarted()) shared.reads.clear();
+  const known = shared?.reads.get(key);
+  if (known) return known;
   const r = runGit([...(literal ? READ : READ.filter((a) => a !== "--literal-pathspecs")), "-C", root, ...args], { cwd: root, maxBuffer: GATE_READ_LIMIT, timeout: settings.timeoutMs, answers, quiet, input });
+  if (shared) {
+    // Only answers are shared: a failure (a lock, a timeout) is asked again.
+    if (r.ok) shared.reads.set(key, r);
+    shared.gits = gitsStarted();
+  }
   return r.ok ? r : { ok: false, kind: r.kind, cause: r.cause, fix: r.fix };
+}
+
+/** The reads of the sharedReads call running now, and the git count after the last of them. */
+let shared: { reads: Map<string, Run>; gits: number } | undefined;
+
+/**
+ * Run `fn` with each read answered by git once (#662): the done gates each work out the branch's
+ * base and changes, and the same read asked again inside `fn` gets the first answer. Kept for this
+ * call only, and dropped as soon as any other git starts (a commit, a merge, a fetch, a checkout
+ * may move what was read): a read after a write is asked of git again. A call inside another shares
+ * the outer one's reads.
+ */
+export function sharedReads<T>(fn: () => T): T {
+  if (shared) return fn();
+  shared = { reads: new Map(), gits: gitsStarted() };
+  try {
+    return fn();
+  } finally {
+    shared = undefined;
+  }
 }
 
 const FULL_SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;

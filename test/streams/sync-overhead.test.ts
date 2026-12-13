@@ -151,7 +151,7 @@ describe("cleanup after a local merge (#622)", () => {
 
 // Each goes through the real `orchid run` and `orchid task done` in a stream clone; the conflict test also lands one stream locally.
 const SYNC_BUDGET = budget(30_000, "two stream clones, a local landing, and real orchid run and task done calls in a clone");
-// The held tests share one fixture (beforeAll); the two that make four orchid calls (two of them `task done`, at 60-85 git processes each, #662) need more than the default.
+// The held tests share one fixture (beforeAll); the two that make four orchid calls (two of them `task done`, about 70 git each since #662, 105 before) need more than the default.
 const CALLS_BUDGET = budget(20_000, "four real orchid run and task done calls in a stream clone, two of them task done");
 const SYNC_CONFIG = { release: { enabled: false, checks: ["npm test"] }, attribution: { claude: false } };
 

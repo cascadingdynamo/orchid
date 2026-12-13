@@ -49,8 +49,18 @@ let jailer;
 export function setJailer(judge) {
     jailer = judge;
 }
+/** Tests only: told the args and folder of every git Orchid starts, so a test counts Orchid's own gits (not the OS's processes: macOS's /usr/bin/git starts another). Unset in Orchid itself. */
+let watcher;
+/** How many gits this process has started: a shared read (gate-read.ts) is dropped once any other git runs. */
+let gitsRun = 0;
+export const gitsStarted = () => gitsRun;
+export function watchGit(fn) {
+    watcher = fn;
+}
 /** The program and args a git run starts: git itself, or the jail with git after it. */
 function started(args, options) {
+    gitsRun++;
+    watcher?.(args, options.cwd);
     const jail = jailer?.(args, options.env, options.cwd);
     // A jailed git is moved into its folder by the jail's own words: it starts at / (a folder macOS's
     // Seatbelt lets it read; the daemon's own might not be).

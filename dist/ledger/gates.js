@@ -18,6 +18,7 @@ import path from "node:path";
 import { findingTestTag, regressionTestCheck } from "../bugs/bugs.js";
 import { evidenceCommandGate } from "./evidence-command.js";
 import { readGitState } from "../git/git-state.js";
+import { sharedReads } from "../git/gate-read.js";
 import { UNREADABLE_DEPENDENCY } from "./ledger.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 /**
@@ -116,6 +117,10 @@ export function adversarialReview(ledger, taskId) {
     return e ? { verdict: String(e.payload.verdict), commit: e.payload.commit ?? null } : undefined;
 }
 export function checkMove(ctx, task, to, options = {}) {
+    // Every gate asks git for the branch's base and changes: one answer each for the whole judgment (#662).
+    return sharedReads(() => judgeMove(ctx, task, to, options));
+}
+function judgeMove(ctx, task, to, options) {
     const from = task.status;
     if (from === to)
         return { ok: true };
