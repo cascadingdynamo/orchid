@@ -1,7 +1,7 @@
 import { idleStatus, isPaused } from "../actors/index.js";
 import type { OrchidConfig } from "../config.js";
 import type { Ledger } from "../ledger/ledger.js";
-import { taskWaitsFor, workerStatuses } from "../streams/worker-status.js";
+import { workerStatuses } from "../streams/worker-status.js";
 import { usageBudget, type Budget } from "../streams/usage.js";
 import { holdReason } from "../streams/usage-hold.js";
 import { LINE_BREAK } from "../text/lines.js";
@@ -57,7 +57,7 @@ export function waitingName(e: WaitingEntry): string {
     case "approval":
       return `question #${e.question!.id} ${quoted(e.title)}`;
     case "merge":
-      return e.stream!.held ? `stream ${e.stream!.name} is not merged yet: ${e.stream!.held.replace(/\.$/, "")}` : `stream ${e.stream!.name} waits for your merge`;
+      return e.stream!.held ? `stream ${e.stream!.name} is not merged yet (${e.stream!.held.replace(/\.$/, "")})` : `stream ${e.stream!.name} waits for your merge`;
     case "blocked":
       return `task ${e.task!.id} is blocked (${quoted(e.task!.title)})`;
     case "halted":
@@ -151,9 +151,9 @@ export function ownerState(src: OwnerSource, now = Date.now()): OwnerLine & { wa
     agentsRunning: workersWorking,
     waiting,
     usageHold: () => {
-      // Ready work, or paused work no worker holds that the orchestrator picks up next (orchid next), unless it waits on the owner.
-      const open = ledger.listQuestions("open");
-      if (!ledger.tasksWithStatus(["ready", "paused"]).some((t) => t.status === "ready" || (!t.owner_agent && !taskWaitsFor(ledger, t, open).length))) return undefined;
+      // Ready work, or paused work no worker holds that the orchestrator picks up next (orchid next). One that waits on the
+      // owner's question needs no check here: that question makes the state Waiting first.
+      if (!ledger.tasksWithStatus(["ready", "paused"]).some((t) => t.status === "ready" || !t.owner_agent)) return undefined;
       const b = usageBudget(ledger, config, now);
       const reason = b.level === "limited" || b.level === "hard" ? holdReason(b, config.usage, { cmd: config.hookCommand }) : undefined;
       return reason ? { reason, short: holdShort(b) } : undefined;

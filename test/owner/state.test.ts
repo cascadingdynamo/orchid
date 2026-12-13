@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { OWNER } from "../../src/authority/index.js";
@@ -118,15 +118,16 @@ describe("a usage hold names its limit, and counts the work the orchestrator pic
     expect([{ kind: "pace" }, { kind: "hard" }, { kind: "limited" }, { kind: "limited", apiBudget: true }].map(short)).toEqual(["Blocked: usage pacing", "Blocked: usage hard limit", "Blocked: usage limit", "Blocked: API budget"]);
   });
 
-  it("is Blocked by a usage limit with a paused task no worker holds (a crashed worker's, given back), and Idle when its worker still holds it", () => {
+  it("is Blocked by a usage limit with a paused task no worker holds (a crashed worker's, given back), and not when its paused worker still holds it", () => {
     const f = FIXTURES.empty!();
     const sup = { state: "running", status: () => ({ context: null, limit: null }) };
     f.ledger.setSetting("usage.limit", JSON.stringify({ resumeAt: NOW + 3_600_000 }));
     f.ledger.addTask({ id: "T1", title: "Parser", status: "paused" });
     expect(ownerState({ ledger: f.ledger, root: f.root, config: f.config, supervisor: sup }, NOW)).toMatchObject({ state: "blocked", short: "Blocked: usage limit" });
-    f.ledger.registerAgent({ role: "worker", id: "w1", task_id: "T1", status: "running" });
+    // A limit pause leaves the task with its worker, paused too: no worker works, and nothing is picked up.
+    f.ledger.registerAgent({ role: "worker", id: "w1", task_id: "T1", status: "paused" });
     f.ledger.updateTask("T1", { owner_agent: "w1" });
-    expect(ownerState({ ledger: f.ledger, root: f.root, config: f.config, supervisor: sup }, NOW).state).not.toBe("blocked");
+    expect(ownerState({ ledger: f.ledger, root: f.root, config: f.config, supervisor: sup }, NOW)).toMatchObject({ state: "idle", workersWorking: 0 });
   });
 });
 
@@ -248,14 +249,16 @@ describe("every surface prints the one owner state (#539)", () => {
       await h.daemon.stop();
     }
 
-    // Local landing with no commit whose checks passed: no one can merge it until a task is finished again (the orchestrator's), so it waits on no one.
+    // Local landing with no commit whose checks passed (its last task forced done): it can't merge yet, and the owner is told why and what to do, as `orchid stream merge` says.
     const unbuilt = new FakeChatClient(CHANS, ["tasks"]);
     const u = await daemonOn({ chat: unbuilt });
     try {
       finishWeb(u.ledger);
       const s = await surfaces(u, unbuilt);
       expect(s.post?.content).toContain("Orchid can't merge it yet");
-      expect([s.window, s.status, s.dashboard, s.presence, s.pin.split("\n")[0]]).toEqual([IDLE, `State: ${IDLE}`, [], "Nothing to do", "**Waiting on you** · 0"]);
+      const line = "Waiting on you (1): stream Web is not merged yet (Orchid has no record of the commit its checks passed on: finish a task in it first).";
+      expect([s.window, s.status, s.dashboard, s.presence]).toEqual([line, `State: ${line}`, ["merge:web"], "1 waiting on you"]);
+      expect(s.pin).toContain(`1. **Web** is not merged yet: Orchid has no record of the commit its checks passed on: finish a task in it first. ([its post](<${unbuilt.messageUrl("o", s.post!.id)}>)`);
     } finally {
       await u.daemon.stop();
     }
@@ -318,11 +321,19 @@ describe("every surface prints the one owner state (#539)", () => {
         }
         const alert = client.sent.filter((m) => m.channelId === "a" && m.content.includes("is not merged yet")).at(-1)!;
         expect(alert.content).toContain("You are in the middle of a Git rebase");
-        const line = "Waiting on you (1): stream Web is not merged yet: You are in the middle of a Git rebase. Finish or abort it; Orchid then merges on its own.";
+        const line = "Waiting on you (1): stream Web is not merged yet (You are in the middle of a Git rebase. Finish or abort it; Orchid retries the merge on its next landing check while it runs).";
         expect([s.owner.line, s.window, s.status, s.dashboard, s.presence]).toEqual([line, line, `State: ${line}`, ["merge:web"], "1 waiting on you"]);
-        expect(s.pin).toContain(`1. **Web** is not merged yet: You are in the middle of a Git rebase. Finish or abort it; Orchid then merges on its own. ([its alert](<${client.messageUrl("a", alert.id)}>)`);
+        expect(s.pin).toContain(`1. **Web** is not merged yet: You are in the middle of a Git rebase. Finish or abort it; Orchid retries the merge on its next landing check while it runs. ([its alert](<${client.messageUrl("a", alert.id)}>)`);
       } finally {
         await d.daemon.stop();
+      }
+      // The owner finishes the rebase while Orchid is stopped: the next start lands it at once, not on the first timed pass.
+      rmSync(path.join(d.root, ".git", "rebase-merge"), { recursive: true });
+      const again = await startDaemon({ projects: [{ name: "app", root: d.root }], runner: new FakeSessionRunner(), pollMs: 0, watchMs: 0, questionMs: 0, log: () => {} });
+      try {
+        expect(again.projects[0]!.project.ledger.getStream("web")!.status).toBe("merged");
+      } finally {
+        await again.stop();
       }
     }
   });

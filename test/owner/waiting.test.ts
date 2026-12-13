@@ -91,7 +91,7 @@ describe("Waiting on you, one source for Discord's pin and the dashboard", () =>
     ledger.addStream({ id: "dropped", display_name: "dropped", lane: "feature" });
     ledger.addTask({ id: "dropped-1", title: "Work", stream_id: "dropped", status: "dropped" });
     noteBuilt(ledger, "dropped", "1111111111111111111111111111111111111111");
-    // No commit whose checks passed: a task has to be finished again, the orchestrator's work.
+    // No commit whose checks passed (its last task forced done): listed with why it can't merge and what to do.
     finished("unbuilt", false);
     // ✅'d and landing, or held where the stream or Orchid has the next move: nothing for the owner.
     finished("approved");
@@ -102,14 +102,20 @@ describe("Waiting on you, one source for Discord's pin and the dashboard", () =>
     // ✅'d and held on the owner: listed, with why, and the pin links the #alerts post.
     finished("ownerheld");
     ledger.setSetting(`${LAND_APPROVED_PREFIX}ownerheld`, "1111111111111111111111111111111111111111");
-    ledger.setSetting("land.held:ownerheld", JSON.stringify({ who: "owner", text: "You are in the middle of a Git rebase. Finish or abort it; Orchid then merges on its own." }));
+    ledger.setSetting("land.held:ownerheld", JSON.stringify({ who: "owner", text: "You are in the middle of a Git rebase. Finish or abort it; Orchid retries the merge on its next landing check while it runs." }));
+    // ✅'d and held by the pre-merge review's correction, waiting in the inbox for the owner's decision: the owner's too.
+    finished("premerge");
+    ledger.setSetting(`${LAND_APPROVED_PREFIX}premerge`, "1111111111111111111111111111111111111111");
+    ledger.setSetting("land.held:premerge", JSON.stringify({ who: "owner", text: "stream premerge waits for your decision on T9: a correction the blind review found before merge, waiting in the inbox." }));
     ledger.setSetting("merge-held:ownerheld", "m-alert");
     const entries = ownerWaiting({ ledger, root, config: DEFAULT_CONFIG }, NOW);
-    expect(entries.map((e) => e.key)).toEqual(["merge:ready", "merge:ownerheld"]);
+    expect(entries.map((e) => e.key)).toEqual(["merge:ready", "merge:unbuilt", "merge:ownerheld", "merge:premerge"]);
     const pin = waitingItems(entries, ledger, links, "inbox", "orch", "alerts").map((i) => `${i.action} (${i.where})`);
     expect(pin).toEqual([
       "Merge **ready**: waiting for its post (#orchestrator)",
-      "**ownerheld** is not merged yet: You are in the middle of a Git rebase. Finish or abort it; Orchid then merges on its own. ([its alert](<https://discord.test/alerts/m-alert>))",
+      "**unbuilt** is not merged yet: Orchid has no record of the commit its checks passed on: finish a task in it first. (#orchestrator)",
+      "**ownerheld** is not merged yet: You are in the middle of a Git rebase. Finish or abort it; Orchid retries the merge on its next landing check while it runs. ([its alert](<https://discord.test/alerts/m-alert>))",
+      "**premerge** is not merged yet: stream premerge waits for your decision on T9: a correction the blind review found before merge, waiting in the inbox. (#alerts)",
     ]);
   });
 

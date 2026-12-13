@@ -127,6 +127,7 @@ import { LINE_BREAK, readText, rewriteText } from "../text/lines.js";
 import { spawnProblem } from "../supervisor/spawn.js";
 import { refuseWorker, WorkerRefused, type WorkerSessionInfo, type WorkerStart } from "../supervisor/workers.js";
 import { ownerStateOutside } from "../owner/snapshot.js";
+import { UNBUILT } from "../owner/waiting.js";
 
 export interface CliDeps {
   cwd: string;
@@ -1861,7 +1862,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         requireOwner(who(), "stream.merged");
         const r = sha ? landLocally({ ledger: p.ledger, root: p.paths.root, config }, name, sha) : undefined;
         if (!r?.merged) {
-          deps.err(`Refused: ${name} is not merged. ${r ? r.hold.text.replace(/question #(\d+)\)\./, "question #$1). Answer it with `orchid question answer $1 approve`, then run this again.") : "Orchid has no record of the commit its checks passed on: finish a task in it first."}`);
+          deps.err(`Refused: ${name} is not merged. ${r ? r.hold.text.replace(/question #(\d+)\)\./, "question #$1). Answer it with `orchid question answer $1 approve`, then run this again.") : UNBUILT}`);
           taskExit = 1;
           return;
         }

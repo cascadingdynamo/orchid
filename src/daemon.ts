@@ -685,6 +685,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (supervisor?.state === "halted") log(`[${entry.name}] halted in ${project.paths.root}: nothing runs until the above is fixed.`);
       else if (supervisor?.state === "paused") log(`[${entry.name}] paused in ${project.paths.root}.`);
       else log(`[${entry.name}] ${supervisor ? "supervising" : "watching"} ${project.paths.root}`);
+      // A merge the owner said yes to, held last run, is tried now rather than on the first timed pass.
+      try {
+        landOwned({ entry, project, bot });
+      } catch (err) {
+        log(`[${entry.name}] landing failed, and is tried again: ${(err as Error).message}`);
+      }
       stateLive.add(project);
       tellState({ entry, project, supervisor });
       // A lasting state, so the terminal says it at each start (Discord's notice is posted once, on entering).

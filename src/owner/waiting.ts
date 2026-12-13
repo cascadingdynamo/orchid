@@ -103,6 +103,8 @@ function ownerLands(root: string, config: OrchidConfig): boolean {
   }
 }
 const UNSURE = Symbol("git could not be read");
+/** Why a finished stream with no built commit can't merge, and what to do: `orchid stream merge`'s words (src/cli/app.ts). */
+export const UNBUILT = "Orchid has no record of the commit its checks passed on: finish a task in it first.";
 
 /** Everything that waits on the owner now, in collection order. */
 export function waitingOnOwner(src: WaitingSource, now: number = Date.now()): WaitingEntry[] {
@@ -144,9 +146,9 @@ export function waitingOnOwner(src: WaitingSource, now: number = Date.now()): Wa
       if (hold?.who !== "owner") continue;
       held = firstLine(hold.text);
     } else if (src.root !== undefined && !builtCommit(ledger, src.root, s.id)) {
-      // No commit to merge: a task has to be finished again, the orchestrator's work (offerMerges says so).
+      // No commit whose checks passed (its last task forced done, say): it can't merge yet, and the owner is told why, as `orchid stream merge` says.
       // shortcut: a stream finished before Orchid kept its built commit reads git here on each look; cache it if such streams linger.
-      continue;
+      held = UNBUILT;
     }
     const post = ledger.getSetting(SETTING_MERGE_POST(s.id)) ?? undefined;
     const alert = held ? (ledger.getSetting(SETTING_HELD_POST(s.id)) ?? undefined) : undefined;
