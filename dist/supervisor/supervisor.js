@@ -30,7 +30,7 @@ import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
 import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
-import { actorRuns, HOURS, idleState, idleStatus, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, workerStartHeld } from "../actors/index.js";
+import { actorRuns, HOURS, idleLiftText, idleState, idleStatus, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, workerStartHeld } from "../actors/index.js";
 import { loadProblems, readLoaded, saveLoaded, skillNameOf, skillRunsCode } from "../skills/skills.js";
 import { CHECK_AGAIN, clearEnvHold, ENV_CAUSES, envCauseText, envResolvedText, envHolds, envFixParts, envTag, isCheckAgain, probePassed, probeUnresolved, setHoldQuestion, deferHeal, takeDeferredHeal, sinceText, startEnvCheck } from "../streams/env-hold.js";
 import { approve, backupTick, before, isSandboxFailure, planSandbox, prepareSandbox, sandboxStartFailure, WRITING_TOOLS } from "./sandboxing.js";
@@ -1622,7 +1622,7 @@ export class Supervisor {
             this.sendFromHuman(t);
         };
         const hold = "Start no development: Orchid refuses new streams, workers and task starts, and holds landing, releases, sweeps and scheduled development jobs. Running work finishes.";
-        const file = `When the owner asks for work, file it with \`${cmd} task add\` (it goes to the inbox) and say it waits for resume.`;
+        const file = `When the owner asks for work, file it with \`${cmd} task add\` (it goes to the inbox) and say it waits until ${idleLiftText(!this.options.terminal, cmd)}.`;
         if (idle?.by === ROADMAP_DONE)
             return void tell(`Orchid: Maintenance is on. ${roadmapDoneBrief(cmd)}`);
         if (idle?.by === HOURS) {
