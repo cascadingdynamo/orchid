@@ -67,7 +67,20 @@ export function unwrappedKind(command: string, config: Pick<OrchidConfig, "jobKi
   return undefined;
 }
 
-export function wrapAdvice(command: string, kind: string, hookCommand: string, taskId?: string): string {
+/**
+ * How an agent runs a test, build or check so it counts: the one wording for the worker, reviewer,
+ * verifier and blind-reviewer briefs and the unwrapped_run advice (#636). `task` null: no --task.
+ */
+export function wrappedRun(hookCommand: string, kind = "<kind>", task: string | null = "<id>", command = "<command>"): string {
+  return `${hookCommand} run ${kind}${task ? ` --task ${task}` : ""} -- ${command}`;
+}
+
+/**
+ * The advice for a bare test or build. `task`: the caller's task; null for an agent with no task (a
+ * blind reviewer: its brief says no --task, and it has no id to put there); undefined when the caller
+ * is not known, which keeps the `--task <id>` placeholder.
+ */
+export function wrapAdvice(command: string, kind: string, hookCommand: string, task: string | null | undefined): string {
   return `Orchid: tests and builds go through the machine-wide queue so they count as evidence. Run it as: ` +
-    `\`${hookCommand} run ${kind}${taskId ? ` --task ${taskId}` : " --task <id>"} -- ${command.trim()}\` (start it in the background).`;
+    `\`${wrappedRun(hookCommand, kind, task === undefined ? "<id>" : task, command.trim())}\` (start it in the background).`;
 }

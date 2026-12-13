@@ -5,6 +5,7 @@ import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { FakeIssueSource } from "../../src/github/issues.js";
 import { syncGitHub } from "../../src/github/record.js";
 import { Ledger } from "../../src/ledger/ledger.js";
+import { wrappedRun } from "../../src/jobs/kinds.js";
 import { blindBrief, blindReview, finishBlindReview, pendingBlindReviews, recordFinding } from "../../src/streams/blind-review.js";
 import { afterMerged } from "../../src/streams/merge.js";
 import { git, tempRepo } from "../helpers.js";
@@ -43,6 +44,8 @@ describe("blind review of a landed stream", () => {
     expect(brief).not.toMatch(/NOTES\.md|HANDOFF|\.orchid\/plans/);
     // The plan's class answer is checked from the code, without reading it (#339 P1).
     expect(brief).toContain("Is the rule this diff changes made in one place?");
+    // Guard (#636): the reviewer is told the wrapped test command, so it does not run tests bare.
+    expect(brief).toContain(wrappedRun("orchid", "test", null));
   });
 
   it("turns each reproduced finding into an inbox task with its evidence, filed as an issue", async () => {

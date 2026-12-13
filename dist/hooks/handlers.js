@@ -665,10 +665,10 @@ export function preToolUse(payload, ctx) {
             const event = { gate: "unwrapped_run", rule: "unwrapped_run", command: command.slice(0, 300), kind, agent: agent?.id ?? null };
             if (gateMode(ctx.config, "unwrapped_run") === "block") {
                 ctx.project.ledger.logEvent("gate.blocked", event, "hook");
-                return deny(wrapAdvice(command, kind, ctx.config.hookCommand, agent?.task_id ?? undefined));
+                return deny(wrapAdvice(command, kind, ctx.config.hookCommand, agent ? agent.task_id : undefined));
             }
             ctx.project.ledger.logEvent("gate.would_block", event, "hook");
-            const w = raiseWarning(ctx.project.ledger, { rule: "unwrapped_run", task: agent?.task_id, message: `\`${command.slice(0, 120)}\` runs ${kind} outside orchid run, so its result is not evidence.`, fix: wrapAdvice(command, kind, ctx.config.hookCommand, agent?.task_id ?? undefined), spot: command }, { agent: agent?.id ?? payload.agent_id ?? payload.session_id, hookCommand: ctx.config.hookCommand });
+            const w = raiseWarning(ctx.project.ledger, { rule: "unwrapped_run", task: agent?.task_id, message: `\`${command.slice(0, 120)}\` runs ${kind} outside orchid run, so its result is not evidence.`, fix: wrapAdvice(command, kind, ctx.config.hookCommand, agent ? agent.task_id : undefined), spot: command }, { agent: agent?.id ?? payload.agent_id ?? payload.session_id, hookCommand: ctx.config.hookCommand });
             if (w.show)
                 return wrapped ? inSandbox(wrapped, w.show) : tagged(withContext(w.show));
         }

@@ -3,7 +3,9 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { JobQueue } from "../../src/jobs/queue.js";
+import { loadConfig } from "../../src/config.js";
 import { checkPlan } from "../../src/ledger/gates.js";
+import { decidePermission } from "../../src/supervisor/permissions.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { dropObject, git, tempDir, tempRepo, testEnv, runPassed, runFailed } from "../helpers.js";
 import { budget } from "../time-budget.js";
@@ -177,6 +179,36 @@ describe("task gates in block mode", () => {
     expect(reason).toContain("orchid run test --task <id> -- npm test");
     const ok = await orchid(repo, ["hook", "pre-tool-use"], {}, { cwd: repo, session_id: "s1", tool_name: "Bash", tool_input: { command: "orchid run test -- npm test" } });
     expect(ok.out).toBe("");
+  });
+
+  it("guard: the unwrapped_run advice names --task only for a caller with a task, so a blind reviewer is never told to invent one (#636)", async () => {
+    const repo = repoWith("block");
+    await orchid(repo, ["stream", "open", "s1"]);
+    await orchid(repo, ["task", "add", "T1", "x", "--stream", "s1", "--status", "running"]);
+    await orchid(repo, ["agent", "register", "--role", "worker", "--task", "T1", "--session", "sub-w"]);
+    expect((await orchid(repo, ["agent", "register", "--role", "worker", "--kind", "reviewer", "--review", "s1", "--session", "sub-r"])).code).toBe(0);
+    const advice = async (session: string) =>
+      JSON.parse((await orchid(repo, ["hook", "pre-tool-use"], {}, { cwd: repo, session_id: "s1", agent_id: session, tool_name: "Bash", tool_input: { command: "npm test" } })).out).hookSpecificOutput.permissionDecisionReason as string;
+    // The hook and the permission judge (for a project whose hooks are not installed) say the same.
+    const judged = (context: { agentId?: string; task?: string | null }) => (decidePermission("Bash", { command: "npm test" }, context, loadConfig(repo)) as { reason?: string }).reason;
+    expect(await advice("sub-w")).toContain("`orchid run test --task T1 -- npm test`");
+    expect(judged({ agentId: "sub-w", task: "T1" })).toContain("`orchid run test --task T1 -- npm test`");
+    expect(await advice("sub-r")).toContain("`orchid run test -- npm test`");
+    expect(judged({ agentId: "sub-r", task: null })).toContain("`orchid run test -- npm test`");
+    // A caller Orchid doesn't know (no agent row) gets the placeholder from both.
+    expect(await advice("sub-unknown")).toContain("`orchid run test --task <id> -- npm test`");
+    expect(judged({ agentId: "sub-unknown" })).toContain("`orchid run test --task <id> -- npm test`");
+
+    // Warn mode: every caller with no task shares one warning row, so a later caller must still get its own advice.
+    const warn = repoWith("warn");
+    await orchid(warn, ["stream", "open", "s1"]);
+    expect((await orchid(warn, ["agent", "register", "--role", "worker", "--kind", "reviewer", "--review", "s1", "--session", "sub-r"])).code).toBe(0);
+    const told = async (agent?: string) =>
+      JSON.parse((await orchid(warn, ["hook", "pre-tool-use"], {}, { cwd: warn, session_id: "s1", ...(agent ? { agent_id: agent } : {}), tool_name: "Bash", tool_input: { command: "npm test" } })).out).hookSpecificOutput.additionalContext as string;
+    expect(await told()).toContain("`orchid run test --task <id> -- npm test`");
+    const reviewer = await told("sub-r");
+    expect(reviewer).toContain("`orchid run test -- npm test`");
+    expect(reviewer).not.toContain("--task");
   });
 });
 

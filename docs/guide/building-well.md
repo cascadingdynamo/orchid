@@ -171,7 +171,12 @@ Warn mode is there to make an agent think twice. Every warning:
   A reason covers warnings only: at done every check runs first, and one that blocks still refuses.
 
 A warning shows once per task, rule and spot, and comes back when that code changes. A fresh
-agent on the same task sees the earlier reason instead. `orchid warn report` shows which
+agent on the same task sees the earlier reason instead. Once a reason is accepted for a finding
+at a file and line (a comment, a modularity finding), the stream's later tasks are not warned
+again for the same rule, file and text while that reason stands; a changed line, another file,
+rule or stream is warned as new, and so is the finding once it was fixed or came back without
+its reason. A move gate's warning, a bare test run, a whole-file doc read and a check that could
+not read the branch are about that task alone, so each task is warned. `orchid warn report` shows which
 rules get overridden most.
 
 Warnings follow the code. Each time a check runs again (the done move on a new head commit,

@@ -1317,7 +1317,7 @@ function bashDecision(command, context, config) {
     // Same rule as the PreToolUse hook, in case the project's hooks are not installed.
     const kind = gateMode(config, "unwrapped_run") === "block" ? unwrappedKind(command, config) : undefined;
     if (kind)
-        return { allow: false, reason: wrapAdvice(command, kind, config.hookCommand) };
+        return { allow: false, reason: wrapAdvice(command, kind, config.hookCommand, context.task) };
     const prefixes = bashPrograms(config, worker ? "worker" : "orchestrator", !!context.skill);
     // Only a worker writes with redirects, and only in its own worktree; the orchestrator writes through the hook-guarded tools.
     const anyProgram = Boolean(context.sandboxed && worker && context.worktree);

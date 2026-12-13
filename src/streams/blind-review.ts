@@ -11,6 +11,7 @@ import { fileTask } from "../direction/admit.js";
 import { roundNotice } from "./pre-merge.js";
 import { assignStream, ownerRequest } from "../direction/record.js";
 import { LINE_BREAK } from "../text/lines.js";
+import { wrappedRun } from "../jobs/kinds.js";
 import type { OrchidConfig } from "../config.js";
 
 /**
@@ -298,6 +299,8 @@ export function blindBrief(ledger: Ledger, stream: string, cmd = "orchid", dir?:
     "## Your job",
     "Break it. Run the code with inputs it does not expect, follow the undo and error paths, and check every goal point against what the diff really does.",
     "Is the rule this diff changes made in one place? Search for every other place that makes the same judgment: two that disagree, shown by a command, are a finding; two that agree for now are a --flagged note.",
+    // No --task: a reviewer's failing run is a finding, not the task's failed run (#636).
+    `Run tests, builds and checks through the queue, \`${wrappedRun(cmd, "test", null)}\` (another kind in place of test as needed), started in the background: a bare test command leaves no record and is flagged.`,
     "Report only what you reproduced, each with the failure scenario and the exact command and output that shows it. Run these from your worktree: Orchid takes them as yours only there.",
     `  ${cmd} review finding ${stream} --title "<short>" --scenario "<what a user does and what goes wrong>" --evidence "<command and its output>" --relevance <kind> --impact "<one line>" --cause "<one line>"`,
     `--relevance: request (${request ? "the owner's request above" : "what was asked"} is not met), plan (the goal above is broken), security (a security defect): these are fixed. improvement (not asked for) or outside (functionality the request excludes or never asked for): the owner decides; they never hold the work. --cause names the root cause: findings naming the same one become one task.`,
