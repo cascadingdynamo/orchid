@@ -7,7 +7,7 @@ import { onlyNoLinkOptions, programWrites } from "../authority/writes.js";
 import { commandName } from "./command-name.js";
 import { globEscape, globUnescape, LIT, mayExpand, mayExpandPastTilde } from "./glob.js";
 import { parseShell, type List, type Word } from "./shell.js";
-import { ANY_VARIABLE, assignedVariables, assignmentWord, driveRelative, UNKNOWN, walkCommands, windowsPath, type Where } from "./walk.js";
+import { ANY_VARIABLE, assignedVariables, assignmentWord, builtinArgs, driveRelative, namesText, UNKNOWN, walkCommands, windowsPath, type Where } from "./walk.js";
 
 /**
  * THE one reader of where a write lands (#634): a redirect's target, the target of cp or mv, a word
@@ -134,10 +134,10 @@ export type Unsteady = { cause: string; code: boolean };
 /** A rule over a builtin's arguments (their text): `true` any, `false` never. */
 type Rule = boolean | ((args: readonly string[]) => boolean);
 
-/** A name a builtin may assign on a line where `$TMPDIR` is followed: a plain name (a subscript is arithmetic, which may assign anything), never TMPDIR or PATH. */
+/** A name a builtin may assign on a line where `$TMPDIR` is followed: a plain name (a subscript is arithmetic, which may assign anything), never TMPDIR or PATH. Names are read after quote removal (Word.text), as bash assigns them. */
 const tmpdirSafeName = (n: string | undefined) => n !== undefined && /^[A-Za-z_]\w*$/.test(n) && n !== "TMPDIR" && n !== "PATH";
-/** A name a builtin may assign on a steady line: also none bash reads itself (HOME, IFS, PS4...). The walk counts it (assignedVariables), so it is never followed after. */
-const steadyName = (n: string | undefined) => tmpdirSafeName(n) && !special(n!) && !SHELL_READS.test(n!);
+/** A name a builtin may assign on a steady line: also none bash reads itself (HOME, IFS, BASH_*, PS*...). The walk counts it (assignedVariables), so it is never followed after. */
+const steadyName = (n: string | undefined) => tmpdirSafeName(n) && !special(n!) && !SHELL_READS.test(n!) && !/^PS/.test(n!);
 type Name = (n: string | undefined) => boolean;
 /** `[[`'s operators that read their operands as arithmetic (`[[ x -eq 0 ]]` runs what x holds) or a name with a subscript (`-v e[x]`). `test` and `[` compare integers only, but take `-v` too. */
 const ARITH_TEST = /^-(eq|ne|lt|le|gt|ge)$/;
@@ -145,30 +145,33 @@ const NAME_TEST = /^-[vR]$/;
 /** `set` with only these letters, and `-o` with only these names (the `set -euo pipefail` header). */
 const setOnly = (letters: string, names: string) => (args: readonly string[]) =>
   args.length > 0 && args.every((a, i) => new RegExp(`^[-+](?:[${letters}]+o?|o)$`).test(a) || (new RegExp(`^[-+][${letters}]*o$`).test(args[i - 1] ?? "") && new RegExp(`^(${names})$`).test(a)));
-/** Operands `NAME` or `NAME=value` (tmpdirSafeName), after options only from `letters`. */
-const declares = (letters: string, ok: Name) => (args: readonly string[]) => {
-  let i = 0;
-  for (; i < args.length && /^[-+]./.test(args[i]!) && args[i - 1] !== "--"; i++) if (args[i] !== "--" && !new RegExp(`^[-+][${letters}]+$`).test(args[i]!)) return false;
-  return args.slice(i).every((a) => ok(a.split("=")[0]));
+/** Whether `set`'s words turn on tracing (`-x`, `-o xtrace`), which expands PS4 before every traced command. */
+const traces = (args: readonly string[]) => args.some((a, i) => /^-[a-z]*x/.test(a) || (a === "xtrace" && /^[-][a-z]*o$/.test(args[i - 1] ?? "")));
+/**
+ * The steady rule of an assigning builtin (#648 review 4, the controller's decision): options only from
+ * `allowed` (read: -r; declare, typeset, local, export, readonly, unset: none), no `--`, and every
+ * operand a plain name (steadyName) with or without a value. Read by builtinArgs (walk.ts), the one
+ * option reader assignedVariables uses too. steadyLine checks first that every word is literal.
+ */
+const assignsSteady = (allowed: string) => (name: string) => (args: readonly string[]) => {
+  const r = builtinArgs(name, args);
+  if (!r || ![...r.letters].every((l) => allowed.includes(l))) return false;
+  const names = name === "getopts" ? [args[r.operands + 1]] : [...r.values.filter(([l]) => l === "a" || l === "v").map(([, v]) => v), ...(name === "printf" ? [] : args.slice(r.operands).map((a) => a.split("=")[0]))];
+  return names.every((n) => n === undefined || steadyName(n));
 };
-/** `read`'s names (and `-a`'s), past its options, each tmpdirSafeName. */
-const readNames = (ok: Name) => (args: readonly string[]): boolean => {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]!;
-    if (a === "--") return args.slice(i + 1).every(ok);
-    if (!/^-./.test(a)) return args.slice(i).every(ok);
-    for (let k = 1; k < a.length; k++) {
-      if (/[ers]/.test(a[k]!)) continue;
-      if (!/[adinNptu]/.test(a[k]!)) return false;
-      const value = a.slice(k + 1) || args[++i];
-      if (value === undefined || (a[k] === "a" && !ok(value))) return false;
-      break;
-    }
-  }
-  return true;
+/** The `$TMPDIR` gate's rule of an assigning builtin: options only from `letters`, every name it assigns (operands, `-a`/`-v` values) tmpdirSafeName; print-only forms (declare -p) assign nothing. */
+const assignsTmpdir = (letters: string) => (name: string) => (args: readonly string[]) => {
+  const r = builtinArgs(name, args);
+  if (!r) return false;
+  if (r.printOnly) return true;
+  if (![...r.letters].every((l) => letters.includes(l))) return false;
+  const names = name === "getopts" ? [args[r.operands + 1]] : [...r.values.filter(([l]) => l === "a" || l === "v").map(([, v]) => v), ...(name === "printf" ? [] : args.slice(r.operands).map((a) => a.split("=")[0]))];
+  return names.every((n) => n === undefined || tmpdirSafeName(n));
 };
-/** `printf -v NAME`: NAME by `ok`; without -v printf assigns nothing. */
-const printfRule = (ok: Name) => (a: readonly string[]) => (a[0] === "-v" ? ok(a[1]) : !/^-v/.test(a[0] ?? "") || ok(a[0]!.slice(2)));
+/** printf on a steady line: no -v (it assigns), so its first word, read literally, isn't an option. */
+const printfSteady = (a: readonly string[]) => a.length === 0 || !a[0]!.startsWith("-");
+/** Builtins that assign the names they are given: on a steady line every word of theirs must be literal (printf: its first). */
+const ASSIGNING = new Set(["declare", "typeset", "local", "export", "readonly", "unset", "read", "getopts", "printf", "mapfile", "readarray"]);
 /** Whether a trap's words set only an EXIT trap (`trap 'rm -rf "$d"' EXIT`), which runs after the shell's last command. */
 function exitOnly(args: readonly string[]): boolean {
   const ops = args[0] === "--" ? args.slice(1) : args;
@@ -213,7 +216,7 @@ export const BASH_COMMANDS: ReadonlyMap<string, { steady: Rule; tmpdir: Rule | "
     complete: { steady: false, tmpdir: false },
     compopt: { steady: false, tmpdir: false },
     continue: { steady: false, tmpdir: true },
-    declare: { steady: declares("fFgprtxlu", steadyName), tmpdir: declares("fFgprtxlu", tmpdirSafeName) },
+    declare: { steady: assignsSteady("fFgprtxlu")("declare"), tmpdir: assignsTmpdir("fFgprtxlu")("declare") },
     dirs: { steady: false, tmpdir: true },
     disown: { steady: false, tmpdir: true },
     echo: { steady: true, tmpdir: true },
@@ -221,27 +224,27 @@ export const BASH_COMMANDS: ReadonlyMap<string, { steady: Rule; tmpdir: Rule | "
     eval: { steady: false, tmpdir: false, code: true, say: "`eval`" },
     exec: { steady: false, tmpdir: true },
     exit: { steady: true, tmpdir: true },
-    export: { steady: declares("fnp", steadyName), tmpdir: declares("fnp", tmpdirSafeName) },
+    export: { steady: assignsSteady("fnp")("export"), tmpdir: assignsTmpdir("fnp")("export") },
     false: { steady: true, tmpdir: true },
     fc: { steady: false, tmpdir: false },
     fg: { steady: false, tmpdir: false },
-    getopts: { steady: (a) => steadyName(a[1]), tmpdir: (a) => tmpdirSafeName(a[1]) },
+    getopts: { steady: assignsSteady("")("getopts"), tmpdir: assignsTmpdir("")("getopts") },
     hash: { steady: false, tmpdir: false, code: true, say: "`hash`" },
     help: { steady: false, tmpdir: true },
     history: { steady: false, tmpdir: false },
     jobs: { steady: false, tmpdir: true },
     kill: { steady: false, tmpdir: true },
     let: { steady: false, tmpdir: false, say: "arithmetic (`let`)" },
-    local: { steady: declares("fFgprtxlu", steadyName), tmpdir: declares("fFgprtxlu", tmpdirSafeName) },
+    local: { steady: assignsSteady("fFgprtxlu")("local"), tmpdir: assignsTmpdir("fFgprtxlu")("local") },
     logout: { steady: false, tmpdir: false },
     mapfile: { steady: false, tmpdir: false },
     popd: { steady: false, tmpdir: true },
-    printf: { steady: printfRule(steadyName), tmpdir: printfRule(tmpdirSafeName) },
+    printf: { steady: (a) => printfSteady(a) || assignsSteady("v")("printf")(a), tmpdir: assignsTmpdir("v")("printf") },
     pushd: { steady: false, tmpdir: true },
     pwd: { steady: true, tmpdir: true },
-    read: { steady: readNames(steadyName), tmpdir: readNames(tmpdirSafeName) },
+    read: { steady: assignsSteady("adinNptuEers")("read"), tmpdir: assignsTmpdir("adinNptuEers")("read") },
     readarray: { steady: false, tmpdir: false },
-    readonly: { steady: declares("fp", steadyName), tmpdir: declares("fp", tmpdirSafeName) },
+    readonly: { steady: assignsSteady("fp")("readonly"), tmpdir: assignsTmpdir("fp")("readonly") },
     return: { steady: false, tmpdir: (a) => a.every((x) => /^\d+$/.test(x)) },
     set: { steady: setOnly("eu", "pipefail|errexit|nounset"), tmpdir: setOnly("euxv", "pipefail|errexit|nounset|xtrace|verbose") },
     shift: { steady: false, tmpdir: (a) => a.every((x) => /^\d+$/.test(x)) },
@@ -253,11 +256,11 @@ export const BASH_COMMANDS: ReadonlyMap<string, { steady: Rule; tmpdir: Rule | "
     trap: { steady: false, tmpdir: exitOnly, code: true, say: "a trap (`trap`)" },
     true: { steady: true, tmpdir: true },
     type: { steady: false, tmpdir: true },
-    typeset: { steady: declares("fFgprtxlu", steadyName), tmpdir: declares("fFgprtxlu", tmpdirSafeName) },
+    typeset: { steady: assignsSteady("fFgprtxlu")("typeset"), tmpdir: assignsTmpdir("fFgprtxlu")("typeset") },
     ulimit: { steady: false, tmpdir: false },
     umask: { steady: false, tmpdir: true },
     unalias: { steady: false, tmpdir: false, code: true, say: "`unalias`" },
-    unset: { steady: declares("fv", steadyName), tmpdir: declares("fvn", tmpdirSafeName) },
+    unset: { steady: assignsSteady("fv")("unset"), tmpdir: assignsTmpdir("fvn")("unset") },
     wait: { steady: false, tmpdir: (a) => !a.some((x) => /^-[a-zA-Z]*p/.test(x)) },
     // Reserved words (`compgen -k`): a compound command's parts are judged as any command; steadyLine refuses a bare assignment inside one or a redirect on one.
     "!": { steady: true, tmpdir: true },
@@ -334,7 +337,12 @@ export function steadyLine(command: string): Steadiness {
     if (!unsteady || (code && !unsteady.code)) unsteady = { cause, code };
   };
   const shut = () => void (unseen = true);
-  if (/CDPATH/.test(command)) flag("CDPATH named on it");
+  if (namesText(command).includes("CDPATH")) flag("CDPATH named on it");
+  // `set -x` on the line, and a printf whose first word bash works out when it runs (it may be `-vPS4`): PS4 then may run code (end of this function).
+  let tracing = false;
+  let printfUnknown = false;
+  // How many cds the grammar has met: a redirect that fails skips a compound's body, which matters only where the body moves the shell.
+  let cds = 0;
   const parsed = parseShell(command);
   if (!parsed.ok) return { unsteady: { cause: "shell Orchid can't read", code: true }, bare, unquoted, lastingIfs: true, unseen: true };
   // Every expansion on the line, heredoc bodies and substitutions' insides included.
@@ -358,27 +366,40 @@ export function steadyLine(command: string): Steadiness {
       for (const sub of w.substitutions) list(sub, true);
     }
   };
-  // One command by its rule (BASH_COMMANDS); false where the gate closes. `args` are the words after the name.
-  const judge = (name: string, args: readonly string[]): void => {
+  // One command by its rule (BASH_COMMANDS). `words` are the words after the name.
+  const judge = (name: string, words: readonly Word[]): void => {
     const c = BASH_COMMANDS.get(name);
     if (c === undefined) return;
-    const say = c.say ?? `\`${name}\``;
-    if (c.steady !== true && !(typeof c.steady === "function" && c.steady(args))) flag(say, c.code);
+    const args = words.map((w) => w.text);
+    const say = name === "set" ? `\`set ${args.join(" ").slice(0, 24)}\`` : (c.say ?? `\`${name}\``);
     if (c.tmpdir === "wrapper") {
-      // time's -p, command's -p/-v/-V, builtin's --; `command -v x` runs nothing.
-      let i = 0;
-      while (i < args.length && /^-[pvV]*$|^--$/.test(args[i]!)) i++;
+      // `time -p`, `command -p --`, `builtin --` are read through (#648 review 4): the command after their options is judged by the same rule; `command -v x` runs nothing.
+      const i = wrappedAt(name, words);
       if (name === "command" && args.slice(0, i).some((a) => /[vV]/.test(a))) return;
       if (i < args.length) {
-        if (mayExpandWord(args[i]!)) return void (flag("a command name bash works out when it runs", true), shut());
-        judge(args[i]!, args.slice(i + 1));
+        if (words[i]!.expands || mayExpandWord(args[i]!)) return void (flag("a command name bash works out when it runs", true), shut());
+        judge(args[i]!, words.slice(i + 1));
       }
       return;
     }
-    if (c.tmpdir !== true && !(typeof c.tmpdir === "function" && c.tmpdir(args))) shut();
+    // A rule reads words as written: one bash works out when it runs (`printf "$(echo -v)"`, `wait -?`) may be any option or name.
+    // An assigning builtin is steady only with every word literal (printf: its first, the only one that may be an option).
+    const read = name === "printf" ? words.slice(0, 1) : words;
+    const nameish = (w: Word) => (w.expands || w.braces || mayExpand(w.source)) && (!w.source.includes("=") || /[$`*?[{]/.test(w.source.slice(0, w.source.indexOf("="))) || w.source.startsWith("-"));
+    const steadyOk = c.steady === true || (typeof c.steady === "function" && c.steady(args) && !(ASSIGNING.has(name) && (name === "printf" ? read.some((w) => w.expands || mayExpand(w.source)) : words.some(nameish))));
+    if (!steadyOk) flag(ASSIGNING.has(name) && typeof c.steady === "function" && c.steady(args) ? `\`${name}\` with a word bash works out when it runs` : say, c.code);
+    if (name === "printf" && read.some((w) => w.expands)) printfUnknown = true;
+    if (name === "set" && traces(args)) tracing = true;
+    // A glob (`[ -f *.ts ]`) is a word bash works out when it runs: for test and `[` it matters only where it may become -v or -R, which a glob with any other literal letter can't (#648 review 4).
+    if (name === "cd") cds++;
+    const globbed = name === "[[" || name === "for" || name === "select" ? [] : read.filter((w) => mayExpand(w.source) && !w.expands);
+    const globHarm = name === "[" || name === "test" ? globbed.some((w) => !/[^-vR]/.test(w.source.replace(/\[[^\]]*\]|[*?]/g, ""))) : globbed.length > 0;
+    if (globHarm && typeof c.tmpdir === "function") flag(`\`${name}\` with a word bash works out when it runs`), shut();
+    else if (c.tmpdir !== true && !(typeof c.tmpdir === "function" && c.tmpdir(args))) shut();
   };
   const list = (l: List, nested: boolean): void => {
     let depth = 0;
+    const opened: number[] = [];
     for (const pl of l.pipelines) {
       const shared = nested || pl.items.length > 1 || pl.background;
       for (const item of pl.items) {
@@ -388,34 +409,38 @@ export function steadyLine(command: string): Steadiness {
             flag("arithmetic (`(( ))`)");
             if (/[A-Za-z_]/.test(item.arith)) shut();
           }
-          // A redirect that fails skips the whole body (`{ D=x; } < /nonexistent`).
-          if (item.redirects.length) flag(`a redirect on a \`${item.kind === "case" ? "case" : item.kind === "brace" ? "{ }" : "( )"}\` group`);
+          const before = cds;
           if (item.kind === "case") {
             words([item.subject, ...item.patterns]);
             for (const arm of item.arms) list(arm, true);
           } else list(item.body, true);
+          // A redirect that fails skips the whole body (`{ D=x; } < /nonexistent`): a bare assignment inside is refused anyway (below), so
+          // what matters is a cd in it (#648 review 4). A `( )` body runs in a child shell and changes nothing here either way.
+          if (item.redirects.length && item.kind !== "subshell" && cds > before) flag(`a redirect on a \`${item.kind === "case" ? "case" : "{ }"}\` group with a \`cd\` in it`);
           continue;
         }
         words(item.words);
         let ws = item.words;
         if (CLOSES.has(ws[0]?.text ?? "")) {
           depth = Math.max(0, depth - 1);
-          if (item.redirects.length) flag(`a redirect on a \`${ws[0]!.text}\` that ends a loop or if`);
+          const before = opened.pop();
+          if (item.redirects.length && (before === undefined || cds > before)) flag(`a redirect on a \`${ws[0]!.text}\` that ends a loop or if with a \`cd\` in it`);
         }
         let inside = shared || depth > 0;
         let loop: Word | undefined;
         while (ws.length && LEADS.has(ws[0]!.text)) {
           const kw = ws[0]!.text;
-          if (OPENS.has(kw)) depth++;
+          if (OPENS.has(kw)) depth++, opened.push(cds);
           if (kw !== "!") inside = true;
           ws = ws.slice(1);
           if (kw === "for" || kw === "select") {
             loop = ws[0];
-            judge(kw, ws.map((w) => w.text));
+            judge(kw, ws);
             ws = [];
           } else if (kw === "time") {
-            judge(kw, ws.map((w) => w.text));
-            while (/^(-p|--)$/.test(ws[0]?.text ?? "")) ws = ws.slice(1);
+            // `time -p --`: the pipeline after it is judged as any other (#648 review 4).
+            while (/^-p$/.test(ws[0]?.text ?? "")) ws = ws.slice(1);
+            if (ws[0]?.text === "--") ws = ws.slice(1);
           } else judge(kw, []);
         }
         const assigns = ws.findIndex((w) => assignmentWord(w.text) === undefined);
@@ -438,13 +463,16 @@ export function steadyLine(command: string): Steadiness {
         if (rest[0]!.expands || mayExpand(rest[0]!.source)) flag("a command name bash works out when it runs", true), shut();
         else {
           const name = rest[0]!.text;
-          const args = rest.slice(1).map((w) => w.text);
-          // A rule can't read a word bash works out when it runs (`wait -?` may be `wait -p`): only the words it reads (printf's first); `[[` doesn't expand globs.
-          const c = BASH_COMMANDS.get(name);
-          const read = name === "printf" ? rest.slice(1, 2) : rest.slice(1);
-          if (c && name !== "[[" && (typeof c.steady === "function" || typeof c.tmpdir === "function") && read.some((w) => mayExpand(w.source) && !w.expands)) flag(`\`${name}\` with a word bash works out when it runs`), shut();
-          judge(name, args);
-          if (prefix.length && SPECIAL_BUILTINS.has(name)) flag(`an assignment before \`${name}\``);
+          judge(name, rest.slice(1));
+          // Through a wrapper too (`IFS=/ time -p export Z`): the command it runs is the one the assignment may outlast.
+          let runs = name;
+          for (let ws2 = rest.slice(1), n = name; BASH_COMMANDS.get(n)?.tmpdir === "wrapper" && ws2.length; ) {
+            const i = wrappedAt(n, ws2);
+            n = ws2[i]?.text ?? "";
+            ws2 = ws2.slice(i + 1);
+            runs = n;
+          }
+          if (prefix.length && (SPECIAL_BUILTINS.has(name) || SPECIAL_BUILTINS.has(runs))) flag(`an assignment before \`${runs}\``);
         }
         if (assignedVariables([...(loop ? [loop] : []), ...rest].map((w) => w.text)).includes("IFS")) (lastingIfs = true), flag("IFS set for the rest of the line");
         if (rest[0]!.text !== "cd" && rest[0]!.text !== "pushd") for (const w of rest.slice(1)) if (!w.single && ONLY_VARIABLES.test(w.source)) for (const m of w.source.matchAll(/[A-Za-z_]\w*/g)) bare.add(m[0]);
@@ -452,7 +480,19 @@ export function steadyLine(command: string): Steadiness {
     }
   };
   list(parsed.script.list, false);
+  // `set -x` expands PS4 before every traced command, and PS4 may run code: the gate stays open only where PS4 is surely not assigned
+  // on the line. The walk refuses PS4 named anywhere after quote removal (walk.ts remaps), every assigning builtin's names are read
+  // literally above, and the one left is a printf whose first word may be `-vPS4` (#648 review 4).
+  if (tracing && printfUnknown) shut();
   return { ...(unsteady ? { unsteady } : {}), bare, unquoted, lastingIfs, unseen };
+}
+
+/** Where the command `time`, `command` or `builtin` runs starts in its words (after `time -p`, `command -p -v -V`, `builtin`, and one `--`). */
+function wrappedAt(name: string, words: readonly Word[]): number {
+  const opts = name === "time" ? /^-p$/ : name === "command" ? /^-[pvV]+$/ : /^$/;
+  let i = 0;
+  while (i < words.length && !words[i]!.expands && (opts.test(words[i]!.text) || words[i]!.text === "--")) if (words[i++]!.text === "--") break;
+  return i;
 }
 
 /** A word's text that bash may still rewrite (a glob, braces): the command it names is unknown. */
@@ -492,10 +532,12 @@ export function lineTargets(command: string, start: string, ownTmp?: string): Li
       // A word whose variables the line made known is read as bash will see it: a path is never an option.
       const args = argsOf(words, dynamic, sources).map((a, k) => {
         if (!dynamic[k + 1]) return a;
-        const known = knownSource(sources[k + 1] ?? a.source, at, assumed, relied)?.find((r) => !r.fresh && r.text !== "")?.text;
-        if (known !== undefined) return { text: globUnescape(known), source: known };
+        const known = knownWord(sources[k + 1] ?? a.source, at, assumed, relied);
+        if (known !== undefined) return known;
         const head = headVariable(sources[k + 1] ?? "");
-        return head && (head.name === "TMPDIR" || (assumed.vars.has(head.name) && assumed.vars.get(head.name) === at.assigned?.[head.name])) && (relied.add(head.name), true) ? { text: "/t", source: "/t" } : a;
+        // Only a variable the reader may follow (valueOf): one holding anything else (`v=$(node -v)`) is left as it is, and never costs the line its `$TMPDIR` (#648 review 4).
+        const followable = head !== undefined && assumed.vars.has(head.name) && assumed.vars.get(head.name) === at.assigned?.[head.name] && valueOf(assumed.vars.get(head.name)!) !== undefined;
+        return head && (head.name === "TMPDIR" || followable) && (relied.add(head.name), true) ? { text: "/t", source: "/t" } : a;
       });
       const w = programWrites(name, args);
       if (typeof w === "string") makesLinks = true;
@@ -504,8 +546,10 @@ export function lineTargets(command: string, start: string, ownTmp?: string): Li
         note(n);
         if (!why.has(n)) why.set(n, name === "for" || name === "select" ? `a loop (\`${name}\`) sets it` : `\`${name}\` sets it`);
       }
-      // A prefix (`PATH=./bin mktemp`) sets these for that command, or bare ones before it.
-      if ("TMPDIR" in at.env || "PATH" in at.env) note("PATH");
+      // A prefix (`TMPDIR=x cmd`) or a bare TMPDIR before it. A PATH prefix (`PATH=./node_modules/.bin:$PATH npx vitest`) lasts for its
+      // one command, which runs as a program and can't change this shell's TMPDIR (#648 review 4); a bare or exported PATH is counted
+      // as set (the assign visitor, assignedVariables) and still makes `$TMPDIR` and a `$(mktemp)` folder unknown.
+      if ("TMPDIR" in at.env) note("TMPDIR");
       return undefined;
     },
     (why) => why !== "unknown",
@@ -619,6 +663,17 @@ function knownSource(source: string, at: Pick<Where, "assigned" | "filled">, lin
     i += m![0].length - 1;
   }
   return out;
+}
+
+/**
+ * A word holding variables the line makes known, as the program will get it (its first set reading): a
+ * path, never an option. For a check that asks a program's own table what a word is (writes.ts
+ * programWrites), so `f=ROOT/a.ts; sed -i s/a/b/ "$f"` is read as `sed -i s/a/b/ ROOT/a.ts`, the same
+ * answer as the path written out. Undefined where a variable isn't known.
+ */
+export function knownWord(source: string, at: Pick<Where, "assigned" | "filled">, line: LineTargets, relied?: Set<string>): { text: string; source: string } | undefined {
+  const known = knownSource(source, at, line, relied)?.find((r) => !r.fresh && r.text !== "")?.text;
+  return known === undefined ? undefined : { text: globUnescape(known), source: known };
 }
 
 /** A literal word (no `$` left in it, `~` already read) placed from `dir`: absolute, `..` kept, or undefined where Orchid can't tell. */
