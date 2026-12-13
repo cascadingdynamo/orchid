@@ -89,7 +89,8 @@ const DONE_WHEN_LEAD_IN = /^\s*(?:(?:[-*+]\s+)?[*_]*done when[*_]*:?[*_]*\s*$|[*
  * line, and sentences that start "Done when". Several "Done when" points in one sentence stay one
  * line. "for each Done when line" mid-sentence is not one (#639). `unread` is true when a Done when
  * section has text but no item Orchid can read (a paragraph or a table): that text would be
- * required by nobody, so the self-check gate names it instead of passing with no lines.
+ * required by nobody, so the self-check gate names it instead of passing with no lines. Any one such
+ * section sets it, even beside sections that were read; so does a comment still open when the section ends.
  */
 export function doneWhenSection(text: string | undefined): { lines: string[]; unread: boolean } {
   if (!text) return { lines: [], unread: false };
@@ -100,10 +101,11 @@ export function doneWhenSection(text: string | undefined): { lines: string[]; un
   let content = false;
   let comment = false;
   const close = () => {
-    if (inSection && content && !found) unread = true;
+    // A comment still open at the section's end hid whatever followed it: unread, not empty.
+    if (inSection && (comment || (content && !found))) unread = true;
     inSection = false;
   };
-  for (const line of text.replace(/```[\s\S]*?```/g, "").split(LINE_BREAK)) {
+  for (let line of text.replace(/```[\s\S]*?```/g, "").split(LINE_BREAK)) {
     const h = /^#{1,6}\s+(.+?)\s*:?\s*$/.exec(line);
     if (h || DONE_WHEN_LEAD_IN.test(line)) {
       close();
@@ -114,11 +116,13 @@ export function doneWhenSection(text: string | undefined): { lines: string[]; un
       continue;
     }
     if (inSection) {
-      // A comment that starts a line is not text, over one line or several (the template's guide).
-      // Only a line that starts with `<!--` opens one, so an item quoting `<!--` in code stays whole.
+      // A comment that starts a line is not text, over one line or several (the template's guide);
+      // text after its `-->` is. Only a line that starts with `<!--` opens one, so an item quoting `<!--` in code stays whole.
       if (comment || /^\s*<!--/.test(line)) {
-        comment = !line.slice(comment ? 0 : line.indexOf("<!--") + 4).includes("-->");
-        continue;
+        const end = line.indexOf("-->", comment ? 0 : line.indexOf("<!--") + 4);
+        comment = end < 0;
+        line = line.slice(end + 3).trimStart();
+        if (comment || !line.trim()) continue;
       }
       const b = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.+?)\s*$/.exec(line);
       if (b) {
@@ -255,26 +259,28 @@ export function taskDoneWhen(ledger: Ledger, task: Task): string[] {
 
 /**
  * Why `orchid task ready` refuses a plan: its Done when section has text but no item Orchid can read
- * (a paragraph, a table), so nothing in it would be required. The planner who runs `task ready` can
- * edit the plan, so the refusal is theirs; undefined when the plan has items or no section (#650).
+ * (a paragraph, a table, or a comment never closed), so nothing in it would be required. It refuses even
+ * when another section's lines were read. The planner who runs `task ready` can edit the plan, so the
+ * refusal is theirs; undefined when every section is read or there is none (#650).
  */
 export function unreadPlanDoneWhen(taskId: string, file: string, text: string): string | undefined {
-  const s = doneWhenSection(text);
-  if (s.lines.length || !s.unread) return undefined;
-  return `The plan for ${taskId} has a Done when section, but Orchid read no items from it (a paragraph or a table is not read). Write each item as a bullet under "## Done when" in ${file}, then run \`orchid task ready ${taskId}\` again.`;
+  // Any unread section refuses, even beside read lines: its text would otherwise be dropped silently.
+  if (!doneWhenSection(text).unread) return undefined;
+  return `The plan for ${taskId} has a Done when section Orchid read no items from (a paragraph or a table is not read). Write each item as a bullet under "## Done when" in ${file}, then run \`orchid task ready ${taskId}\` again.`;
 }
 
 /**
- * A note, never a refusal, when a task has no Done when line to map although its plan or issue has a
- * Done when section whose text Orchid could not read. The worker who sees it at the done gate can't
- * edit the plan or the issue, so its self-check maps the plan's Scope, as for a task with no section;
+ * A note, never a refusal, when the task's plan or issue has a Done when section whose text Orchid
+ * could not read, even beside lines it did read. The worker who sees it at the done gate can't edit
+ * the plan or the issue, so its self-check maps the lines that were read, or the plan's Scope if none;
  * `task ready` refuses the plan's case earlier (unreadPlanDoneWhen). Undefined otherwise (#650).
  */
 export function unreadDoneWhen(ledger: Ledger, task: Task): string | undefined {
-  if (taskDoneWhen(ledger, task).length) return undefined;
   const issue = task.issue ? ledger.getSetting(`github.body:${task.issue}`) : undefined;
   const where = doneWhenSection(planText(task)).unread ? `the plan ${task.plan_path}` : doneWhenSection(issue ?? undefined).unread ? `issue #${task.issue}` : undefined;
-  return where && `Note: ${task.id}: ${where} has a Done when section, but Orchid read no items from it, so the self-check maps the plan's Scope instead.`;
+  if (!where) return undefined;
+  const instead = taskDoneWhen(ledger, task).length ? "the self-check maps only the Done when lines Orchid read" : "the self-check maps the plan's Scope instead";
+  return `Note: ${task.id}: ${where} has a Done when section Orchid read no items from, so nothing in it is required at the done gate; ${instead}.`;
 }
 
 /** Docs whose promises a self-check must pin: guides and hubs, not decision records or the changelog. */
