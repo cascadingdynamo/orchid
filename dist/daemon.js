@@ -3,7 +3,7 @@ import { SetupProblem } from "./setup/setup-problem.js";
 import { forgeProblem, projectForge, requireForge } from "./forge/forge.js";
 import { timedRunner } from "./forge/cli.js";
 import { verifiedBase } from "./authority/real-base.js";
-import { DeadlineError, startDeadlineMs, within } from "./process/deadline.js";
+import { DeadlineError, DISCORD_SKIPPED_KEY, startDeadlineMs, within } from "./process/deadline.js";
 import { baseOf, landsLocally, releaseGates, remoteOf } from "./streams/merge.js";
 import { retryUnclosed } from "./streams/verify.js";
 import { awaitingMerge } from "./streams/next.js";
@@ -280,7 +280,10 @@ export async function startDaemon(options) {
     // Git this process runs (status, diffs, landing, pushes) runs no hooks or monitors from a worktree.
     makeProcessGitSafe(ownerGlobalConfig());
     const checks = [];
-    const startCommand = options.startCommand ?? START_NO_DISCORD;
+    let startCommand = options.startCommand ?? START_NO_DISCORD;
+    /** Why this start went on without Discord (#526), and the client it gave up on, closed at stop too. */
+    let discordSkipped;
+    let lateDiscord;
     /** Without Discord: per project, the last ledger event whose question the terminal has shown. */
     const told = new Map();
     /** The project whose start is under way, with what of it has started: stopped with the rest when the start fails. */
@@ -323,12 +326,15 @@ export async function startDaemon(options) {
             if (failed)
                 await quietly(() => r.project.ledger.isOpen && r.project.ledger.logEvent("orchid.start_failed", { error: failed }, "supervisor"));
             releaseHeldBase(r.entry.root);
+            if (discordSkipped)
+                await quietly(() => r.project.ledger.isOpen && r.project.ledger.setSetting(DISCORD_SKIPPED_KEY, undefined));
             await quietly(() => r.project.close());
         }
         for (const dbFile of [...daemonClaims.keys()])
             await quietly(() => releaseClaim(dbFile));
         if (multi)
             await quietly(() => options.chat?.client.disconnect());
+        await quietly(() => lateDiscord?.disconnect());
         // A record the daemon opened itself is closed with it; one passed in belongs to the caller.
         if (discordProjects && !options.discordProjects)
             await quietly(() => discordProjects.close());
@@ -400,14 +406,23 @@ export async function startDaemon(options) {
         // the start as before. The client is idempotent, so each bot's connect below finds it done.
         if (options.chat) {
             const chat = options.chat;
+            const connecting = chat.client.connect();
             try {
-                await within(chat.client.connect(), startDeadlineMs(), "Discord (login and ready)");
+                await within(connecting, startDeadlineMs(), "Discord (login and ready)");
             }
             catch (err) {
                 if (!(err instanceof DeadlineError))
                     throw err;
-                log(`Starting without Discord: ${err.message}. Alerts and questions come to this terminal; restart Orchid to try Discord again.`);
-                void chat.client.disconnect().catch(() => undefined);
+                discordSkipped = `${err.message}. Alerts and questions come to this terminal; stop Orchid and start it again (orchid supervise) to try Discord again`;
+                log(`Starting without Discord: ${discordSkipped}.`);
+                // discord.js's destroy() during a login still under way does not stop it: the login goes on to
+                // the gateway when Discord answers. So the client is closed once the connect settles; one that
+                // never settles is ended with the process (src/cli/app.ts).
+                lateDiscord = chat.client;
+                void connecting.then(() => chat.client.disconnect(), () => undefined).catch(() => undefined);
+                if (options.notifier)
+                    void options.notifier.push("Orchid started without Discord", `Starting without Discord: ${discordSkipped}.`, "high").catch((e) => log(`Could not send the push notice: ${e.message}`));
+                startCommand = startCommand.replace(/ --no-discord\b/, "");
                 options = { ...options, chat: undefined };
             }
         }
@@ -419,6 +434,11 @@ export async function startDaemon(options) {
             // No session of an earlier daemon runs under this one: their records name no one (src/authority/session-record.ts).
             // A watch-only project beside a live daemon (by its claim, or by supervisor.json for a claim under an old host name) forgets none of its sessions (#274).
             const settles = !(claimHolder(project.ledger) || (entry.supervise === false && supervision(project.paths.dir).running));
+            // For `orchid status` while this daemon runs; cleared at stop (#526). Not beside a live daemon, whose it is.
+            if (settles)
+                project.ledger.setSetting(DISCORD_SKIPPED_KEY, discordSkipped);
+            if (discordSkipped)
+                project.ledger.logEvent("orchid.discord_skipped", { reason: discordSkipped }, "supervisor");
             // Their processes first (#661): an earlier daemon killed hard left them running, and nothing below
             // (its tasks given back, a new worker in the same place) may happen while they still edit.
             const sessions = settles ? recordedSessions(project.ledger) : [];
@@ -1273,6 +1293,7 @@ export async function startDaemon(options) {
             checkOwners: () => checks.forEach((c) => c()),
             tellOwner,
             held: () => alive.held,
+            discordSkipped,
             stopped: done,
             async stop() {
                 try {

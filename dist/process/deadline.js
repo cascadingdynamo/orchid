@@ -29,3 +29,5 @@ export function within(work, ms, what) {
     });
     return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
+/** The ledger setting that says why the running daemon started without Discord, for `orchid status` (#526). */
+export const DISCORD_SKIPPED_KEY = "discord.skipped";

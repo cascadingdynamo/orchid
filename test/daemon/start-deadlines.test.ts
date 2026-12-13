@@ -1,12 +1,14 @@
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { runCli as runOrchid } from "../../src/cli/app.js";
 import { startDaemon } from "../../src/daemon.js";
+import { START_NO_DISCORD } from "../../src/ledger/answer-how.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { timedRunner } from "../../src/forge/cli.js";
 import { setStartDeadline, START_DEADLINE_MS, within } from "../../src/process/deadline.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
-import { git, tempDir, tempRepo } from "../helpers.js";
+import { git, tempDir, tempRepo, testEnv } from "../helpers.js";
 import { budget } from "../time-budget.js";
 
 /**
@@ -19,13 +21,22 @@ import { budget } from "../time-budget.js";
  * - Discord's login and ready event: START_DEADLINE_MS, then the start goes on without Discord.
  * - The forge CLI reading where main is (verifiedBase's `gh api`): timedRunner(START_DEADLINE_MS),
  *   which stops the CLI; main is left unverified and the start goes on.
- * - verifiedBase's `git fetch`: 60s (src/authority/real-base.ts); every other git: its budget (src/git/process.ts).
+ * - verifiedBase's `git fetch`: up to two fetches one after the other, 60s each (src/authority/real-base.ts),
+ *   so with gh's 30s the forge check can take 150s at worst; every other git: its budget (src/git/process.ts).
  * - `claude auth status`: 30s (src/supervisor/auth.ts); the update check: STEP_BUDGET_MS (src/update/update.ts).
  * - Discord's channel setup: discord.js's own 15s per request, with 3 retries.
  */
 
 const quiet = { pollMs: 0, watchMs: 0, questionMs: 0 } as const;
 const SHORT = 300;
+const SKIPPED_LINE = `Starting without Discord: Discord (login and ready) did not answer within ${SHORT / 1000}s. Alerts and questions come to this terminal; stop Orchid and start it again (orchid supervise) to try Discord again.`;
+
+/** `orchid <argv>` in `cwd`, in this process: what it printed. */
+async function runCli(argv: string[], cwd: string): Promise<string> {
+  const out: string[] = [];
+  await runOrchid(argv, { cwd, env: testEnv(), out: (l) => out.push(l), err: (l) => out.push(l) });
+  return out.join("\n");
+}
 let restore: (() => void) | undefined;
 afterEach(() => {
   restore?.();
@@ -54,7 +65,7 @@ describe("every call the start waits on outside the process has a deadline (#526
     expect(to).toBeGreaterThan(from);
     const BOUNDED: Record<string, string> = {
       within: "Discord's login and ready event, under the start deadline",
-      verifiedBase: "gh through timedRunner(startDeadlineMs()); git fetch at 60s",
+      verifiedBase: "gh through timedRunner(startDeadlineMs()); then up to two git fetches at 60s each",
       stopSessionOrphans: "local: ps with its own timeout, a few seconds' grace, at most three rounds",
       serveAgents: "local: binds a socket file",
       "bot.start": "connects the client the deadline above already connected; channel setup is discord.js REST, 15s per request",
@@ -83,16 +94,68 @@ describe("every call the start waits on outside the process has a deadline (#526
     const lines: string[] = [];
     const daemon = await startDaemon({ projects: [{ name: "app", root: tempRepo() }], runner: new FakeSessionRunner(), chat: { client, ownerId: "owner" }, ...quiet, log: (l) => lines.push(l) });
     try {
-      expect(lines).toContain(`Starting without Discord: Discord (login and ready) did not answer within ${SHORT / 1000}s. Alerts and questions come to this terminal; restart Orchid to try Discord again.`);
+      expect(lines).toContain(SKIPPED_LINE);
       expect(lines.join("\n")).not.toContain("Discord bot ready");
       expect(lines.at(-1)).toMatch(/^\[app\] supervising /);
-      // The half-made connection is closed, so it can't connect later behind the owner's back.
-      expect(client.disconnects).toBe(1);
+      expect(daemon.projects[0]!.bot).toBeUndefined();
+      expect(daemon.discordSkipped).toBeDefined();
+      // Never closed mid-login: discord.js's login goes on to the gateway after a destroy (#526 review).
+      expect(client.disconnects).toBe(0);
+    } finally {
+      await daemon.stop();
+    }
+    // The stop closes it.
+    expect(client.disconnects).toBe(1);
+  }, budget(20_000, "starts a daemon on a temp repo"));
+
+  it("closes a Discord that gets ready after the deadline, and makes no bot on it", async () => {
+    restore = setStartDeadline(SHORT);
+    const client = new FakeChatClient();
+    let ready!: () => void;
+    const late = new Promise<void>((r) => (ready = r));
+    client.connect = async () => {
+      await late;
+      client.connected = true;
+    };
+    const lines: string[] = [];
+    const daemon = await startDaemon({ projects: [{ name: "app", root: tempRepo() }], runner: new FakeSessionRunner(), chat: { client, ownerId: "owner" }, ...quiet, log: (l) => lines.push(l) });
+    try {
+      expect(lines).toContain(SKIPPED_LINE);
+      ready();
+      await new Promise((r) => setTimeout(r, 50));
+      expect(client.connected).toBe(false);
+      expect(client.sent).toEqual([]);
+      expect(client.posts).toEqual([]);
       expect(daemon.projects[0]!.bot).toBeUndefined();
     } finally {
       await daemon.stop();
     }
   }, budget(20_000, "starts a daemon on a temp repo"));
+
+  it("tells the owner of a start without Discord by push, in the ledger and in orchid status, and the restart it names tries Discord", async () => {
+    restore = setStartDeadline(SHORT);
+    const repo = tempRepo();
+    const pushed: string[] = [];
+    const notifier = { push: async (title: string, message: string) => void pushed.push(`${title}: ${message}`) };
+    const lines: string[] = [];
+    const daemon = await startDaemon({ projects: [{ name: "app", root: repo }], runner: new FakeSessionRunner(), chat: { client: new SilentDiscord(), ownerId: "owner" }, notifier, startCommand: START_NO_DISCORD, ...quiet, log: (l) => lines.push(l) });
+    const ledger = daemon.projects[0]!.project.ledger;
+    try {
+      expect(pushed).toEqual([`Orchid started without Discord: ${SKIPPED_LINE}`]);
+      expect(ledger.listEvents({ kind: "orchid.discord_skipped" })).toHaveLength(1);
+      const status = await runCli(["status", "--no-reconcile"], repo);
+      expect(status).toContain(`Orchid is running without Discord: ${SKIPPED_LINE.slice("Starting without Discord: ".length)}`);
+      // The terminal's question blocks name a restart that tries Discord, as the line above says.
+      ledger.askQuestion({ text: "Ship it?", recommend: "approve", why: "The checks pass." });
+      daemon.tellOwner();
+      const block = lines.at(-1)!;
+      expect(block).toContain("then start it again: orchid supervise");
+      expect(block).not.toContain("--no-discord");
+    } finally {
+      await daemon.stop();
+    }
+    expect(await runCli(["status", "--no-reconcile"], repo)).not.toContain("without Discord");
+  }, budget(30_000, "starts a daemon on a temp repo and runs orchid status twice"));
 
   it("starts with Discord when Discord answers", async () => {
     restore = setStartDeadline(SHORT);
@@ -166,6 +229,27 @@ describe("every call the start waits on outside the process has a deadline (#526
       githubProject(() => `#!/bin/sh\ncase "$1" in slow) trap "" TERM; exec sleep 600;; esac\necho hello\n`);
       await expect(timedRunner(SHORT)("gh", ["slow"])).rejects.toThrow(`gh slow did not answer within ${SHORT / 1000}s; Orchid stopped it`);
       await expect(timedRunner(SHORT)("gh", ["fast"])).resolves.toBe("hello\n");
+    });
+
+    it("timedRunner stops what a wrapper gh started too: its sleeping child is gone after the deadline", async () => {
+      const pidFile = path.join(tempDir(), "child.pid");
+      githubProject(() => `#!/bin/sh\ntrap "" TERM\nsleep 600 &\necho $! > '${pidFile}'\nwait\n`);
+      const started = Date.now();
+      // Exactly this: no note that what it started may still run.
+      await expect(timedRunner(SHORT)("gh", ["api"])).rejects.toThrow(new RegExp(`^gh api did not answer within ${SHORT / 1000}s; Orchid stopped it$`));
+      // Answered once the group was gone, not after the leftover wait (LEFTOVER_WAIT_MS).
+      expect(Date.now() - started).toBeLessThan(3000);
+      const child = Number(readFileSync(pidFile, "utf8"));
+      const alive = () => {
+        try {
+          process.kill(child, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      expect(child).toBeGreaterThan(0);
+      expect(alive()).toBe(false);
     });
   });
 });

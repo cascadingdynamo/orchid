@@ -43,7 +43,8 @@ orchid supervise --dashboard 7420   # plus the status page on 127.0.0.1:7420 (do
 ```
 
 If Discord does not finish logging in within 30 seconds, Orchid starts without it, as with
-`--no-discord`, and says so in the terminal; restart it to try Discord again. A forge CLI (`gh`)
+`--no-discord`, and says so in the terminal, by ntfy push when `NTFY_URL` is set, and in
+`orchid status` while it runs; stop it and start it again (`orchid supervise`) to try Discord again. A forge CLI (`gh`)
 that does not answer at start within 30 seconds is stopped the same way: Orchid starts, with main
 not yet verified, and says which command did not answer.
 

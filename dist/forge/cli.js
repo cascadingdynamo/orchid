@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
 import { GITHUB_LOGIN_VARS, GITHUB_TOKEN_VAR, orchidEnvFile, readEnvFile } from "../setup/env.js";
@@ -7,6 +7,7 @@ import { urlAccepted } from "../git/remote-url.js";
 import { parseGitArgs } from "../authority/git-args.js";
 import { programPath } from "../fs/program.js";
 import { noAnswer } from "../process/deadline.js";
+import { stopLeftovers } from "../shell/process-tree.js";
 // The supervisor removes every GitHub login variable from agent sessions (SECRET_VARS); a gh given
 // Orchid's token drops the others too, so it cannot fall back on a wider login.
 export { GITHUB_LOGIN_VARS, GITHUB_TOKEN_VAR };
@@ -32,21 +33,61 @@ const exec = promisify(execFile);
 export const execRunner = async (bin, args) => (await exec(programPath(bin), args, { maxBuffer: 20 * 1024 * 1024, env: forgeEnv(bin) })).stdout;
 /**
  * execRunner with a deadline (#526): a CLI that has not answered in `ms` is stopped with SIGKILL
- * (a stuck one may ignore SIGTERM) and the call fails with plain words naming it. The start path's
- * forge calls run through this, so a stalled network or a stuck gh never holds the start.
+ * (a stuck one may ignore SIGTERM) and the call fails with plain words naming it. What it started
+ * goes too (src/shell/process-tree.ts): on POSIX it runs in a process group of its own, which is
+ * stopped whole, even in a terminal (unlike git, it asks nothing there, and a Ctrl+C during the
+ * start waits for the start anyway); on Windows its descendants are found and stopped. The start
+ * path's forge calls run through this, so a stalled network or a stuck gh never holds the start.
  */
-export const timedRunner = (ms) => async (bin, args) => {
-    try {
-        return (await exec(programPath(bin), args, { maxBuffer: 20 * 1024 * 1024, env: forgeEnv(bin), timeout: ms, killSignal: "SIGKILL" })).stdout;
-    }
-    catch (err) {
-        // Stopped at the deadline: killed, with no exit code (too much output has a string code instead).
-        const e = err;
-        if (e.killed && typeof e.code !== "string")
-            throw new Error(`${noAnswer(`${path.basename(bin)} ${args.join(" ")}`, ms)}; Orchid stopped it`);
-        throw err;
-    }
-};
+export const timedRunner = (ms) => (bin, args) => new Promise((resolve, reject) => {
+    // spawn, not execFile: execFile drops `detached`, so it can't give the CLI a group of its own.
+    const group = process.platform !== "win32";
+    const startedAt = Date.now();
+    const child = spawn(programPath(bin), args, { env: forgeEnv(bin), detached: group, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const out = [];
+    const err = [];
+    let size = 0;
+    let stopped;
+    const stop = (why) => {
+        if (stopped)
+            return;
+        stopped = why;
+        child.kill("SIGKILL");
+    };
+    // What it started goes too, once the CLI itself is reaped (before that, its group still has it):
+    // without this, a child holding its output open keeps the call waiting.
+    child.on("exit", () => {
+        if (!stopped)
+            return;
+        const left = stopLeftovers(child.pid, startedAt, group);
+        if (!left.gone)
+            stopped = `${stopped} (${left.note})`;
+    });
+    const timer = setTimeout(() => stop(`${noAnswer(`${path.basename(bin)} ${args.join(" ")}`, ms)}; Orchid stopped it`), ms);
+    const take = (into) => (d) => {
+        into.push(d);
+        size += d.length;
+        if (size > 20 * 1024 * 1024)
+            stop(`${path.basename(bin)} ${args.join(" ")} wrote more than 20 MB; Orchid stopped it`);
+    };
+    child.stdout.on("data", take(out));
+    child.stderr.on("data", take(err));
+    child.on("error", (e) => {
+        clearTimeout(timer);
+        reject(e);
+    });
+    child.on("close", (code, signal) => {
+        clearTimeout(timer);
+        const stdout = Buffer.concat(out).toString("utf8");
+        const stderr = Buffer.concat(err).toString("utf8");
+        if (stopped)
+            return reject(new Error(stopped));
+        if (code === 0)
+            return resolve(stdout);
+        // The shape execFile's error has, which callers read (stderr for a 404).
+        reject(Object.assign(new Error(`Command failed: ${bin} ${args.join(" ")}\n${stderr}`), { code, signal, stdout, stderr }));
+    });
+});
 /** Run a forge CLI through a synchronous runner, with the same environment as execRunner. */
 export function runForgeSync(shell, bin, args, cwd, env = process.env) {
     return shell.run(bin, args, cwd, forgeEnv(bin, env));
