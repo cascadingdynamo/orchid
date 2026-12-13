@@ -232,7 +232,7 @@ function sandboxedLine(command, scope, say) {
             return;
         if (scope.writable?.some((w) => within(tryReal(file) ?? file, tryReal(w) ?? w)))
             return;
-        say(`\`${what}\` writes outside your worktree (${scope.worktree}). Write it inside your worktree${words ? "" : ', or under "$TMPDIR/"'}.`);
+        say(word.why ?? `\`${what}\` writes outside your worktree (${scope.worktree}). Write it inside your worktree${words ? "" : ', or under "$TMPDIR/"'}.`);
     };
     const unsure = walkCommands(command, scope.cwd ?? UNKNOWN, (words, at, _depth, dynamic, _patterns, sources, singles) => {
         const name = commandName(words[0]);

@@ -84,7 +84,7 @@ function forDistrust(d, self, redirect) {
         return INSTRUCTIONS.copyIn.say;
     return self ? INSTRUCTIONS.intoWorktree.say : INSTRUCTIONS.ownCommand.say;
 }
-/** Every unknown part of the line, each with its instruction, as sentences starting with a space; "" for none. */
+/** Every unknown part of the refused write, each with its instruction, as sentences starting with a space; "" for none. */
 export function namedCauses(r) {
     // Each cause with its instruction; causes that share an instruction are listed together, and it is said once.
     const parts = [];

@@ -1,6 +1,6 @@
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
-import { braceWords, extglobAt, globEscape, globUnescape, hasGlob, LIT, mayExpand, mayStartWith, unmarked } from "../shell/glob.js";
+import { braceWords, extglobAt, globEscape, globUnescape, hasGlob, LIT, mayExpand, mayExpandPastTilde, mayStartWith, unmarked } from "../shell/glob.js";
 import { mayHave, readings, settingValues, surelyHas, type ReadOption } from "../shell/options.js";
 import { flagOnlyWord, readOnlyProblem, sedOnlyPrints } from "../supervisor/readonly.js";
 import { remotePath, remoteWords } from "./remote.js";
@@ -70,6 +70,8 @@ export interface Written extends Arg {
   unplaced?: boolean;
   /** A link may be made at this name (round 20): the one answer to "does this command make links", for every checker. */
   link?: LinkMade;
+  /** Why Orchid reads this as written at all, shown in place of a checker's own text (perl read as in place where it can't be sure). */
+  why?: string;
 }
 
 /**
@@ -936,7 +938,7 @@ const PERL_FLAGS = new Set([..."acfgnpsStTuUvwWXh"]);
  * isn't plainly a switch is then an edited file, with a backup whose place can't be read (UNSURE).
  * `files`: the words after the switches and the script.
  */
-function perlSwitches(args: Arg[]): { inPlace?: Arg; files: Arg[] } {
+function perlSwitches(args: Arg[]): { inPlace?: Arg; files: Arg[]; why?: string } {
   const literal = (a: Arg | undefined) => a !== undefined && !a.made && !mayExpand(a.source);
   // A word bash works out ends the switches only if every word it may become can't start with `-` and it
   // can't vanish, or vanishing leaves a word that ends them too: braces with an empty choice (`{,}`) and
@@ -951,11 +953,20 @@ function perlSwitches(args: Arg[]): { inPlace?: Arg; files: Arg[] } {
   };
   // A value word (after a bare -e, -E, -I) led by a tilde with a `/` after it and nothing else bash works out:
   // one word that never vanishes (`~/lib` is at least `/lib`), whatever HOME holds (`perl -I ~/perl5/lib/perl5 x.pl`).
-  const tildeValue = (a: Arg | undefined) => a !== undefined && !a.made && /^~[^/]*\//.test(a.source) && !mayExpand(a.source.slice(a.source.indexOf("/")));
+  const tildeValue = (a: Arg | undefined) => a !== undefined && !a.made && /^~[^/]*\//.test(a.source) && !mayExpandPastTilde(a.source);
   // A double-quoted word whose literal head is a switch: one word, read letter by letter up to its first expansion.
   const quotedSwitch = (a: Arg) => a.single === true && !a.made && /^\u0001?-/.test(a.source);
-  // `_why` says what Orchid can't read, for whoever reads this code; the checks judge the files.
-  const unsure = (_why: string, from = k) => ({ inPlace: UNSURE_SUFFIX, files: args.slice(from).filter((a) => !literal(a) || !a.text.startsWith("-")) });
+  // `why`: what Orchid can't read; the checks judge the files, and show it in place of their own text.
+  const unsure = (why: string, from = k, fix = "Write perl's switches and script out plainly.") => ({
+    inPlace: UNSURE_SUFFIX,
+    files: args.slice(from).filter((a) => !literal(a) || !a.text.startsWith("-")),
+    why: `${why}, so Orchid reads perl as editing every later word in place. ${fix}`,
+  });
+  // A word bash works out where perl still reads switches; a leading `~` has its own cause and fix.
+  const unknownWord = (a: Arg) =>
+    a.source.startsWith("~")
+      ? unsure(`\`${a.text}\` stands where perl still reads switches, and bash makes it from HOME, PWD or OLDPWD, which the line may set to a switch or to nothing`, k, "Write the path out.")
+      : unsure(`\`${a.text}\` is known only when the line runs, and may be or hide one of perl's switches`);
   let inPlace: Arg | undefined;
   let script = false;
   let k = 0;
@@ -963,7 +974,7 @@ function perlSwitches(args: Arg[]): { inPlace?: Arg; files: Arg[] } {
     const a = args[k]!;
     if (!literal(a) && !quotedSwitch(a)) {
       if (plainWord(k)) break;
-      return unsure(`\`${a.text}\` is known only when the line runs, and may be or hide one of perl's switches`);
+      return unknownWord(a);
     }
     if (a.text === "--" && literal(a)) {
       k++;
@@ -1004,15 +1015,16 @@ function perlSwitches(args: Arg[]): { inPlace?: Arg; files: Arg[] } {
     }
   }
   // Without -e, the next word is the script: one bash works out may be a switch too.
-  if (!script && k < args.length && !literal(args[k]) && !plainWord(k)) return unsure(`\`${args[k]!.text}\` is known only when the line runs, and may be one of perl's switches`);
+  if (!script && k < args.length && !literal(args[k]) && !plainWord(k)) return unknownWord(args[k]!);
   return { ...(inPlace !== undefined ? { inPlace } : {}), files: args.slice(script ? k : k + 1) };
 }
 
 /** perl -i[SUFFIX]: the files it edits in place, and the backup each keeps (backups). */
 function perlInPlace(args: Arg[]): Writes {
-  const { inPlace, files } = perlSwitches(args);
+  const { inPlace, files, why } = perlSwitches(args);
   if (inPlace === undefined) return [];
-  return inPlace.text === "" ? files : files.flatMap((f) => [f, ...backups(f, inPlace)]);
+  const written: Written[] = inPlace.text === "" ? files : files.flatMap((f) => [f, ...backups(f, inPlace)]);
+  return why ? written.map((w) => ({ ...w, why })) : written;
 }
 
 /** Whether a command edits files in place (sed -i, perl -i): its backups may move a link (line-disk.ts). */

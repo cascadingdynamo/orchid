@@ -255,13 +255,13 @@ const OWNERS = new Set([...INSTEAD[0]![0], "sudo", "doas", "su", "pkexec"]);
  */
 function sandboxedLine(command: string, scope: BashScope, say: (problem: string, program?: string) => void): void {
   // `words`: the program that writes, where it isn't a redirect (a move becomes a copy in the advice).
-  const stray = (what: string, word: { text: string; source?: string }, dir: string, words?: string[]) => {
+  const stray = (what: string, word: { text: string; source?: string; why?: string }, dir: string, words?: string[]) => {
     const text = word.text;
     const file = resolveTarget(word, dir === UNKNOWN ? undefined : dir);
     // A name only known when it runs: the sandbox decides.
     if (!scope.worktree || !file || DEVICES.has(text) || tryReal(file) === tryReal(scope.worktree) || writesInside(scope.worktree, file)) return;
     if (scope.writable?.some((w) => within(tryReal(file) ?? file, tryReal(w) ?? w))) return;
-    say(`\`${what}\` writes outside your worktree (${scope.worktree}). Write it inside your worktree${words ? "" : ', or under "$TMPDIR/"'}.`);
+    say(word.why ?? `\`${what}\` writes outside your worktree (${scope.worktree}). Write it inside your worktree${words ? "" : ', or under "$TMPDIR/"'}.`);
   };
   const unsure = walkCommands<true>(
     command,

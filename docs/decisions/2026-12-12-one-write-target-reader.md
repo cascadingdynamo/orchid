@@ -74,7 +74,10 @@ splits into a second assignment). Each round's fix was a larger grammar (`steady
   a prefix on a nested shell or eval, `BASH_ENV`, a function body, a loop condition, a `case` arm: cut
   review 6, hole 1), so the owner's decision is to read no line state at all here. Newly refused vs
   main, a listed shape: a `~` script or file with files after it (`perl ~/bin/tool.pl a.ts`, `cd sub &&
-  perl ~/bin/t.pl a.ts`, `perl -ne 'print' ~/notes.txt a.ts`). Every letter of every bundle is one whose rest-of-word reading was checked
+  perl ~/bin/t.pl a.ts`, `perl -ne 'print' ~/notes.txt a.ts`; in short, a `~` script or file followed by any
+  word). Its refusal names that cause and says to write the path out (cut review 7); a value word's tilde
+  prefix may hold no glob (`~*/x` may vanish under nullglob), so only `~/…`, `~+/…`, `~-/…` and `~name/…`
+  count. Every letter of every bundle is one whose rest-of-word reading was checked
   against perl's source (perl.c `moreswitches`): `-V` and `-d` go on to the next letter unless `:` (or
   `t:`, `=`) follows, so `-Vpi`, `-dpi` and `-dtpi` edit in place (the reviewer ran them on a scratch
   file); `-F`, `-C` and `-D` take their word only up to whitespace, so only a literal rest without any is
@@ -112,8 +115,8 @@ splits into a second assignment). Each round's fix was a larger grammar (`steady
 - **Restoring a backup**: `cp "$TMPDIR/p.py" src/pkg/parse.py` runs when the target holds no
   uncommitted work; over uncommitted work the owner is asked (the ordinary rule for losing work), not refused.
 - **Causes named, never a rewritten command** (the owner's decision after cut review 3; src/shell/advice.ts):
-  a refusal of a write Orchid can't place names every unknown part of that write (the first refused write
-  on the line, as main reports one), each with a short fixed
+  a refusal of a write Orchid can't place names every unknown part of that write (in the sandboxed checks
+  the first refused write on the line, as main reports one; restricted mode names every one), each with a short fixed
   instruction: an expansion in the target, `~+`/`~-` and an assignment's `~` among them ("write the name
   out, under "$TMPDIR/" or in your worktree"; in restricted mode only the worktree), a quoted `$` (a folder
   named `$TMPDIR`: "write "$TMPDIR/…" in double quotes"), `..` ("name the file without `..`"), a cd that

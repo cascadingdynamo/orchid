@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { shellAuthorityProblem, worktreesRoot, type WorkState } from "../../src/authority/index.js";
@@ -46,7 +47,9 @@ function setup() {
     const d = decidePermission("Bash", { command }, { root, worktree: place, cwd: place, agentId: "w", restricted: true, state: clean }, DEFAULT_CONFIG);
     return d.allow ? undefined : d.reason;
   };
-  return { root, place, tmp, verdict, restricted };
+  /** The unsandboxed hook alone (hookU). */
+  const hook = (template: string): string | undefined => shellAuthorityProblem(template.replaceAll("ROOT", root).replaceAll("PLACE", place), { kind: "worker", root, worktree: place, cwd: place });
+  return { root, place, tmp, verdict, restricted, hook };
 }
 
 const dirty: WorkState = { ...clean, changed: [{ path: "src/pkg/parse.py", status: "M" }, { path: "a.ts", status: "M" }] };
@@ -338,7 +341,7 @@ describe("one write-target reader (#634)", () => {
   }, budget(30_000, "judges a few hundred distinct generated lines through the hook and the supervisor (each parses and walks the line, the supervisor several times); about 2 s on an idle machine"));
 
   it.skipIf(process.platform === "win32")("each instruction, followed on the line it is given for, runs or asks as the job would (cut review 4)", () => {
-    const { verdict, restricted, tmp: own, root } = setup();
+    const { verdict, restricted, hook, tmp: own, root } = setup();
     symlinkSync(root, path.join(own, "ol"));
     // [refused line, the instruction it must give, the line followed as told, what that must get clean and dirty]
     const cases: [string, keyof typeof INSTRUCTIONS, string, "runs" | "asks dirty"][] = [
@@ -380,13 +383,24 @@ describe("one write-target reader (#634)", () => {
       if (!refusal.includes(INSTRUCTIONS[key].say)) wrong.push(`restricted, ${line}: doesn't say ${key} -> ${refusal}`);
       if (restricted(followed) !== undefined) wrong.push(`restricted, followed, refused: ${followed}`);
     }
+    // Cut review 7: a `~` script with a word after it is read as possibly a switch; written out, the path runs everywhere.
+    for (const [line, followed] of [["perl ~/bin/x.pl a.ts", `perl ${homedir()}/bin/x.pl a.ts`], ["cd sub && perl ~/bin/t.pl ../a.ts", `cd sub && perl ${homedir()}/bin/t.pl ../a.ts`]] as const) {
+      for (const refusal of [verdict(line), hook(line)]) if (!refusal?.includes("Write the path out.") || /\$S\b/.test(refusal)) wrong.push(`${line}: no path cause -> ${refusal}`);
+      for (const got of [verdict(followed), verdict(followed, dirty), hook(followed)]) if (got !== undefined) wrong.push(`followed, refused: ${followed} -> ${got}`);
+    }
+    // A quoted `$` is named by the part of the name it is in.
+    for (const [line, part] of [[`echo x > "$TMPDIR"/'$X'/a.ts`, "$X"], ["echo x > '$TMPDIR/a.ts'", "$TMPDIR"], ["echo x > 'sub/$n.txt'", "$n.txt"]] as const) {
+      const refusal = verdict(line) ?? restricted(line) ?? "";
+      if (!refusal.includes(`\`${part}\` is a plain name here`)) wrong.push(`quoted $ not named by its part: ${line} -> ${refusal}`);
+      if (part !== "$TMPDIR" && refusal.includes(INSTRUCTIONS.quotedDollar.say)) wrong.push(`quotedDollar for a later part: ${line}`);
+    }
     // A cd into the temp folder is never joined to (#675): the joined line would write through its link.
     if ((verdict('cd "$TMPDIR/ol"; echo x > a.ts') ?? "").includes(INSTRUCTIONS.joinCd.say)) wrong.push("offers joinCd after a cd into $TMPDIR");
     expect(wrong).toEqual([]);
   });
 
   it.skipIf(process.platform === "win32")("keeps cut review 4's holes closed beside their counterparts", () => {
-    const { root, place, verdict, restricted } = setup();
+    const { root, place, verdict, restricted, hook } = setup();
     writeFileSync(path.join(root, ".git", "hooks", "pre-commit"), "#!/bin/sh\n");
     symlinkSync(path.join(root, ".git", "hooks", "pre-commit"), path.join(place, "hk"));
     const wrong: string[] = [];
@@ -403,11 +417,14 @@ describe("one write-target reader (#634)", () => {
     // and -D take their word only up to whitespace. A double-quoted -e value is one word and stays the value.
     for (const edit of ["perl {,} -pi -e 1 ROOT/.git/hooks/pre-commit", "perl {,} -pi -e 1 hk", "perl -e1 {,} -pi'sub/*' hk; cp x.py sub/hk", "HOME=-pe1; perl ~ -i'sub/*' hk; cp x.py sub/hk", "HOME=; perl ~ -pi -e 1 hk", "export HOME=; perl ~ -pi -e 1 hk", "read HOME < x.py; perl ~ -i -e1 hk", "declare HOME=-pe1; perl ~ -i -e1 hk", "{ HOME=; }; perl ~ -pi -e 1 hk", "(( HOME=0 )); perl ~ -pi -e 1 hk",
       // Cut review 6, hole 1 (the owner's decision: a leading ~ counts only as an -e/-E/-I value or the last word), and hole 2 (`"${!a}"` may split).
-      "case x in x) HOME=-pe1;; esac; perl ~ -i -e1 hk", "until perl ~ -i -e1 hk; do HOME=-pe1; done", "HOME=-pe1 x=$(perl ~ -i -e1 hk)", "HOME= bash -c 'perl ~ -pi -e1 hk'", "function f { perl ~ -pi -e1 hk; }; HOME=; f", "HOME=-pe1 eval 'perl ~ -i -e1 hk'", "HOME=; perl -I ~ x -pi hk", "perl ~/bin/tool.pl a.ts", "cd sub && perl ~/bin/t.pl ../a.ts",
+      "case x in x) HOME=-pe1;; esac; perl ~ -i -e1 hk", "until perl ~ -i -e1 hk; do HOME=-pe1; done", "HOME=-pe1 x=$(perl ~ -i -e1 hk)", "HOME= bash -c 'perl ~ -pi -e1 hk'", "function f { perl ~ -pi -e1 hk; }; HOME=; f", "HOME=-pe1 eval 'perl ~ -i -e1 hk'", "HOME=; perl -I ~ x -pi hk", "shopt -s nullglob; perl -e ~*/x -I -pi hk", "perl -e ~?/x -I -pi hk", "perl -I ~[a]/x -pi -e1 hk", "perl -I ~+*/x -pi -e1 hk", "perl -I ~/lib* -pi -e1 hk", "perl ~/bin/tool.pl a.ts", "cd sub && perl ~/bin/t.pl ../a.ts",
       'set -- 1 -pi; a=@; perl -e "x${!a}" ROOT/.git/hooks/pre-commit -i', 'set -- lib -pi; a=@; perl -I "x${!a}" -e1 ROOT/.git/hooks/pre-commit -i', 'set -- 1 -pi; a=@; perl -e "x${!a}" orchid.config.json -i', 'set -- 1 -pi; a=@; perl -e "x${!a}" hk -i', "PWD=-pe1; perl ~+ -i -e1 hk", "OLDPWD=-pe1; perl ~- -i -e1 hk", "perl -F' -pi' -e1 -- -i hk", "perl -C' -pi' -e 1 hk", "perl -D' -pi' -e 1 hk", 'perl -F" -pisub/*" -e1 hk -i; cp x.py sub/hk', "perl -pe 1 $X -i hk"])
       for (const mode of [verdict, (l: string) => verdict(l, dirty)]) if (mode(edit) === undefined) wrong.push(`allowed: ${edit}`);
     for (const line of ["perl -ne 'print' ~/.bashrc", "perl -I ~/perl5/lib/perl5 x.py", "perl -I ~/lib -e 'print 1'", "perl -Ilib -I ~/lib x.py", "cd sub && perl -I ~/perl5/lib/perl5 ../x.py ../a.ts", 'perl -pe "s/a/$V/" a.ts > "$TMPDIR/o"', "perl -CS -ne 'print' x.py", "perl -pi.bak -e 's/a/b/' src/pkg/*.py", 'perl -pe "s/VERSION/$VERSION/" a.ts > "$TMPDIR/v.ts"', `perl -E "say '$GREETING'" > "$TMPDIR/g.txt"`, `perl -le "print '$USER'"`, 'perl -e "print qq{$HOME\\n}"', 'perl -ne "print if /$P/" a.ts'])
       for (const state of [clean, dirty]) if (verdict(line, state) !== undefined) wrong.push(`refused: ${line} -> ${verdict(line, state)}`);
+    // The `-I ~/…` lines run in the unsandboxed hook too (cut review 7, SHOULD 2); its redirect to "$TMPDIR/…" is the hook's own refusal, as on main.
+    for (const line of ["perl -I ~/perl5/lib/perl5 x.py", "perl -I ~/lib -e 'print 1'", "perl -I ~/lib -e1 hk", "perl -Ilib -I ~/lib x.py", "cd sub && perl -I ~/perl5/lib/perl5 ../x.py ../a.ts", "perl -I ~+/lib x.py"]) if (hook(line) !== undefined) wrong.push(`hookU refuses: ${line} -> ${hook(line)}`);
+    for (const state of [clean, dirty]) if (verdict('perl -I ~/lib t/basic.t > "$TMPDIR/t.txt"', state) !== undefined) wrong.push("refused: perl -I ~/lib t/basic.t > $TMPDIR/t.txt");
     // SHOULD 6: `:~` and `=~` past a `/` are letters, as bash reads them.
     for (const line of ["cp a.ts sub/a:~b", "echo x > sub/x=~y"]) if (verdict(line) !== undefined) wrong.push(`refused: ${line} -> ${verdict(line)}`);
     expect(wrong).toEqual([]);

@@ -971,7 +971,7 @@ function commandProblem(words: string[], at: Where, scope: ShellScope, dynamic?:
     if (file.unplaced && !path.isAbsolute(file.text)) return `\`${name}\` writes ${file.text} from the folder of each file find finds, which Orchid can't place. Use -exec from a known folder, or absolute paths.`;
     const problem = file.lands ? landedProblem(file, at.dir, scope) : file.contents ? contentsProblem(file, at.dir, scope) : writtenProblem(file, at.dir, scope, file.tree === true);
     const into = file.lands ? ` (where it lands in ${file.lands.target.text})` : "";
-    if (problem) return `\`${name}\` writes ${file.text}${into}: ${problem}`;
+    if (problem) return file.why ?? `\`${name}\` writes ${file.text}${into}: ${problem}`;
     if (file.link?.how === "link" && underOrchid(file.text, at.dir, scope.root)) return `\`ln\` makes a link under .orchid/ (${file.text}); agents make no links in Orchid's state. Write the file itself.`;
   }
   return undefined;
