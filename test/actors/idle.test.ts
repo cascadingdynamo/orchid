@@ -4,6 +4,8 @@ import { enterIdle, HOURS, idleLiftText, idleRefusal, idleStatusText, isIdle, RO
 import { forgedAlert, hoursStuckText } from "../../src/daemon.js";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
+import { Ledger } from "../../src/ledger/ledger.js";
+import { nextWork } from "../../src/streams/next.js";
 import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { buildOrchestratorPrompt } from "../../src/orchestrator/prompt.js";
@@ -326,7 +328,11 @@ describe("every instruction to leave Idle names the command that lifts it (#538)
   });
 
   it("a refusal, which does not know the surface, names both commands in every variant", () => {
-    for (const text of [idleRefusal("starting a worker"), idleRefusal("starting a worker", "orchid", false, "09:00"), idleRefusal("starting a worker", "orchid", true), roadmapDoneBrief()]) {
+    const idleLedger = new Ledger(":memory:");
+    enterIdle(idleLedger, "owner");
+    const next = nextWork(idleLedger, DEFAULT_CONFIG, "/nonexistent");
+    expect(next.action).toBe("wait");
+    for (const text of [(next as { reason: string }).reason, idleRefusal("starting a worker"), idleRefusal("starting a worker", "orchid", false, "09:00"), idleRefusal("starting a worker", "orchid", true), roadmapDoneBrief()]) {
       expect(text).toContain("`orchid idle off`");
       expect(text).toContain("/orchid resume");
       expect(text).not.toMatch(/owner resumes/);

@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest";
  */
 
 const ROOT = path.join(__dirname, "..", "..", "src");
-const CLASS = /waits? for resume|until (?:you|the owner) resumes?\b|owner resumes|(?<!\/orchid resume to )turn Idle off|` resumes\./;
+const CLASS = /waits? for resume|waiting for resume|until resumed?\b|\b(?:you|owner)\s+resumes?\b(?! (?:Orchid|the orchestrator))|\bresume it\b|(?<!\/orchid resume to )turn Idle off|` resumes\./;
 const COMMENT = /^\s*(?:\/\/|\*|\/\*)/;
 
 /** Each allowed line: its file, text it holds, and why `orchid resume` (or /orchid resume) lifts what it speaks of. */
@@ -41,7 +41,7 @@ describe("no instruction says 'resume' for a state `orchid resume` does not lift
   });
 
   it("the pattern catches the class's wording and passes the fixed wording", () => {
-    for (const bad of ["say it waits for resume", "until the owner resumes.", "or the owner resumes", "nothing runs until you resume", "then turn Idle off.", "`orchid idle off` resumes."]) expect(bad).toMatch(CLASS);
-    for (const good of ["then send /orchid resume to turn Idle off.", "the owner lifts Idle with `orchid idle off`", "`orchid idle off` turns it off."]) expect(good).not.toMatch(CLASS);
+    for (const bad of ["say it waits for resume", "until the owner resumes.", "or the owner resumes", "nothing runs until you resume", "then turn Idle off.", "`orchid idle off` resumes.", "it stays idle until resumed", "nothing starts until resume", "then resume it", "when you resume", "once you resume", "waiting for resume"]) expect(bad).toMatch(CLASS);
+    for (const good of ["then send /orchid resume to turn Idle off.", "the owner lifts Idle with `orchid idle off`", "`orchid idle off` turns it off.", "when you resume Orchid, the paused work restarts"]) expect(good).not.toMatch(CLASS);
   });
 });
