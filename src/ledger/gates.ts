@@ -20,6 +20,7 @@ import { findingTestTag, regressionTestCheck } from "../bugs/bugs.js";
 import { evidenceCommandGate } from "./evidence-command.js";
 import type { Enforcement, OrchidConfig } from "../config.js";
 import { readGitState, type GitStateReader } from "../git/git-state.js";
+import { sharedReads } from "../git/gate-read.js";
 import { UNREADABLE_DEPENDENCY, type Ledger, type Task } from "./ledger.js";
 import type { Risk, TaskStatus } from "./schema.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
@@ -160,6 +161,11 @@ export function adversarialReview(ledger: Ledger, taskId: string): { verdict: st
 }
 
 export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options: { promoted?: boolean; strict?: boolean } = {}): GateResult {
+  // Every gate asks git for the branch's base and changes: one answer each for the whole judgment (#662).
+  return sharedReads(() => judgeMove(ctx, task, to, options));
+}
+
+function judgeMove(ctx: GateContext, task: Task, to: TaskStatus, options: { promoted?: boolean; strict?: boolean }): GateResult {
   const from = task.status;
   if (from === to) return { ok: true };
   if (to === "blocked" || to === "paused" || to === "dropped" || to === "inbox") return { ok: true };
