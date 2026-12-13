@@ -493,11 +493,16 @@ What happens depends on the files:
 
 | Files | What happens |
 | --- | --- |
-| Ignored files, and the temp folder | Free, apart from `.env` files. For a sandboxed worker this covers anything under `"$TMPDIR/..."`, after `cd "$TMPDIR" &&`, and under a variable the line sets once to `$TMPDIR/...` or `$(mktemp -d)`; only while nothing on the line sets TMPDIR or PATH or may define mktemp another way |
+| Ignored files, and the temp folder | Free, apart from `.env` files. For a sandboxed worker this covers anything under `"$TMPDIR/..."`, after `cd "$TMPDIR" &&`, and, for a redirect or a delete, under a variable the line sets once to `$TMPDIR/...` or `$(mktemp -d)`; only while nothing on the line sets TMPDIR or PATH, may make or move a link, or may define mktemp another way. Copying a backup from there over a file runs, or asks you where the file holds uncommitted work |
 | Tracked files in the main checkout | The archive flow, as before |
 | Uncommitted or untracked files (anything a snapshot shows changed) | Asks you |
 | A sandboxed worker's command whose loss Orchid can't see: files named only when the line runs (`rm "$f"`, `rm *.log`, `> "$f"`), a delete after an `mv`, or a program like `dd`, `patch` or `unzip` | Refused, with what to do instead. A program you listed in `workerBash` asks as before |
 | Anything outside the agent's worktree, the worktree itself, the project, or `.git` | Never |
+
+Every check reads a write's target through one reader (`src/shell/write-target.ts`), with quotes mixed
+as bash mixes them. Where something on the line stops Orchid trusting `$TMPDIR` (`export PATH=...`, a
+move that may put a link there), the refusal names that command and advises running it on its own. A
+refusal's advice, followed as written, runs (`test/authority/refusal-advice.test.ts`).
 
 A `.env` under `node_modules` or `.git` isn't looked for. Orchid can't see what a script or an
 interpreter (`node`, `python`) deletes or writes; snapshots are what covers that.
