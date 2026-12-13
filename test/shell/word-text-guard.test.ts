@@ -140,6 +140,8 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   // Cut review 5: a leading `~` the line may have set to anything ends perl's switches only as the last word.
   { file: "authority/writes.ts", holds: 'a.source.startsWith("~")', why: "advice only: a perl word whose glob source starts with an unmarked ~ gets its own cause" },
   { file: "authority/writes.ts", holds: "const quoted = (t: string) => (/^~[^/\"]*\\//.test(t)", why: "advice only: the instruction's example quotes a word past its leading ~…/" },
+  { file: "authority/writes.ts", holds: "const quotable = (a: Arg) => !/[\"\\\\]/.test(a.text)", why: "advice only: whether the instruction may offer the word in double quotes (a quote, backslash or quoted `$` in it would change it)" },
+  { file: "authority/writes.ts", holds: "return kind && /^~[^/\"]*\\//.test(a.text)", why: "advice only: a ~ word that also splits gets both causes and the written-out path with the rest quoted" },
   { file: "authority/writes.ts", holds: 'if (a.source.startsWith("~") || braceWords(a.source)?.some((w) => w.startsWith("~")) !== false) return k === args.length - 1 && braceWords(a.source)?.length === 1;', why: "perl's reader: a word whose glob source starts with an unmarked ~ (the source, not the text, is read)" },
   { file: "authority/writes.ts", holds: 'files: args.slice(from).filter((a) => !literal(a) || !a.text.startsWith("-"))', why: "perl read as in place where Orchid can't be sure: every word that may be a file is one (a word bash works out counts)" },
   { file: "authority/writes.ts", holds: 'if (c === "V" ? rest.startsWith(":") : /^t?[:=]/.test(rest)) break;', why: "perl's switch letters, in a word already checked literal (perlSwitches)" },

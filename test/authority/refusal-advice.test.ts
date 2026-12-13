@@ -393,6 +393,9 @@ describe("one write-target reader (#634)", () => {
       ["perl -ne 'print' src/$f", 'Put it in double quotes ("src/$f") or put -- before it.', ["perl -ne 'print' \"src/$f\"", "perl -ne 'print' -- src/$f"]],
       ["perl t/$name.t", 'Put it in double quotes ("t/$name.t").', ['perl "t/$name.t"']],
       ["perl -ne 'print' ~/notes/$f.txt", 'Put it in double quotes (~/"notes/$f.txt")', ["perl -ne 'print' ~/\"notes/$f.txt\""]],
+      // Cut review 10, NITs 5 and 6: quotes would turn a glob off or expand a quoted `$`; only -- is offered.
+      ["perl -ne 'print if /TODO/' src/*/$f.ts", "switches, so Orchid reads perl as editing every later word in place. Put -- before it.", ["perl -ne 'print if /TODO/' -- src/*/$f.ts"]],
+      ["perl -ne 'print' '$x'/$f", "switches, so Orchid reads perl as editing every later word in place. Put -- before it.", ["perl -ne 'print' -- '$x'/$f"]],
     ] as const) {
       if (!hook(line)?.includes(says)) wrong.push(`${line}: no split cause -> ${hook(line)}`);
       for (const f of followed) if (hook(f) !== undefined) wrong.push(`followed, refused: ${f} -> ${hook(f)}`);
@@ -404,6 +407,29 @@ describe("one write-target reader (#634)", () => {
       if (!verdict(line)?.includes(says)) wrong.push(`${line}: no perl instruction -> ${verdict(line)}`);
       for (const f of followed) for (const got of [verdict(f), verdict(f, dirty)]) if (got !== undefined) wrong.push(`followed, refused: ${f} -> ${got}`);
     }
+    // Cut review 10, MUST 1: a perl word with no literal head beside a "$TMPDIR/…" redirect; -- before a file word, ./ at a script's start.
+    for (const [line, says, followed] of [
+      [`perl -ne 'print if /TODO/' *.ts > "$TMPDIR/todo.txt"`, "put -- before it", [`perl -ne 'print if /TODO/' -- *.ts > "$TMPDIR/todo.txt"`]],
+      [`find . -name '*.ts' | xargs perl -ne 'print if /TODO/' > "$TMPDIR/todo.txt"`, "the files xargs adds are known only when the line runs, and may be or hide one of perl's switches), so Orchid can't trust `$TMPDIR` on this line: put -- at the end of perl's words", [`find . -name '*.ts' | xargs perl -ne 'print if /TODO/' -- > "$TMPDIR/todo.txt"`]],
+      [`perl -pe 's/a/b/' $f > "$TMPDIR/o.txt"`, "put -- before it", [`perl -pe 's/a/b/' -- $f > "$TMPDIR/o.txt"`]],
+      [`perl -lne 'print' "$@" > "$TMPDIR/o.txt"`, "put -- before it", [`perl -lne 'print' -- "$@" > "$TMPDIR/o.txt"`]],
+      [`for t in t/*.t; do perl -Ilib "$t"; done > "$TMPDIR/t.log"`, 'put ./ at its start ("./$t")', [`for t in t/*.t; do perl -Ilib "./$t"; done > "$TMPDIR/t.log"`]],
+      [`perl $SCRIPT a.ts > "$TMPDIR/o.txt"`, 'put ./ at its start ("./$SCRIPT")', [`perl "./$SCRIPT" a.ts > "$TMPDIR/o.txt"`]],
+      [`perl *.pl a.ts > "$TMPDIR/o.txt"`, "put ./ at its start (./*.pl)", [`perl ./*.pl a.ts > "$TMPDIR/o.txt"`]],
+    ] as const) {
+      for (const state of [clean, dirty]) if (!verdict(line, state)?.includes(says)) wrong.push(`${line}: no working perl instruction -> ${verdict(line, state)}`);
+      for (const f of followed) for (const got of [verdict(f), verdict(f, dirty)]) if (got !== undefined) wrong.push(`followed, refused: ${f} -> ${got}`);
+    }
+    // SHOULD 2: a `~` word that also splits names both causes; written out with the rest quoted, it runs.
+    {
+      const line = "perl ~/bin/$tool.pl a.ts";
+      if (!hook(line)?.includes("it also has an unquoted `$`, and bash may split it into switches") || !hook(line)?.includes('Write the path out in place of `~`, with the rest in double quotes (…/"bin/$tool.pl").')) wrong.push(`${line}: not both causes -> ${hook(line)}`);
+      const f = `perl ${homedir()}/"bin/$tool.pl" a.ts`;
+      for (const got of [hook(f), verdict(f), verdict(f, dirty)]) if (got !== undefined) wrong.push(`followed, refused: ${f} -> ${got}`);
+    }
+    // SHOULD 3: with an explicit -i the write's own refusal follows the cause, so the instruction never promises a run.
+    for (const line of ["perl -i -pe 's/a/b/' src/$f", "perl -pi -e1 src/$f"]) if (!hook(line)?.includes("Judged that way: `perl` writes src/$f: `src/$f` holds a variable")) wrong.push(`${line}: no own text after the cause -> ${hook(line)}`);
+    for (const state of [clean, dirty]) if (!verdict("perl -i -e1 src/$f ROOT/.git/hooks/pre-commit", state)?.includes("Judged that way: `perl` writes")) wrong.push(`perl -i -e1 src/$f .git: no own text -> ${verdict("perl -i -e1 src/$f ROOT/.git/hooks/pre-commit", state)}`);
     // A quoted `$` is named by the part of the name it is in.
     for (const [line, part] of [[`echo x > "$TMPDIR"/'$X'/a.ts`, "$X"], ["echo x > '$TMPDIR/a.ts'", "$TMPDIR"], ["echo x > 'sub/$n.txt'", "$n.txt"]] as const) {
       const refusal = verdict(line) ?? restricted(line) ?? "";
@@ -445,6 +471,10 @@ describe("one write-target reader (#634)", () => {
     for (const edit of everywhere) for (const mode of [verdict, (l: string) => verdict(l, dirty)]) if (mode(edit) === undefined) wrong.push(`allowed: ${edit}`);
     for (const edit of [...everywhere, "HOME=-pi; perl -e1 ~{,+/hk}", "HOME=-pi; perl -mstrict -e1 ~{,+/a.ts}", "HOME=-pi; perl -Iinc -e1 ~{,+/a.ts}", 'X=" -pi hk"; shopt -s nullglob; perl -e1 zz*$X', 'X="q* -pi hk"; perl -e1 zz$X', "perl -e1 zz$X a.ts", 'set -- " -pi hk"; shopt -s nullglob; perl -e1 zz*$1', 'shopt -s nullglob; perl -e1 zz*$(printf " -pi hk")', 'X=" -pi hk"; shopt -s nullglob; perl -Ilib -e1 zz*$X'])
       if (hook(edit) === undefined) wrong.push(`hookU allows: ${edit}`);
+    // Security review cut 10, A: a value with a brace holding a quoted space is two words, the second read as a file.
+    for (const edit of ['HOME=-pi; perl -I ~/"$x"{"a b",c} -e1 hk', 'HOME=-pi; perl -e ~/"$x"{"a b",c} -e1 hk', 'x=-pi; perl -I "$x"{"a b",c} -e1 hk'])
+      for (const mode of [hook, verdict, (l: string) => verdict(l, dirty)]) if (mode(edit) === undefined) wrong.push(`allowed: ${edit}`);
+    for (const line of [`perl -I "lib/$v" -e 'print 1'`, 'perl -I "lib/$v" x.py', `perl -e "print '$x'" a.ts`]) for (const mode of [hook, verdict, (l: string) => verdict(l, dirty)]) if (mode(line) !== undefined) wrong.push(`refused: ${line} -> ${mode(line)}`);
     for (const line of ['cp x.py ~"q"', "perl -e1 ~", "perl -e1 {a.ts,x.py}", 'HOME=-pi; perl -Ilib -e1 {"~",hk}', `perl -ne 'print' "src/$f"`, "perl -ne 'print' -- src/$f", `perl -ne 'print' ~/"$f"`, "perl -ne 'print' a.ts\\`"])
       if (hook(line) !== undefined) wrong.push(`hookU refuses: ${line} -> ${hook(line)}`);
     for (const line of ["perl -e1 ~", "perl -e1 {a.ts,x.py}", 'HOME=-pi; perl -Ilib -e1 {"~",hk}', "perl x.pl $f", 'perl -e1 "$X"']) for (const state of [clean, dirty]) if (verdict(line, state) !== undefined) wrong.push(`refused: ${line} -> ${verdict(line, state)}`);

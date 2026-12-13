@@ -13,6 +13,8 @@
  * an error.
  */
 import { globEscape, LIT } from "./glob.js";
+/** An expansion that may name `@` (`"$@"`, `"${a[@]}"`, `"${!a}"`): several words even in double quotes. */
+export const MAY_NAME_AT = /\$(?:[@]|\{[^}]*@|\{!)/;
 class ShellError extends Error {
 }
 /** Whether a `~` after this much of a word is where bash expands it: after the first `=` of `NAME=`, or a `:` after it. */
@@ -382,7 +384,7 @@ class Parser {
         if (bracket >= 0 && w.source.indexOf("]", bracket) >= 0)
             w.pattern = globbed = true;
         // A tilde makes one word too (`~/"$f"`): only a glob may make several.
-        if (w.expands && !bareExpansion && !w.braces && !globbed && !/\$(?:[@]|\{[^}]*@|\{!)/.test(w.text))
+        if (w.expands && !bareExpansion && !w.braces && !globbed && !MAY_NAME_AT.test(w.text))
             w.single = true;
         return w;
     }

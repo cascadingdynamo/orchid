@@ -1,6 +1,7 @@
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
 import { braceWords, extglobAt, globEscape, globUnescape, hasGlob, LIT, mayExpand, mayExpandPastTilde, mayStartWith, unmarked } from "../shell/glob.js";
+import { MAY_NAME_AT } from "../shell/shell.js";
 import { mayHave, readings, settingValues, surelyHas, type ReadOption } from "../shell/options.js";
 import { flagOnlyWord, readOnlyProblem, sedOnlyPrints } from "../supervisor/readonly.js";
 import { remotePath, remoteWords } from "./remote.js";
@@ -971,20 +972,32 @@ function perlSwitches(args: Arg[]): { inPlace?: Arg; files: Arg[]; why?: string;
   });
   // The word in double quotes, past a leading `~…/`, which quotes would make a letter.
   const quoted = (t: string) => (/^~[^/"]*\//.test(t) ? t.replace(/^(~[^/]*\/)(.*)$/, '$1"$2"') : `"${t}"`);
+  // Double quotes give back the word bash reads: none of its `$` or backticks quoted already, no quote or backslash,
+  // nothing that names `@` (still several words), and no glob (quotes would turn it off).
+  const quotable = (a: Arg) => !/["\\]/.test(a.text) && !a.source.includes(LIT + "$") && !a.source.includes(LIT + "`") && !MAY_NAME_AT.test(a.text) && !hasGlob(a.source);
   // A word bash works out where perl still reads switches; a leading `~` has its own cause and fix. Read as the
   // path it most likely is, an in-place switch before it still edits the later words (`sure`): their own refusals hold.
-  const unknownWord = (a: Arg) =>
+  const unknownWord = (a: Arg) => {
+    const sure = inPlace !== undefined ? { sure: { inPlace, files: args.slice(script ? k : k + 1) } } : {};
+    const kind = splits(a) ? (a.source[unmarked(a.source, "$`")] === "$" ? "`$`" : "backtick") : "";
     // Double quotes keep it one word; past a leading `~…/` (a tilde word counts only as the last word).
-    splits(a) && !a.made && (a.source.startsWith("~") ? k === args.length - 1 && /^~[^/"]*\//.test(a.text) : !mayStartWith(a.source, "-"))
-      ? unsure(`\`${a.text}\` has an unquoted ${a.source[unmarked(a.source, "$`")] === "$" ? "\`$\`" : "backtick"} where perl still reads switches, and bash may split it into switches`, k, `Put it in double quotes (${quoted(a.text)})${script ? " or put -- before it" : ""}.`)
-      : a.source.startsWith("~")
-      ? {
-          ...unsure(`\`${a.text}\` stands where perl still reads switches, and bash makes it from HOME, PWD or OLDPWD, which the line may set to a switch or to nothing`, k, "Write the path out."),
-          ...(inPlace !== undefined ? { sure: { inPlace, files: args.slice(script ? k : k + 1) } } : {}),
-        }
-      : script && !a.made && a.single === true
-        ? unsure(`\`${a.text}\` is known only when the line runs, and may start with \`-\`, which perl reads as a switch`, k, "Put -- before it.")
-        : unsure(`\`${a.text}\` is known only when the line runs, and may be or hide one of perl's switches`);
+    if (kind && !a.made && (a.source.startsWith("~") ? k === args.length - 1 && /^~[^/"]*\//.test(a.text) : !mayStartWith(a.source, "-")))
+      return { ...unsure(`\`${a.text}\` has an unquoted ${kind} where perl still reads switches, and bash may split it into switches`, k, script && !quotable(a) ? "Put -- before it." : `Put it in double quotes (${quoted(a.text)})${script ? " or put -- before it" : ""}.`), ...sure };
+    if (a.source.startsWith("~")) {
+      const why = `\`${a.text}\` stands where perl still reads switches, and bash makes it from HOME, PWD or OLDPWD, which the line may set to a switch or to nothing`;
+      const home = /^~[^/"]*/.exec(a.text)![0];
+      return kind && /^~[^/"]*\//.test(a.text)
+        ? { ...unsure(`${why}; it also has an unquoted ${kind}, and bash may split it into switches`, k, `Write the path out in place of \`${home}\`, with the rest in double quotes (${quoted(a.text).replace(home, "…")}).`), ...sure }
+        : { ...unsure(why, k, "Write the path out."), ...sure };
+    }
+    if (script && !a.made && a.single === true) return { ...unsure(`\`${a.text}\` is known only when the line runs, and may start with \`-\`, which perl reads as a switch`, k, "Put -- before it."), ...sure };
+    const what = a.text === "<stdin>" ? "the files xargs adds are" : `\`${a.text}\` is`;
+    const why = `${what} known only when the line runs, and may be or hide one of perl's switches`;
+    // A file word ends the switches after --; the script word (where -- isn't read as ending them) after a leading ./.
+    if (script) return { ...unsure(why, k, a.made ? "Put -- at the end of perl's words (xargs adds the files after it)." : "Put -- before it."), ...sure };
+    const dotted = a.made ? undefined : hasGlob(a.source) ? (kind ? undefined : `./${a.text}`) : quotable(a) ? `"./${a.text}"` : undefined;
+    return { ...unsure(why, k, dotted ? `Put ./ at its start (${dotted}).` : undefined), ...sure };
+  };
   let inPlace: Arg | undefined;
   let script = false;
   let k = 0;
@@ -1026,7 +1039,7 @@ function perlSwitches(args: Arg[]): { inPlace?: Arg; files: Arg[]; why?: string;
         if (c !== "I") script = true;
         if (rest === "") {
           const value = args[++k];
-          if (!literal(value) && !(value?.single === true && !value.made) && !tildeValue(value)) return unsure(`the word after \`${t}\` is known only when the line runs`, k + 1);
+          if (!literal(value) && !(value?.single === true && !value.made && braceWords(value.source)?.length === 1) && !tildeValue(value)) return unsure(`the word after \`${t}\` is known only when the line runs`, k + 1);
         }
         break;
       } else if (!PERL_FLAGS.has(c)) return unsure(`Orchid doesn't read perl's switch \`-${c}\` in \`${t}\``);

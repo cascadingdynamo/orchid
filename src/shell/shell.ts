@@ -42,6 +42,9 @@ export interface Word {
   opaque?: boolean;
 }
 
+/** An expansion that may name `@` (`"$@"`, `"${a[@]}"`, `"${!a}"`): several words even in double quotes. */
+export const MAY_NAME_AT = /\$(?:[@]|\{[^}]*@|\{!)/;
+
 export interface Redirect {
   op: RedirectOp;
   /** The descriptor written before the operator (`2>`), if any. */
@@ -445,7 +448,7 @@ class Parser {
     }
     if (bracket >= 0 && w.source.indexOf("]", bracket) >= 0) w.pattern = globbed = true;
     // A tilde makes one word too (`~/"$f"`): only a glob may make several.
-    if (w.expands && !bareExpansion && !w.braces && !globbed && !/\$(?:[@]|\{[^}]*@|\{!)/.test(w.text)) w.single = true;
+    if (w.expands && !bareExpansion && !w.braces && !globbed && !MAY_NAME_AT.test(w.text)) w.single = true;
     return w;
   }
 
