@@ -3,7 +3,7 @@ import { SetupProblem } from "./setup/setup-problem.js";
 import { forgeProblem, projectForge, requireForge } from "./forge/forge.js";
 import { timedRunner } from "./forge/cli.js";
 import { verifiedBase } from "./authority/real-base.js";
-import { DeadlineError, DISCORD_SKIPPED_KEY, startDeadlineMs, within } from "./process/deadline.js";
+import { DeadlineError, DISCORD_SKIPPED_KEY, passDeadlineMs, startDeadlineMs, within } from "./process/deadline.js";
 import type { PullRequests } from "./forge/pulls.js";
 import type { CiSource } from "./github/ci.js";
 import { baseOf, landsLocally, releaseGates, remoteOf } from "./streams/merge.js";
@@ -671,7 +671,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       } else if (config.github && !options.issues && !projectForge(entry.root, config)) {
         log(`[${entry.name}] Issue sync is off: ${forgeProblem(entry.root, config)}.`);
       } else if (config.github) {
-        const source = options.issues ? options.issues(config.github.repo) : projectForge(entry.root, config)!.issues();
+        const source = options.issues ? options.issues(config.github.repo) : projectForge(entry.root, config, timedRunner(passDeadlineMs()))!.issues();
         let lastSkipped = "";
         let busy = false;
         sync = async () => {
@@ -681,7 +681,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             // Re-read the config and roadmap each pass, so edits apply without a restart.
             const cfg = configOf({ entry, project, bot });
             if (!cfg || !actorRuns(project.ledger, cfg, "githubSync")) return;
-            const r = await syncGitHub(project.ledger, cfg, source, recordOptions(project.paths.root, cfg, options.board));
+            const r = await syncGitHub(project.ledger, cfg, source, recordOptions(project.paths.root, cfg, options.board, timedRunner(passDeadlineMs())));
             // A step that keeps failing (no project scope, say) is logged once, not every pass.
             const skipped = r.skipped.join("\n");
             const changed = r.added.length + r.dropped.length + r.promoted.length + r.closed.length + r.created.length + r.closedIssues.length + r.reopened.length + r.milestones.length + r.epics.length + r.prLinks.length;
@@ -822,10 +822,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
                 viaOrchid: cfg.attribution.orchid,
                 setup: cfg.worktreeSetup,
                 compare: projectForge(root, cfg)?.compareUrl,
-                publisher: options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg)?.releases(),
+                publisher: options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg, timedRunner(passDeadlineMs()))?.releases(),
                 docs: () => blockingDocFindings(checkDocs(root, cfg.docs, { base: baseOf(cfg) })).map((f) => ({ file: f.file, message: f.message })),
                 ...releaseGates(root, cfg, () => {
-                  const forge = options.forge?.(root) ?? requireForge(root, cfg);
+                  const forge = options.forge?.(root) ?? requireForge(root, cfg, timedRunner(passDeadlineMs()));
                   return { pulls: forge.pulls(), ci: forge.ci() };
                 }),
                 ledger: r.project.ledger,
@@ -1103,7 +1103,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             const landOn = actorRuns(r.project.ledger, cfg, "autoLand");
             const releasesOn = actorRuns(r.project.ledger, cfg, "releases") && pendingReleases(r.project.ledger).some((p) => p.status === "open" || p.status === "merged");
             if (!landOn && !releasesOn) continue;
-            const forge = options.forge ? options.forge(root) : projectForge(root, cfg);
+            // Each forge call with a deadline (#686): a hung gh fails this pass, and the next one tries again.
+            const forge = options.forge ? options.forge(root) : projectForge(root, cfg, timedRunner(passDeadlineMs()));
             if (!forge) continue;
             // One check for the whole pass (#89): while main here is past the forge's main, nothing
             // lands or releases, said once per problem rather than once per waiting stream.
@@ -1126,7 +1127,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             if (releasesOn) {
               // Merged when green, then tagged and published.
               const repo = cfg.github?.repo;
-              const publisher = options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg)?.releases();
+              const publisher = options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg, timedRunner(passDeadlineMs()))?.releases();
               for (const line of await completeReleases({ ledger: r.project.ledger, root, shell: options.shell ?? realShell, config: cfg, pulls: forge.pulls(), ci: forge.ci(), publisher })) {
                 act(r, "releases", line);
                 void r.bot?.alert(line);
@@ -1162,7 +1163,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           r.project.ledger.setSetting("branches.tidied", new Date(now).toISOString());
           const root = r.project.paths.root;
           const owned = orchidBranches(r.project.ledger);
-          const forge = options.forge ? options.forge(root) : projectForge(root, cfg);
+          const forge = options.forge ? options.forge(root) : projectForge(root, cfg, timedRunner(passDeadlineMs()));
           const openPr = forge ? await openPrBranches(forge.pulls(), owned.keys()) : undefined;
           const report = tidyBranches({ root, remote: remoteOf(cfg), base: baseOf(cfg), inUse: placesInUse(r.project.ledger) }, { days: cfg.branches.archiveAfterDays, owned, openPr, keep: liveBranches(r.project.ledger), localOnly: spikeBranches(r.project.ledger), now, record: ledgerRecorder(r.project.ledger) });
           if (report.done.length || report.left.length) {
@@ -1208,7 +1209,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // Where issues sync, the sync's own pass asks, with the forge's answers.
         if (!cfg || (r.syncIssues && actorRuns(r.project.ledger, cfg, "githubSync"))) continue;
         try {
-          const issues = options.issues && cfg.github ? options.issues(cfg.github.repo) : projectForge(r.project.paths.root, cfg)?.issues();
+          const issues = options.issues && cfg.github ? options.issues(cfg.github.repo) : projectForge(r.project.paths.root, cfg, timedRunner(passDeadlineMs()))?.issues();
           await roadmapPass(r, cfg, issues ? (n) => issues.get(n, { strict: true }) : undefined);
         } catch (err) {
           log(`[${r.entry.name}] could not check whether the roadmap is done: ${(err as Error).message}`);

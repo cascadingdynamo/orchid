@@ -6,7 +6,8 @@ import { startDaemon } from "../../src/daemon.js";
 import { START_NO_DISCORD } from "../../src/ledger/answer-how.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { timedRunner } from "../../src/forge/cli.js";
-import { setStartDeadline, START_DEADLINE_MS, within } from "../../src/process/deadline.js";
+import { PASS_DEADLINE_MS, setPassDeadline, setStartDeadline, START_DEADLINE_MS, within } from "../../src/process/deadline.js";
+import { setTerminalForTests } from "../../src/shell/process-tree.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { git, tempDir, tempRepo, testEnv } from "../helpers.js";
 import { budget } from "../time-budget.js";
@@ -53,6 +54,28 @@ class SilentDiscord extends FakeChatClient {
     this.disconnects++;
     await super.disconnect();
   }
+}
+
+/**
+ * A GitHub project whose `gh` is the given script, with the start's and the passes' deadlines short.
+ * Issue sync in dry-run unless `sync`, so only the start's gh call runs.
+ */
+function githubProject(script: (head: string) => string, sync = false) {
+  const repo = tempRepo();
+  git(repo, "remote", "add", "origin", "https://github.com/example/demo.git");
+  writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ github: { repo: "example/demo", dryRun: !sync } }));
+  const bin = path.join(tempDir(), "bin");
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, "gh"), script(git(repo, "rev-parse", "HEAD")));
+  chmodSync(path.join(bin, "gh"), 0o755);
+  const was = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${was}`;
+  const backs = [setStartDeadline(SHORT), setPassDeadline(SHORT), setTerminalForTests(false)];
+  restore = () => {
+    process.env.PATH = was;
+    backs.forEach((b) => b());
+  };
+  return repo;
 }
 
 describe("every call the start waits on outside the process has a deadline (#526)", () => {
@@ -181,25 +204,6 @@ describe("every call the start waits on outside the process has a deadline (#526
   });
 
   describe.skipIf(process.platform === "win32")("with a stand-in gh on PATH", () => {
-    /** A GitHub project whose `gh` is the given script; issue sync in dry-run, so only the start's gh call runs. */
-    function githubProject(script: (head: string) => string) {
-      const repo = tempRepo();
-      git(repo, "remote", "add", "origin", "https://github.com/example/demo.git");
-      writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ github: { repo: "example/demo", dryRun: true } }));
-      const bin = path.join(tempDir(), "bin");
-      mkdirSync(bin);
-      writeFileSync(path.join(bin, "gh"), script(git(repo, "rev-parse", "HEAD")));
-      chmodSync(path.join(bin, "gh"), 0o755);
-      const was = process.env.PATH;
-      process.env.PATH = `${bin}${path.delimiter}${was}`;
-      const back = setStartDeadline(SHORT);
-      restore = () => {
-        process.env.PATH = was;
-        back();
-      };
-      return repo;
-    }
-
     it("starts, saying gh did not answer, when gh never answers (and ignores SIGTERM)", async () => {
       const repo = githubProject(() => `#!/bin/sh\ntrap "" INT TERM\nexec sleep 600\n`);
       const lines: string[] = [];
@@ -251,5 +255,129 @@ describe("every call the start waits on outside the process has a deadline (#526
       expect(child).toBeGreaterThan(0);
       expect(alive()).toBe(false);
     });
+
+    it("timedRunner in a terminal answers at the deadline though a wrapper gh's child holds its output, and says the child may still run", async () => {
+      const pidFile = path.join(tempDir(), "child.pid");
+      githubProject(() => `#!/bin/sh\ntrap "" TERM\nsleep 600 &\necho $! > '${pidFile}'\nwait\n`);
+      // In a terminal gh stays in Orchid's group, so a Ctrl+C reaches it; its group is not Orchid's to kill.
+      const back = setTerminalForTests(true);
+      const started = Date.now();
+      try {
+        await expect(timedRunner(SHORT)("gh", ["api"])).rejects.toThrow(`gh api did not answer within ${SHORT / 1000}s; Orchid stopped it (what it started may still be running (Orchid runs in a terminal, so it stops only the program itself))`);
+        expect(Date.now() - started).toBeLessThan(3000);
+      } finally {
+        back();
+        // The sleep this test's stand-in started, by its own pid.
+        process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL");
+      }
+    });
   });
+});
+
+/**
+ * The class these guard (#686): a background pass that awaits the forge's CLI with no deadline, so
+ * one hung gh keeps its busy flag set and the pass never runs again, saying nothing. The passes' gh
+ * calls run through timedRunner(passDeadlineMs()); with that removed, these tests hang and fail.
+ */
+describe.skipIf(process.platform === "win32")("a background pass whose gh never answers ends within its deadline and runs again (#686)", () => {
+  /** A gh that never answers (and ignores SIGTERM), writing each call to a file first. */
+  const silent = (calls: string) => () => `#!/bin/sh\necho "$*" >> '${calls}'\ntrap "" INT TERM\nexec sleep 600\n`;
+  /** A gh that answers: main's head for the ref, an empty list for anything else. */
+  const answering = (calls: string) => (head: string) => `#!/bin/sh\necho "$*" >> '${calls}'\ncase "$*" in *git/ref/heads/*) echo '{"object":{"sha":"${head}","type":"commit"}}';; *) echo '[]';; esac\n`;
+  const count = (calls: string) => readFileSync(calls, "utf8").split("\n").filter(Boolean).length;
+  const timed = async (work: () => Promise<void>) => {
+    const started = Date.now();
+    await work();
+    return Date.now() - started;
+  };
+  const until = async (ok: () => boolean) => {
+    for (let i = 0; i < 100 && !ok(); i++) await new Promise((r) => setTimeout(r, 50));
+  };
+
+  it("keeps the passes' deadline at 5 minutes, longer than the start's: a big issue list or a merge can take that long", () => {
+    expect(PASS_DEADLINE_MS).toBe(300_000);
+    expect(PASS_DEADLINE_MS).toBeGreaterThan(START_DEADLINE_MS);
+  });
+
+  it("every forge the daemon's passes build after the start goes through timedRunner(passDeadlineMs())", () => {
+    // Name-based (it cannot see a forge class's own default execRunner, or a forge made in another
+    // file and passed in): a new projectForge/requireForge/recordOptions call here fails until timed.
+    const text = readFileSync(path.join(import.meta.dirname, "..", "..", "src", "daemon.ts"), "utf8");
+    const calls = text.split("\n").filter((l) => /\b(projectForge|requireForge|recordOptions)\(/.test(l));
+    const NO_CALL = [
+      "!projectForge(entry.root, config)) {", // only whether a forge is configured
+      "compare: projectForge(root, cfg)?.compareUrl,", // builds a URL, runs nothing
+      "projectForge(entry.root, config, timedRunner(startDeadlineMs()))", // the start's, guarded above
+    ];
+    expect(calls.filter((l) => !l.includes("timedRunner(passDeadlineMs())") && !NO_CALL.some((n) => l.includes(n)))).toEqual([]);
+    expect(calls.length).toBeGreaterThanOrEqual(8);
+  });
+
+  it("the land pass ends at the deadline when gh never answers, says so once, and checks again on the next pass", async () => {
+    const calls = path.join(tempDir(), "calls");
+    const repo = githubProject(silent(calls));
+    const lines: string[] = [];
+    const daemon = await startDaemon({ projects: [{ name: "app", root: repo, supervise: false }], runner: new FakeSessionRunner(), ...quiet, log: (l) => lines.push(l) });
+    try {
+      expect(await timed(() => daemon.land())).toBeLessThan(5000);
+      const said = lines.filter((l) => l.includes("did not answer"));
+      expect(said).toEqual([`[app] Nothing lands or releases: Orchid can't read where main really is: asking the forge failed (gh api -X GET repos/example/demo/git/ref/heads/main did not answer within ${SHORT / 1000}s; Orchid stopped it).`]);
+      const first = count(calls);
+      expect(await timed(() => daemon.land())).toBeLessThan(5000);
+      // Run again, not held by the first: gh asked again, and the same problem not said twice.
+      expect(count(calls)).toBeGreaterThan(first);
+      expect(lines.filter((l) => l.includes("did not answer"))).toEqual(said);
+    } finally {
+      await daemon.stop();
+    }
+  }, budget(20_000, "starts a daemon on a temp repo and runs two land passes"));
+
+  it("the land pass reads main and goes on when gh answers", async () => {
+    const calls = path.join(tempDir(), "calls");
+    const repo = githubProject(answering(calls));
+    const lines: string[] = [];
+    const daemon = await startDaemon({ projects: [{ name: "app", root: repo, supervise: false }], runner: new FakeSessionRunner(), ...quiet, log: (l) => lines.push(l) });
+    try {
+      await daemon.land();
+      expect(lines.join("\n")).not.toMatch(/did not answer|Nothing lands|landing pass failed/);
+      expect(readFileSync(calls, "utf8")).toContain("git/ref/heads/main");
+    } finally {
+      await daemon.stop();
+    }
+  }, budget(20_000, "starts a daemon on a temp repo"));
+
+  it("the issue sync ends at the deadline when gh never answers, says which command, and runs again on the next pass", async () => {
+    const calls = path.join(tempDir(), "calls");
+    const repo = githubProject(silent(calls), true);
+    const lines: string[] = [];
+    const daemon = await startDaemon({ projects: [{ name: "app", root: repo, supervise: false }], runner: new FakeSessionRunner(), ...quiet, log: (l) => lines.push(l) });
+    const failed = () => lines.filter((l) => l.startsWith("[app] GitHub sync failed: "));
+    try {
+      // The start's own sync (started with `void`).
+      await until(() => failed().length > 0);
+      expect(failed()).toHaveLength(1);
+      expect(failed()[0]).toMatch(new RegExp(`^\\[app\\] GitHub sync failed: gh api -X GET repos/example/demo/issues .* did not answer within ${SHORT / 1000}s; Orchid stopped it$`));
+      const first = count(calls);
+      // The next pass is not held by the first one's busy flag.
+      expect(await timed(() => daemon.projects[0]!.syncIssues!())).toBeLessThan(5000);
+      expect(count(calls)).toBeGreaterThan(first);
+      expect(failed()).toHaveLength(2);
+    } finally {
+      await daemon.stop();
+    }
+  }, budget(20_000, "starts a daemon on a temp repo and runs two issue syncs"));
+
+  it("the issue sync runs with nothing about a deadline when gh answers", async () => {
+    const calls = path.join(tempDir(), "calls");
+    const repo = githubProject(answering(calls), true);
+    const lines: string[] = [];
+    const daemon = await startDaemon({ projects: [{ name: "app", root: repo, supervise: false }], runner: new FakeSessionRunner(), ...quiet, log: (l) => lines.push(l) });
+    try {
+      await daemon.projects[0]!.syncIssues!();
+      expect(readFileSync(calls, "utf8")).toContain("repos/example/demo/issues");
+      expect(lines.join("\n")).not.toMatch(/did not answer|GitHub sync failed/);
+    } finally {
+      await daemon.stop();
+    }
+  }, budget(20_000, "starts a daemon on a temp repo"));
 });

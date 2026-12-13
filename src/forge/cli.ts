@@ -7,7 +7,7 @@ import { urlAccepted } from "../git/remote-url.js";
 import { parseGitArgs } from "../authority/git-args.js";
 import { programPath } from "../fs/program.js";
 import { noAnswer } from "../process/deadline.js";
-import { stopLeftovers } from "../shell/process-tree.js";
+import { ownGroup, stopLeftovers } from "../shell/process-tree.js";
 
 /**
  * The one way Orchid reaches its forge (issue #80): every gh, glab and tea Orchid runs goes through
@@ -54,17 +54,19 @@ export const execRunner: CliRunner = async (bin, args) => (await exec(programPat
 /**
  * execRunner with a deadline (#526): a CLI that has not answered in `ms` is stopped with SIGKILL
  * (a stuck one may ignore SIGTERM) and the call fails with plain words naming it. What it started
- * goes too (src/shell/process-tree.ts): on POSIX it runs in a process group of its own, which is
- * stopped whole, even in a terminal (unlike git, it asks nothing there, and a Ctrl+C during the
- * start waits for the start anyway); on Windows its descendants are found and stopped. The start
- * path's forge calls run through this, so a stalled network or a stuck gh never holds the start.
+ * goes too (src/shell/process-tree.ts), as with git: on POSIX with no terminal it runs in a process
+ * group of its own, stopped whole; in a terminal it stays in Orchid's group, so a Ctrl+C reaches it
+ * (a background pass's gh would otherwise hold the stop until its deadline), and what it started is
+ * not waited for; on Windows its descendants are found and stopped. The start path's forge calls
+ * (startDeadlineMs) and the background passes' (passDeadlineMs, #686) run through this, so a
+ * stalled network or a stuck gh never holds the start, nor stops a pass for good.
  */
 export const timedRunner =
   (ms: number): CliRunner =>
   (bin, args) =>
     new Promise((resolve, reject) => {
       // spawn, not execFile: execFile drops `detached`, so it can't give the CLI a group of its own.
-      const group = process.platform !== "win32";
+      const group = ownGroup();
       const startedAt = Date.now();
       const child = spawn(programPath(bin), args, { env: forgeEnv(bin), detached: group, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
       const out: Buffer[] = [];
@@ -82,6 +84,9 @@ export const timedRunner =
         if (!stopped) return;
         const left = stopLeftovers(child.pid, startedAt, group);
         if (!left.gone) stopped = `${stopped} (${left.note})`;
+        // A child left running may hold the output open: the call answers now, not when it ends.
+        child.stdout.destroy();
+        child.stderr.destroy();
       });
       const timer = setTimeout(() => stop(`${noAnswer(`${path.basename(bin)} ${args.join(" ")}`, ms)}; Orchid stopped it`), ms);
       const take = (into: Buffer[]) => (d: Buffer) => {
