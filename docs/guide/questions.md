@@ -38,8 +38,8 @@ One message pinned in #inbox lists only what blocks on you right now: the exact 
 reject, Pick one, Press **Open web over the cap**...), what it unblocks, and a link to the
 question. It also lists finished streams waiting for your merge, only those you land (on local
 main, by ✅; not ones Orchid or the orchestrator merges through a PR), linking their post once it
-is up; one with no commit whose checks passed yet (its last task forced done), saying to finish a
-task in it first; a merge you approved that waits on you (a rebase under way, your files in the
+is up; one with no commit whose checks passed (finished before v0.6.3, or its last task called done
+while it had no worktree of its own), naming its task to make ready again or to run tests for; a merge you approved that waits on you (a rebase under way, your files in the
 way, a review correction in the inbox) with the reason and a link to its #alerts post; and
 blocked tasks the orchestrator has not asked about yet, linking the stream's thread. Its count is the one the
 bot's status, the board and `/orchid status` give. It is edited in place, never reposted, and says

@@ -91,7 +91,7 @@ describe("Waiting on you, one source for Discord's pin and the dashboard", () =>
     ledger.addStream({ id: "dropped", display_name: "dropped", lane: "feature" });
     ledger.addTask({ id: "dropped-1", title: "Work", stream_id: "dropped", status: "dropped" });
     noteBuilt(ledger, "dropped", "1111111111111111111111111111111111111111");
-    // No commit whose checks passed (its last task forced done): listed with why it can't merge and what to do.
+    // No commit whose checks passed (finished before v0.6.3 kept one): listed with why it can't merge and the moves that make one.
     finished("unbuilt", false);
     // ✅'d and landing, or held where the stream or Orchid has the next move: nothing for the owner.
     finished("approved");
@@ -113,7 +113,7 @@ describe("Waiting on you, one source for Discord's pin and the dashboard", () =>
     const pin = waitingItems(entries, ledger, links, "inbox", "orch", "alerts").map((i) => `${i.action} (${i.where})`);
     expect(pin).toEqual([
       "Merge **ready**: waiting for its post (#orchestrator)",
-      "**unbuilt** is not merged yet: Orchid has no record of the commit its checks passed on: finish a task in it first. (#orchestrator)",
+      "**unbuilt** is not merged yet: Orchid has no record of a commit whose checks passed: make a task in it ready again (`orchid task update unbuilt-1 --status ready`) and a worker finishes it, or run its tests on the branch (`orchid run test --task unbuilt-1 -- <test command>` in its worktree). (#orchestrator)",
       "**ownerheld** is not merged yet: You are in the middle of a Git rebase. Finish or abort it; Orchid retries the merge on its next landing check while it runs. ([its alert](<https://discord.test/alerts/m-alert>))",
       "**premerge** is not merged yet: stream premerge waits for your decision on T9: a correction the blind review found before merge, waiting in the inbox. (#alerts)",
     ]);

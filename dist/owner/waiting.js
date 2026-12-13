@@ -53,8 +53,16 @@ function ownerLands(root, config) {
     }
 }
 const UNSURE = Symbol("git could not be read");
-/** Why a finished stream with no built commit can't merge, and what to do: `orchid stream merge`'s words (src/cli/app.ts). */
-export const UNBUILT = "Orchid has no record of the commit its checks passed on: finish a task in it first.";
+/**
+ * Why a finished stream with no built commit can't merge, and the two moves that make one, with its task:
+ * the owner's line, Discord's merge post and `orchid stream merge` all say this. (`orchid task done` on a
+ * done task records nothing.)
+ */
+export function unbuiltText(ledger, stream) {
+    const id = ledger.streamTasks(stream).filter((t) => t.status === "done").at(-1)?.id ?? "<task>";
+    const place = ledger.getStream(stream)?.worktree ?? "its worktree";
+    return `Orchid has no record of a commit whose checks passed: make a task in it ready again (\`orchid task update ${id} --status ready\`) and a worker finishes it, or run its tests on the branch (\`orchid run test --task ${id} -- <test command>\` in ${place}).`;
+}
 /** Everything that waits on the owner now, in collection order. */
 export function waitingOnOwner(src, now = Date.now()) {
     const { ledger } = src;
@@ -97,9 +105,9 @@ export function waitingOnOwner(src, now = Date.now()) {
             held = firstLine(hold.text);
         }
         else if (src.root !== undefined && !builtCommit(ledger, src.root, s.id)) {
-            // No commit whose checks passed (its last task forced done, say): it can't merge yet, and the owner is told why, as `orchid stream merge` says.
+            // No commit whose checks passed (finished before v0.6.3 kept one, or its last task done with no worktree of its own): it can't merge yet, and the owner is told why and what to do.
             // shortcut: a stream finished before Orchid kept its built commit reads git here on each look; cache it if such streams linger.
-            held = UNBUILT;
+            held = unbuiltText(ledger, s.id);
         }
         const post = ledger.getSetting(SETTING_MERGE_POST(s.id)) ?? undefined;
         const alert = held ? (ledger.getSetting(SETTING_HELD_POST(s.id)) ?? undefined) : undefined;

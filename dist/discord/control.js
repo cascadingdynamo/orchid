@@ -25,6 +25,7 @@ import { DISCORD_OWNER_LABEL, withOwnerInteraction } from "../authority/applied.
 import { FORUM_TAGS, streamState, streamTags, tagIdsFor, taskTags, tasksWaitingOnOwner } from "./forum-tags.js";
 import { answerBadge, answerFromReply, fromSelectValue, questionButtons, questionText, selectOptions } from "./question-view.js";
 import { SETTING_HELD_POST, SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from "./waiting.js";
+import { unbuiltText } from "../owner/waiting.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { activeEditor, idleWork, nextWork, usageBudget, holdsSlot, awaitingMerge } from "../streams/next.js";
 import { integrationPressure, pressureLines, waitLabel } from "../streams/pressure.js";
@@ -1223,7 +1224,7 @@ export class ControlBot {
             else if (sha)
                 post = await this.postWithShortcut(`${head} React ✅ and Orchid merges commit ${sha.slice(0, 7)} into main.`, "✅", { action: "merge", stream: stream.id, sha });
             else
-                post = await this.sendOrchestrator(`${head} Orchid can't merge it yet: it has no record of a commit whose checks passed, so a task in it has to be finished again.`);
+                post = await this.sendOrchestrator(`${head} Orchid can't merge it yet. ${unbuiltText(this.ledger, stream.id)}`);
             // One Discord did not take is offered again, after 2 s, then twice as long each time up to 5 min (one error logged per try);
             // one it took is what the pin links (src/discord/waiting.ts).
             if (!post) {

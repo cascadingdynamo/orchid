@@ -123,7 +123,7 @@ import { LINE_BREAK, readText, rewriteText } from "../text/lines.js";
 import { spawnProblem } from "../supervisor/spawn.js";
 import { refuseWorker, WorkerRefused } from "../supervisor/workers.js";
 import { ownerStateOutside } from "../owner/snapshot.js";
-import { UNBUILT } from "../owner/waiting.js";
+import { unbuiltText } from "../owner/waiting.js";
 async function readStdin() {
     const chunks = [];
     for await (const chunk of process.stdin)
@@ -1874,7 +1874,7 @@ export async function runCli(argv, deps) {
             requireOwner(who(), "stream.merged");
             const r = sha ? landLocally({ ledger: p.ledger, root: p.paths.root, config }, name, sha) : undefined;
             if (!r?.merged) {
-                deps.err(`Refused: ${name} is not merged. ${r ? r.hold.text.replace(/question #(\d+)\)\./, "question #$1). Answer it with `orchid question answer $1 approve`, then run this again.") : UNBUILT}`);
+                deps.err(`Refused: ${name} is not merged. ${r ? r.hold.text.replace(/question #(\d+)\)\./, "question #$1). Answer it with `orchid question answer $1 approve`, then run this again.") : unbuiltText(p.ledger, name)}`);
                 taskExit = 1;
                 return;
             }

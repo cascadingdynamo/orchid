@@ -13,7 +13,7 @@ import { waitingItems, waitingText } from "../../src/discord/waiting.js";
 import { gitsStarted } from "../../src/git/process.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { OWNER_STATE_SETTING, holdShort, keepOwnerState, ownerState, ownerWaiting, ownerStateOf, type StateInput } from "../../src/owner/snapshot.js";
-import type { WaitingEntry } from "../../src/owner/waiting.js";
+import { unbuiltText, type WaitingEntry } from "../../src/owner/waiting.js";
 import { workSummary } from "../../src/schedule/summary.js";
 import { noteBuilt } from "../../src/streams/local-land.js";
 import type { Budget } from "../../src/streams/usage.js";
@@ -249,16 +249,19 @@ describe("every surface prints the one owner state (#539)", () => {
       await h.daemon.stop();
     }
 
-    // Local landing with no commit whose checks passed (its last task forced done): it can't merge yet, and the owner is told why and what to do, as `orchid stream merge` says.
+    // Local landing with no commit whose checks passed (finished before v0.6.3 kept one): it can't merge yet, and the owner is told why and the moves that make one, as `orchid stream merge` says.
     const unbuilt = new FakeChatClient(CHANS, ["tasks"]);
     const u = await daemonOn({ chat: unbuilt });
     try {
       finishWeb(u.ledger);
       const s = await surfaces(u, unbuilt);
       expect(s.post?.content).toContain("Orchid can't merge it yet");
-      const line = "Waiting on you (1): stream Web is not merged yet (Orchid has no record of the commit its checks passed on: finish a task in it first).";
+      const why = unbuiltText(u.ledger, "web");
+      expect(why).toContain("`orchid task update W1 --status ready`");
+      expect(s.post?.content).toContain(why);
+      const line = `Waiting on you (1): stream Web is not merged yet (${why.replace(/\.$/, "")}).`;
       expect([s.window, s.status, s.dashboard, s.presence]).toEqual([line, `State: ${line}`, ["merge:web"], "1 waiting on you"]);
-      expect(s.pin).toContain(`1. **Web** is not merged yet: Orchid has no record of the commit its checks passed on: finish a task in it first. ([its post](<${unbuilt.messageUrl("o", s.post!.id)}>)`);
+      expect(s.pin).toContain(`1. **Web** is not merged yet: ${why} ([its post](<${unbuilt.messageUrl("o", s.post!.id)}>)`);
     } finally {
       await u.daemon.stop();
     }
