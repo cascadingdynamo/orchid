@@ -2,9 +2,18 @@ import { createHash } from "node:crypto";
 import { LINE_BREAK } from "../text/lines.js";
 const KEY = (id) => `warning:${id}`;
 const INDEX = "warnings.index";
+const spotHash = (w) => createHash("sha1").update(w.spot ?? w.message).digest("hex");
 export function warningId(w) {
-    const spot = createHash("sha1").update(w.spot ?? w.message).digest("hex");
-    return "W" + createHash("sha1").update([w.task ?? "-", w.rule, w.file ?? "-", spot].join("\0")).digest("hex").slice(0, 6);
+    return "W" + createHash("sha1").update([w.task ?? "-", w.rule, w.file ?? "-", spotHash(w)].join("\0")).digest("hex").slice(0, 6);
+}
+/**
+ * Where a reason given on one task also covers the stream's later tasks (#636): keyed by the
+ * stream, rule, file and spot (the text the finding is about, not its line number, which shifts
+ * when lines above change). A task outside any stream has none, so its reasons stay its own.
+ */
+function acceptedKey(ledger, w) {
+    const stream = w.task ? ledger.getTask(w.task)?.stream_id : undefined;
+    return stream ? `warning.accepted:${stream}:${createHash("sha1").update([w.rule, w.file ?? "-", spotHash(w)].join("\0")).digest("hex")}` : undefined;
 }
 export function getWarning(ledger, id) {
     const raw = ledger.getSetting(KEY(id));
@@ -30,6 +39,10 @@ export function formatWarning(w, hookCommand = "orchid") {
 export function raiseWarning(ledger, w, options = {}) {
     const id = warningId(w);
     const known = getWarning(ledger, id);
+    // A reason accepted earlier in this stream for the same rule, file and text: not a new event.
+    const accepted = known ? undefined : acceptedKey(ledger, w);
+    if (accepted && ledger.getSetting(accepted))
+        return { id };
     // A resolved finding that is back is a new warning: its old reason was about code that changed since.
     if (!known || known.resolvedAt) {
         const stored = { ...w, id, at: new Date().toISOString() };
@@ -112,6 +125,9 @@ export function acknowledge(ledger, id, reason, by) {
         throw new Error("Give a real reason, in one line: why is going ahead right here?");
     const done = { ...w, reason: line, by, reasonAt: new Date().toISOString() };
     ledger.setSetting(KEY(id), JSON.stringify(done));
+    const accepted = acceptedKey(ledger, w);
+    if (accepted)
+        ledger.setSetting(accepted, id);
     ledger.logEvent("warning.overridden", { id, rule: w.rule, task: w.task ?? null, reason: line }, by);
     return done;
 }
