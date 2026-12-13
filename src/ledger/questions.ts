@@ -1,3 +1,4 @@
+import { redactSecrets } from "./redact.js";
 import { ownerAction } from "./owner-actions.js";
 import { LINE_BREAK } from "../text/lines.js";
 import { isReservedTag } from "../authority/actor.js";
@@ -404,7 +405,7 @@ export function own(strings: TemplateStringsArray, ...values: readonly (OwnText 
 
 /** An agent's command, to be shown in a fence for the owner to Allow or Deny; nothing else in it is exempt. */
 export function quotedCommand(command: string, inline = false): QuotedCommand {
-  return Object.freeze({ [QUOTED]: command, inline });
+  return Object.freeze({ [QUOTED]: redactSecrets(command), inline });
 }
 
 const isOwnText = (p: unknown): p is OwnText => typeof p === "object" && p !== null && typeof (p as OwnText)[OWN] === "string";

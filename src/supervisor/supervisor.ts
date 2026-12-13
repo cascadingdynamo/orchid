@@ -1,3 +1,4 @@
+import { redactSecrets } from "../ledger/redact.js";
 import { own, questionTaskId, reminderPings, type QuestionPart } from "../ledger/questions.js";
 import { checking } from "../streams/blind-review.js";
 import { treeFiles } from "../git/gate-read.js";
@@ -422,7 +423,8 @@ export class Supervisor {
 
   /** The one way an alert leaves the supervisor: its kind decides whether the owner is marked as needed (ALERT_KINDS). */
   private alert(kind: AlertKind, text: string, o: Omit<AlertOptions, "needsYou" | "kind"> = {}): void {
-    this.emit("alert", text, { ...o, kind, ...(ALERT_KINDS[kind] === "needs-you" ? { needsYou: true } : {}) });
+    // Alerts quote agents' commands: Discord, the terminal and supervise.log get them without secrets (#508).
+    this.emit("alert", redactSecrets(text), { ...o, ...(o.brief ? { brief: redactSecrets(o.brief) } : {}), kind, ...(ALERT_KINDS[kind] === "needs-you" ? { needsYou: true } : {}) });
   }
 
   private alertOnce(key: string, kind: AlertKind, text: string): void {
@@ -1022,7 +1024,7 @@ export class Supervisor {
         const r = await approve(this.ledger, project.paths.root, { ...d.ask, agent: agent?.id ?? identity.role, stream: agent?.stream_id ?? undefined, cwd, snapshot: watched?.snapshot }, { waitMs: this.options.approvalWaitMs, pollMs: this.options.approvalPollMs, kept: life.approved, ready: () => this.refreshSandbox(life) }); // again: the owner may have taken a host back during the wait
         return r.allow ? allowed() : { allow: false, message: r.message };
       }
-      this.ledger.logEvent("permission.denied", { tool, input: summarizeInput(input), agent: who, reason: d.reason, ...(skill ? { skill } : {}) }, "supervisor");
+      this.ledger.logEvent("permission.denied", { tool, input: redactSecrets(summarizeInput(input)), agent: who, reason: redactSecrets(d.reason), ...(skill ? { skill } : {}) }, "supervisor");
       const key = `${worker || ctx.agentId ? "worker" : identity.role}:${skill ?? ""}:${tool}:${String(input.command ?? "").trim().split(/\s+/)[0] ?? ""}`;
       if (!this.deniedKeys.has(key)) {
         this.deniedKeys.add(key);

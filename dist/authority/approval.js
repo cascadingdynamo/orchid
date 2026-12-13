@@ -1,3 +1,4 @@
+import { REDACTED, redactSecrets } from "../ledger/redact.js";
 import { createHash } from "node:crypto";
 import { consumeAnswer } from "../ledger/answers.js";
 import { own, quotedCommand, renderQuestionText } from "../ledger/questions.js";
@@ -90,8 +91,8 @@ export function carriedApprovals(ledger, task, place, agent) {
     const out = new Map();
     for (const e of ledger.eventsSince(0, "approval.asked")) {
         const p = e.payload;
-        if (!ended.has(p.agent) || !p.about || typeof p.command !== "string" || p.command.length >= 500)
-            continue;
+        if (!ended.has(p.agent) || !p.about || typeof p.command !== "string" || p.command.length >= 500 || p.command.includes(REDACTED))
+            continue; // a line kept without its secret is asked about again (#508)
         const q = ledger.getQuestion(Number(p.question));
         if (q?.answer === ALLOW && ownerAnswered(q) && !q.acted_at)
             out.set(q.id, { question: q.id, command: p.command, cwd: String(p.cwd) });
@@ -129,7 +130,7 @@ export function requestApproval(ledger, ask) {
         why: ask.why,
         unblocks: [ask.agent, own `'s command: `, quotedCommand(normalizeCommand(ask.command).slice(0, 80), true)],
     });
-    ledger.logEvent("approval.asked", { question: question.id, kind: ask.kind, command: ask.command.slice(0, 500), cwd: ask.cwd, agent: ask.agent, about: askDigest(ask) }, "supervisor");
+    ledger.logEvent("approval.asked", { question: question.id, kind: ask.kind, command: redactSecrets(ask.command).slice(0, 500), cwd: ask.cwd, agent: ask.agent, about: askDigest(ask) }, "supervisor");
     return { status: "pending", question };
 }
 /** Wait for the owner's answer to this invocation, up to `waitMs`. */

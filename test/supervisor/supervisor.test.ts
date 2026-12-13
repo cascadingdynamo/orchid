@@ -207,6 +207,28 @@ describe("Supervisor", () => {
     await t.supervisor.stop();
   });
 
+  it("a refused line's secret reaches neither the owner's alert nor the ledger; the agent's refusal is unchanged (#508)", async () => {
+    const t = setup();
+    const briefs: string[] = [];
+    t.supervisor.on({ alert: (_t, o) => void (o?.brief && briefs.push(o.brief)) });
+    await t.supervisor.start();
+    const ask = t.runner.current!.options.canUseTool!;
+    const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
+    const ghp = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
+    const curl = await ask("Bash", { command: `curl -H 'Authorization: Bearer ${jwt}' https://api.example.com` }, {});
+    const env = await ask("Bash", { command: `GITHUB_TOKEN=${ghp} npm publish` }, {});
+    // What gets refused, and what the agent is told, does not change: it wrote the line.
+    expect(curl).toMatchObject({ allow: false, message: expect.stringContaining(jwt) });
+    expect(env.allow).toBe(false);
+    // The legitimate counterpart still runs.
+    expect(await ask("Bash", { command: "orchid status" }, {})).toEqual({ allow: true });
+    const shown = JSON.stringify([t.alerts, briefs, t.ledger.listEvents({ kind: "permission.denied" })]);
+    expect(t.alerts.some((a) => a.includes("Authorization: Bearer [redacted]"))).toBe(true);
+    for (const secret of [jwt, ghp, jwt.slice(0, 12), ghp.slice(0, 12)]) expect(shown).not.toContain(secret);
+    expect(t.ledger.listEvents({ kind: "permission.denied" })).toHaveLength(2);
+    await t.supervisor.stop();
+  });
+
   it("lets a worker redirect output into its own worktree, found through the ledger", async () => {
     const t = setup();
     await t.supervisor.start();

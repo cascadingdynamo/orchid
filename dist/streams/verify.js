@@ -1,3 +1,4 @@
+import { redactSecrets } from "../ledger/redact.js";
 import { ownerAnswered } from "../authority/index.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { askOwnerOverride } from "../ledger/override.js";
@@ -126,7 +127,7 @@ export function independenceProblem(ledger, task, who) {
 export function recordReproduction(ledger, task, r, who) {
     const full = { ...r, at: new Date().toISOString() };
     writeCheckRecord(ledger, task, who, "reproduce", reproKey(task.id), JSON.stringify(full));
-    ledger.logEvent("task.reproduced", { task: task.id, issue: task.issue, command: r.command, test: r.test ?? null }, r.actor);
+    ledger.logEvent("task.reproduced", { task: task.id, issue: task.issue, command: redactSecrets(r.command), test: r.test ?? null }, r.actor);
     return full;
 }
 /**

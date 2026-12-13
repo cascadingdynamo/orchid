@@ -1,3 +1,4 @@
+import { redactSecrets } from "../ledger/redact.js";
 import { isAncestor as gateIsAncestor } from "../git/gate-read.js";
 import { backupDir, backupNow, currentTips, saveTips, latestSnapshot, restoreFiles, restoreRef, savedTips, withBackupLease, worktreeKey } from "../backup/index.js";
 const key = (id) => `undo:${id}`;
@@ -5,7 +6,7 @@ export function saveUndoPoint(ledger, root, input, now = new Date()) {
     const snap = backupNow(ledger, root, input.place, { now, force: true, label: `undo ${input.id}` });
     const point = { ...input, at: now.toISOString(), snapshot: snap?.commit ?? "", tips: currentTips(root) };
     ledger.setSetting(key(input.id), JSON.stringify(point));
-    ledger.logEvent("undo.saved", { id: input.id, place: input.place, snapshot: point.snapshot, command: input.command.slice(0, 300) }, "supervisor");
+    ledger.logEvent("undo.saved", { id: input.id, place: input.place, snapshot: point.snapshot, command: redactSecrets(input.command).slice(0, 300) }, "supervisor");
     return point;
 }
 export function getUndoPoint(ledger, id) {

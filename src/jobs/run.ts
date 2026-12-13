@@ -1,3 +1,4 @@
+import { redactSecrets } from "../ledger/redact.js";
 import { wrapCommand, type SandboxConfig } from "../sandbox/sandbox.js";
 import { createWriteStream, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -107,7 +108,7 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
           options.queue.release(jobId);
           const minutes = kind.maxWaitMinutes ?? 20;
           log(`orchid run: ${reason ? `no memory for a ${options.kind} run after ${minutes} minutes: ${reason.replace(/^waiting for /, "needed ")}` : `no "${kind.pool}" slot after ${minutes} minutes`}; giving up (exit ${EXIT_WAIT_TIMEOUT}). Try again later.`);
-          options.ledger.logEvent("run.wait_timeout", { kind: options.kind, task_id: options.task_id ?? null, command: options.command });
+          options.ledger.logEvent("run.wait_timeout", { kind: options.kind, task_id: options.task_id ?? null, command: redactSecrets(options.command) });
           return { exitCode: EXIT_WAIT_TIMEOUT, waitedMs: Date.now() - start, timedOut: true };
         }
         await sleep(options.pollMs ?? 500);
