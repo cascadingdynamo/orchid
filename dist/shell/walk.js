@@ -284,7 +284,12 @@ function goTo(at, dir) {
  */
 export function walkCommands(command, cwd, visit, unsure, depth = 0, redirect, assign, options = {}) {
     // A command that names CDPATH anywhere (`CDPATH=~ cd .ssh`, `export CDPATH`) may set it.
-    const cdpath = options.cdpath === true || command.includes("CDPATH");
+    // CDPATH set in the environment the check runs in (a session Orchid didn't start) applies to every relative cd (#648 review 3).
+    const cdpath = options.cdpath === true || command.includes("CDPATH") || !!process.env.CDPATH;
+    // What a command name runs, changed where the walk can't follow (#648 review 3): a remapped name
+    // (BASH_CMDS, BASH_ALIASES) or PS4, which runs code before every traced command.
+    if (/BASH_(CMDS|ALIASES)|\bPS4\b/.test(command))
+        return unsure("remaps");
     return walkScript(command, { dir: cwd, env: {}, stack: [], count: { n: 0 }, ...(cdpath ? { cdpath } : {}), ...(options.targets ? { targets: options.targets } : {}) }, { visit, unsure, redirect, assign }, depth);
 }
 function walkScript(command, at, w, depth) {
@@ -573,7 +578,7 @@ function moveDir(name, args, at) {
         if (a === undefined)
             return [homedir()];
         // CDPATH set on the line or in the environment (a session Orchid didn't start) may send a relative reading (`f=s1; cd $f`) anywhere it lists (#648 review 2).
-        const t = at.targets && a.dynamic && !((at.cdpath || process.env.CDPATH) && readsRelative(a, at, at.targets)) ? writeTarget(a, { ...at, dir, maybe: undefined }, at.targets) : undefined;
+        const t = at.targets && a.dynamic && !(at.cdpath && readsRelative(a, at, at.targets)) ? writeTarget(a, { ...at, dir, maybe: undefined }, at.targets) : undefined;
         if (t && (t.paths.length || t.vanishes))
             return [...t.paths, ...(t.vanishes ? [a.single ? dir : homedir()] : [])];
         if (a.dynamic && !/^(~|\$HOME|\$\{HOME\})/.test(a.text))
@@ -629,10 +634,17 @@ const REDEFINES = new Set(["trap", "alias", "enable"]);
  * `command`/`builtin`. After one the place is unknown: a later word may run a cd Orchid does not see.
  */
 function redefines(cmd) {
-    const words = cmd.words.map((x) => x.text).filter((t, i) => !(i === 0 && KEYWORDS.has(t)));
+    const words = cmd.words.map((x) => x.text);
     let i = 0;
-    while (words[i] === "command" || words[i] === "builtin")
-        i++;
+    // Past reserved words, `time -p`, and `command -p --` or `builtin --` (#648 review 3: `time -p trap ...`).
+    for (;;) {
+        if (KEYWORDS.has(words[i] ?? "") || words[i] === "command" || words[i] === "builtin")
+            i++;
+        else if (i > 0 && /^(-[pvV]+|--)$/.test(words[i] ?? ""))
+            i++;
+        else
+            break;
+    }
     return words[i] === "function" || /\(\)$/.test(words[i] ?? "") || REDEFINES.has(words[i] ?? "");
 }
 function walkCommand(cmd, at, w, depth) {
@@ -641,16 +653,36 @@ function walkCommand(cmd, at, w, depth) {
         goTo(at, UNKNOWN);
     return found;
 }
+/**
+ * Whether a builtin changes what a later command name runs (#648 review 3): `hash -p` (a name to any
+ * file), `alias x=...` (live where the shell expands aliases), `enable` with words (`enable -n cd`, `enable -f`
+ * loads code). A word bash works out when it runs may be any of those options.
+ */
+function remaps(words) {
+    const name = words[0].text;
+    const args = words.slice(1);
+    if (name === "enable")
+        return args.length > 0;
+    if (name !== "hash" && name !== "alias")
+        return false;
+    return args.some((x) => x.dynamic || mayExpand(sourceOf(x)) || (name === "hash" ? /^-[a-zA-Z]*p/.test(x.text) : x.text.includes("=")));
+}
 function walkCommandIn(cmd, at, w, depth) {
     for (const word of cmd.words) {
         const found = walkSubstitutions(word, at, w, depth);
         if (found)
             return found;
     }
-    let words = cmd.words.map(arg).filter((x, i) => x.text !== "}" && !(i === 0 && KEYWORDS.has(x.text)));
+    let words = cmd.words.map(arg).filter((x) => x.text !== "}");
     // `function f { ...`: the commands in the body are the ones that run.
-    while (words.length && (KEYWORDS.has(words[0].text) || words[0].text === "function"))
-        words = words.slice(words[0].text === "function" ? 2 : 1);
+    while (words.length && (KEYWORDS.has(words[0].text) || words[0].text === "function")) {
+        const keyword = words[0].text;
+        words = words.slice(keyword === "function" ? 2 : 1);
+        // `time -p cd x`: time's own options, then the command it times, which runs in this shell (#648 review 3).
+        if (keyword === "time")
+            while (words.length && /^(-p|--)$/.test(words[0].text))
+                words = words.slice(1);
+    }
     const local = clone(at);
     // Whether the first word may still be a shell builtin: only as written first, or after
     // `command`/`builtin`. After any other wrapper (`env cd`, `sudo cd`) it is a program.
@@ -697,6 +729,8 @@ function walkCommandIn(cmd, at, w, depth) {
             goTo(at, UNKNOWN);
             break;
         }
+        if (builtin && remaps(words))
+            return w.unsure("remaps");
         if (builtin && moveDir(words[0].text, words.slice(1), at))
             break;
         builtin &&= words[0].text === "command" || words[0].text === "builtin";

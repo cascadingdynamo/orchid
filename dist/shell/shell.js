@@ -408,7 +408,7 @@ class Parser {
     expansion(w, start, detail) {
         bare(w, this.s.slice(start, this.pos));
         w.expands = true;
-        this.info.expansions.push(detail ?? this.s.slice(start, Math.min(this.pos, start + 16)));
+        this.info.expansions.push(detail ?? this.s.slice(start, this.pos));
     }
     readBacktick(w) {
         const start = this.pos;

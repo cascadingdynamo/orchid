@@ -270,7 +270,7 @@ function landing(command, cwd, base, remote, depth, walk) {
     const unsure = (why) => {
         if (why === "deep")
             return tooDeep(command);
-        if (why === "unknown")
+        if (why === "unknown" || why === "remaps")
             return `${command.slice(0, 120)} ${UNKNOWN_VALUE}`;
         // Shell the reader cannot parse (case, an unclosed quote) is refused only where git may be in it.
         return /git/.test(flat(command)) ? `${command.slice(0, 120)} ${UNREADABLE}` : undefined;
