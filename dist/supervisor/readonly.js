@@ -27,7 +27,7 @@
  * no check on its program text could be sound. sed is, because its check reads the script as sed
  * does and allows only commands that print (sedOnlyPrints).
  */
-import { asFileAdvice, globUnescape, mayExpand, mayExpandPastTilde, mayStartWith, unmarked } from "../shell/glob.js";
+import { asFileAdvice, globUnescape, mayExpand, mayExpandPastTilde, mayStartWith, textSource, unmarked } from "../shell/glob.js";
 import { literalWord, maySet, optionTables, optionText, programName, readings } from "../shell/options.js";
 import { programWrites } from "../authority/writes.js";
 const anyArgs = () => undefined;
@@ -801,7 +801,7 @@ export function readOnlyProblem(words, sources) {
     const check = Object.hasOwn(READ_ONLY, words[0] ?? "") ? READ_ONLY[words[0]].check : undefined;
     if (!check)
         return null;
-    const args = words.slice(1).map((text, k) => ({ text, source: sources?.[k + 1] ?? text }));
+    const args = words.slice(1).map((text, k) => ({ text, source: sources?.[k + 1] ?? textSource(text) }));
     return check(args) ?? writesProblem(words[0], args);
 }
 /**

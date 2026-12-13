@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { credentialJudge, everyProblem, writeDeniedPath, destructiveCommand, destructiveRisk, editProblem, shellAuthorityProblems, unreadableLine } from "../authority/index.js";
 import { BRACE_CAP, braceWords, driveRelativeWord, expandWord, PlaceRule, UNKNOWN, walkCommands, windowsPath, workingDirs } from "../shell/walk.js";
-import { DIR_CAP, globEscape, globUnescape, hasGlob, LIT, MATCH_CAP, mayExpand, mayStartWith, toolPattern } from "../shell/glob.js";
+import { DIR_CAP, globEscape, globUnescape, hasGlob, LIT, MATCH_CAP, mayExpand, mayStartWith, textSource, toolPattern } from "../shell/glob.js";
 import { expandingOption, mayFollowLinks, maySet, optionText, mayHave, namesFromList, optionTables, programName, readings, surelyHas, unallowedOption } from "../shell/options.js";
 import { restrictedTier } from "./restricted.js";
 import { statSync } from "node:fs";
@@ -97,7 +97,7 @@ function redirectProblem(r, scope, cwd, disk) {
     if (scope.worktree && line?.linked)
         return `\`${r.op} ${target}\` may write through a link another command on this line makes, which Orchid can't follow before it is there. Run the command that makes the link on a line of its own first.`;
     return scope.worktree
-        ? `\`${r.op} ${target}\` writes ${file ? "outside your worktree" : `where Orchid cannot tell: name it ${ADVICE.worktreeName.say}, or ${ADVICE.joinCd.say}`}. Write files inside ${scope.worktree}, or drop the redirect and read the output.`
+        ? `\`${r.op} ${target}\` writes ${file ? "outside your worktree" : `where Orchid cannot tell: name it ${ADVICE.worktreeAlone.say}, or ${ADVICE.joinCd.say}`}. Write files inside ${scope.worktree}, or drop the redirect and read the output.`
         : `\`${r.op} ${target}\` writes a file. Drop the redirect and read the output, or write the file with the Write tool.`;
 }
 /** Why a command may not run; `program` is set only when the program itself isn't allowed (#495). */
@@ -231,7 +231,7 @@ function sandboxedLine(command, scope, say) {
             return;
         if (scope.writable?.some((w) => within(tryReal(file) ?? file, tryReal(w) ?? w)))
             return;
-        say(`\`${what}\` writes outside your worktree (${scope.worktree}). Write it inside, ${ADVICE.worktreeName.say}${!words || writesIntoTmp(words) ? `, or to ${ADVICE.tmpName.say}` : ""}.`);
+        say(`\`${what}\` writes outside your worktree (${scope.worktree}). Write it inside, ${ADVICE.worktreeName.say}${!words || writesIntoTmp(words) ? `, or ${ADVICE.tmpName.say}` : ""}.`);
     };
     const unsure = walkCommands(command, scope.cwd ?? UNKNOWN, (words, at, _depth, dynamic, _patterns, sources) => {
         const name = commandName(words[0]);
@@ -825,7 +825,7 @@ export function pathHitInCommand(command, cwd, judge, options = {}) {
             view = line.visit(at);
             current = words.join(" ").slice(0, 80);
             // Each word's glob source for the option reader: a word Orchid made (xargs' input) may be anything.
-            const srcs = words.map((w, k) => (dynamic[k] && !mayExpand(sources[k] ?? w) ? "*" : (sources[k] ?? globEscape(w))));
+            const srcs = words.map((w, k) => (dynamic[k] && !mayExpand(sources[k] ?? textSource(w)) ? "*" : (sources[k] ?? globEscape(w))));
             const reach = reachOf(words, srcs);
             const dirs = workingDirs(words, at.dir, srcs);
             const skip = patternWords(words, srcs);
@@ -940,7 +940,7 @@ export function pathHitInCommand(command, cwd, judge, options = {}) {
         }, () => undefined, 0, (r, at) => {
             view = line.redirect();
             current = `${r.op} ${r.target.text}`.slice(0, 80);
-            judgeWord(at.dir, expandDirs(r.target.source ?? r.target.text), plain);
+            judgeWord(at.dir, expandDirs(r.target.source ?? textSource(r.target.text)), plain);
             return undefined;
         }, undefined, options);
         // On Windows the walker reads an unquoted `C:\Users\x` as Git Bash does (`C:Usersx`, a drive-relative

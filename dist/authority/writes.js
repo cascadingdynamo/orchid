@@ -84,7 +84,7 @@ export const WRITERS = {
     mkdir: (a) => readSimple(a, { valued: "m", long: ["--mode"], optional: ["--context"], flags: ["--parents", "--verbose", "--help", "--version"] }).operands,
     dd: (a) => ddWrites(a),
     sed: (a) => sedWrites(a),
-    perl: (a) => (a.some((x) => /^-[a-zA-Z]*i/.test(x.text)) ? plainOperands(a) : []),
+    perl: (a) => perlInPlace(a),
     // ed and ex write the file they edit with `w`, from commands on stdin Orchid doesn't read.
     ed: (a) => readSimple(a, { valued: "p", long: ["--prompt"] }).operands,
     ex: (a) => readSimple(a, { valued: "cSTuwWi", long: [] }).operands.filter((o) => !o.text.startsWith("+")),
@@ -770,6 +770,31 @@ export function sedReads(args) {
     }
     return out;
 }
+/**
+ * The backup an in-place edit keeps (sed -i SUFFIX, perl -iSUFFIX): the original is RENAMED there, so
+ * a link being edited becomes a link at the backup's name (#648 review: `sed -i.bak s/a/a/ al; echo x >
+ * al.bak` wrote through it). Marked as moving a link, like mv. GNU sed and perl put the file's name for
+ * each `*`; with a `/` the backup goes to that folder, read from here and from the file's.
+ */
+function backups(file, suffix) {
+    const link = { how: "copy", relocates: true, ifMoved: [file] };
+    if (!suffix.text.includes("*"))
+        return [{ text: file.text + suffix.text, source: file.source + suffix.source, link }];
+    const named = suffix.text.split("*").join(path.posix.basename(file.text));
+    return [named, path.posix.join(path.posix.dirname(file.text), named)].map((text) => ({ text, source: mayExpand(file.source) ? `${globEscape(path.posix.dirname(text))}/*` : globEscape(text), link }));
+}
+/** perl -i[SUFFIX]: the files it edits in place, and the backup each keeps (backups). */
+function perlInPlace(args) {
+    const i = args.find((x) => /^-[a-zA-Z]*i/.test(x.text));
+    if (!i)
+        return [];
+    const suffix = i.text.slice(i.text.indexOf("i") + 1);
+    const sourceSuffix = i.source.slice(i.source.indexOf("i") + 1);
+    if (mayExpand(sourceSuffix))
+        return `\`${i.text}\` holds perl's backup suffix, and bash may rewrite it, so Orchid can't tell where perl writes the backup. Write the suffix out in quotes.`;
+    const files = plainOperands(args);
+    return suffix === "" ? files : files.flatMap((f) => [f, ...backups(f, { text: suffix, source: sourceSuffix })]);
+}
 function sedWrites(args) {
     const out = [];
     for (const read of readings("sed", args)) {
@@ -807,16 +832,7 @@ function sedWrites(args) {
                     return `\`${suffix.text}\` is sed's backup suffix, and bash may rewrite it, so Orchid can't tell where sed writes the backup. Write the suffix out in quotes.`;
                 if (suffix.text === "")
                     continue;
-                if (!suffix.text.includes("*")) {
-                    out.push({ text: file.text + suffix.text, source: file.source + suffix.source });
-                    continue;
-                }
-                // GNU sed puts the file's name for each `*`; with a `/` the backup goes to that folder, read from here and from the file's.
-                const base = path.posix.basename(file.text);
-                const named = suffix.text.split("*").join(base);
-                const dir = path.posix.dirname(file.text);
-                for (const text of [named, path.posix.join(dir, named)])
-                    out.push({ text, source: mayExpand(file.source) ? `${globEscape(path.posix.dirname(text))}/*` : globEscape(text) });
+                out.push(...backups(file, suffix));
             }
         }
     }

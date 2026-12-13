@@ -5,7 +5,7 @@ import os from "node:os";
 import { normalizeCommand } from "../authority/approval.js";
 import { commandName, isOwnOrchid } from "../shell/command-name.js";
 import { assignedVariables, walkCommands } from "../shell/walk.js";
-import { asFileAdvice, mayExpand, mayStartWith } from "../shell/glob.js";
+import { asFileAdvice, mayExpand, mayStartWith, textSource } from "../shell/glob.js";
 import { writeTarget } from "../shell/write-target.js";
 import { readOnlyProblem } from "./readonly.js";
 import { tryReal } from "../authority/real-path.js";
@@ -241,7 +241,7 @@ export function restrictedTier(command, scope) {
         const name = commandName(words[0] ?? "");
         // A word bash may still rewrite (round 11): the checks below read words as written, so a git
         // read or a writer's target is judged only when bash leaves every word as it is.
-        const rewritten = words.findIndex((w, k) => k > 0 && mayExpand(sources[k] ?? w));
+        const rewritten = words.findIndex((w, k) => k > 0 && mayExpand(sources[k] ?? textSource(w)));
         if (WRITERS.has(name) && rewritten > 0 && mayStartWith(sources[rewritten] ?? words[rewritten], "-")) {
             never ??= `\`${words[rewritten]}\` may become an option once bash expands it, so Orchid cannot tell where ${name} writes. ${asFileAdvice(words[rewritten]).slice(0, -1)}`;
         }

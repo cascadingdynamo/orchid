@@ -4,11 +4,11 @@ import path from "node:path";
 import { LINE_BREAK } from "../text/lines.js";
 import { globStart, tryReal } from "../authority/real-path.js";
 import { parseGitArgs } from "../authority/git-args.js";
-import { braceWords, globEscape, globMatches, globUnescape, hasGlob, LIT, mayExpand, unmarked } from "./glob.js";
+import { braceWords, globEscape, globMatches, globUnescape, hasGlob, LIT, mayExpand, textSource, unmarked } from "./glob.js";
 import { commandName, isOrchid } from "./command-name.js";
 import { programName, readings } from "./options.js";
 import { parseShell } from "./shell.js";
-import { tmpdirPlace } from "./write-target.js";
+import { firstExpansion, namesTmpdir, tmpdirPlace } from "./write-target.js";
 /**
  * Walks every simple command a shell command runs, for guards that look for one kind of command
  * (git calls that land on main, deletes, `orchid stream merge`). It follows where each runs:
@@ -258,8 +258,8 @@ const WRAPPERS = new Set(["command", "exec", "nohup", "builtin", "noglob", "stdb
 const FROM_STDIN = { text: "<stdin>", dynamic: true };
 const arg = (w) => ({ text: w.text, dynamic: w.expands || w.braces, pattern: w.pattern, source: w.source });
 /** A word's glob source; a word Orchid made (xargs' input) is read as written, its globs live. */
-const sourceOf = (a) => a.source ?? a.text;
-const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}), ...(at.targets ? { targets: at.targets } : {}) });
+const sourceOf = (a) => a.source ?? textSource(a.text);
+const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}), ...(at.targets ? { targets: at.targets } : {}), ...(at.lastCd ? { lastCd: at.lastCd } : {}) });
 /**
  * Calls `visit` on every view of every simple command in `command`: as written, then with each
  * wrapper peeled off (`env`, `timeout 60`, `xargs`, `flock`, `orchid run ... --`), and inside
@@ -481,6 +481,11 @@ function wrappedAt(name, words) {
 const a0 = (args) => cdOperands(args)?.[0];
 /** A `cd`, `pushd` or `popd`: moves `at`; true when it was one. */
 function moveDir(name, args, at) {
+    if (["cd", "pushd", "popd"].includes(name)) {
+        const dyn = args.find((a) => a.dynamic && !(at.targets && tmpdirPlace(a, at.targets)));
+        const viaTmp = args.some((a) => namesTmpdir(a)) || (Boolean(at.lastCd?.viaTmp) && args.length > 0 && args.every((a) => !/^[/~]/.test(a.text) && a.text !== "-"));
+        at.lastCd = { shown: [name, ...args.map((a) => a.text)].join(" ").slice(0, 60), ...(dyn ? { expands: firstExpansion(dyn.source ?? textSource(dyn.text)) } : {}), ...(viaTmp ? { viaTmp } : {}) };
+    }
     const tmp = a0(args) && at.targets ? tmpdirPlace(a0(args), at.targets) : undefined;
     const named = (a) => a === undefined
         ? homedir()

@@ -28,6 +28,12 @@ import { lstatSync, readdirSync } from "node:fs";
  */
 /** Marks the next character of a glob source as literal. A word holds it only marked itself. */
 export const LIT = "\u0001";
+/**
+ * A word's text read as a glob source where its quoting is lost (a caller holding only the text): its
+ * globs and variables live, and a U+0001 in it (the mark itself) kept as a letter (#648 review: `rm -f
+ * "n^A.md"` was judged as `n.md`). Every text-to-source fallback goes through this (test/shell/write-target.test.ts guards it).
+ */
+export const textSource = (text) => text.replaceAll(LIT, LIT + LIT);
 /** Characters a glob source marks when literal: the globs, brace syntax, `~`, `$`, and LIT itself. */
 const SPECIAL = /[\u0001*?[\]{},~$]/g;
 /** `text` as a glob source whose every character is literal: a known path (the cwd, a tool's path). */
