@@ -6,7 +6,8 @@ import { runCli } from "../../src/cli/app.js";
 import { loadConfig } from "../../src/config.js";
 import { bringBackStreams } from "../../src/streams/bring-back.js";
 import { approveLanding, landApproved, landLocally, noteBuilt } from "../../src/streams/local-land.js";
-import { SYNC_DONE_WHEN, recordSelfCheck, selfCheck } from "../../src/ledger/selfcheck.js";
+import { SYNC_DONE_WHEN, recordSelfCheck, selfCheck, syncBrief } from "../../src/ledger/selfcheck.js";
+import { taskChecklist } from "../../src/streams/verify.js";
 import { git, onCleanup, removeDir, runPassed, tempRepo, testEnv, testLedger } from "../helpers.js";
 import { budget } from "../time-budget.js";
 
@@ -221,9 +222,17 @@ describe("Orchid's own merge-main task records its own self-check (#638)", () =>
     expect(p.ledger.getTask(p.sync)!.status).toBe("done");
     expect(selfCheck(p.ledger, p.sync)).toMatchObject({ byOrchid: true, doneWhen: [{ text: SYNC_DONE_WHEN, proof: expect.stringMatching(/is git's own clean merge of main \([0-9a-f]{10}\) into [0-9a-f]{10}, and run #\d+ \(node -e 0\) passed on it/) }] });
     expect(p.ledger.eventsSince(0, "task.selfcheck").at(-1)).toMatchObject({ actor: "supervisor", payload: { task: p.sync } });
-    // The task has ended: Orchid's note that it made it goes too.
-    expect(p.ledger.getSetting(`sync.made:${p.sync}`)).toBeUndefined();
   });
+
+  it("a done sync task keeps its built-in Done when line: its verify checklist and a reopened worker's brief still show it", async () => {
+    const p = held();
+    mergeMain(p, "b");
+    await p.test();
+    expect((await p.finish()).code).toBe(0);
+    expect(taskChecklist(p.ledger, p.ledger.getTask(p.sync)!)).toContain(SYNC_DONE_WHEN);
+    p.ledger.updateTask(p.sync, { status: "verifying" });
+    expect(syncBrief(p.ledger, p.sync, loadConfig(base.repo)).join("\n")).toContain(SYNC_DONE_WHEN);
+  }, CALLS_BUDGET);
 
   it("Orchid's record made for a refused move never vouches for a later commit, beside the clean sync it records once the move happens", async () => {
     const p = held();
@@ -253,13 +262,15 @@ describe("Orchid's own merge-main task records its own self-check (#638)", () =>
     await p.test();
     expect((await p.finish()).code).toBe(0);
     expect(selfCheck(p.ledger, p.sync)).toMatchObject({ byOrchid: true, commit: merged });
-    // Reopened, with an edit on top: the old record is not this commit's, and the note is gone, so the worker writes one.
+    // Reopened, with an edit on top: Orchid's note is still there, but the old record is not this commit's, and Orchid won't vouch for the edit.
     p.ledger.updateTask(p.sync, { status: "verifying" });
+    expect(p.ledger.getSetting(`sync.made:${p.sync}`)).toBeDefined();
     p.commit("b", { "b.txt": "b, and an edit nobody reviewed\n" });
     await p.test();
     const r = await p.finish();
     expect(r.code).toBe(1);
-    expect(r.err).toContain("no self-check is recorded");
+    expect(r.err).toMatch(/is not git's own merge of main \([0-9a-f]{10}\) into [0-9a-f]{10}: it changes more than that merge does/);
+    expect(selfCheck(p.ledger, p.sync)).toMatchObject({ byOrchid: true, commit: merged });
   }, CALLS_BUDGET);
 
   it("one whose checks fail, or that did not merge main in, stays held", async () => {

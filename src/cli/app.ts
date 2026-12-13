@@ -811,11 +811,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     if (outcome.warning) deps.err(outcome.warning);
     // Before the move shows it finished. Not for a task already done: no gate judged it again.
     const place = to === "done" && task.status !== "done" && task.stream_id ? p.ledger.getStream(task.stream_id)?.worktree : undefined;
-    if (place && judged?.commit && samePlace(judged.cwd, place)) noteBuilt(p.ledger, task.stream_id!, judged.commit);
-    // Orchid's own self-check for its merge-main task, made only now the move happens (#638).
-    result.record?.();
-    // The gate's patch field by field, never spread: every updateTask patch names its fields (#332 item 5).
-    p.ledger.updateTask(id, { status: to, plan_path: result.patch?.plan_path, risk: result.patch?.risk });
+    // One transaction: the built commit, Orchid's self-check and the move land together or not at all.
+    p.ledger.transaction(() => {
+      if (place && judged?.commit && samePlace(judged.cwd, place)) noteBuilt(p.ledger, task.stream_id!, judged.commit);
+      // Orchid's own self-check for its merge-main task, made only now the move happens (#638).
+      result.record?.();
+      // The gate's patch field by field, never spread: every updateTask patch names its fields (#332 item 5).
+      p.ledger.updateTask(id, { status: to, plan_path: result.patch?.plan_path, risk: result.patch?.risk });
+    });
     // Only a re-plan by the owner or the orchestrator replaces the fixed lines; a worker, or a caller that dropped its agent variables, keeps them.
     if (to === "ready") fixDoneWhen(p.ledger, p.ledger.getTask(id)!, ["owner", "orchestrator"].includes(who().kind));
     // Going ready from planning (not back from running or blocked): a change to a shared foundation tells the work it reaches (#339 P7).
