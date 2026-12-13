@@ -8,8 +8,10 @@ import { saveLoaded } from "../../src/skills/skills.js";
 import { buildOrchestratorPrompt } from "../../src/orchestrator/prompt.js";
 import { monthOf } from "../../src/streams/spend.js";
 import { FakeSessionRunner, type FakeSession } from "../../src/supervisor/fake.js";
-import { bashPath, SANDBOX_HOST, tempRepo, testProject } from "../helpers.js";
+import { bashPath, git, SANDBOX_HOST, tempRepo, testProject } from "../helpers.js";
 import { testSupervisor } from "../test-supervisor.js";
+import { AGENT_STATUS_HOLDS_SESSION, AGENT_STATUSES } from "../../src/ledger/schema.js";
+import { LOST_REASON } from "../../src/supervisor/supervisor.js";
 
 const isWorker = (s: FakeSession) => s.options.env.ORCHID_ROLE === "worker";
 const settle = (ms = 30) => new Promise((r) => setTimeout(r, ms));
@@ -140,5 +142,56 @@ describe("workers in sessions of their own, under the supervisor (#106)", () => 
     await t.supervisor.startWorker({ agent: "w1", type: "orchid:implementer", prompt: "Do it." });
     await t.supervisor.stop();
     expect(t.workers()[0]!.closed).toBe(true);
+  });
+});
+
+describe("a starting daemon settles the worker rows an earlier daemon left claiming a live session (#274)", () => {
+  /** A project where `old` was left `status` in the stream's place, on a running task, as a daemon that died leaves it. */
+  async function leftBehind(status: "running" | "blocked", pid?: number) {
+    const repo = tempRepo();
+    const project = testProject(repo);
+    const runner = new FakeSessionRunner(() => {});
+    const supervisor = testSupervisor({ project, config: DEFAULT_CONFIG, runner, idleCheckMs: 60_000, pluginDir: path.resolve("plugin"), approvalWaitMs: 50, approvalPollMs: 10 });
+    // A real worktree, so reconcile at launch does not end the row for a missing one.
+    mkdirSync(worktreesRoot(repo), { recursive: true });
+    git(repo, "worktree", "add", "-q", "-b", "feat/s1", path.join(worktreesRoot(repo), "s1"));
+    const place = realpathSync.native(path.join(worktreesRoot(repo), "s1"));
+    const { ledger } = project;
+    ledger.addTask({ id: "t1", title: "Build the lexer", status: "running", owner_agent: "old" });
+    // No worker.started event: the daemon died between marking the row running and logging the start.
+    ledger.registerAgent({ id: "old", role: "worker", task_id: "t1", worktree_path: place, session_id: "s-old", status, ...(pid ? { pid } : {}) });
+    ledger.ensureSession("s-old");
+    // As src/models/record.ts marks a worker's session row: its pool's to end, not the orchestrator restart's.
+    ledger.db.prepare("UPDATE sessions SET role = 'worker', agent_id = 'old' WHERE id = 's-old'").run();
+    ledger.registerAgent({ id: "w1", role: "worker", worktree_path: place, status: "queued" });
+    await supervisor.start();
+    await settle();
+    return { ledger, supervisor, place };
+  }
+
+  for (const status of ["running", "blocked"] as const) {
+    it(`ends a ${status} row its pool does not hold, records why, offers its task again, and lets a new agent start in that place`, async () => {
+      const t = await leftBehind(status);
+      expect(t.ledger.getAgent("old")).toMatchObject({ status: "abandoned", last_summary: `Interrupted by Orchid restarting: ${LOST_REASON}.` });
+      expect(t.ledger.listEvents({ kind: "worker.ended" }).map((e) => e.payload)).toEqual([expect.objectContaining({ agent: "old", ok: false, error: LOST_REASON, was: status })]);
+      expect(t.ledger.getSession("s-old")).toMatchObject({ end_reason: "crash", ended_at: expect.any(String) });
+      expect(t.ledger.getTask("t1")).toMatchObject({ status: "paused", owner_agent: null });
+      // The one-agent-per-place check no longer counts it.
+      await expect(t.supervisor.startWorker({ agent: "w1", type: "orchid:implementer", prompt: "Do it." })).resolves.toMatchObject({ agent: "w1" });
+    });
+  }
+
+  it("leaves a running row whose recorded process is alive, and its place stays taken", async () => {
+    const t = await leftBehind("running", process.pid);
+    expect(t.ledger.getAgent("old")).toMatchObject({ status: "running" });
+    expect(t.ledger.getSession("s-old")?.ended_at).toBeNull();
+    expect(t.ledger.getTask("t1")).toMatchObject({ status: "running", owner_agent: "old" });
+    expect(t.ledger.listEvents({ kind: "worker.ended" })).toEqual([]);
+    await expect(t.supervisor.startWorker({ agent: "w1", type: "orchid:implementer", prompt: "Do it." })).rejects.toThrow(/old is running in/);
+  });
+
+  it("classifies every agent status: a new one does not compile until it says whether it claims a live session", () => {
+    expect(Object.keys(AGENT_STATUS_HOLDS_SESSION).sort()).toEqual([...AGENT_STATUSES].sort());
+    expect(AGENT_STATUSES.filter((s) => AGENT_STATUS_HOLDS_SESSION[s])).toEqual(["running", "blocked"]);
   });
 });

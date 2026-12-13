@@ -25,7 +25,7 @@ import type { PushNotifier } from "./discord/notify.js";
 import { mainRepoRoot } from "./git/worktrees.js";
 import { Project, projectPaths } from "./ledger/project.js";
 import { PidSessionProbe } from "./ledger/reconcile.js";
-import { clearSupervisorLock, ensureSupervisorLock, forgetAllSessions, OWNER, OWNER_LABEL_VAR, SESSION_KEY_VAR, writeSupervisorLock } from "./authority/index.js";
+import { clearSupervisorLock, ensureSupervisorLock, forgetAllSessions, OWNER, OWNER_LABEL_VAR, SESSION_KEY_VAR, supervision, writeSupervisorLock } from "./authority/index.js";
 import { ownerInteraction } from "./authority/applied.js";
 import { agentSocketPath, serveAgents, SOCKET_VAR, type AgentServer } from "./daemon/rpc.js";
 import { agentCliHandler } from "./daemon/agent-call.js";
@@ -434,6 +434,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         continue;
       }
       if (entry.supervise === false) continue;
+      // One daemon supervises a project: this start settles what an earlier one left (sessions, worker rows, #274).
+      const other = otherDaemon(path.join(entry.root, ".orchid"));
+      if (other && !multi) throw new SetupProblem(other);
+      if (other) {
+        log(`[${entry.name}] Not started: ${other}`);
+        skipped.add(entry.root);
+        continue;
+      }
       const base = projectBase(entry.root);
       const problem = baseBranchProblem(entry.root, base);
       if (problem && !multi) throw new SetupProblem(problem);
@@ -452,7 +460,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       const project = new Project(projectPaths(entry.root, { ORCHID_ROOT: entry.root }), new PidSessionProbe(), { actor: "supervisor" });
       starting = { entry, project };
       // No session of an earlier daemon runs under this one: their records name no one (src/authority/session-record.ts).
-      const forgotten = forgetAllSessions(project.ledger);
+      // A watch-only project beside a live daemon forgets none of that daemon's sessions (#274).
+      const forgotten = otherDaemon(project.paths.dir) ? 0 : forgetAllSessions(project.ledger);
       if (forgotten) log(`[${entry.name}] Forgot ${forgotten} session record(s) from an earlier start.`);
       const config = loadConfig(project.paths.root);
       if (entry.supervise !== false) log(`[${entry.name}] ${describeBase(projectBase(project.paths.root))}`);
@@ -1276,6 +1285,16 @@ export function forgedAlert(found: Forgery[], running: string[], discord: boolea
     `Idle is on, so no new work starts${running.length ? `; running: ${running.join(", ")}` : ""}. ` +
     `An agent may have written the ledger or the config directly. ${recovery}`
   );
+}
+
+/**
+ * Another live Orchid daemon holds the project's lock (its pid and start time checked, src/authority/supervised.ts):
+ * what to tell the owner, or undefined. A lock that can't be read (pid 0) names no one; this start rewrites it, as before.
+ */
+function otherDaemon(orchidDir: string): string | undefined {
+  const s = supervision(orchidDir);
+  if (!s.running || s.pid <= 0 || s.pid === process.pid) return undefined;
+  return `Another Orchid daemon (pid ${s.pid}) already supervises this project. Stop it first; starting a second one would end the agents it runs.`;
 }
 
 /** The supervisor lock was deleted or changed: it is back; say so once, in #alerts. */

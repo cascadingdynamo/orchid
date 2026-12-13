@@ -19,8 +19,8 @@ import { apiLine, BILLING_KEY, foldPendingSpend, monthOf, nextMonthStart, pendin
 import { spentKey, type Agent, type Ledger } from "../ledger/ledger.js";
 import { loadConfig, type ApiBudget } from "../config.js";
 import type { Project } from "../ledger/project.js";
-import type { ReconcileResult } from "../ledger/reconcile.js";
-import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
+import { PidSessionProbe, type ReconcileResult } from "../ledger/reconcile.js";
+import { AGENT_STATUS_HOLDS_SESSION, TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { questionRefs, taskWaitsFor, workerStatuses } from "../streams/worker-status.js";
 import { DELIVERED_KEY, DRAFT_NOTICE_KEY, ownerDecisions, tellingActs } from "./owner-decisions.js";
@@ -240,6 +240,8 @@ export const WAIT_FOR_RESET = "Wait for the reset";
 
 /** Ledger kv keys for the usage-limit pause. The pause survives a restart of Orchid. */
 const LIMIT_KEY = "usage.limit";
+/** Why a worker row an earlier daemon left running was ended (#274). */
+export const LOST_REASON = "the daemon that ran it stopped";
 /** The last halt chat was told, so a restart does not post it again. Replaces sandbox.alerted (#111). */
 const HALT_KEY = "halt.alerted";
 /** The MCP and plugin problems last recorded, so the next session with the same ones records nothing (#266). */
@@ -788,18 +790,31 @@ export class Supervisor {
     this.launch("startup", this.startEnvCheck("start"));
   }
 
-  /** Workers Orchid ran when it last stopped have no session now: their tasks are offered again, with no retry spent (#615). */
+  /**
+   * Worker rows that claim a live session this start's pool does not hold have none now: the daemon
+   * that ran them stopped, cleanly or not (#615, #274). Each row ends, abandoned with a reason that
+   * spends no retry, its worker session row ends as crashed, and its task is offered again. Whether
+   * its session ever logged worker.started does not matter: a daemon killed mid-start left a running
+   * row without one. A row naming no session claims none, and a row whose recorded pid is alive is
+   * left alone. The daemon starts this only once
+   * no other live daemon holds the project's lock (src/daemon.ts).
+   */
   private giveBackLost(): void {
     const { ledger } = this;
-    const started = new Set(ledger.eventsSince(0, "worker.started").map((e) => String(e.payload.session)));
-    const ran = (a: Agent | undefined): a is Agent => !!a?.session_id && started.has(a.session_id) && !this.workers.get(a.id);
+    const probe = new PidSessionProbe();
+    const lost = (a: Agent | undefined): a is Agent => !!a && a.role === "worker" && !!a.session_id && AGENT_STATUS_HOLDS_SESSION[a.status] && !this.workers.get(a.id) && probe.liveness(a) !== "live";
     ledger.transaction(() => {
       for (const t of ledger.tasksWithStatus(["running"])) {
         const owner = t.owner_agent ? ledger.getAgent(t.owner_agent) : undefined;
-        if (ran(owner)) giveTaskBack(ledger, owner);
+        if (lost(owner)) giveTaskBack(ledger, owner);
       }
       for (const a of ledger.listAgents({ active: true })) {
-        if (a.role === "worker" && (a.status === "running" || a.status === "blocked") && ran(a)) ledger.updateAgent(a.id, { status: "abandoned", last_summary: "Interrupted by Orchid restarting." }, "supervisor");
+        if (!lost(a)) continue;
+        giveTaskBack(ledger, a);
+        ledger.updateAgent(a.id, { status: "abandoned", last_summary: `Interrupted by Orchid restarting: ${LOST_REASON}.` }, "supervisor");
+        const row = a.session_id ? ledger.getSession(a.session_id) : undefined;
+        if (row && !row.ended_at) ledger.endSession(row.id, "crash");
+        ledger.logEvent("worker.ended", { agent: a.id, session: a.session_id, ok: false, error: LOST_REASON, was: a.status }, "supervisor");
       }
     });
   }
