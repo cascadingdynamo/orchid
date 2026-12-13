@@ -493,21 +493,11 @@ What happens depends on the files:
 
 | Files | What happens |
 | --- | --- |
-| Ignored files, and the temp folder | Free, apart from `.env` files. For a sandboxed worker this covers anything under `"$TMPDIR/..."`, after `cd "$TMPDIR"`, and under a variable the line sets once, before the write, to `$TMPDIR/...` or `$(mktemp -d)`; only while nothing on the line sets TMPDIR or PATH, makes a link, or may define mktemp another way |
+| Ignored files, and the temp folder | Free, apart from `.env` files. For a sandboxed worker this covers anything under `"$TMPDIR/..."`, after `cd "$TMPDIR" &&`, and under a variable the line sets once to `$TMPDIR/...` or `$(mktemp -d)`; only while nothing on the line sets TMPDIR or PATH or may define mktemp another way |
 | Tracked files in the main checkout | The archive flow, as before |
 | Uncommitted or untracked files (anything a snapshot shows changed) | Asks you |
 | A sandboxed worker's command whose loss Orchid can't see: files named only when the line runs (`rm "$f"`, `rm *.log`, `> "$f"`), a delete after an `mv`, or a program like `dd`, `patch` or `unzip` | Refused, with what to do instead. A program you listed in `workerBash` asks as before |
 | Anything outside the agent's worktree, the worktree itself, the project, or `.git` | Never |
-
-Every check reads a write's target the same way (`src/shell/write-target.ts`): quotes mixed as bash
-mixes them, a variable the line sets exactly once to a plain path read as that path, and after a `cd`
-that may have failed (`cd "$TMPDIR" && cd t`, then a write on the next line) the write is judged in
-every folder the shell may be in. Any other variable stays unknown. Variables are followed only on a
-line made of plain commands joined by `&&`, `||`, `;`, newlines and `|`, with no trap, function, alias,
-eval, source, `set` (beyond `-euxv` and `-o pipefail`), lasting IFS or CDPATH, and no assignment inside
-a loop, if, group or pipeline; on any other line every variable it sets is unknown, and the refusal
-says which construct it was. A refusal's advice, followed as written, always runs
-(`test/authority/refusal-advice.test.ts`).
 
 A `.env` under `node_modules` or `.git` isn't looked for. Orchid can't see what a script or an
 interpreter (`node`, `python`) deletes or writes; snapshots are what covers that.

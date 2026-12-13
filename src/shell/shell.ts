@@ -96,7 +96,7 @@ export interface List {
 
 export interface Script {
   list: List;
-  /** Each expansion met, in order, as written (heredoc bodies and substitutions included; "a backtick" for backticks): write-target.ts steadyLine reads every one. */
+  /** Each expansion met, in order, as a short excerpt ("a backtick" for backticks). */
   expansions: string[];
   /** Each `(`, `<(` or `>(` met. */
   subshells: string[];
@@ -117,10 +117,8 @@ const newWord = (): Word => ({ text: "", quoted: false, expands: false, braces: 
 
 /** Appends text bash takes literally (quoted or escaped) to a word: marked in its glob source. */
 function literal(w: Word, text: string): void {
-  // A quoted letter right after `$NAME` (`"$TMPDIR"'b'`) is no part of the name: marked, so a reader of the source (write-target.ts) ends the name there (#634).
-  const ends = /[A-Za-z0-9_]/.test(text[0] ?? "") && /(?:^|[^\u0001])\$[A-Za-z_]\w*$/.test(w.source);
   w.text += text;
-  w.source += (ends ? LIT : "") + globEscape(text);
+  w.source += globEscape(text);
 }
 
 /** Appends unquoted text to a word, which bash may expand: as it is in both. */
@@ -466,7 +464,7 @@ class Parser {
   private expansion(w: Word, start: number, detail?: string): void {
     bare(w, this.s.slice(start, this.pos));
     w.expands = true;
-    this.info.expansions.push(detail ?? this.s.slice(start, this.pos));
+    this.info.expansions.push(detail ?? this.s.slice(start, Math.min(this.pos, start + 16)));
   }
 
   private readBacktick(w: Word): void {

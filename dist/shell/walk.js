@@ -8,7 +8,6 @@ import { braceWords, globEscape, globMatches, globUnescape, hasGlob, LIT, mayExp
 import { commandName, isOrchid } from "./command-name.js";
 import { programName, readings } from "./options.js";
 import { parseShell } from "./shell.js";
-import { readsRelative, writeTarget } from "./write-target.js";
 /**
  * Walks every simple command a shell command runs, for guards that look for one kind of command
  * (git calls that land on main, deletes, `orchid stream merge`). It follows where each runs:
@@ -256,26 +255,10 @@ const KEYWORDS = new Set(["{", "!", "if", "then", "else", "elif", "do", "while",
 const WRAPPERS = new Set(["command", "exec", "nohup", "builtin", "noglob", "stdbuf", "ionice", "sudo", "doas", "nice", "timeout"]);
 /** Arguments xargs adds from its input: unknown, so a git call under xargs is judged as one with unknown values. */
 const FROM_STDIN = { text: "<stdin>", dynamic: true };
-const arg = (w) => ({ text: w.text, dynamic: w.expands || w.braces, pattern: w.pattern, source: w.source, ...(w.single ? { single: true } : {}) });
+const arg = (w) => ({ text: w.text, dynamic: w.expands || w.braces, pattern: w.pattern, source: w.source });
 /** A word's glob source; a word Orchid made (xargs' input) is read as written, its globs live. */
 const sourceOf = (a) => a.source ?? a.text;
-const clone = (at) => ({
-    dir: at.dir,
-    env: { ...at.env },
-    prev: at.prev,
-    stack: [...at.stack],
-    ...(at.cdpath ? { cdpath: true } : {}),
-    ...(at.targets ? { targets: at.targets } : {}),
-    ...(at.assigned ? { assigned: { ...at.assigned } } : {}),
-    ...(at.filled ? { filled: at.filled } : {}),
-    ...(at.count ? { count: at.count } : {}),
-    ...(at.maybe ? { maybe: at.maybe } : {}),
-});
-/** Moves `at` to `dir`: any folders it may have been in instead are forgotten (only walkList sets them). */
-function goTo(at, dir) {
-    at.dir = dir;
-    delete at.maybe;
-}
+const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}), ...(at.tmpdir ? { tmpdir: at.tmpdir } : {}) });
 /**
  * Calls `visit` on every view of every simple command in `command`: as written, then with each
  * wrapper peeled off (`env`, `timeout 60`, `xargs`, `flock`, `orchid run ... --`), and inside
@@ -284,42 +267,8 @@ function goTo(at, dir) {
  */
 export function walkCommands(command, cwd, visit, unsure, depth = 0, redirect, assign, options = {}) {
     // A command that names CDPATH anywhere (`CDPATH=~ cd .ssh`, `export CDPATH`) may set it.
-    // CDPATH set in the environment the check runs in (a session Orchid didn't start) applies to every relative cd (#648 review 3).
-    // Names are matched after quote removal (#648 review 4: `export C"DPATH"=..`, `read -r P''S4`, `printf -v BASH_"CMDS[cat]"`).
-    const names = namesText(command);
-    const cdpath = options.cdpath === true || names.includes("CDPATH") || !!process.env.CDPATH;
-    // What a command name runs, changed where the walk can't follow (#648 review 3): a remapped name
-    // (BASH_CMDS, BASH_ALIASES) or PS4, which runs code before every traced command.
-    if (/BASH_(CMDS|ALIASES)|\bPS4\b/.test(names))
-        return unsure("remaps");
-    return walkScript(command, { dir: cwd, env: {}, stack: [], count: { n: 0 }, ...(cdpath ? { cdpath } : {}), ...(options.targets ? { targets: options.targets } : {}) }, { visit, unsure, redirect, assign }, depth);
-}
-/** ANSI-C escapes (`$'...'`) as bash reads them: the text a name written that way spells. */
-function ansiC(body) {
-    const simple = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
-    return body.replace(/\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|c.|.)/gs, (m, e) => {
-        if (/^[xuU]/.test(e))
-            return String.fromCodePoint(Number.parseInt(e.slice(1), 16) % 0x110000);
-        if (/^[0-7]/.test(e))
-            return String.fromCharCode(Number.parseInt(e, 8) & 0xff);
-        if (e[0] === "c" && e.length === 2)
-            return String.fromCharCode(e.charCodeAt(1) & 0x1f);
-        return simple[e] ?? m;
-    });
-}
-/**
- * A command's text after quote removal, for matching the names bash reads itself (#648 review 4):
- * line continuations dropped, `$'...'` decoded, then every quote and backslash removed, so `P"S4"`,
- * `P\S4`, `C''DPATH` and `$'PS\x34'` all read as the name bash assigns. It only over-matches (a
- * name split across words never joins), so a check that refuses on a match stays safe.
- */
-export function namesText(command) {
-    if (!/['"\\]/.test(command))
-        return command;
-    return command
-        .replace(/\\\n/g, "")
-        .replace(/\$'((?:[^'\\]|\\[\s\S])*)'/g, (_m, body) => ansiC(body))
-        .replace(/['"\\]/g, "");
+    const cdpath = options.cdpath === true || command.includes("CDPATH");
+    return walkScript(command, { dir: cwd, env: {}, stack: [], ...(cdpath ? { cdpath } : {}), ...(options.tmpdir ? { tmpdir: options.tmpdir } : {}) }, { visit, unsure, redirect, assign }, depth);
 }
 function walkScript(command, at, w, depth) {
     if (depth >= LIMIT)
@@ -348,95 +297,35 @@ const samePlace = (a, b) => a === b || (a !== UNKNOWN && b !== UNKNOWN && path.r
  *   the last run left it. `a && cd x && cmd` and `(a || b) && cd x && cmd` keep x: every path to
  *   cmd ran the cd.
  * - eval and source run unseen commands in this shell: after one, the place is unknown (walkCommand).
- *
- * The same rule says when a bare assignment is certain to have run (#634): one on some paths only
- * (after `||`, `!`, in an if, while or until condition or body, in a loop) may not have; after `;` or
- * a newline only what the chain's first pipeline assigned surely ran (`false && D=x; ...` did not).
- * An assignment, unlike a cd, takes effect wherever it runs, so the first pipeline's always counts.
- * One that may not have run is UNKNOWN in Where.assigned. And `d=$(mktemp -d) && ...` reaches what
- * follows only where the substitution succeeded (a bare assignment's status is its substitution's):
- * d is filled (never empty) up to the end of the `&&` chain.
  */
 export class PlaceRule {
     start;
     prev;
-    /** Where the current `&&` chain may stop: its start, then the place after each pipeline (a cd may fail there); undefined where unknown, else every folder it may be. */
-    chain;
-    /**
-     * After leave: the folders the shell may be in where the place is UNKNOWN only because a cd may
-     * have failed (#634: `cd "$TMPDIR" && cd t` then a write on the next line) or a cd's word may name
-     * one of a few folders (`cd "$d"` where d may be empty).
-     */
-    maybe;
     /** In a loop: set by a loop word in this list, or by the list this one is the body of. */
     loop;
-    /** After leave: the assignments certain to have run, and the variables surely filled, for what follows. */
-    vars;
-    /** What the current chain surely set: its start's, plus what its first pipeline assigned. */
-    sure;
-    /** Filled on every path into this list. */
-    base;
-    constructor(start, loop = false, from = {}) {
+    constructor(start, loop = false) {
         this.start = start;
         this.loop = loop;
-        this.chain = [start === UNKNOWN ? from.maybe : [start]];
-        this.vars = { ...(from.assigned ? { assigned: from.assigned } : {}), ...(from.filled ? { filled: from.filled } : {}) };
-        this.sure = from.assigned;
-        this.base = from.filled;
     }
     /** Before `pl` runs: notes a loop it starts. */
     enter(pl) {
         if (LOOP_WORDS.has(leadWord(pl) ?? ""))
             this.loop = true;
     }
-    /**
-     * After `pl`, which moved the place from `before` to `after`: where what follows it runs. `more`
-     * (the walk's): the folders `after` may be where it is UNKNOWN, and the assignments after `pl`.
-     */
-    leave(pl, before, after, more) {
+    /** After `pl`, which moved the place from `before` to `after`: where what follows it runs. */
+    leave(pl, before, after) {
         const lead = leadWord(pl);
-        const somePaths = this.prev === "||" || this.loop || CONDITIONAL_WORDS.has(lead ?? "");
         let place = after;
-        let here = after === UNKNOWN ? more?.maybe : [after];
-        const prior = this.chain.at(-1);
-        const moved = !samePlace(before, after) || (after === UNKNOWN && String(prior) !== String(here));
-        if (moved && somePaths)
-            (place = UNKNOWN), (here = undefined);
-        let assigned = more ? (somePaths ? forget(this.vars.assigned, more.assigned) : more.assigned) : this.vars.assigned;
-        let filled = this.vars.filled;
-        if (this.chain.length === 1)
-            this.sure = assigned;
-        if (more && pl.then === "&&" && soleAssignment(pl))
-            filled = [...(filled ?? []), ...changed(this.vars.assigned, assigned)];
-        this.chain.push(here);
-        this.maybe = place === UNKNOWN ? here : undefined;
+        if (!samePlace(before, after) && (this.prev === "||" || this.loop || CONDITIONAL_WORDS.has(lead ?? "")))
+            place = UNKNOWN;
         if (pl.then !== "&&") {
-            if (place === UNKNOWN || !samePlace(place, this.start)) {
-                const all = this.chain.every(Boolean) ? [...new Set(this.chain.flat())] : undefined;
-                this.maybe = all && all.length <= 8 ? all : undefined;
+            if (!samePlace(place, this.start))
                 place = UNKNOWN;
-            }
-            if (more)
-                (assigned = forget(this.sure, assigned)), (filled = this.base);
             this.start = place;
-            this.chain = [place === UNKNOWN ? this.maybe : [place]];
         }
-        this.vars = { ...(assigned ? { assigned } : {}), ...(filled?.length ? { filled } : {}) };
         this.prev = pl.then;
         return place;
     }
-}
-/** `after` with each assignment that differs from `before` marked UNKNOWN: it may not have run. */
-function forget(before, after) {
-    const gone = changed(before, after);
-    return gone.length ? { ...after, ...Object.fromEntries(gone.map((n) => [n, UNKNOWN])) } : after;
-}
-/** The variables whose assignment differs between `before` and `after`. */
-const changed = (before, after) => Object.keys(after ?? {}).filter((n) => after[n] !== before?.[n]);
-/** A pipeline that is one bare assignment word and nothing else: its status is its substitution's. */
-function soleAssignment(pl) {
-    const c = pl.items[0];
-    return pl.items.length === 1 && c?.kind === "command" && c.words.length === 1 && !c.redirects.length && assignmentWord(c.words[0].text) !== undefined;
 }
 /** The word a pipeline starts with, as written (a reserved word such as `!` or `if` included). */
 function leadWord(pl) {
@@ -444,7 +333,7 @@ function leadWord(pl) {
     return first?.kind === "command" ? first.words[0]?.text : undefined;
 }
 function walkList(list, at, w, depth, loop = false) {
-    const rule = new PlaceRule(at.dir, loop, at);
+    const rule = new PlaceRule(at.dir, loop);
     for (const pl of list.pipelines) {
         rule.enter(pl);
         const before = at.dir;
@@ -476,14 +365,7 @@ function walkList(list, at, w, depth, loop = false) {
             if (found)
                 return found;
         }
-        at.dir = rule.leave(pl, before, at.dir, { ...(at.maybe ? { maybe: at.maybe } : {}), ...(at.assigned ? { assigned: at.assigned } : {}) });
-        if (rule.maybe)
-            at.maybe = rule.maybe;
-        else
-            delete at.maybe;
-        delete at.assigned;
-        delete at.filled;
-        Object.assign(at, rule.vars);
+        at.dir = rule.leave(pl, before, at.dir);
     }
     return undefined;
 }
@@ -503,7 +385,7 @@ function walkCase(item, at, w, depth, loop = false) {
         moved ||= here.dir !== at.dir;
     }
     if (moved)
-        goTo(at, UNKNOWN);
+        at.dir = UNKNOWN;
     return undefined;
 }
 /** The substitutions anywhere in `list`, walked without reading its words as commands. */
@@ -598,36 +480,25 @@ function wrappedAt(name, words) {
 const a0 = (args) => cdOperands(args)?.[0];
 /** A `cd`, `pushd` or `popd`: moves `at`; true when it was one. */
 function moveDir(name, args, at) {
-    if (name !== "cd" && name !== "pushd" && name !== "popd")
-        return false;
-    // From `dir`, every folder `a` may name: a variable the line makes known (`cd "$TMPDIR/x"`, `cd $R`)
-    // lands in each reading writeTarget gives; one that may read empty stays put quoted (`cd ""`) and
-    // goes home unquoted (`cd $d` is `cd`).
-    const named = (a, dir) => {
-        if (a === undefined)
-            return [homedir()];
-        // CDPATH set on the line or in the environment (a session Orchid didn't start) may send a relative reading (`f=s1; cd $f`) anywhere it lists (#648 review 2).
-        const t = at.targets && a.dynamic && !(at.cdpath && readsRelative(a, at, at.targets)) ? writeTarget(a, { ...at, dir, maybe: undefined }, at.targets) : undefined;
-        if (t && (t.paths.length || t.vanishes))
-            return [...t.paths, ...(t.vanishes ? [a.single ? dir : homedir()] : [])];
-        if (a.dynamic && !/^(~|\$HOME|\$\{HOME\})/.test(a.text))
-            return [UNKNOWN];
-        if (at.cdpath && searchesCdpath(a.text))
-            return [UNKNOWN];
-        return [a.source === undefined ? expandPath(dir, a.text) : literalPlace(dir, a.source)];
-    };
-    // From each folder the shell may be in, after a cd that may have failed (#634).
-    const from = at.dir === UNKNOWN && at.maybe ? at.maybe : [at.dir];
-    delete at.maybe;
-    const target = (a) => cdPlace(named(a, at.dir).length === 1 ? named(a, at.dir)[0] : UNKNOWN);
+    const tmp = a0(args) && at.tmpdir ? /^\$\{?TMPDIR\}?((?:\/[\w.@+-]+)*)\/?$/.exec(a0(args).text) : null;
+    const named = (a) => a === undefined
+        ? homedir()
+        : tmp && a === a0(args) && !tmp[1].split("/").includes("..")
+            ? path.join(at.tmpdir, tmp[1])
+            : a.dynamic && !/^(~|\$HOME|\$\{HOME\})/.test(a.text)
+                ? UNKNOWN
+                : at.cdpath && searchesCdpath(a.text)
+                    ? UNKNOWN
+                    : a.source === undefined
+                        ? expandPath(at.dir, a.text)
+                        : literalPlace(at.dir, a.source);
+    const target = (a) => cdPlace(named(a));
     if (name === "cd") {
         // No operand, or only `--`, is HOME; more than one is an error in bash and a substitution in zsh.
         const rest = cdOperands(args);
-        const to = rest === undefined || rest.length > 1 ? [UNKNOWN] : rest[0]?.text === "-" ? [at.prev ?? UNKNOWN] : [...new Set(from.flatMap((d) => named(rest[0], d).map(cdPlace)))];
+        const to = rest === undefined || rest.length > 1 ? UNKNOWN : rest[0]?.text === "-" ? (at.prev ?? UNKNOWN) : target(rest[0]);
         at.prev = at.dir;
-        at.dir = to.length === 1 ? to[0] : UNKNOWN;
-        if (to.length > 1 && to.length <= 8 && !to.includes(UNKNOWN))
-            at.maybe = to;
+        at.dir = to;
         return true;
     }
     const rest = cdOperands(args) ?? [{ text: "-?", dynamic: false }];
@@ -663,38 +534,17 @@ const REDEFINES = new Set(["trap", "alias", "enable"]);
  * `command`/`builtin`. After one the place is unknown: a later word may run a cd Orchid does not see.
  */
 function redefines(cmd) {
-    const words = cmd.words.map((x) => x.text);
+    const words = cmd.words.map((x) => x.text).filter((t, i) => !(i === 0 && KEYWORDS.has(t)));
     let i = 0;
-    // Past reserved words, `time -p`, and `command -p --` or `builtin --` (#648 review 3: `time -p trap ...`).
-    for (;;) {
-        if (KEYWORDS.has(words[i] ?? "") || words[i] === "command" || words[i] === "builtin")
-            i++;
-        else if (i > 0 && /^(-[pvV]+|--)$/.test(words[i] ?? ""))
-            i++;
-        else
-            break;
-    }
+    while (words[i] === "command" || words[i] === "builtin")
+        i++;
     return words[i] === "function" || /\(\)$/.test(words[i] ?? "") || REDEFINES.has(words[i] ?? "");
 }
 function walkCommand(cmd, at, w, depth) {
     const found = walkCommandIn(cmd, at, w, depth);
     if (redefines(cmd))
-        goTo(at, UNKNOWN);
+        at.dir = UNKNOWN;
     return found;
-}
-/**
- * Whether a builtin changes what a later command name runs (#648 review 3): `hash -p` (a name to any
- * file), `alias x=...` (live where the shell expands aliases), `enable` with words (`enable -n cd`, `enable -f`
- * loads code). A word bash works out when it runs may be any of those options.
- */
-function remaps(words) {
-    const name = words[0].text;
-    const args = words.slice(1);
-    if (name === "enable")
-        return args.length > 0;
-    if (name !== "hash" && name !== "alias")
-        return false;
-    return args.some((x) => x.dynamic || mayExpand(sourceOf(x)) || (name === "hash" ? /^-[a-zA-Z]*p/.test(x.text) : x.text.includes("=")));
 }
 function walkCommandIn(cmd, at, w, depth) {
     for (const word of cmd.words) {
@@ -702,16 +552,10 @@ function walkCommandIn(cmd, at, w, depth) {
         if (found)
             return found;
     }
-    let words = cmd.words.map(arg).filter((x) => x.text !== "}");
+    let words = cmd.words.map(arg).filter((x, i) => x.text !== "}" && !(i === 0 && KEYWORDS.has(x.text)));
     // `function f { ...`: the commands in the body are the ones that run.
-    while (words.length && (KEYWORDS.has(words[0].text) || words[0].text === "function")) {
-        const keyword = words[0].text;
-        words = words.slice(keyword === "function" ? 2 : 1);
-        // `time -p cd x`: time's own options, then the command it times, which runs in this shell (#648 review 3).
-        if (keyword === "time")
-            while (words.length && /^(-p|--)$/.test(words[0].text))
-                words = words.slice(1);
-    }
+    while (words.length && (KEYWORDS.has(words[0].text) || words[0].text === "function"))
+        words = words.slice(words[0].text === "function" ? 2 : 1);
     const local = clone(at);
     // Whether the first word may still be a shell builtin: only as written first, or after
     // `command`/`builtin`. After any other wrapper (`env cd`, `sudo cd`) it is a program.
@@ -727,25 +571,19 @@ function walkCommandIn(cmd, at, w, depth) {
             // HOME, and so does an expansion in the value (`x=$((HOME=1))`).
             for (const name of word.dynamic ? [...set, ...expansionAssignments(word.text)] : set) {
                 local.env[name] = value;
-                (local.assigned ??= {})[name] = sourceOf(word);
                 names.push(name);
             }
         }
         // A bare assignment (`PATH=x; git ...`) sets the shell's own variable: an exported one (PATH,
         // HOME) reaches every command after it, so later commands see it as theirs (#164 review).
         if (!words.length) {
-            if (guard === 0) {
+            if (guard === 0)
                 Object.assign(at.env, local.env);
-                if (local.assigned)
-                    at.assigned = { ...at.assigned, ...local.assigned };
-            }
             const found = names.length ? w.assign?.(names, local) : undefined;
             if (found)
                 return found;
             break;
         }
-        if (local.count)
-            local.seq = ++local.count.n;
         const found = w.visit(words.map((x) => x.text), local, depth, words.map((x) => x.dynamic), 
         // A word Orchid made (xargs' input) may be anything: counted as a glob.
         words.map((x) => x.pattern ?? true), words.map(sourceOf));
@@ -755,11 +593,9 @@ function walkCommandIn(cmd, at, w, depth) {
         // A builtin is its exact word: `/usr/bin/cd` and `CD` are programs that move nothing. A first
         // word bash may still rewrite (`c?` with a file named cd there) may be cd: the place is unknown (round 11).
         if (builtin && mayExpand(sourceOf(words[0]))) {
-            goTo(at, UNKNOWN);
+            at.dir = UNKNOWN;
             break;
         }
-        if (builtin && remaps(words))
-            return w.unsure("remaps");
         if (builtin && moveDir(words[0].text, words.slice(1), at))
             break;
         builtin &&= words[0].text === "command" || words[0].text === "builtin";
@@ -785,9 +621,9 @@ function walkCommandIn(cmd, at, w, depth) {
                     return script([ENV, { text: split[1], dynamic: words[i].dynamic }, ...words.slice(i + 1)], local, w, depth);
                 const chdir = /^(?:--chdir=|-C)(.+)$/s.exec(a);
                 if (a === "-C" || a === "--chdir")
-                    goTo(local, expandPath(local.dir, words[++i]?.text ?? ""));
+                    local.dir = expandPath(local.dir, words[++i]?.text ?? "");
                 else if (chdir)
-                    goTo(local, expandPath(local.dir, chdir[1]));
+                    local.dir = expandPath(local.dir, chdir[1]);
                 else if (a === "-u" || a === "--unset")
                     i++;
                 else if (!a.startsWith("-"))
@@ -827,7 +663,7 @@ function walkCommandIn(cmd, at, w, depth) {
         // eval and source run commands in this shell that may move it (`eval cd src`, a sourced file):
         // after one, the place is unknown (round 10). `local` still holds where they start.
         if (name === "eval" || name === "source" || name === ".")
-            goTo(at, UNKNOWN);
+            at.dir = UNKNOWN;
         if (SHELLS.has(name) || name === "eval") {
             const c = words.findIndex((x, i) => i > 0 && /^-[a-z]*c[a-z]*$/.test(x.text));
             const after = c > 0 && words[c + 1]?.text === "--" ? c + 2 : c + 1;
@@ -904,62 +740,26 @@ function expansionAssignments(word) {
     }
     return out;
 }
-/**
- * The options each builtin that assigns takes, as bash 5.3 reads them (`help <builtin>`): the letters
- * that take a value, the letters that don't, and whether `+` starts options too (declare's `+x`).
- */
-const BUILTIN_OPTIONS = {
-    declare: { valued: "", flags: "aAfFgiIlnprtux", plus: true },
-    typeset: { valued: "", flags: "aAfFgiIlnprtux", plus: true },
-    local: { valued: "", flags: "aAfFgiIlnprtux", plus: true },
-    export: { valued: "", flags: "fnp" },
-    readonly: { valued: "", flags: "aAfp" },
-    unset: { valued: "", flags: "fvn" },
-    read: { valued: "adinNptu", flags: "Eers" },
-    printf: { valued: "v", flags: "" },
-    mapfile: { valued: "dnOsuCc", flags: "t" },
-    readarray: { valued: "dnOsuCc", flags: "t" },
-    getopts: { valued: "", flags: "" },
-};
-/**
- * THE reader of an assigning builtin's leading options (#648 review 4), as bash's getopt reads them,
- * shared by assignedVariables (what a command sets) and write-target.ts steadyLine (whether a line is
- * steady), so the two can't disagree. `printOnly`: the command only prints or works on functions, and
- * assigns no variable: declare, typeset and local with -p, -f or -F (export -p and readonly -p still
- * assign their NAME=value operands, bash's setattr.def). getopts takes no options but skips one `--`.
- * Undefined for a name that isn't one of these builtins.
- */
-export function builtinArgs(name, args) {
-    const spec = BUILTIN_OPTIONS[name];
-    if (!spec)
-        return undefined;
+/** Leading options of a builtin as bash's getopt reads them: the letters given, the values taken (by letter), and where the operands start. */
+function builtinOptions(args, valued, plus = false) {
     let letters = "";
     const values = [];
     let i = 0;
-    let dashdash = false;
-    if (name === "getopts") {
-        dashdash = args[0] === "--";
-        return { letters, values, operands: dashdash ? 1 : 0, dashdash, printOnly: false };
-    }
     for (; i < args.length; i++) {
         const a = args[i];
-        if (a === "--") {
-            dashdash = true;
-            i++;
-            break;
-        }
-        if (a.length < 2 || !(a.startsWith("-") || (spec.plus && a.startsWith("+"))))
+        if (a === "--")
+            return { letters, values, operands: i + 1 };
+        if (a.length < 2 || !(a.startsWith("-") || (plus && a.startsWith("+"))))
             break;
         for (let j = 1; j < a.length; j++) {
             letters += a[j];
-            if (spec.valued.includes(a[j])) {
+            if (valued.includes(a[j])) {
                 values.push([a[j], j + 1 < a.length ? a.slice(j + 1) : (args[++i] ?? "")]);
                 break;
             }
         }
     }
-    const printOnly = (name === "declare" || name === "typeset" || name === "local") && /[pfF]/.test(letters);
-    return { letters, values, operands: i, dashdash, printOnly };
+    return { letters, values, operands: i };
 }
 const DECLARES = new Set(["declare", "typeset", "local", "readonly", "export"]);
 /**
@@ -993,9 +793,9 @@ export function assignedVariables(words, dynamic) {
     if (own)
         return [...out, ...own];
     if (DECLARES.has(name)) {
-        const { letters, operands, printOnly } = builtinArgs(name, args);
-        // declare/typeset/local -p prints; -f and -F work on functions. export -p and readonly -p still assign.
-        if (printOnly)
+        const { letters, operands } = builtinOptions(args, "", true);
+        // -p prints; -f and -F work on functions.
+        if (/[pfF]/.test(letters))
             return out;
         for (const op of args.slice(operands)) {
             const set = assignmentWord(op);
@@ -1015,7 +815,7 @@ export function assignedVariables(words, dynamic) {
         return out;
     }
     if (name === "unset") {
-        const { letters, operands } = builtinArgs(name, args);
+        const { letters, operands } = builtinOptions(args, "");
         if (letters.includes("f"))
             return out;
         for (const op of args.slice(operands))
@@ -1023,13 +823,13 @@ export function assignedVariables(words, dynamic) {
         return out;
     }
     if (name === "printf") {
-        const { values } = builtinArgs(name, args);
+        const { values } = builtinOptions(args, "v");
         for (const [, v] of values)
             out.push(...names(v));
         return out;
     }
     if (name === "read") {
-        const { values, operands } = builtinArgs(name, args);
+        const { values, operands } = builtinOptions(args, "adinNptu");
         for (const [letter, v] of values)
             if (letter === "a")
                 out.push(...names(v));
@@ -1041,7 +841,7 @@ export function assignedVariables(words, dynamic) {
         return out;
     }
     if (name === "mapfile" || name === "readarray") {
-        const { operands } = builtinArgs(name, args);
+        const { operands } = builtinOptions(args, "dnOsuCc");
         const ops = args.slice(operands);
         for (const op of ops)
             out.push(...names(op));
@@ -1064,12 +864,8 @@ export function assignedVariables(words, dynamic) {
         out.push(...names(args[0]));
         return out;
     }
-    if (name === "getopts") {
-        // `getopts -- optstring name`: bash skips the `--` (#648 review 4).
-        const name_ = args[builtinArgs(name, args).operands + 1];
-        if (name_ !== undefined)
-            out.push(...names(name_));
-    }
+    if (name === "getopts" && args[1] !== undefined)
+        out.push(...names(args[1]));
     return out;
 }
 /** Words that a shell will run as a script (`sh -c`, `eval`, `watch`): a script with an expansion in it is unknown. */

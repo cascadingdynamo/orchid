@@ -1,8 +1,7 @@
 import { lstatSync } from "node:fs";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
-import { braceWords, globEscape, globUnescape, mayExpand, unmarked } from "../shell/glob.js";
-import { lineTargets, writeTarget } from "../shell/write-target.js";
+import { braceWords, globUnescape, mayExpand, unmarked } from "../shell/glob.js";
 import { expandPath, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { readOnlyProblem } from "../supervisor/readonly.js";
 import { linkText, pathKey, real, spellings, UnresolvablePath } from "./real-path.js";
@@ -237,13 +236,10 @@ function plainFile(word, dir) {
     }
 }
 /** A redirect's effect: the file it writes (never a link: bash writes through one that is there). */
-function redirectEffect(op, target, at, line) {
+function redirectEffect(op, target, dir) {
     if (!WRITE_OPS.has(op) || DEVICES.test(target.text))
         return NONE;
-    // Its variables read out by the one write-target reader, where the line makes them known (#634).
-    const t = target.source !== undefined && mayExpand(target.source) ? writeTarget(target, at, line) : undefined;
-    const word = t?.paths.length === 1 && !t.emptied && !t.vanishes ? { text: t.paths[0], source: globEscape(t.paths[0]) } : { text: target.text, source: target.source ?? target.text };
-    const n = nameOf(word, at.dir);
+    const n = nameOf({ text: target.text, source: target.source ?? target.text }, dir);
     return n === undefined ? ANYWHERE : { ...NONE, names: n };
 }
 /** Whether one name is the other or lies under it (segment by segment); `either`: in both directions. */
@@ -276,14 +272,13 @@ export class LineDisk {
             this.events.push({ group, effect, text });
         };
         try {
-            const targets = lineTargets(command, cwd);
             walkCommands(command, cwd, (words, at, _depth, dynamic, _patterns, sources) => {
                 add(diskEffect(words, at.dir, dynamic, sources), at, words.join(" ").slice(0, 80));
                 return undefined;
             }, () => undefined, 0, (r, at) => {
-                add(redirectEffect(r.op, { text: r.target.text, source: r.target.source }, at, targets), undefined, `${r.op} ${r.target.text}`);
+                add(redirectEffect(r.op, { text: r.target.text, source: r.target.source }, at.dir), undefined, `${r.op} ${r.target.text}`);
                 return undefined;
-            }, undefined, { ...options, targets });
+            }, undefined, options);
         }
         catch {
             // A line the walk can't read: everything may change (the checkers refuse it anyway).

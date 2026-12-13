@@ -295,7 +295,7 @@ const flat = (command: string) => command.replace(/[\\'"]/g, "");
 function landing(command: string, cwd: string, base: string, remote: string, depth: number, walk: Walk): string | undefined {
   const unsure = (why: Unsure): string | undefined => {
     if (why === "deep") return tooDeep(command);
-    if (why === "unknown" || why === "remaps") return `${command.slice(0, 120)} ${UNKNOWN_VALUE}`;
+    if (why === "unknown") return `${command.slice(0, 120)} ${UNKNOWN_VALUE}`;
     // Shell the reader cannot parse (case, an unclosed quote) is refused only where git may be in it.
     return /git/.test(flat(command)) ? `${command.slice(0, 120)} ${UNREADABLE}` : undefined;
   };

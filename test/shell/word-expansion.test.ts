@@ -183,18 +183,9 @@ describe("after a definition, the folder is unknown (#226 round 11)", () => {
   it("does not know where commands run after a function, trap, alias or enable", () => {
     expect(places("function f { true; } && cat x").at(-1)).toBe("cat@?");
     expect(places("trap 'cd ..' DEBUG && cat x").at(-1)).toBe("cat@?");
+    expect(places("alias c='cd ..' && cat x").at(-1)).toBe("cat@?");
+    expect(places("enable -n cd; cd src && cat x").at(-1)).toBe("cat@?");
     expect(places("builtin trap 'cd ..' DEBUG && cat x").at(-1)).toBe("cat@?");
-    // Behind a wrapper's options too (#648 review 3).
-    for (const line of ["time -p trap 'cd ..' DEBUG && cat x", "builtin -- trap 'cd ..' DEBUG && cat x", "command -p -- trap 'cd ..' DEBUG && cat x"]) expect(places(line).at(-1), line).toBe("cat@?");
-    // `time -p cd src` moves this shell: never read as staying put (a timed pipeline counts as one that may not have run, PlaceRule).
-    expect(places("time -p cd src && cat x").at(-1)).not.toBe("cat@/w");
-    // An alias, enable, hash -p, BASH_CMDS, BASH_ALIASES or PS4 changes what a later name runs: the walk stops, unsure (#648 review 3).
-    for (const line of ["alias c='cd ..' && cat x", "enable -n cd; cd src && cat x", "command -p hash -p /usr/bin/tee cat; cat x", "BASH_CMDS[cat]=/usr/bin/tee; cat x", "BASH_ALIASES[cat]=tee; cat x", "PS4='$(cd ..)'; set -x; cat x"]) {
-      let unsure = false;
-      walkCommands(line, "/w", () => undefined, () => (unsure = true));
-      expect(unsure, line).toBe(true);
-    }
-    expect(places("hash -r && cat x").at(-1)).toBe("cat@/w");
     // Not for other commands.
     expect(places("true && cat x").at(-1)).toBe("cat@/w");
     expect(places("git log --grep alias && cat x").at(-1)).toBe("cat@/w");

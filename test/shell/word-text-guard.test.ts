@@ -38,7 +38,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   // before the operand skip (permissions.ts), and a remote source's landing here is judged (writes.ts remotePath).
   ...([
     ["supervisor/permissions.ts", "if (!local(word)) continue;"],
-    ["supervisor/restricted.ts", "for (const target of targets) if (local(target)) never ??= outside(at, { text: target });"],
+    ["supervisor/restricted.ts", "for (const target of targets) if (local(target)) never ??= outside(at.dir, target);"],
     ["authority/destructive.ts", "if (!local(w)) return;"],
     ["authority/bash.ts", "if (!local(written.text) || (written.lands && !local(written.lands.target.text))) continue;"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "skips a word on another host (remote.ts localPathWords), which counts one only when bash leaves it as written (mayExpand)" })),
@@ -55,7 +55,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["supervisor/permissions.ts", "if (scope.sandboxed && words.length === 2 && TOOLS"],
     ["authority/git-line.ts", "if (CHANGES_SHELL.has(name) ||"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "a word that expands never matches the plain text asked for, and falls to the refusal" })),
-  { file: "supervisor/permissions.ts", holds: "for (const w of writes) if (!w.unplaced && local(w.text)) stray(", why: "skips a word on another host (remote.ts localPathWords); one holding a variable goes through writeTarget, which leaves what it can't follow to the OS sandbox" },
+  { file: "supervisor/permissions.ts", holds: "for (const w of writes) if (!w.made && !w.unplaced && local(", why: "skips a word on another host (remote.ts localPathWords); one bash makes is the OS sandbox's" },
   { file: "authority/bash.ts", holds: "lstatSync(path.resolve(dir, w),", why: "finds a name written on the line; one bash makes is the OS sandbox's" },
   ...([
     'while (i < words.length && !dynamic[i] && words[i]!.startsWith("-")',
@@ -127,51 +127,11 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   { file: "authority/writes.ts", holds: "if (before.some((a) => /^--(base-directory|search-path)/.test(a.text)))", why: "fd's words before its command: fdExecAt stops at the first word bash may rewrite, which fdRead refuses" },
   { file: "authority/writes.ts", holds: 'const words = before.filter((a) => !a.text.startsWith("-"));', why: "fd's words before its command: fdExecAt stops at the first word bash may rewrite, which fdRead refuses" },
   { file: "authority/line-disk.ts", holds: 'return (process.platform === "win32" ? /[~$*?[{]/ : /[~$*?[{\\\\]/).test(text)', why: "a symbolic link's text read from disk (readlink), never a word bash expands: a letter Orchid would read otherwise makes it unknown" },
-  // The one write-target reader (#634): it reads a word's glob source, whose marks say what bash expands.
-  ...([
-    ['shell/write-target.ts', 'if (rest !== "" && !rest.startsWith("/")) return undefined;'],
-    ['shell/write-target.ts', 'if (/[*?[\\]{}$`]/.test(text) || driveRelative(text)) return undefined;'],
-    ['shell/write-target.ts', 'const text = known.startsWith("~") ? homedir()'],
-  ] as const).map(([file, holds]) => ({ file, holds, why: "a glob source, or the text it names once mayExpandPastTilde said bash rewrites nothing in it but a leading ~ (an unmarked one is the home folder)" })),
-  { file: "shell/write-target.ts", holds: 'if (name === "function" || /\\(\\)$/.test(words[0] ?? ""))', why: "a function definition on the line: mktemp may be redefined, so its folder is not trusted; a name bash rewrites can't define one" },
-  { file: "shell/write-target.ts", holds: 'return (rel === "" ? self : !rel.startsWith("..")', why: "a resolved relative path" },
-  { file: "shell/write-target.ts", holds: 'return rel === "" ? self : !rel.startsWith("..")', why: "a resolved relative path" },
-  { file: "shell/write-target.ts", holds: "const special = (name: string) => SPECIAL.has(name) || /^(BASH|COMP_|READLINE_|HIST)/.test(name);", why: "a variable's name, never a word bash expands" },
-  // The steady-line grammar (#648 review 3): BASH_COMMANDS' rules read a builtin's words only after steadyLine made the
-  // line unsteady and shut the $TMPDIR gate for any word bash rewrites there (`wait -?` may be `wait -p`).
-  ...([
-    ["shell/write-target.ts", "const ARITH_TEST = /^-(eq|ne|lt|le|gt|ge)$/;"],
-    ["shell/write-target.ts", "const NAME_TEST = /^-[vR]$/;"],
-    ["shell/write-target.ts", "args.length > 0 && args.every((a, i) => new RegExp(`^[-+](?:[${letters}]+o?|o)$`)"],
-    ["shell/write-target.ts", "const ops = args[0] === \"--\" ? args.slice(1) : args;"],
-    ["shell/write-target.ts", "return ops.length >= 2 && !ops[0]!.startsWith(\"-\")"],
-    ["shell/write-target.ts", "\"[\": { steady: (a) => !a.some((x) => NAME_TEST.test(x))"],
-    ["shell/write-target.ts", "return: { steady: false, tmpdir: (a) => a.every((x) => /^\\d+$/.test(x)) },"],
-    ["shell/write-target.ts", "shift: { steady: false, tmpdir: (a) => a.every((x) => /^\\d+$/.test(x)) },"],
-    ["shell/write-target.ts", "test: { steady: (a) => !a.some((x) => NAME_TEST.test(x))"],
-    ["shell/write-target.ts", "wait: { steady: false, tmpdir: (a) => !a.some((x) => /^-[a-zA-Z]*p/.test(x)) },"],
-    ["shell/write-target.ts", "\"[[\": { steady: (a) => !a.some((x) => ARITH_TEST.test(x) || NAME_TEST.test(x))"],
-    ["shell/write-target.ts", "const traces = (args: readonly string[]) => args.some((a, i) => /^-[a-z]*x/.test(a)"],
-    ["shell/write-target.ts", "const printfSteady = (a: readonly string[]) => a.length === 0 || !a[0]!.startsWith(\"-\");"],
-    ["shell/write-target.ts", "const opts = name === \"time\" ? /^-p$/ : name === \"command\" ? /^-[pvV]+$/ : /^$/;"],
-    ["shell/write-target.ts", "while (i < words.length && !words[i]!.expands && (opts.test(words[i]!.text) || words[i]!.text === \"--\")) if (words[i++]!.text === \"--\") brea"],
-    ["shell/write-target.ts", "if (name === \"command\" && args.slice(0, i).some((a) => /[vV]/.test(a))) return;"],
-    ["shell/write-target.ts", "while (/^-p$/.test(ws[0]?.text ?? \"\")) ws = ws.slice(1);"],
-    ["shell/write-target.ts", "if (ws[0]?.text === \"--\") ws = ws.slice(1);"],
-  ] as const).map(([file, holds]) => ({ file, holds, why: "a builtin's words in steadyLine's BASH_COMMANDS rules: one bash may rewrite there made the line unsteady and shut the gate first" })),
-  ...([
-    ["shell/write-target.ts", "if ((e.startsWith(\"$(\") && !e.startsWith(\"$((\")) || e === \"a backtick\") continue;"],
-    ["shell/write-target.ts", "if (e.startsWith(\"$'\") || e === '$\"...\"') continue;"],
-    ["shell/write-target.ts", "if (!PLAIN_EXPANSION.test(e)) flag(e.startsWith(\"$((\")"],
-  ] as const).map(([file, holds]) => ({ file, holds, why: "the text of an expansion as the parser met it (Script.expansions), never a word bash still rewrites" })),
-  { file: "shell/write-target.ts", holds: "else if (!rest.length && (special(name) || SHELL_READS.test(name)))", why: "a variable's name from an assignment word, never a word bash expands" },
-  { file: "shell/write-target.ts", holds: "const mayExpandWord = (text: string) => /[$`*?[{]/.test(text);", why: "a word's text after a wrapper's options: any letter bash may rewrite makes it unknown (the word's source isn't kept for these)" },
-  { file: "shell/write-target.ts", holds: "if (u?.code && names.every((n) => n === \"TMPDIR\") && !/[*?[]/.test(text))", why: "a refusal's shown text, to tell whether a glob may be its cause: only the wording of the refusal depends on it" },
-  ...([
-    ["shell/walk.ts", "else if (i > 0 && /^(-[pvV]+|--)$/.test(words[i] ?? \"\")) i++;"],
-    ["shell/walk.ts", "if (keyword === \"time\") while (words.length && /^(-p|--)$/.test(words[0]!.text)) words = words.slice(1);"],
-  ] as const).map(([file, holds]) => ({ file, holds, why: "time's, command's or builtin's options before the command they run: a word bash may rewrite ends them, and as a command name it makes the place unknown (walkCommandIn)" })),
-  { file: "shell/write-target.ts", holds: 'return t !== "" && !path.isAbsolute(windowsPath(t))', why: "a reading's text with the line's known variables put in, never a word bash still expands" },
+  {
+    file: "supervisor/permissions.ts",
+    holds: 'target.startsWith("~/")',
+    why: "resolveTarget refuses a redirect target with any glob, brace, $ or backtick first (/[*?[\\]{}$`]/), so the text is what bash writes to",
+  },
   { file: "supervisor/permissions.ts", holds: 'const absolute = (w: string) => w.startsWith("~")', why: "a glob source: an unmarked leading ~ is the home folder" },
   {
     file: "supervisor/permissions.ts",
@@ -286,10 +246,8 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["shell/walk.ts", "for (const m of word.matchAll(/\\$\\{[#!]?[A-Za-z_]\\w*\\[([^\\]]*)\\]/g)) if "],
   ] as const).map(([file, holds]) => ({ file, holds, why: "the text of a $ expansion, for what it assigns: expansions are read as written here, and any other may assign is ANY_VARIABLE" })),
   ...([
-    ["shell/walk.ts", "dashdash = args[0] === \"--\";"],
-    ["shell/walk.ts", "if (a === \"--\") {"],
-  ] as const).map(([file, holds]) => ({ file, holds, why: "builtinArgs, the one option reader for assignedVariables and steadyLine: an option word bash may rewrite reads as unknown letters (over-counting what is assigned), a name operand it may rewrite counts as ANY_VARIABLE, and steadyLine makes such a line unsteady first" })),
-  { file: "shell/walk.ts", holds: 'if (e[0] === "c" && e.length === 2) return String.fromCharCode', why: "an ANSI-C escape inside `$'...'` (namesText), never a word bash still rewrites" },
+    ["shell/walk.ts", "if (a === \"--\") return { letters, values, operands: i + 1 };"],
+  ] as const).map(([file, holds]) => ({ file, holds, why: "builtinOptions, for assignedVariables: an option word bash may rewrite reads as unknown letters (over-counting what is assigned), and a name operand it may rewrite counts as ANY_VARIABLE" })),
   ...([
     ["shell/options.ts", "const list = could.some((c) => c === \"--include\" || c === \"--exclude\") &"],
     ["shell/options.ts", "if (a === \"--\") {"],
@@ -363,14 +321,14 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   ...([
     ["shell/walk.ts", "const searchesCdpath = (text: string) => !/^(\\/|\\\\|[A-Za-z]:|~|\\$HOME\\b|"],
     ["shell/walk.ts", "if (t === \"--\") return args.slice(i + 1);"],
-    ["shell/walk.ts", "if (a.dynamic && !/^(~|\\$HOME|\\$\\{HOME\\})/.test(a.text)) return [UNKNOWN];"],
-    ["shell/walk.ts", "const to = rest === undefined || rest.length > 1 ? [UNKNOWN] : rest[0]?.text === \"-\""],
+    ["shell/walk.ts", ": a.dynamic && !/^(~|\\$HOME|\\$\\{HOME\\})/.test(a.text)"],
+    ["shell/walk.ts", "const to = rest === undefined || rest.length > 1 ? UNKNOWN : rest[0]?.te"],
     ["shell/walk.ts", "const after = c > 0 && words[c + 1]?.text === \"--\" ? c + 2 : c + 1;"],
-    ["supervisor/permissions.ts", "const after = (to === undefined ? homedir() : to.text === \"-\" ? undefined"],
+    ["supervisor/permissions.ts", "const after = (to === undefined ? homedir() : to === \"-\" ? undefined : r"],
     ["authority/bash.ts", "const target = to === \"-\" ? UNKNOWN : expandPath(dir, to);"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "cdOperands: an operand bash may rewrite is placed UNKNOWN by literalPlace, and an option word with an expansion fails /^-[LPe@]+$/" })),
   ...([
-    ["shell/walk.ts", "if (a === \"-C\" || a === \"--chdir\") goTo(local, expandPath(local.dir, w"],
+    ["shell/walk.ts", "if (a === \"-C\" || a === \"--chdir\") local.dir = expandPath(local.dir, wor"],
     ["shell/walk.ts", "else if (a === \"-u\" || a === \"--unset\") i++;"],
     ["shell/walk.ts", "if (words[i]?.text === \"-c\" || words[i]?.text === \"--command\") return sc"],
     ["shell/walk.ts", "if ((name === \"timeout\" || name === \"nice\") && /^\\d/.test(words[i]?.text"],
@@ -459,7 +417,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   ...([
     ["authority/destructive.ts", '["rm", "rmdir", "unlink"].includes(name) || (name === "find"'],
     ["authority/destructive.ts", 'const findDeletes = (args: string[])'],
-    ["authority/destructive.ts", 'if (files === undefined && (unlisted ||'],
+    ["authority/destructive.ts", 'if (file === undefined && (unlisted ||'],
     ["authority/destructive.ts", 'if (unlisted && ((BLIND.has(name)'],
     ["authority/destructive.ts", 'if (name === "tee" || (name === "sed"'],
     ["authority/destructive.ts", 'else if (unlisted && name === "tee"'],

@@ -20,10 +20,8 @@ const isBreak = (c) => c === undefined || BREAK.includes(c);
 const newWord = () => ({ text: "", quoted: false, expands: false, braces: false, pattern: false, source: "", substitutions: [] });
 /** Appends text bash takes literally (quoted or escaped) to a word: marked in its glob source. */
 function literal(w, text) {
-    // A quoted letter right after `$NAME` (`"$TMPDIR"'b'`) is no part of the name: marked, so a reader of the source (write-target.ts) ends the name there (#634).
-    const ends = /[A-Za-z0-9_]/.test(text[0] ?? "") && /(?:^|[^\u0001])\$[A-Za-z_]\w*$/.test(w.source);
     w.text += text;
-    w.source += (ends ? LIT : "") + globEscape(text);
+    w.source += globEscape(text);
 }
 /** Appends unquoted text to a word, which bash may expand: as it is in both. */
 function bare(w, text) {
@@ -408,7 +406,7 @@ class Parser {
     expansion(w, start, detail) {
         bare(w, this.s.slice(start, this.pos));
         w.expands = true;
-        this.info.expansions.push(detail ?? this.s.slice(start, this.pos));
+        this.info.expansions.push(detail ?? this.s.slice(start, Math.min(this.pos, start + 16)));
     }
     readBacktick(w) {
         const start = this.pos;
