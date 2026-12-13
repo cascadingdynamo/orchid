@@ -296,7 +296,7 @@ describe("the verifier's commands", () => {
     writeFileSync(report, "## Proof\n- npm test => 3 passed\n## Checklist\n- [x] tabs count as one column => tab width test\n");
     const partial = await orchid(repo, ["task", "verify", "GH-7", "--file", report]);
     expect(partial.code).toBe(1);
-    expect(partial.out).toMatch(/1 point\(s\) left, so the issue stays open: "errors name the column"/);
+    expect(partial.out).toMatch(/^GH-7: report recorded, checked on [0-9a-f]{10} \(do not run it again: it exits 1 while a point is left\); 1 point\(s\) left, so the issue stays open: "errors name the column"/);
     writeFileSync(report, "## Proof\n- npm test => 3 passed\n## Checklist\n- [x] tabs count as one column => tab width test\n- [x] errors name the column => column test\n");
     // On stdin too: a verifier leaves no file behind (#610).
     expect((await orchid(repo, ["task", "verify", "GH-7", "--file", "-"], {}, readFileSync(report, "utf8"))).out).toMatch(/^GH-7: every point checked on [0-9a-f]{10}\.$/);

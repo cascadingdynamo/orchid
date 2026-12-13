@@ -28,7 +28,7 @@ Decided:
   short weekly report in #activity, never in the inbox, never a poll. Old polls the owner
   already answered still count.
 - **Why this, why now + Not now** (#86). Each stream's forum post and its first #orchestrator line
-  open with what it serves. Not now moves its open tasks to Next release, drops the stream, tells
+  open with what it serves (the #orchestrator half replaced by 2026-12-13-a-worker-start-has-one-notice). Not now moves its open tasks to Next release, drops the stream, tells
   the orchestrator to stop its worker (a message, not an interrupt, which would end every stream's
   worker in that turn), and archives its branch as refs/archive/ while keeping it.
 - **Precision**: the share of Orchid-found tasks fixed rather than dropped, as a badge on the

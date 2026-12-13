@@ -1,30 +1,48 @@
 ---
-description: Read before adding or changing a line Orchid posts in #orchestrator for a task event. A worker start has no Orchid line (the orchestrator's message is its notice, the board its state); a stream's last built task has none either (its merge post is the notice); a repeated verification or blind finding is recorded once.
-topic: discord feed orchestrator started why this why now built notice duplicate board activity line verified blind finding repeat
-areas: src/discord/control.ts, src/streams/worker-status.ts, src/streams/verify.ts, src/streams/blind-review.ts
+description: Read before adding or changing a line Orchid posts in #orchestrator for a task event. A worker start has one notice: Orchid's "Started" line with a board link, or, while the orchestrator answers an owner message, that answer; a stream's last built task has none (its merge post is the notice); a working worker's time reads "since"; a repeated verification or blind finding is recorded once.
+topic: discord feed orchestrator started why this why now built notice duplicate board activity line since status verified blind finding repeat relevance
+areas: src/discord/control.ts, src/streams/worker-status.ts, src/streams/verify.ts, src/streams/blind-review.ts, src/cli/honesty.ts
 status: active
 ---
 # 2026-12-13: A worker start has one notice
 
 Issue #635, from gate run 2 (#605): one worker start reached the owner three times in
 #orchestrator: "Why this, why now: …", "Started X (x) in x." and the orchestrator's own message.
-`task.verified` was recorded twice for one commit, and one blind finding twice.
+The owner could not tell work was going on. `task.verified` was recorded twice for one commit, and
+one blind finding twice.
 
 ## Decision
 
-- **A start has no feed line.** The orchestrator's own message is the notice; the board says
-  which task each stream works on and, per worker, what it is doing and when it last acted
-  (`working, editing parse.py, last active <time>`), edited in place at most every 15 s. This
-  replaces the round-3 decision's "Started" line, and #86's "first #orchestrator line opens with
-  why": the why line stays at the top of each stream's forum thread.
+- **A start has one notice.** Orchid posts "Started **X** (x)." in #orchestrator, with a jump link
+  to the board ("The board shows what its worker is doing."), and no why line: that stays at the
+  top of the stream's forum thread. The one exception is a start made while the orchestrator
+  answers a message the owner typed there: its answer is the notice. The orchestrator's text
+  reaches #orchestrator only as such an answer, so every other start (a promoted fix card, the
+  orchestrator's own pick after a merge or a restart, a hand-run task) needs Orchid's line.
+  "While it answers" is kept by event id, from the owner's message to the end of its turn, not by
+  an open ticket: the feed reads events up to 2 s late, after the ticket is gone, and then a ticket
+  check posts the line beside the answer (the guard shows it).
+- **The activity line is findable.** The board says per worker what it is doing and since when
+  (`working, running npm test, since <time>`), edited in place at most every 15 s. The time is
+  when the current tool call began (the heartbeat is written before each call), so a long call
+  reads "since", never "last active", which looked idle; waiting and stopped workers keep
+  "last active". The board is pinned but the owner's chat pushes it up, so the start line and
+  `/orchid status` link to it, and `/orchid status` lists the same worker lines.
 - **A stream's last task built has no Built line.** The stream's merge post follows as its notice.
   A stream with more tasks still gets "Built: …". A spike still gets "Explored: …".
-- **A stream named as its task is named once** ("Blocked: **X** (x).", not "… (x) in x.").
+- **A stream named as its task is named once** ("Started **X** (x).", not "… (x) in x.").
 - **A repeated check is recorded once.** `orchid task verify` exits 1 while a point is left, so
   a verifier re-ran it; each run logged `task.verified` and counted another failed check toward
   asking the owner. Now a report on the same commit with the same points left, since the work
   landed, rewrites the record but logs no event and counts nothing. A new landing is checked
-  again. A blind finding sent again with the same scenario and evidence changes nothing; another
-  finding with the same root cause still joins its task.
+  again. The command now says the report was recorded and not to run it again.
+- **A repeated blind finding is one finding.** Sent again with the same scenario and evidence, it
+  logs no event and adds no copy, but it still takes the graver relevance (a reviewer correcting
+  improvement to request gets a correction) and joins the current review's findings, so a later
+  review that meets it is not "clean". Another finding with the same root cause still joins its
+  task.
 
 #activity and each stream's forum thread are the stream's log and keep their lines.
+
+This changes the round-3 decision's "Started" line (2026-12-04-round-3-fixes-plans-slots-and-a-readable-orchestrator)
+and replaces #86's "first #orchestrator line opens with why" (2026-12-05-work-serves-an-owner-goal).

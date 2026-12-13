@@ -49,9 +49,11 @@ folder does not need to be trusted first, and every refusal shows up in #alerts.
 there ends with one line of warning counts per gate. A stream whose work runs in a session of its own shows its model as a
 badge after its name, and its thread gets one line when its implementer's model changes
 ([Models per role](models.md)). Under each stream, the board has one line per worker, edited in
-place: what it is doing and when it last did something, that it waits for your answer, or why it
-stopped. A line above says when Orchid is idle with approved work waiting. `orchid status` shows the
-same worker lines. In Discord, every command is under `/orchid`, so
+place: what it is doing and since when (the start of its current tool call), that it waits for your
+answer, or why it stopped. A line above says when Orchid is idle with approved work waiting. A worker
+start gets one line in #orchestrator, "Started **X** (x).", with a link to the board; a start the
+orchestrator makes while it answers your message there has that answer as its notice instead.
+`orchid status` and `/orchid status` show the same worker lines, and `/orchid status` links the board. In Discord, every command is under `/orchid`, so
 it never collides with another bot's: `/orchid status`, `agents`, `pause`, `resume`, `idle`, `clear`,
 `answer`, `next`, `streams`, `priority`, `usage`. `/orchid usage` shows how usage pacing is set and
 what holds work back; `/orchid usage set:free` spends freely until the next weekly reset, and
