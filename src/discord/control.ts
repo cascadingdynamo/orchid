@@ -2154,6 +2154,7 @@ export class ControlBot {
       case "next": {
         const next = nextWork(this.ledger, loadConfig(this.options.project.paths.root), this.options.project.paths.dir, this.options.project.paths.root);
         if (next.action === "continue") return reply(`Continue stream **${next.stream.id}** with ${next.task.id}: ${next.task.title}${next.resumed ? " (interrupted earlier)" : ""}.`);
+        if (next.action === "queue") return reply(`Queue ${next.task.id} on stream **${next.stream.id}**: both change ${next.file}.`);
         if (next.action === "open") return reply(`Open a ${next.lane} stream for ${next.task.id}: ${next.task.title}${next.critical ? " (critical)" : ""}.`);
         if (next.action === "look") return reply(`Look at stream **${next.stream.id}**'s review findings first: ${next.findings.join(", ")} need the orchestrator's recommendation before its PR merges.`);
         if (next.action === "finish") return reply(`Finish stream **${next.stream.id}**: PR #${next.pr} is stuck and gets one fix task when the orchestrator next asks.`);

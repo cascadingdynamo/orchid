@@ -1,7 +1,7 @@
 import { findingsToLook } from "./pre-merge.js";
 import { heldLabel, taskHold } from "./env-hold.js";
 import { MAINTENANCE_LANE } from "../maintenance/sweep.js";
-import { isSpikeStream } from "./spike.js";
+import { isSpikeStream, isSpikeTask } from "./spike.js";
 import { fixesAllowed, HOURS, idleLiftText, idleStatus, maintenanceWork } from "../actors/index.js";
 import { existsSync } from "node:fs";
 import { filesInPlan, GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
@@ -69,6 +69,8 @@ export type NextResult =
   | { action: "plan"; task: Task; plan: string; exists: boolean; waiting?: string }
   /** Roadmap sections with no task yet: add them before anything else can be planned. */
   | { action: "roadmap"; sections: string[]; roadmap: string; waiting?: string }
+  /** A ready task that changes a file an open stream already changes: `orchid next` queues it on that stream (#638). */
+  | { action: "queue"; stream: Stream; task: Task; file: string }
   /** A stuck PR of an approved stream with no fix round under way: `orchid next` admits one fix task for it (finish.ts, #428). */
   | { action: "finish"; stream: Stream; pr: number; kinds: string[]; authorisedBy: string }
   /** The orchestrator's own step (#623): pre-merge findings not called corrections need its recommendation, or a mark, before the PR merges. */
@@ -224,6 +226,37 @@ export function streamArea(ledger: Ledger, stream: Stream): string[] {
 }
 
 /**
+ * Files many changes touch without colliding in code: hub docs, the changelog, manifests and
+ * lockfiles. Sharing one of them is no reason to queue work on one stream (#638 review). The one list.
+ */
+const SHARED_FILES = /^(docs\/|(README|CHANGELOG)(\.md)?$|package(-lock)?\.json$|yarn\.lock$|pnpm-lock\.yaml$|bun\.lockb?$)/i;
+
+/** The source files a task's plan names: no folders, globs, or shared hub files (SHARED_FILES). */
+const sourceFiles = (task: Task) => planFiles(task).filter((f) => !f.endsWith("/") && !/[*?[\]{}]/.test(f) && !SHARED_FILES.test(f));
+
+/**
+ * The open stream `task` queues on instead of opening a stream of its own (#638, gate run 2: fixes
+ * to one file in parallel streams made each merge queue a merge of main for the others): one
+ * whose tasks' plans name a source file `task`'s plan names (sourceFiles), in its lane, open and
+ * not waiting on a dependency or on the owner, and within its tier (#339 P9: no low-risk work beside
+ * unfinished high-risk work). A critical task never queues: it keeps its own stream and the
+ * critical path. Work in other files still opens its own stream and runs in parallel.
+ */
+export function sameFileStream(ledger: Ledger, task: Task): { stream: Stream; file: string } | undefined {
+  const mine = new Set(sourceFiles(task));
+  if (!mine.size || task.severity === "critical" || isSpikeTask(ledger, task.id)) return undefined;
+  const high = (t: Task) => t.risk === "high";
+  for (const stream of ledger.listStreams()) {
+    if (stream.lane !== task.lane || stream.status !== "open" || !takesNewWork(ledger, stream)) continue;
+    const tasks = ledger.streamTasks(stream.id).filter((t) => t.status !== "dropped");
+    if (tasks.some((t) => (t.status !== "done" && high(t) !== high(task)) || taskWaitsFor(ledger, t).length)) continue;
+    const file = tasks.flatMap(sourceFiles).find((f) => mine.has(f));
+    if (file) return { stream, file };
+  }
+  return undefined;
+}
+
+/**
  * A short slug for a new stream, unique among streams: the folder its plan works in, else its
  * roadmap section, else its title (round 4: titles gave names like "inbox-check-add").
  */
@@ -326,6 +359,8 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
   const ready = unstreamedReady(ledger).filter(allowed).sort(byRank);
   const refusals: string[] = [];
   for (const task of ready) {
+    const same = sameFileStream(ledger, task);
+    if (same) return { action: "queue", task, ...same };
     const critical = task.severity === "critical";
     const lane = critical ? "fix" : task.lane;
     const check = canOpen(ledger, config, lane, { critical, root, task: [task], pressure });

@@ -2108,6 +2108,8 @@ export class ControlBot {
                 const next = nextWork(this.ledger, loadConfig(this.options.project.paths.root), this.options.project.paths.dir, this.options.project.paths.root);
                 if (next.action === "continue")
                     return reply(`Continue stream **${next.stream.id}** with ${next.task.id}: ${next.task.title}${next.resumed ? " (interrupted earlier)" : ""}.`);
+                if (next.action === "queue")
+                    return reply(`Queue ${next.task.id} on stream **${next.stream.id}**: both change ${next.file}.`);
                 if (next.action === "open")
                     return reply(`Open a ${next.lane} stream for ${next.task.id}: ${next.task.title}${next.critical ? " (critical)" : ""}.`);
                 if (next.action === "look")

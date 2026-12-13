@@ -122,6 +122,12 @@ export interface GateResult {
   gate?: GateName;
   /** The fix for a warning raised from this result, where the gate's usual one (GATE_FIX) would mislead. */
   fix?: string;
+  /**
+   * Orchid's own record that settles a finding (selfcheck.ts, #638). checkMove hands it on only when
+   * no other gate blocks, and the caller makes it only at the point the move happens: judging and a
+   * refused move have no side effects.
+   */
+  record?: () => void;
 }
 
 const ORDER: Partial<Record<TaskStatus, number>> = { inbox: 0, planned: 1, ready: 2, running: 3, verifying: 4, done: 5 };
@@ -324,17 +330,22 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
         add(identityGate(ctx.ledger, config, task, cwd, state.commit, Boolean(options.strict)));
         // The worker's self-check (selfcheck.ts).
         if (effectiveMode(ctx.ledger, config, "selfcheck", task) !== "off") {
-          const checked = selfCheckGate(ctx.ledger, task, cwd, baseOf(config));
+          const checked = selfCheckGate(ctx.ledger, task, cwd, baseOf(config), { root: ctx.root, config, commit: state.commit });
           // Past an incomplete self-check only on the owner's yes for this exact commit.
           if (checked && !ownerOverride(ctx.ledger, selfcheckTag(task.id), state.commit.slice(0, 10))) add(checked);
         }
         // The first blocking finding refuses; else the first warning (off-mode findings go last).
         const rank = (r: GateResult) => RANK[effectiveMode(ctx.ledger, config, r.gate, task)];
+        // Orchid's own record settles its finding once nothing else blocks; it goes back to the caller unmade.
+        const own = findings.find((r) => r.record);
+        const record = own && !findings.some((r) => r !== own && rank(r) >= RANK.block) ? own.record : undefined;
+        if (record) findings.splice(findings.indexOf(own!), 1);
         const first = findings.find((r) => rank(r) >= RANK.block) ?? findings.find((r) => rank(r) === RANK.warn) ?? findings[0];
         if (first) {
           const warned = findings.filter((r) => r !== first && rank(r) === RANK.warn).map((r) => r.gate);
-          return warned.length && rank(first) >= RANK.block ? { ...first, reason: `${first.reason} (Also warned: ${warned.join(", ")}.)` } : first;
+          return warned.length && rank(first) >= RANK.block ? { ...first, reason: `${first.reason} (Also warned: ${warned.join(", ")}.)` } : { ...first, record };
         }
+        if (record) return { ok: true, record };
       }
       return { ok: true };
     }

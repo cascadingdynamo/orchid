@@ -78,6 +78,19 @@ is only a note, and the self-check maps the Done when lines that were read, or t
 both say Orchid can't tell which docs changed, never that the self-check is complete.
 `orchid task show` prints the self-check for the reviewer.
 
+A task Orchid makes to merge main into a stream (`<stream>-sync-…`; Orchid notes each one it makes,
+and a task with such an id that Orchid did not make gets none of this) has no plan, so its Done when line is built in: "Main
+is merged in and the checks pass on the merged commit". When that is its only Done when line and no
+agent recorded a self-check, Orchid records the self-check itself, and the task reaches done with
+nothing for the worker to write (#638), but only when all of these hold: the head is exactly git's
+own clean merge of the main Orchid named into the head Orchid named (same tree), a passing run of
+the project's test command (`release.checks`), exactly as configured with no arguments added, is on
+it, and no other gate holds the task. Orchid writes the record only when the move to done happens,
+and it stands for that one commit: a later commit needs a new judgment. A conflict resolved by hand,
+an extra edit, or any other check run means the worker writes the self-check, as for any task; the
+gate says which of these is missing, and the worker's brief names the built-in line and the
+`orchid task selfcheck` step.
+
 `selfcheck` and `close_verify` block by default, in every project: the first self-run went past
 1,199 warn-mode warnings. An agent's `--reason` does not pass them. It goes to the owner as a
 question about that exact commit, with Orchid's recommendation (no), and only the owner's yes

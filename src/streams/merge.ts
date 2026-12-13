@@ -11,6 +11,7 @@ import { checksState, describeChecks, OPEN_THREADS, type PullRequestInfo, type P
 import { latestRuns, UnreadableChecks, type CheckRun, type CiSource } from "../github/ci.js";
 import type { Ledger, Stream, Task } from "../ledger/ledger.js";
 import { openWarnings } from "../ledger/warnings.js";
+import { syncMadeKey } from "../ledger/task-ids.js";
 import { awaitingMerge, holdsSlot } from "./next.js";
 import { isSpikeStream, spikeNeverLands } from "./spike.js";
 import { afterRevertLanded, baseOf, gitWorkProbe, remoteOf, tasksInBranch } from "./landed.js";
@@ -521,6 +522,7 @@ function queueSync(ledger: Ledger, stream: Stream, after: string): string | unde
   const id = `${stream.id}-sync-${after}`;
   if (ledger.getTask(id)) return undefined;
   ledger.addTask({ id, title: `Merge main into ${stream.id} (after ${after} merged) and run its checks again`, status: "ready", lane: stream.lane, stream_id: stream.id, priority: 1 });
+  ledger.setSetting(syncMadeKey(id), "{}");
   return id;
 }
 
@@ -537,7 +539,10 @@ export function mainFirst(ledger: Ledger, root: string, stream: string, head: st
   if (holds.out) return undefined;
   const s = ledger.getStream(stream);
   const id = `${stream}-sync-${main.slice(0, 12)}`;
-  if (s && !ledger.getTask(id)) ledger.addTask({ id, title: `Merge main (${main.slice(0, 7)}) into ${stream} and run its checks again`, status: "ready", lane: s.lane, stream_id: stream, priority: 1 });
+  if (s && !ledger.getTask(id)) {
+    ledger.addTask({ id, title: `Merge main (${main.slice(0, 7)}) into ${stream} and run its checks again`, status: "ready", lane: s.lane, stream_id: stream, priority: 1 });
+    ledger.setSetting(syncMadeKey(id), JSON.stringify({ main, head }));
+  }
   // Done, yet main is still not in: someone has to look (a worker that did not merge it).
   if (ledger.getTask(id)?.status === "done") return { text: `Main has moved on since its checks ran, and ${id} finished without merging it in, so main has to be merged in and its checks run again before it lands.` };
   return { text: `Main has moved on since its checks ran. A worker merges main in and runs them again (${id}); then it lands.`, queued: id };

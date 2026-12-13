@@ -282,6 +282,14 @@ export function sameTree(root, a, b) {
         return failed(`git could not read the trees of ${short(a)} and ${short(b)}`, REFETCH);
     return ok(ida === idb);
 }
+/** The tree `rev` (a full commit id) holds, read from the commit itself (replace refs and grafts are off for Orchid's git). */
+export function treeOf(root, rev) {
+    const r = run(root, ["rev-parse", "--verify", "--end-of-options", `${rev}^{tree}`]);
+    if (!r.ok)
+        return fail(r, `git could not read the tree of ${short(rev)}`);
+    const id = r.out.split(GIT_OUTPUT)[0] ?? "";
+    return FULL_SHA.test(id) ? ok(id) : failed(`git could not read the tree of ${short(rev)}`, REFETCH);
+}
 /**
  * The commit `rev` names, or undefined only when its absence is proven: a full ref name (or HEAD
  * on an unborn branch) git can't resolve and that nothing on disk holds (refAbsent), or `X^1` of a
