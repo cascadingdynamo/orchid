@@ -421,9 +421,11 @@ export class Supervisor {
     return plan?.mode === "sandboxed" && existsSync(orchestratorPlace(root)) ? orchestratorPlace(root) : root;
   }
 
-  /** The one way an alert leaves the supervisor: its kind decides whether the owner is marked as needed (ALERT_KINDS). */
+  /**
+   * The one way an alert leaves the supervisor: its kind decides whether the owner is marked as needed (ALERT_KINDS).
+   * Alerts quote agents' commands, so Discord, the terminal and supervise.log get them without secrets (#508).
+   */
   private alert(kind: AlertKind, text: string, o: Omit<AlertOptions, "needsYou" | "kind"> = {}): void {
-    // Alerts quote agents' commands: Discord, the terminal and supervise.log get them without secrets (#508).
     this.emit("alert", redactSecrets(text), { ...o, ...(o.brief ? { brief: redactSecrets(o.brief) } : {}), kind, ...(ALERT_KINDS[kind] === "needs-you" ? { needsYou: true } : {}) });
   }
 
