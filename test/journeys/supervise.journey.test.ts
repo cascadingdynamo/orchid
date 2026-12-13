@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { onCleanup, tempDir } from "../helpers.js";
@@ -17,15 +17,16 @@ import { READY_TEXT } from "./fake-runner.js";
  */
 
 /** A set-up project and `orchid supervise --no-discord` started in a terminal of this size. */
-function supervise(name: string, size: { cols: number; rows: number }, o: { pipedStdin?: string; script?: "quiet" | "busy" } = {}): { j: Journey; project: string; captures: string } {
+function supervise(name: string, size: { cols: number; rows: number }, o: { pipedStdin?: string; script?: "quiet" | "busy"; before?: (project: string, env: NodeJS.ProcessEnv) => void } = {}): { j: Journey; project: string; captures: string; env: NodeJS.ProcessEnv; dir: string } {
   const dir = tempDir();
   const env = journeyEnv(dir);
   noUpdateCheck(env);
   const project = journeyProject(dir, env);
   orchid(project, env, "init");
+  o.before?.(project, env);
   const captures = path.join(capturesRoot(), `${name}-${size.cols}x${size.rows}`);
-  const j = startJourney({ argv: ["supervise", "--no-discord"], cwd: project, env, ...size, captures, dir, ...o }, onCleanup);
-  return { j, project, captures };
+  const j = startJourney({ argv: ["supervise", "--no-discord"], cwd: project, env, ...size, captures, dir, script: o.script, pipedStdin: o.pipedStdin }, onCleanup);
+  return { j, project, captures, env, dir };
 }
 
 
@@ -52,6 +53,33 @@ describe.each(SIZES)("supervise --no-discord at $cols x $rows", (size) => {
     // The orchestrator was told only what Orchid sent it: its first message.
     expect(j.received()).toHaveLength(1);
   }, budget(60_000, "inits a project, starts supervise with its keeper and daemon child from source, stops it"));
+
+  it("states the owner's state, not the supervisor's: waiting on you (n) naming the question, in the window and in orchid status (#539)", async () => {
+    // `orchid init` leaves its setup questions open and no task is ready: nothing can move until the owner answers.
+    const { j, project, env, captures, dir } = supervise("owner-state", size);
+    const lastState = (t: string) => t.match(/\[demo\] state: (.*)/g)?.at(-1)?.replace("[demo] state: ", "");
+    await j.expectScreen(/\[demo\] state: Waiting on you \(\d+\): question #1 "What is demo for/, "the window says how many things wait on the owner and names the first", { ms: WAIT.start, inTranscript: true });
+    await j.capture("waiting");
+    expect(j.transcript()).not.toMatch(/state: running/);
+    const open = Number(lastState(j.transcript())!.match(/\((\d+)\)/)![1]);
+    const before = orchid(project, env, "status", "--no-reconcile");
+    writeFileSync(path.join(captures, "orchid-status-waiting.txt"), before);
+    expect(before.split("\n")[0]).toBe(`State: ${lastState(j.transcript())}`);
+    expect((await j.stop())?.exitCode, j.transcript()).toBe(0);
+    await j.captureTranscript();
+
+    // Its counterpart: every question answered, Orchid started again, nothing waits on the owner.
+    for (let id = 1; id <= open; id++) orchid(project, env, "question", "answer", String(id), "Nothing yet");
+    const again = startJourney({ argv: ["supervise", "--no-discord"], cwd: project, env, ...size, captures: `${captures}-answered`, dir }, onCleanup);
+    await again.expectScreen(/\[demo\] state: Idle: no work is in progress and nothing needs you\./, "the window says nothing waits once every question is answered", { ms: WAIT.start, inTranscript: true });
+    await again.capture("idle");
+    expect(lastState(again.transcript())).toBe("Idle: no work is in progress and nothing needs you.");
+    const after = orchid(project, env, "status", "--no-reconcile");
+    writeFileSync(path.join(captures, "orchid-status-answered.txt"), after);
+    expect(after.split("\n")[0]).toBe("State: Idle: no work is in progress and nothing needs you.");
+    expect((await again.stop())?.exitCode, again.transcript()).toBe(0);
+    await again.captureTranscript();
+  }, budget(60_000, "inits a project, starts supervise twice from source with the questions answered between"));
 
   it(expectedFailTitle("droppedInput", "a line typed while Orchid runs gets an immediate acknowledgement"), async () => {
     // Typed while the orchestrator is working through its steps: busy is when an owner most wants an answer.

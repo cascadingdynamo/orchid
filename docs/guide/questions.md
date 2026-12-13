@@ -36,9 +36,15 @@ boundaries, without waiting for formal wording.
 
 One message pinned in #inbox lists only what blocks on you right now: the exact action (Approve or
 reject, Pick one, Press **Open web over the cap**...), what it unblocks, and a link to the
-question. It is edited in place, never reposted, and says "Nothing needs you right now" when
-nothing does. The bot's status shows the count ("2 waiting on you") or what Orchid is doing
-("working", "paused"). Once a question has waited `questionReminderMinutes` while the
+question. It also lists finished streams waiting for your merge, only those you land (on local
+main, by ✅; not ones Orchid or the orchestrator merges through a PR), linking their post once it
+is up; one with no commit whose checks passed (finished before v0.6.3, or its last task called done
+while it had no worktree of its own), naming its task to make ready again or to run tests for; a merge you approved that waits on you (a rebase under way, your files in the
+way, a review correction in the inbox) with the reason and a link to its #alerts post; and
+blocked tasks the orchestrator has not asked about yet, linking the stream's thread. Its count is the one the
+bot's status, the board and `/orchid status` give. It is edited in place, never reposted, and says
+"Nothing needs you right now" when nothing does. The bot's status shows the count ("2 waiting on
+you") beside what Orchid is doing ("Working", "Paused", "Usage limit until 14:00 UTC"). Once a question has waited `questionReminderMinutes` while the
 orchestrator is idle, its line gets ⏰ and you get one ping for it if it holds a task that is not
 minor, a landing, a command waiting for your Allow, the first plan, a release, or an agent's
 question about no task (usually a boundary, such as spending or scope, holding the orchestrator).
@@ -166,6 +172,12 @@ While Orchid runs agents, a command typed in a terminal cannot prove it is yours
 ([Who may do what](authority.md#while-orchid-runs-agents)), so for now an answer waits until
 Orchid is stopped: stop it, answer, start it again. Questions, answers and tasks are in the
 ledger, so the restart loses none of them. Each start prints the questions still open, once, in one block.
+
+The window states where things stand for you at start and whenever it changes, in one of five
+states: Working, Waiting on you (with how many things wait, naming the first), Idle, Paused or
+Blocked (also when usage pacing holds ready work back), each with how many things wait on you, for example `[demo] state: Waiting on you (1): question #4 "Ship the site?".` It is the
+owner's state, not whether the orchestrator's session runs: `orchid status` leads with the same
+line, and the dashboard and Discord's `/orchid status` show it too (`src/owner/snapshot.ts`).
 
 Other lines that need you (a halt, a pause from an earlier run) start with `>>` too. Routine lines
 stay one line each: a refused agent command and the context-window note print a short line that

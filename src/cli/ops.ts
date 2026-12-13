@@ -101,7 +101,8 @@ export function registerOpsCommands(program: Command, ctx: Ctx): void {
     .action((opts: { days?: number }) => {
       const p = ctx.open();
       const now = Date.now();
-      deps.out(opts.days ? workSummary(p.ledger, now - opts.days * 86_400_000, now) : takeSummary(p.ledger, now));
+      const where = { root: p.paths.root, config: loadConfig(p.paths.root) };
+      deps.out(opts.days ? workSummary(p.ledger, now - opts.days * 86_400_000, now, where) : takeSummary(p.ledger, now, where));
     });
 
   // ---- network ---------------------------------------------------------------
