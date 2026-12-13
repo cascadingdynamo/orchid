@@ -104,5 +104,10 @@ export function whenText(ms, now, timeZone) {
     const fmt = (o) => new Intl.DateTimeFormat("en-US", { timeZone, ...o });
     const time = fmt({ hourCycle: "h23", hour: "2-digit", minute: "2-digit" }).format(ms);
     const day = (t) => fmt({ year: "numeric", month: "numeric", day: "numeric" }).format(t);
-    return day(ms) === day(now) ? time : `${fmt({ weekday: "short" }).format(ms)} ${time}`;
+    if (day(ms) === day(now))
+        return time;
+    // A weekday alone is ambiguous a week or more away, so name the date there.
+    if (Math.abs(ms - now) >= 6 * DAY_MS)
+        return `${fmt({ month: "short", day: "numeric" }).format(ms)} ${time}`;
+    return `${fmt({ weekday: "short" }).format(ms)} ${time}`;
 }

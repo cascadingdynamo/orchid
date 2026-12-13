@@ -106,7 +106,7 @@ describe.skipIf(process.platform === "win32")("orchid supervise under repeated S
     const p = await pausedProject();
     const s = supervise(p.repo, p.env);
     try {
-      await s.until(() => existsSync(p.lock) && /paused: nothing runs/.test(s.out.text), 40_000);
+      await s.until(() => existsSync(p.lock) && /\] paused in /.test(s.out.text), 40_000);
       expect(existsSync(p.lock), s.out.text).toBe(true);
       expect(existsSync(runningUserDirRecord(p.env, process.platform, p.home)), s.out.text).toBe(true);
       // Ctrl+C at the terminal, twice, at most 50 ms apart. The second goes as soon as the child
@@ -276,7 +276,7 @@ process.off = (event, handler) => {
     const s = supervise(p.repo, env, "--no-keeper", ...(portTaken ? ["--dashboard", String(port)] : []));
     try {
       if (!portTaken) {
-        await s.until(() => existsSync(p.lock) && /paused: nothing runs/.test(s.out.text), 40_000);
+        await s.until(() => existsSync(p.lock) && /\] paused in /.test(s.out.text), 40_000);
         s.ctrlC();
       }
       await s.exit;

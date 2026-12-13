@@ -379,8 +379,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   // Git this process runs (status, diffs, landing, pushes) runs no hooks or monitors from a worktree.
   makeProcessGitSafe(ownerGlobalConfig());
   const checks: (() => void)[] = [];
-  /** Resume advice for halts, on the surface the owner uses. */
-  const resumeHow = options.chat ? "send /orchid resume" : "restart orchid supervise";
   const startCommand = options.startCommand ?? START_NO_DISCORD;
   /** Without Discord: per project, the last ledger event whose question the terminal has shown. */
   const told = new Map<Project, number>();
@@ -645,10 +643,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
       running.push({ entry, project, supervisor, bot, syncIssues: sync, watch, agents });
       starting = undefined;
-      // A halt at start runs nothing: say so, after the alert with its reason and fix (#111). That alert
-      // is the event and carries the owner's mark; this is the start's state line, so it is not marked again (#503).
-      if (supervisor?.state === "halted") log(`[${entry.name}] halted: nothing runs until you fix the above and ${resumeHow}.`);
-      else if (supervisor?.state === "paused") log(`[${entry.name}] paused: nothing runs until you ${options.chat ? "send /orchid resume in Discord" : "stop Orchid, run `orchid resume`, and start it again"}.`);
+      // A halt or pause at start runs nothing. The supervisor's alert is the event and the one writer of
+      // what to do (#111, #503, #541); this start line only adds which checkout, never the steps again.
+      if (supervisor?.state === "halted") log(`[${entry.name}] halted in ${project.paths.root}: nothing runs until the above is fixed.`);
+      else if (supervisor?.state === "paused") log(`[${entry.name}] paused in ${project.paths.root}.`);
       else log(`[${entry.name}] ${supervisor ? "supervising" : "watching"} ${project.paths.root}`);
       // A lasting state, so the terminal says it at each start (Discord's notice is posted once, on entering).
       if (fixesAllowed(project.ledger)) log(`[${entry.name}] ${roadmapDoneLine(config.hookCommand)}`);
@@ -869,9 +867,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           hoursFailed.add(r.entry.name);
           // Said by direction, so the owner knows which way it stuck and what to send.
           const inside = !cfg.idle.hours || hoursAt(cfg.idle.hours, now.getTime(), cfg.timeZone).inside;
-          const text = inside
-            ? `Orchid stayed idle when working hours started: ${(err as Error).message}. It tries again every minute without another alert. To work now, send /orchid resume.`
-            : `Orchid did not go idle when working hours ended: ${(err as Error).message}. It tries again every minute without another alert. To stop new work now, send /orchid idle.`;
+          const text = hoursStuckText(inside, (err as Error).message, !!options.chat);
           log(`[${r.entry.name}] ${text}`);
           void r.bot?.alert(text);
         }
@@ -1288,6 +1284,15 @@ function forgedSubject(found: Forgery[]): { text: string; one: boolean } {
   return { text: `${names.length} owner decisions (${names.join(", ")}) were`, one: false };
 }
 
+/** The working-hours trigger failed: which way it stuck, and the command for the owner's surface (#538). */
+export function hoursStuckText(inside: boolean, why: string, chat: boolean): string {
+  // Without Discord the owner's terminal writes the ledger only while Orchid is stopped (docs/guide/authority.md).
+  const act = (discord: string, terminal: string) => (chat ? `send ${discord}` : `stop Orchid, run \`${terminal}\`, and start it again`);
+  return inside
+    ? `Orchid stayed idle when working hours started: ${why}. It tries again every minute without another alert. To work now, ${act("/orchid resume", "orchid idle off")}.`
+    : `Orchid did not go idle when working hours ended: ${why}. It tries again every minute without another alert. To stop new work now, ${act("/orchid idle", "orchid idle")}.`;
+}
+
 /** Who turned Idle on after a forgery, as `orchid idle status` shows it: "Orchid, after your answer about the purpose was written outside Orchid's own process". */
 export function forgedIdleLabel(found: Forgery[]): string {
   const { text } = forgedSubject(found);
@@ -1299,7 +1304,7 @@ export function forgedAlert(found: Forgery[], running: string[], discord: boolea
   const list = found.map((f) => `${f.what} (${f.at.slice(11, 19)} UTC)`).join("; ");
   const { text, one } = forgedSubject(found);
   const recovery = discord
-    ? "If it was you, do it again from Discord, or stop Orchid first; then turn Idle off."
+    ? "If it was you, do it again from Discord, or stop Orchid first; then send /orchid resume to turn Idle off."
     : "If it was you: stop Orchid (Ctrl+C where `orchid supervise` runs; its agents stop with it), do it again in your terminal, run `orchid idle off`, then start Orchid again with `orchid supervise --no-discord`.";
   return (
     `${text} ${OUTSIDE}, so Orchid undid ${one ? "it" : "them"}: ${list}. ` +

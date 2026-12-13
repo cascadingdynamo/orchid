@@ -31,7 +31,7 @@ import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
 import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
-import { actorRuns, HOURS, idleState, idleStatus, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, workerStartHeld } from "../actors/index.js";
+import { actorRuns, HOURS, idleLiftText, idleState, idleStatus, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, workerStartHeld } from "../actors/index.js";
 import { loadProblems, readLoaded, saveLoaded, skillNameOf, skillRunsCode } from "../skills/skills.js";
 import { CHECK_AGAIN, clearEnvHold, ENV_CAUSES, envCauseText, envResolvedText, envHolds, envFixParts, envTag, isCheckAgain, probePassed, probeUnresolved, setHoldQuestion, deferHeal, takeDeferredHeal, sinceText, startEnvCheck } from "../streams/env-hold.js";
 import { approve, backupTick, before, isSandboxFailure, planSandbox, prepareSandbox, sandboxStartFailure, WRITING_TOOLS } from "./sandboxing.js";
@@ -614,7 +614,7 @@ export class Supervisor {
         if (isPaused(this.ledger)) {
             this.setState("paused");
             // A restart keeps the pause; the owner lifts it from Discord or, with Orchid stopped, the terminal.
-            this.alert("paused", this.options.terminal ? "Orchid is paused from a previous run: nothing runs until you resume. Stop Orchid, run `orchid resume`, and start it again." : "Orchid is paused from a previous run. Send /orchid resume to start the orchestrator.");
+            this.alert("paused", this.options.terminal ? "Orchid is paused from a previous run. Stop Orchid, run `orchid resume`, and start it again." : "Orchid is paused from a previous run. Send /orchid resume to start the orchestrator.");
             return;
         }
         if (this.limit?.kind === "budget") {
@@ -1646,13 +1646,14 @@ export class Supervisor {
             this.sendFromHuman(t);
         };
         const hold = "Start no development: Orchid refuses new streams, workers and task starts, and holds landing, releases, sweeps and scheduled development jobs. Running work finishes.";
-        const file = `When the owner asks for work, file it with \`${cmd} task add\` (it goes to the inbox) and say it waits for resume.`;
+        const lift = idleLiftText(!this.options.terminal, cmd);
+        const file = `When the owner asks for work, file it with \`${cmd} task add\` (it goes to the inbox) and say it waits until ${lift}.`;
         if (idle?.by === ROADMAP_DONE)
-            return void tell(`Orchid: Maintenance is on. ${roadmapDoneBrief(cmd)}`);
+            return void tell(`Orchid: Maintenance is on. ${roadmapDoneBrief(cmd, !this.options.terminal)}`);
         if (idle?.by === HOURS) {
             const st = idleStatus(this.ledger, this.options.config);
             const landing = this.options.config.idle?.hours?.landing ? " Already-approved work still lands through Orchid's auto-land." : "";
-            return void tell(`Orchid: Idle is on outside working hours, until working hours start${st.untilText ? ` at ${st.untilText}` : ""}, or the owner resumes. Keep answering the owner, with the context you have. ${hold}${landing} ${file}`);
+            return void tell(`Orchid: Idle is on outside working hours, until working hours start${st.untilText ? ` at ${st.untilText}` : ""}, or ${lift}. Keep answering the owner, with the context you have. ${hold}${landing} ${file}`);
         }
         tell(idle
             ? `Orchid: Idle is on (turned on by ${idle.by}). Keep answering the owner, with the context you have. ${hold} ${file}`
@@ -2079,7 +2080,7 @@ export class Supervisor {
             this.holdWork({ pausedTasks: limit.pausedTasks, pausedAgents: limit.pausedAgents });
             this.pauseSeen = true;
             this.setState("paused");
-            this.alert("limitOverButPaused", `${budget ? "The API budget stop" : "The usage limit"} is over, but Orchid is paused: nothing runs until you resume, and the interrupted tasks come first then.`);
+            this.alert("limitOverButPaused", `${budget ? "The API budget stop" : "The usage limit"} is over, but Orchid is paused: nothing runs until ${this.options.terminal ? "you stop Orchid, run `orchid resume`, and start it again" : "you send /orchid resume"}, and the interrupted tasks come first then.`);
             return;
         }
         this.stopLimitTimer();

@@ -155,3 +155,43 @@ describe("orchid pause and orchid resume (#120)", () => {
     expect(pausedIn(a) || pausedIn(b)).toBe(false);
   });
 });
+
+// Guard for the class "an owner command that answers only for its own state" (#538): `orchid resume`
+// speaks for every state that holds work, and names `orchid idle off` for Idle, which it leaves on.
+describe("orchid resume speaks for Idle too (#538)", () => {
+  const idleIn = async (repo: string) => (await orchid(repo, ["idle", "status"])).out;
+
+  it("neither paused nor idle: says so, changes nothing", async () => {
+    const repo = tempRepo();
+    expect(await orchid(repo, ["resume"])).toMatchObject({ code: 0, out: "Not paused." });
+    expect(await idleIn(repo)).toBe("Not idle.");
+  });
+
+  it("paused only: lifts the pause and says nothing of Idle", async () => {
+    const repo = tempRepo();
+    await orchid(repo, ["pause"]);
+    expect((await orchid(repo, ["resume"])).out).toBe("Pause lifted: the orchestrator starts when `orchid supervise` runs.");
+    expect(pausedIn(repo)).toBe(false);
+  });
+
+  it("idle only: names Idle, who turned it on, and `orchid idle off`, and leaves Idle on", async () => {
+    const repo = tempRepo();
+    await orchid(repo, ["idle"]);
+    const r = await orchid(repo, ["resume"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(/^Not paused\. Idle since \S+, turned on by you: no new development starts\. `orchid idle off` turns it off\.$/);
+    expect(await idleIn(repo)).toMatch(/^Idle since /);
+    // The command it names does lift Idle.
+    expect((await orchid(repo, ["idle", "off"])).out).toBe("Idle is off; development continues.");
+  });
+
+  it("paused and idle: lifts the pause, and says Idle stays on with `orchid idle off`", async () => {
+    const repo = tempRepo();
+    await orchid(repo, ["pause"]);
+    await orchid(repo, ["idle"]);
+    const r = await orchid(repo, ["resume"]);
+    expect(r.out).toMatch(/^Pause lifted: the orchestrator starts when `orchid supervise` runs\. Idle since \S+, turned on by you: no new development starts\. `orchid idle off` turns it off\.$/);
+    expect(pausedIn(repo)).toBe(false);
+    expect(await idleIn(repo)).toMatch(/^Idle since /);
+  });
+});

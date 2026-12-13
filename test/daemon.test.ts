@@ -181,7 +181,9 @@ describe("daemon", () => {
         expect(out, `start ${start}`).not.toContain("supervising");
         // Without Discord the terminal marks what needs the owner (#495): the halt is one event, so one marked line (#503).
         expect(lines.filter((l) => l.startsWith(">> ")), `start ${start}`).toEqual([expect.stringMatching(/^>> \[app\] Not starting agents: Claude Code has no sandbox on native Windows/)]);
-        expect(lines.at(-1), `start ${start}`).toMatch(/^\[app\] halted: nothing runs until you fix the above and restart orchid supervise/);
+        expect(lines.at(-1), `start ${start}`).toMatch(/^\[app\] halted in .+: nothing runs until the above is fixed\.$/);
+        // The halt's alert owns what to do; the start line adds the checkout, not the steps again (#541).
+        expect(out.match(/restart orchid supervise/g), `start ${start}`).toHaveLength(1);
       } finally {
         await daemon.stop();
       }
@@ -202,7 +204,7 @@ describe("daemon", () => {
         await new Promise((r) => setTimeout(r, 20));
         posts += client.inChannel("alerts").filter((m) => m.content.includes("Not starting agents")).length;
         expect(lines.join("\n"), `start ${start}`).toContain("Not starting agents: Claude Code has no sandbox on native Windows");
-        expect(lines.at(-1), `start ${start}`).toMatch(/^\[app\] halted: nothing runs until you fix the above and send \/orchid resume/);
+        expect(lines.at(-1), `start ${start}`).toMatch(/^\[app\] halted in .+: nothing runs until the above is fixed\.$/);
       } finally {
         await daemon.stop();
       }
@@ -252,21 +254,30 @@ describe("daemon", () => {
     after.close();
   });
 
-  it("never says supervising when a pause from a previous run holds (#111)", async () => {
-    const a = tempRepo();
-    const runner = new FakeSessionRunner();
-    const first = await startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} });
-    first.projects[0]!.project.ledger.setSetting("paused", "1");
-    await first.stop();
-    const lines: string[] = [];
-    const daemon = await startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: (l) => lines.push(l) });
-    try {
-      expect(lines.join("\n")).not.toContain("supervising");
-      expect(lines.at(-1)).toBe("[app] paused: nothing runs until you stop Orchid, run `orchid resume`, and start it again.");
-    } finally {
-      await daemon.stop();
-    }
-  });
+  // Guard for the class "one event announced by two writers" (#541): a paused start says the resume steps once.
+  for (const discord of [false, true]) {
+    it(`says a paused start's resume steps exactly once, and never supervising, ${discord ? "with" : "without"} Discord (#111, #541)`, async () => {
+      const a = tempRepo();
+      const runner = new FakeSessionRunner();
+      const first = await startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} });
+      first.projects[0]!.project.ledger.setSetting("paused", "1");
+      await first.stop();
+      const client = new FakeChatClient({ inbox: "i", orchestrator: "o", alerts: "a", activity: "ac" }, ["tasks"]);
+      const lines: string[] = [];
+      const daemon = await startDaemon({ projects: [{ name: "app", root: a }], runner, ...(discord ? { chat: { client, ownerId: OWNER } } : {}), pollMs: 0, watchMs: 0, log: (l) => lines.push(l) });
+      try {
+        await new Promise((r) => setTimeout(r, 20));
+        const out = lines.join("\n");
+        expect(out).not.toContain("supervising");
+        const steps = discord ? /\/orchid resume/g : /`orchid resume`/g;
+        expect(out.match(steps), out).toHaveLength(1);
+        expect(lines.at(-1)).toBe(`[app] paused in ${daemon.projects[0]!.project.paths.root}.`);
+        if (discord) expect(client.inChannel("alerts").filter((m) => m.content.includes("/orchid resume"))).toHaveLength(1);
+      } finally {
+        await daemon.stop();
+      }
+    });
+  }
 
   it("answers /orchid resume with the reason and fix while the halt's cause still holds, not \"Resumed.\" (#111)", async () => {
     const a = tempRepo();

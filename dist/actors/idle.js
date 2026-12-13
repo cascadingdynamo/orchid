@@ -168,19 +168,19 @@ export function idleRefusalNow(ledger, what, config = {}) {
 /** The move a worker-start refusal names. */
 const WORKER_START = "starting a worker";
 /** What the orchestrator is told in the roadmap-done variant: its prompt and the live notice say the same. */
-export function roadmapDoneBrief(cmd = "orchid") {
+export function roadmapDoneBrief(cmd = "orchid", discord) {
     return ("Orchid is in Maintenance: the roadmap is done, and every ROADMAP task's issue is closed. Keep answering the owner. Reproduced bug and security fixes still run " +
         `(\`${cmd} next\` offers them), and open PRs still land. Start no new feature, no planning from roadmap gaps and no upkeep ` +
         `for its own sake (a failing check with evidence is a bug): Orchid refuses them. File what the owner asks for with \`${cmd} task add\` ` +
-        "(it goes to the inbox). Work resumes when a new ROADMAP task is merged or the owner resumes.");
+        `(it goes to the inbox). Work resumes when a new ROADMAP task is merged or ${idleLiftText(discord, cmd)}.`);
 }
 /** Why a development move is refused in Idle, and what to do instead. `idle` names the variant, so each says when work starts again. */
 export function idleRefusal(what, cmd = "orchid", roadmapDone = false, until) {
     if (roadmapDone)
-        return `Refused: Orchid is in Maintenance (the roadmap is done), so ${what} waits. Only reproduced bug and security fixes run until a new ROADMAP task is merged or the owner resumes. File it with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for the owner.`;
+        return `Refused: Orchid is in Maintenance (the roadmap is done), so ${what} waits. Only reproduced bug and security fixes run until a new ROADMAP task is merged or ${idleLiftText(undefined, cmd)}. File it with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for the owner.`;
     if (until)
-        return `Refused: Orchid is idle outside working hours, so ${what} waits until working hours start at ${until}, or the owner resumes. File what the owner asks for with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for later.`;
-    return `Refused: Orchid is idle, so ${what} waits until the owner resumes. File what the owner asks for with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for later.`;
+        return `Refused: Orchid is idle outside working hours, so ${what} waits until working hours start at ${until}, or ${idleLiftText(undefined, cmd)}. File what the owner asks for with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for later.`;
+    return `Refused: Orchid is idle, so ${what} waits until ${idleLiftText(undefined, cmd)}. File what the owner asks for with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for later.`;
 }
 export function idleConfig(raw, file) {
     if (raw === undefined)
@@ -265,11 +265,33 @@ export function whoText(by) {
         return `idle.after, once ${after[1]} existed`;
     return by;
 }
+/**
+ * How the owner lifts Idle, any variant, on their surface, for the orchestrator to pass on (#538):
+ * `orchid resume` does not. `discord` undefined (a refusal, which does not know the surface) names both.
+ */
+export function idleLiftText(discord, cmd = "orchid") {
+    if (discord === undefined)
+        return `the owner lifts Idle with \`${cmd} idle off\` (or /orchid resume on Discord)`;
+    return discord ? "the owner sends /orchid resume" : `the owner lifts Idle with \`${cmd} idle off\``;
+}
+/**
+ * The terminal's words for the state: `orchid idle status`, and `orchid resume` when Idle holds work
+ * (#538). Every Idle variant ends with the command that lifts it, since `orchid resume` does not.
+ */
+export function idleStatusText(st) {
+    if (st.state === "maintenance")
+        return `Maintenance since ${st.sinceText ?? st.idle.since}: the roadmap is done. Orchid fixes reproduced bugs and security issues, and starts no new features. \`orchid idle off\` starts development again.`;
+    if (st.state === "idle")
+        return `${st.line ?? `Idle since ${st.sinceText ?? st.idle.since}, turned on by ${whoText(st.idle.by)}: no new development starts.`} \`orchid idle off\` ${st.line ? "starts work now" : "turns it off"}.`;
+    return st.line ?? "Not idle.";
+}
 /** The one formatter behind `orchid idle status`, Discord's status line and /orchid status, the dashboard's state button and the orchestrator's notices. */
 export function idleStatus(ledger, config = {}, now = Date.now()) {
     const idle = idleState(ledger);
+    const began = idle ? Date.parse(idle.since) : NaN;
+    const sinceText = Number.isFinite(began) ? whenText(began, now, config.timeZone) : undefined;
     if (idle?.by === ROADMAP_DONE)
-        return { state: "maintenance", idle, line: "Maintenance: the roadmap is done. Orchid fixes reproduced bugs and security issues, and starts no new features." };
+        return { state: "maintenance", idle, sinceText, line: "Maintenance: the roadmap is done. Orchid fixes reproduced bugs and security issues, and starts no new features." };
     const hours = config.idle?.hours;
     const at = hours ? hoursAt(hours, now, config.timeZone) : undefined;
     const override = overrideUntil(ledger);
@@ -277,9 +299,9 @@ export function idleStatus(ledger, config = {}, now = Date.now()) {
     const until = resumed ? override : at?.next;
     const untilText = until !== undefined ? whenText(until, now, config.timeZone) : undefined;
     if (idle?.by === HOURS)
-        return { state: "idle", idle, until, untilText, line: untilText ? `Idle outside working hours; work starts again ${untilText}.` : "Idle outside working hours." };
+        return { state: "idle", idle, sinceText, until, untilText, line: untilText ? `Idle outside working hours; work starts again ${untilText}.` : "Idle outside working hours." };
     if (idle)
-        return { state: "idle", idle };
+        return { state: "idle", idle, sinceText };
     if (!at)
         return { state: "working" };
     if (resumed)

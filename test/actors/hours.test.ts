@@ -118,6 +118,12 @@ describe("idle.hours: windows in time", () => {
     expect(whenText(mon(9, 7), mon(19, 4), "UTC")).toBe("Mon 09:00");
     expect(whenText(mon(14), mon(10), "America/New_York")).toBe("09:00");
   });
+
+  it("names the date, not a weekday, a week or more away", () => {
+    expect(whenText(mon(18, -7, 18), mon(10), "UTC")).toBe("Nov 30 18:18");
+    expect(whenText(mon(10, -7), mon(10), "UTC")).toBe("Nov 30 10:00");
+    expect(whenText(mon(9, 5), mon(10), "UTC")).toBe("Sat 09:00");
+  });
 });
 
 const ledger = () => new Ledger(":memory:");
