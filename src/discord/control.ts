@@ -2003,7 +2003,9 @@ export class ControlBot {
   }
 
   private updateStatus(mine: number): void {
-    const state = STATE_LABEL[this.ownerNow().state];
+    const owner = this.ownerNow().state;
+    // The presence's "Idle" is /orchid idle's, which the owner toggles here: with Idle off and nothing to do it says so instead.
+    const state = owner === "idle" ? "Nothing to do" : STATE_LABEL[owner];
     // Idle is a lasting state, so it stays in the status line beside the waiting count, with
     // when work starts again for the working-hours Idle; Maintenance is the roadmap-done Idle (#415).
     const st = idleStatus(this.ledger, this.hoursSource());

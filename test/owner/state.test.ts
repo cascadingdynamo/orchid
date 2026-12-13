@@ -43,7 +43,7 @@ describe("ownerStateOf: five states, each beside its counterpart", () => {
     expect(ownerStateOf({ ...base, running: false, supervisor: undefined }).line).toBe("Idle: Orchid is not running here; `orchid supervise` starts it.");
     expect(ownerStateOf({ ...base, idle: { maintenance: false, reason: "Idle outside working hours; work starts again Mon 09:00." } }).line).toBe("Idle: outside working hours; work starts again Mon 09:00.");
     const waiting = [q(7, "Ship?")];
-    expect(ownerStateOf({ ...base, paused: true, turnActive: true, waiting }).line).toBe('Paused: nothing new starts until you resume. 1 thing waits on you: question #7 "Ship?".');
+    expect(ownerStateOf({ ...base, paused: true, turnActive: true, waiting }).line).toBe('Paused: the owner paused Orchid, so nothing new starts. 1 thing waits on you: question #7 "Ship?".');
     expect(ownerStateOf({ ...base, supervisor: { state: "halted", haltReason: "Claude Code has no sandbox here.\nFix it." }, turnActive: true, waiting })).toEqual({ state: "blocked", line: 'Blocked: Claude Code has no sandbox here. 1 thing waits on you: question #7 "Ship?".' });
     expect(ownerStateOf({ ...base, supervisor: { state: "limited", limit: { resumeAt: "2026-12-10T14:00:00.000Z" } } }).line).toBe("Blocked: usage limit reached; work resumes at 14:00 UTC.");
   });

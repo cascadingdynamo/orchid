@@ -167,6 +167,12 @@ While Orchid runs agents, a command typed in a terminal cannot prove it is yours
 Orchid is stopped: stop it, answer, start it again. Questions, answers and tasks are in the
 ledger, so the restart loses none of them. Each start prints the questions still open, once, in one block.
 
+The window states where things stand for you at start and whenever it changes, in one of five
+states: Working, Waiting on you (with how many things wait, naming the first), Idle, Paused or
+Blocked, for example `[demo] state: Waiting on you (1): question #4 "Ship the site?".` It is the
+owner's state, not whether the orchestrator's session runs: `orchid status` leads with the same
+line, and the dashboard and Discord's `/orchid status` show it too (`src/owner/snapshot.ts`).
+
 Other lines that need you (a halt, a pause from an earlier run) start with `>>` too. Routine lines
 stay one line each: a refused agent command and the context-window note print a short line that
 names Orchid's log (`supervise.log` in Orchid's folder), where the full text goes; the ledger keeps

@@ -79,7 +79,7 @@ describe("daemon", () => {
       expect(status).toHaveLength(1);
       // The owner's state leads (src/owner/snapshot.ts, #539); the orchestrator's session state follows as a detail.
       expect(status[0]).toMatch(/^\*\*app\*\*\nState: (Idle: nothing is running and nothing needs you|Working: the orchestrator is mid-turn)\.\nOrchestrator: \*\*running\*\*/);
-      expect(status[0]).toMatch(/All projects:\n\*\*app\*\*: (Idle|Working): .* 0 stream\(s\), 0 agent\(s\) running\.\n\*\*site\*\*: Paused: nothing new starts until you resume\. 1 thing waits on you: question #\d+ ".*"\. 0 stream\(s\), 0 agent\(s\) running\./);
+      expect(status[0]).toMatch(/All projects:\n\*\*app\*\*: (Idle|Working): .* 0 stream\(s\), 0 agent\(s\) running\.\n\*\*site\*\*: Paused: the owner paused Orchid, so nothing new starts\. 1 thing waits on you: question #\d+ ".*"\. 0 stream\(s\), 0 agent\(s\) running\./);
       // Filtered to one project, from anywhere.
       const site = await client.command("status", OWNER, { project: "Site" }, "app-inbox");
       expect(site[0]).toMatch(/^\*\*site\*\*\nState: Paused: .*\nOrchestrator: \*\*paused\*\*/);

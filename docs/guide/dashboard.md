@@ -82,7 +82,8 @@ The design and its reasons are in
   its limit is close or reached; hover it for the details. Orchid reads how you are logged in again
   every 5 minutes, so the badges follow a login change. Gate warning counts, precision,
   recommendations taken and rework stay in `orchid status`.
-- **Waiting on you** lists open questions, finished streams waiting for you to merge them, blocked
+- **Waiting on you** starts with the project's state for you, the same line the supervise window
+  and `orchid status` print (Working, Waiting on you (n), Idle, Paused or Blocked). It lists open questions, finished streams waiting for you to merge them, blocked
   tasks and a halted orchestrator, critical ones first. A stream Orchid lands itself through its PR
   is not listed, and a blocked task with its own open question is listed once, as that question. Each row is the question or problem, where it came
   from and how long it has waited, and the `orchid` command that answers it. Answering from the

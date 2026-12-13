@@ -40,7 +40,7 @@ export function ownerStateOf(i) {
     const also = n ? ` ${count(n, "thing waits", "things wait")} on you: ${waitingList(waiting)}.` : "";
     const say = (state, reason) => ({ state, line: `${STATE_LABEL[state]}: ${reason}${/[.?!]$/.test(reason) ? "" : "."}${also}` });
     if (i.paused || sup?.state === "paused")
-        return say("paused", "nothing new starts until you resume.");
+        return say("paused", "the owner paused Orchid, so nothing new starts.");
     if (sup?.state === "halted")
         return say("blocked", firstLine(sup.haltReason ?? "the orchestrator halted."));
     if (sup?.state === "limited" || sup?.limit) {
