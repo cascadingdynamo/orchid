@@ -16,12 +16,13 @@ import { accountFor } from "../streams/account.js";
 import { apiLine, BILLING_KEY, foldPendingSpend, monthOf, nextMonthStart, pendingSpendFile, pendingSpent, recordSpend } from "../streams/spend.js";
 import { spentKey } from "../ledger/ledger.js";
 import { loadConfig } from "../config.js";
-import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
+import { PidSessionProbe } from "../ledger/reconcile.js";
+import { AGENT_STATUS_HOLDS_SESSION, TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { questionRefs, taskWaitsFor, workerStatuses } from "../streams/worker-status.js";
 import { DELIVERED_KEY, DRAFT_NOTICE_KEY, ownerDecisions, tellingActs } from "./owner-decisions.js";
 import { SandboxStillWider, SessionLife, sessionStartOptions } from "./session-start.js";
-import { giveTaskBack, refuseWorker, supervisedSpawnProblem, WorkerPool } from "./workers.js";
+import { giveTaskBack, refuseWorker, supervisedSpawnProblem, WORKER_STARTING, WorkerPool } from "./workers.js";
 import { SOCKET_VAR } from "../daemon/rpc.js";
 import { endedByEnvironment, healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission, sandboxIsControl, summarizeInput } from "./permissions.js";
@@ -62,6 +63,7 @@ export const ALERT_KINDS = {
     mainCheckoutChanged: "needs-you",
     // Information: Orchid carries on by itself.
     crashedSessions: "information",
+    workersGivenBack: "information",
     waitingForReset: "information",
     usageLimitReached: "information",
     usageWarning: "information",
@@ -124,6 +126,8 @@ export const RESUME_NOW = "Resume now (uses extra usage if your plan has it)";
 export const WAIT_FOR_RESET = "Wait for the reset";
 /** Ledger kv keys for the usage-limit pause. The pause survives a restart of Orchid. */
 const LIMIT_KEY = "usage.limit";
+/** Why a worker row an earlier daemon left running was ended (#274). */
+export const LOST_REASON = "the daemon that ran it stopped";
 /** The last halt chat was told, so a restart does not post it again. Replaces sandbox.alerted (#111). */
 const HALT_KEY = "halt.alerted";
 /** The MCP and plugin problems last recorded, so the next session with the same ones records nothing (#266). */
@@ -593,7 +597,10 @@ export class Supervisor {
         }
         if (this.ledger.getSetting(DELIVERED_KEY) === undefined)
             this.ledger.setSetting(DELIVERED_KEY, this.ledger.getSetting("heal.lastEvent"));
-        this.giveBackLost();
+        const given = this.giveBackLost();
+        // The terminal's one line about it; told: Discord already learns nothing from these rows (the "Interrupted by" reason).
+        if (given)
+            this.alert("workersGivenBack", `Gave back ${given} task${given === 1 ? "" : "s"} whose worker the earlier daemon left running.`, { told: true });
         const stale = this.ledger.openSessions();
         for (const s of stale)
             this.endRecordedSession(s.id, "crash");
@@ -640,22 +647,40 @@ export class Supervisor {
         // A cause in the machine held work when Orchid last ran (#500): check it again, with one worker.
         this.launch("startup", this.startEnvCheck("start"));
     }
-    /** Workers Orchid ran when it last stopped have no session now: their tasks are offered again, with no retry spent (#615). */
+    /**
+     * Worker rows the pool started (worker.starting, logged with the row marked running, or
+     * worker.started) that still claim a live session this start's pool does not hold: the daemon that
+     * ran them stopped, cleanly or not (#615, #274). Each row ends, abandoned with a reason that spends
+     * no retry, its worker session row ends as crashed, and its task is offered again. A row the pool
+     * never started is left alone: without a supervisor, the subagent-start hook binds the owner's
+     * session's subagents to worker rows, and those still run; so is a row whose recorded pid is alive. The daemon starts this only once no
+     * other live daemon holds the project's claim (src/daemon.ts).
+     */
     giveBackLost() {
         const { ledger } = this;
-        const started = new Set(ledger.eventsSince(0, "worker.started").map((e) => String(e.payload.session)));
-        const ran = (a) => !!a?.session_id && started.has(a.session_id) && !this.workers.get(a.id);
+        const pool = new Set([WORKER_STARTING, "worker.started"].flatMap((kind) => ledger.eventsSince(0, kind).map((e) => String(e.payload.session))));
+        const probe = new PidSessionProbe();
+        const lost = (a) => !!a && a.role === "worker" && !!a.session_id && pool.has(a.session_id) && AGENT_STATUS_HOLDS_SESSION[a.status] && !this.workers.get(a.id) && probe.liveness(a) !== "live";
+        let given = 0;
         ledger.transaction(() => {
             for (const t of ledger.tasksWithStatus(["running"])) {
                 const owner = t.owner_agent ? ledger.getAgent(t.owner_agent) : undefined;
-                if (ran(owner))
+                if (lost(owner))
                     giveTaskBack(ledger, owner);
             }
             for (const a of ledger.listAgents({ active: true })) {
-                if (a.role === "worker" && (a.status === "running" || a.status === "blocked") && ran(a))
-                    ledger.updateAgent(a.id, { status: "abandoned", last_summary: "Interrupted by Orchid restarting." }, "supervisor");
+                if (!lost(a))
+                    continue;
+                giveTaskBack(ledger, a);
+                ledger.updateAgent(a.id, { status: "abandoned", last_summary: `Interrupted by Orchid restarting: ${LOST_REASON}.` }, "supervisor");
+                const row = a.session_id ? ledger.getSession(a.session_id) : undefined;
+                if (row && !row.ended_at)
+                    ledger.endSession(row.id, "crash");
+                ledger.logEvent("worker.ended", { agent: a.id, session: a.session_id, ok: false, error: LOST_REASON, was: a.status }, "supervisor");
+                given++;
             }
         });
+        return given;
     }
     launch(source, firstMessage) {
         const { project, config, runner } = this.options;

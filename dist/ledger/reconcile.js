@@ -11,6 +11,7 @@ export class PidSessionProbe {
     liveness(agent) {
         if (agent.pid == null)
             return "unknown";
+        // shortcut: pid only (agent rows record no start token), so a reused pid reads as live; record one and judge with osProcessProbe.alive(pid, token) if that bites.
         try {
             process.kill(agent.pid, 0);
             return "live";

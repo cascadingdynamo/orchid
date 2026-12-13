@@ -25,7 +25,7 @@ import type { PushNotifier } from "./discord/notify.js";
 import { mainRepoRoot } from "./git/worktrees.js";
 import { Project, projectPaths } from "./ledger/project.js";
 import { PidSessionProbe } from "./ledger/reconcile.js";
-import { clearSupervisorLock, ensureSupervisorLock, forgetAllSessions, OWNER, OWNER_LABEL_VAR, SESSION_KEY_VAR, writeSupervisorLock } from "./authority/index.js";
+import { clearSupervisorLock, ensureSupervisorLock, forgetAllSessions, OWNER, OWNER_LABEL_VAR, SESSION_KEY_VAR, supervision, writeSupervisorLock } from "./authority/index.js";
 import { ownerInteraction } from "./authority/applied.js";
 import { agentSocketPath, serveAgents, SOCKET_VAR, type AgentServer } from "./daemon/rpc.js";
 import { agentCliHandler } from "./daemon/agent-call.js";
@@ -65,7 +65,8 @@ import { warnAhead } from "./schedule/forecast.js";
 import { weekPerSession } from "./streams/ratio.js";
 import { hoursAt } from "./actors/hours.js";
 import { actorRuns, idleAfter, trace, workingHours, type ActorName, type OwnerYes, type TraceMode } from "./actors/index.js";
-import type { Ledger } from "./ledger/ledger.js";
+import { Ledger } from "./ledger/ledger.js";
+import { claimDaemon, claimHolder, claimProvesGone, otherDaemonProblem, releaseDaemonClaim } from "./authority/daemon-claim.js";
 import { everyTick, type Tick } from "./db/ticks.js";
 import { DELIVERED_KEY } from "./supervisor/owner-decisions.js";
 import { spikeBranches } from "./streams/spike.js";
@@ -411,6 +412,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const told = new Map<Project, number>();
   /** The project whose start is under way, with what of it has started: stopped with the rest when the start fails. */
   let starting: RunningProject | undefined;
+  /** Per project ledger file, the claim this daemon holds there (src/authority/daemon-claim.ts): dropped when it stops. */
+  const daemonClaims = new Map<string, string>();
+  const releaseClaim = (dbFile: string) => {
+    const mine = daemonClaims.get(dbFile);
+    daemonClaims.delete(dbFile);
+    // A claim left behind names this process, so the next start takes it over once this one has exited.
+    if (mine) releaseDaemonClaim(dbFile, mine);
+  };
   /**
    * Stop each project's supervisor, bot, watch and socket, clear its lock and close its ledger: the
    * daemon's stop, and a failed start's (#489: a start that failed left a socket and timers
@@ -439,6 +448,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       releaseHeldBase(r.entry.root);
       await quietly(() => r.project.close());
     }
+    for (const dbFile of [...daemonClaims.keys()]) await quietly(() => releaseClaim(dbFile));
     if (multi) await quietly(() => options.chat?.client.disconnect());
     // A record the daemon opened itself is closed with it; one passed in belongs to the caller.
     if (discordProjects && !options.discordProjects) await quietly(() => discordProjects.close());
@@ -462,16 +472,39 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         continue;
       }
       if (entry.supervise === false) continue;
+      // One daemon supervises a project: this start settles what an earlier one left (sessions, worker rows, #274).
+      // Claimed in one ledger write transaction, so of two daemons started together exactly one passes (src/authority/daemon-claim.ts).
+      mkdirSync(path.join(entry.root, ".orchid"), { recursive: true });
+      const dbFile = projectPaths(entry.root).db;
+      const claimLedger = new Ledger(dbFile, { root: entry.root, actor: "supervisor" });
+      // A daemon from before the claim row names itself only in supervisor.json: beside one, refuse too,
+      // unless the claim proves that same daemon gone (supervisor.json is judged by pid alone off Linux).
+      // A live claim holder is the one named: supervisor.json may still name a dead daemon's reused pid until the holder writes its own.
+      const lock = supervision(path.join(entry.root, ".orchid"));
+      let claim: ReturnType<typeof claimDaemon> | { other: { pid: number } };
+      try {
+        claim = lock.running && lock.pid > 0 && lock.pid !== process.pid && !claimProvesGone(claimLedger, lock.pid) ? { other: claimHolder(claimLedger) ?? lock } : claimDaemon(claimLedger);
+      } finally {
+        claimLedger.close();
+      }
+      if ("other" in claim) {
+        const other = otherDaemonProblem(claim.other);
+        if (!multi) throw new SetupProblem(other);
+        log(`[${entry.name}] Not started: ${other}`);
+        skipped.add(entry.root);
+        continue;
+      }
+      daemonClaims.set(dbFile, claim.mine);
       const base = projectBase(entry.root);
       const problem = baseBranchProblem(entry.root, base);
       if (problem && !multi) throw new SetupProblem(problem);
       if (problem) {
         log(`[${entry.name}] Not started: ${problem}`);
         skipped.add(entry.root);
+        releaseClaim(dbFile);
         continue;
       }
       for (const line of [baseMoved(entry.root, base), baseNotice(base)]) if (line) log(`[${entry.name}] ${line}`);
-      mkdirSync(path.join(entry.root, ".orchid"), { recursive: true });
       keepBase(entry.root, base);
       holdBase(entry.root, base.branch);
     }
@@ -480,7 +513,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       const project = new Project(projectPaths(entry.root, { ORCHID_ROOT: entry.root }), new PidSessionProbe(), { actor: "supervisor" });
       starting = { entry, project };
       // No session of an earlier daemon runs under this one: their records name no one (src/authority/session-record.ts).
-      const forgotten = forgetAllSessions(project.ledger);
+      // A watch-only project beside a live daemon (by its claim, or by supervisor.json for a claim under an old host name) forgets none of its sessions (#274).
+      const forgotten = claimHolder(project.ledger) || (entry.supervise === false && supervision(project.paths.dir).running) ? 0 : forgetAllSessions(project.ledger);
       if (forgotten) log(`[${entry.name}] Forgot ${forgotten} session record(s) from an earlier start.`);
       const config = loadConfig(project.paths.root);
       if (entry.supervise !== false) log(`[${entry.name}] ${describeBase(projectBase(project.paths.root))}`);
