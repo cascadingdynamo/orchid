@@ -27,6 +27,10 @@ export interface Arg {
   text: string;
   source: string;
   made?: boolean;
+  /** bash makes exactly one word of it, whatever it expands to: every expansion double-quoted (shell.ts Word.single). */
+  single?: boolean;
+  /** A leading `~` here is the session's own home (or folder): nothing ran before on the line to set HOME, PWD or OLDPWD (walk.ts Where.ran). */
+  homeSure?: boolean;
 }
 
 /**
@@ -922,35 +926,45 @@ const UNSURE_SUFFIX: Arg = { text: "$S", source: "$S" };
 const PERL_FLAGS = new Set([..."acfgnpsStTuUvwWXh"]);
 
 /**
- * perl's switches read only where Orchid can be sure (perl.c moreswitches; cut review 4, the controller's
- * class fix): every word up to the script must be literal, and every letter one whose reading of the
- * rest of its word is confirmed: flags; `-0` and `-l` with their digits; `-i` with the rest as the
- * suffix; `-x`, `-C`, `-D`, `-F` take the rest; `-V` only with `:`, `-d` only with `[t]:` or `[t]=`
- * (else the bundle goes on: `-Vpi`, `-dpi` are in place); `-e`, `-E`, `-I` the rest or the next word;
- * `-M`, `-m` the rest. Anything else may be in place, as main read any `-i`: every later word that
+ * perl's switches read only where Orchid can be sure (perl.c moreswitches; cut reviews 4 and 5, the
+ * controller's class fix). Every letter must be one whose reading of the rest of its word is confirmed:
+ * flags; `-0` and `-l` with their digits; `-i` with the rest as the suffix; `-x` takes the rest; `-C`,
+ * `-D`, `-F` take it only up to whitespace, so only a literal rest without any is read (`-F' -pi'` is in
+ * place); `-V` only with `:`, `-d` only with `[t]:` or `[t]=` (else the bundle goes on: `-Vpi`, `-dpi` are
+ * in place); `-e`, `-E`, `-I` the rest or the next word, whatever it is, so a literal or double-quoted one
+ * (`-pe "s/a/$V/"`: one word, never split or dropped) is the value; `-M`, `-m` the rest. A word up to the
+ * script is literal, double-quoted with a literal `-` head, or one that ends the switches whatever bash
+ * makes of it (plainWord). Anything else may be in place, as main read any `-i`: every later word that
  * isn't plainly a switch is then an edited file, with a backup whose place can't be read (UNSURE).
  * `files`: the words after the switches and the script.
  */
 function perlSwitches(args: Arg[]): { inPlace?: Arg; files: Arg[] } {
   const literal = (a: Arg | undefined) => a !== undefined && !a.made && !mayExpand(a.source);
-  // A word bash works out that can't start with `-` ends the switches as a literal file does (`~/.bashrc`, `src/*.py`); a glob
-  // may vanish (nullglob), so it does only where the word after it would end them too.
-  const plainFile = (a: Arg): boolean => {
-    if (a.made || mayStartWith(a.source, "-")) return false;
-    const next = args[args.indexOf(a) + 1];
-    return !hasGlob(a.source) || next === undefined || (literal(next) ? !mayStartWith(next.source, "-") : plainFile(next));
+  // A word bash works out ends the switches only if every word it may become can't start with `-` and it
+  // can't vanish, or vanishing leaves a word that ends them too: braces with an empty choice (`{,}`) and
+  // globs (nullglob) may vanish; a leading `~` after something on the line that may have set HOME, PWD or
+  // OLDPWD may be anything, so it counts only as the last word (whatever it becomes, nothing after it is a file to edit).
+  const plainWord = (k: number): boolean => {
+    const a = args[k]!;
+    if (a.made || mayStartWith(a.source, "-") || braceWords(a.source)?.some((w) => w === "") !== false) return false;
+    if (a.source.startsWith("~") && a.homeSure !== true) return k === args.length - 1;
+    const next = args[k + 1];
+    return !hasGlob(a.source) || next === undefined || (literal(next) ? !mayStartWith(next.source, "-") : plainWord(k + 1));
   };
+  // A double-quoted word whose literal head is a switch: one word, read letter by letter up to its first expansion.
+  const quotedSwitch = (a: Arg) => a.single === true && !a.made && /^\u0001?-/.test(a.source);
   // `_why` says what Orchid can't read, for whoever reads this code; the checks judge the files.
-  const unsure = (_why: string) => ({ inPlace: UNSURE_SUFFIX, files: args.slice(k).filter((a) => !literal(a) || !a.text.startsWith("-")) });
+  const unsure = (_why: string, from = k) => ({ inPlace: UNSURE_SUFFIX, files: args.slice(from).filter((a) => !literal(a) || !a.text.startsWith("-")) });
   let inPlace: Arg | undefined;
   let script = false;
   let k = 0;
   for (; k < args.length; k++) {
     const a = args[k]!;
-    // A word bash works out may be a switch, -i among them, or vanish and make the next one a switch.
-    if (!literal(a) && plainFile(a)) break;
-    if (!literal(a)) return unsure(`\`${a.text}\` is known only when the line runs, and may be or hide one of perl's switches`);
-    if (a.text === "--") {
+    if (!literal(a) && !quotedSwitch(a)) {
+      if (plainWord(k)) break;
+      return unsure(`\`${a.text}\` is known only when the line runs, and may be or hide one of perl's switches`);
+    }
+    if (a.text === "--" && literal(a)) {
       k++;
       break;
     }
@@ -971,19 +985,25 @@ function perlSwitches(args: Arg[]): { inPlace?: Arg; files: Arg[] } {
         break;
       } else if (c === "V" || c === "d") {
         if (c === "V" ? rest.startsWith(":") : /^t?[:=]/.test(rest)) break;
-      } else if ("xCDF".includes(c)) break;
-      else if (c === "M" || c === "m") {
+      } else if (c === "x") break;
+      else if ("CDF".includes(c)) {
+        if (!literal(a) || /\s/.test(rest)) return unsure(`\`-${c}\` takes its word only up to whitespace, and perl reads the rest as switches`);
+        break;
+      } else if (c === "M" || c === "m") {
         if (rest === "") return unsure(`\`-${c}\` takes its module from its own word`);
         break;
       } else if (c === "e" || c === "E" || c === "I") {
         if (c !== "I") script = true;
-        if (rest === "" && !literal(args[++k])) return unsure(`the word after \`${t}\` is known only when the line runs`);
+        if (rest === "") {
+          const value = args[++k];
+          if (!literal(value) && !(value?.single === true && !value.made)) return unsure(`the word after \`${t}\` is known only when the line runs`, k + 1);
+        }
         break;
       } else if (!PERL_FLAGS.has(c)) return unsure(`Orchid doesn't read perl's switch \`-${c}\` in \`${t}\``);
     }
   }
   // Without -e, the next word is the script: one bash works out may be a switch too.
-  if (!script && k < args.length && !literal(args[k]) && !plainFile(args[k]!)) return unsure(`\`${args[k]!.text}\` is known only when the line runs, and may be one of perl's switches`);
+  if (!script && k < args.length && !literal(args[k]) && !plainWord(k)) return unsure(`\`${args[k]!.text}\` is known only when the line runs, and may be one of perl's switches`);
   return { ...(inPlace !== undefined ? { inPlace } : {}), files: args.slice(script ? k : k + 1) };
 }
 

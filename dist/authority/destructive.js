@@ -449,7 +449,7 @@ export function destructiveCommand(command, scope) {
         // The session's own temp folder holds no work.
         const temp = holdsNoWork(r.target, targets);
         if (file === undefined && scope.unlisted && !temp)
-            found.push(refuse(`Orchid can't tell which file \`> ${r.target.text}\` empties.${namedCauses({ target: r.target, line: targets, dirKnown: at.dir !== UNKNOWN, ...(at.lastCd ? { cd: at.lastCd } : {}), ...(scope.worktree ? { worktree: scope.worktree } : {}) })}`));
+            found.push(refuse(`Orchid can't tell which file \`> ${r.target.text}\` empties.${namedCauses({ target: r.target, redirect: true, line: targets, dirKnown: at.dir !== UNKNOWN, ...(at.lastCd ? { cd: at.lastCd } : {}), ...(scope.worktree ? { worktree: scope.worktree } : {}) })}`));
         const boundary = place(scope.worktree ?? scope.root);
         if (file && file !== LOOP && boundary !== undefined && within(boundary, file)) {
             const relp = path.relative(boundary, file).split(path.sep).join("/");

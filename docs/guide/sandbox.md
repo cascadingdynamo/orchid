@@ -506,7 +506,9 @@ unknown (a variable, `..`, a link out of the temp folder, a `cd` that may fail),
 the line that stops Orchid trusting `$TMPDIR` (`export PATH=...`, a move that may put a link there, an
 in-place edit's backup of a link). Each cause comes with a short fixed instruction that fits it (write the
 name out; join the cd to the write with `&&` where the cd leads into the worktree; drop the redirect or
-give a full path after `source`; copy then delete rather than move out of the temp folder), never a
+give a full path after `source`, or run an rm, cp or mv as its own command; copy then delete rather
+than move out of the temp folder). A refusal names the causes of the write it refuses (the first on the
+line); restricted mode is never pointed at `"$TMPDIR/…"`, never a
 rewritten command
 (`src/shell/advice.ts`, `test/authority/refusal-advice.test.ts`).
 

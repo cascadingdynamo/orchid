@@ -43,9 +43,9 @@ export interface Distrust {
    * What it does, for the instruction a refusal gives (advice.ts): `state` sets shell state a separate
    * command wouldn't keep (source, `.`, alias, enable, eval, PATH or TMPDIR); `files` changes files
    * (mv, `cp -r`, hash -r: running it first keeps the job); `fromTmp` is an mv out of the temp folder;
-   * `link` makes a link; `unread` is a part Orchid can't read.
+   * `intoTmp` is an mv into it (not trusted even alone); `link` makes a link; `unread` is a part Orchid can't read.
    */
-  kind: "state" | "files" | "fromTmp" | "link" | "unread";
+  kind: "state" | "files" | "fromTmp" | "intoTmp" | "link" | "unread";
 }
 
 /**
@@ -143,7 +143,7 @@ export function lineTargets(command: string, start: string, ownTmp?: string): Li
   const unsure = walkCommands<boolean>(
     command,
     start,
-    (words, at, _depth, dynamic, _patterns, sources) => {
+    (words, at, _depth, dynamic, _patterns, sources, singles) => {
       const name = commandName(words[0] ?? "");
       const shown = words.join(" ");
       if (["alias", "hash", "enable", "source", ".", "eval"].includes(name)) {
@@ -153,13 +153,15 @@ export function lineTargets(command: string, start: string, ownTmp?: string): Li
       // A link made on the line (`ln -s "$PWD" "$TMPDIR/w"`) isn't there to resolve before it runs. The
       // table's answer (writes.ts): ln makes one, a move may move one, a copy with only no-link options none.
       // A word whose only expansion is $TMPDIR is a path in the temp folder, never an option (a sed script with it is read as written, #634).
-      const links = mayLink(name, argsOf(words, dynamic, sources).map((a, k) => tmpdirFilled(sources[k + 1] ?? a.source, ownTmp) ?? a), at.dir, ownTmp);
+      const links = mayLink(name, argsOf(words, dynamic, sources, singles, at).map((a, k) => tmpdirFilled(sources[k + 1] ?? a.source, ownTmp) ?? a), at.dir, ownTmp);
       if (links) {
-        const written = programWrites(name, argsOf(words, dynamic, sources));
+        const written = programWrites(name, argsOf(words, dynamic, sources, singles, at));
         // ln, and cp's -s/-l (which the table marks as copies that may relocate a link), make a link.
         const makes = name === "ln" || (name === "cp" && words.slice(1).some((w) => /^-[a-zA-Z]*[sl]|^--(?:symbolic-)?link$/.test(w))) || (typeof written !== "string" && written.some((x) => x.link?.how === "link"));
         const fromTmp = name === "mv" && sources.slice(1, -1).some((s, k) => !words[k + 1]!.startsWith("-") && namesTmpdir({ text: words[k + 1]!, source: s }));
-        distrusts(shown, links, makes ? "link" : fromTmp ? "fromTmp" : "files");
+        const last = sources.length - 1;
+        const intoTmp = name === "mv" && last > 1 && namesTmpdir({ text: words[last]!, source: sources[last]! });
+        distrusts(shown, links, makes ? "link" : fromTmp ? "fromTmp" : intoTmp ? "intoTmp" : "files");
       }
       for (const n of assignedVariables(words, dynamic)) note(n, shown);
       // A prefix (`PATH=./bin mktemp`) sets these for that command, or bare ones before it (noted, and blamed, where they were set).

@@ -931,7 +931,7 @@ function optionMayHide(name, args) {
 /** Shell builtins that export a variable with `-x` (and un-export it with `+x`). */
 const DECLARES = new Set(["declare", "typeset", "local"]);
 /** One command as the walk sees it; `dynamic` marks the words that hold an expansion, `sources` are their glob sources. */
-function commandProblem(words, at, scope, dynamic, sources) {
+function commandProblem(words, at, scope, dynamic, sources, singles) {
     const env = Object.keys(at.env);
     const marker = env.find((k) => AGENT_MARKERS.includes(k) || k === OWNER_LABEL_VAR || k === SESSION_KEY_VAR);
     if (marker)
@@ -941,7 +941,7 @@ function commandProblem(words, at, scope, dynamic, sources) {
     // A word Orchid made (xargs' input) may be any name: a glob that is never matched on disk.
     const argWords = args.map((text, k) => {
         const source = sources?.[k + 1] ?? textSource(text);
-        return dynamic?.[k + 1] && !mayExpand(source) ? { text, source: "*", made: true } : { text, source };
+        return dynamic?.[k + 1] && !mayExpand(source) ? { text, source: "*", made: true } : { text, source, ...(singles?.[k + 1] ? { single: true } : {}), ...(!at.ran && source.startsWith("~") ? { homeSure: true } : {}) };
     });
     const hidden = optionMayHide(name, argWords);
     if (hidden && ARCHIVERS.has(name))
@@ -1101,12 +1101,12 @@ function shellDecision(command, given) {
     const line = new LineDisk(command, start).tracker();
     // A sandboxed worker's script in its temp folder runs as `bash ./run.sh` does (#617): the walk can't follow it, and needn't.
     let tmpScript = false;
-    const unsure = walkCommands(command, start, (words, at, _depth, dynamic, _patterns, sources) => {
+    const unsure = walkCommands(command, start, (words, at, _depth, dynamic, _patterns, sources, singles) => {
         tmpScript = !!tmp && shellOfTmpScript(words, dynamic, (w) => inSessionTmp(w, tmp));
         const view = line.visit(at);
-        const problem = commandProblem(words, at, { ...scope, disk: view }, dynamic, sources);
+        const problem = commandProblem(words, at, { ...scope, disk: view }, dynamic, sources, singles);
         if (problem)
-            out.push(view !== STEADY ? becauseOfLine(problem, view, words.join(" "), commandProblem(words, at, { ...scope, disk: STEADY }, dynamic, sources)) : problem);
+            out.push(view !== STEADY ? becauseOfLine(problem, view, words.join(" "), commandProblem(words, at, { ...scope, disk: STEADY }, dynamic, sources, singles)) : problem);
         return undefined;
     }, 
     // A line Orchid cannot read may write anything: refused here as by the permission callback (round 13).

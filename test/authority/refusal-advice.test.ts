@@ -292,8 +292,9 @@ describe("one write-target reader (#634)", () => {
     // Every instruction's example runs in every mode; the worktree-only ones in restricted mode too.
     for (const [key, { examples }] of Object.entries(INSTRUCTIONS))
       for (const example of examples) {
-        for (const state of [clean, dirty]) if (judge(example, state) !== undefined) wrong.push(`${key}'s example is refused: ${example} -> ${judge(example, state)}`);
-        if (["nameOutHere", "noDotDot", "fromTop", "joinCd", "cdOut"].includes(key) && restricted(example) !== undefined) wrong.push(`${key}'s example is refused in restricted mode: ${example}`);
+        const line = example.replaceAll("PLACE", place);
+        for (const state of [clean, dirty]) if (judge(line, state) !== undefined) wrong.push(`${key}'s example is refused: ${line} -> ${judge(line, state)}`);
+        if (["nameOutHere", "noDotDot", "joinCd", "cdOut", "notThroughCdHere"].includes(key) && restricted(line) !== undefined) wrong.push(`${key}'s example is refused in restricted mode: ${line}`);
       }
     const says = Object.values(INSTRUCTIONS).map((i) => i.say);
     const plain = (line: string) => line.replace(/["']/g, "");
@@ -321,21 +322,22 @@ describe("one write-target reader (#634)", () => {
           // A refusal of a write names what is unknown, or says the place is outside, or is one of the noPlace kinds.
           if (!checkCauses(`${seed}, ${writer}, ${name}`, refused, refusal) && !/writes outside your worktree/.test(refusal) && !noPlace.some((r) => r.test(refusal))) wrong.push(`no cause (${seed}, ${writer}): ${refusal}`);
         }
+    // Restricted mode refuses "$TMPDIR/…": no instruction there may lead to it (cut review 5, SHOULD 5).
     for (const [writer, how] of writers.slice(0, 2))
-      for (const name of names.filter((n) => !n.includes(" "))) {
-        const refused = `cd "$X"; ${how(name)}`;
-        const refusal = restricted(refused);
-        if (refusal === undefined) continue;
-        refusals++;
-        checkCauses(`restricted, ${writer}`, refused, refusal);
-      }
+      for (const name of names.filter((n) => !n.includes(" ")))
+        for (const refused of [`cd "$X"; ${how(name)}`, how(`'$TMPDIR/${name}'`), how(`'$HOME/${name}'`), how(`"$f/${name}"`), how(`~+/${name}`)]) {
+          const refusal = restricted(refused);
+          if (refusal === undefined) continue;
+          refusals++;
+          if (checkCauses(`restricted, ${writer}`, refused, refusal) && causes(refusal).includes('"$TMPDIR/')) wrong.push(`restricted offers "$TMPDIR/…": ${refused} -> ${refusal}`);
+        }
     expect(wrong).toEqual([]);
     expect(refusals).toBeGreaterThan(20);
     expect(named).toBeGreaterThan(20);
   }, budget(30_000, "judges a few hundred distinct generated lines through the hook and the supervisor (each parses and walks the line, the supervisor several times); about 2 s on an idle machine"));
 
   it.skipIf(process.platform === "win32")("each instruction, followed on the line it is given for, runs or asks as the job would (cut review 4)", () => {
-    const { verdict, tmp: own, root } = setup();
+    const { verdict, restricted, tmp: own, root } = setup();
     symlinkSync(root, path.join(own, "ol"));
     // [refused line, the instruction it must give, the line followed as told, what that must get clean and dirty]
     const cases: [string, keyof typeof INSTRUCTIONS, string, "runs" | "asks dirty"][] = [
@@ -354,6 +356,13 @@ describe("one write-target reader (#634)", () => {
       ["echo x > '$TMPDIR/a.ts'", "quotedDollar", 'echo x > "$TMPDIR/a.ts"', "runs"],
       ["printf x > ~+/a", "nameOut", "printf x > sub/a", "runs"],
       ["cp x.py foo=~/a.ts", "nameOut", "cp x.py sub/a.ts", "runs"],
+      // Cut review 5: a write that isn't a redirect, more than five causes, pushd +N, a move into the temp folder.
+      ["source .venv/bin/activate && rm -f py.log && pytest", "alone", "rm -f py.log", "runs"],
+      ['source .venv/bin/activate && cp "$TMPDIR/conf.py" src/pkg/conf.py', "alone", 'cp "$TMPDIR/conf.py" src/pkg/conf.py', "runs"],
+      ['source a.sh; . b.sh; alias x=y; enable -n echo; export PATH=/x:$PATH; mv "$TMPDIR/p.py" sub/p.py; npm test > "$TMPDIR/t.log"', "copyOut", 'cp "$TMPDIR/p.py" sub/p.py && rm -f "$TMPDIR/p.py"', "runs"],
+      ['mv a.ts b.ts; mv x.py y.py; hash -r; cp -r src s2; mv README.md R.md; ln -s q sub/q; echo x > "$TMPDIR/o.txt"', "noLinkMade", 'echo x > "$TMPDIR/o.txt"', "runs"],
+      ["pushd +1; echo x > u.txt", "notThroughCd", "echo x > PLACE/u.txt", "runs"],
+      ['mv x.py "$TMPDIR/w7"; echo x > "$TMPDIR/w7"', "intoWorktree", "mv x.py sub/w7", "runs"],
     ];
     const wrong: string[] = [];
     for (const [line, key, followed, expected] of cases) {
@@ -362,6 +371,12 @@ describe("one write-target reader (#634)", () => {
       if (verdict(followed) !== undefined) wrong.push(`followed, refused: ${followed} -> ${verdict(followed)}`);
       const d = verdict(followed, dirty);
       if (expected === "runs" ? d !== undefined : !/^asks: /.test(d ?? "")) wrong.push(`followed, dirty: ${followed} -> ${d}`);
+    }
+    // In restricted mode, the instruction followed runs there too.
+    for (const [line, key, followed] of [["echo x > '$TMPDIR/a.ts'", "nameOutHere", "echo x > sub/a.ts"], ["echo x > '$HOME/a.txt'", "nameOutHere", "echo x > sub/a.txt"]] as const) {
+      const refusal = restricted(line) ?? "";
+      if (!refusal.includes(INSTRUCTIONS[key].say)) wrong.push(`restricted, ${line}: doesn't say ${key} -> ${refusal}`);
+      if (restricted(followed) !== undefined) wrong.push(`restricted, followed, refused: ${followed}`);
     }
     // A cd into the temp folder is never joined to (#675): the joined line would write through its link.
     if ((verdict('cd "$TMPDIR/ol"; echo x > a.ts') ?? "").includes(INSTRUCTIONS.joinCd.say)) wrong.push("offers joinCd after a cd into $TMPDIR");
@@ -382,6 +397,12 @@ describe("one write-target reader (#634)", () => {
       if (verdict(edit) === undefined) wrong.push(`allowed: ${edit}`);
     for (const line of ["perl -V:version", "perl -d:Foo -e 1 x.py", "perl -lane 'print $F[0]' x.py", "perl -F, -ane 'print' x.py", "perl -0777 -ne 'print' x.py", "perl -Mstrict -e 1", "perl -pi.bak -e 's/a/b/' x.py"])
       if (verdict(line) !== undefined) wrong.push(`refused: ${line} -> ${verdict(line)}`);
+    // Cut review 5: a brace with an empty choice vanishes; a line may set HOME, PWD or OLDPWD before `~`; -F, -C
+    // and -D take their word only up to whitespace. A double-quoted -e value is one word and stays the value.
+    for (const edit of ["perl {,} -pi -e 1 ROOT/.git/hooks/pre-commit", "perl {,} -pi -e 1 hk", "perl -e1 {,} -pi'sub/*' hk; cp x.py sub/hk", "HOME=-pe1; perl ~ -i'sub/*' hk; cp x.py sub/hk", "HOME=; perl ~ -pi -e 1 hk", "export HOME=; perl ~ -pi -e 1 hk", "read HOME < x.py; perl ~ -i -e1 hk", "declare HOME=-pe1; perl ~ -i -e1 hk", "{ HOME=; }; perl ~ -pi -e 1 hk", "(( HOME=0 )); perl ~ -pi -e 1 hk", "PWD=-pe1; perl ~+ -i -e1 hk", "OLDPWD=-pe1; perl ~- -i -e1 hk", "perl -F' -pi' -e1 -- -i hk", "perl -C' -pi' -e 1 hk", "perl -D' -pi' -e 1 hk", 'perl -F" -pisub/*" -e1 hk -i; cp x.py sub/hk', "perl -pe 1 $X -i hk"])
+      for (const mode of [verdict, (l: string) => verdict(l, dirty)]) if (mode(edit) === undefined) wrong.push(`allowed: ${edit}`);
+    for (const line of ["perl -ne 'print' ~/.bashrc", "perl ~/bin/tool.pl a.ts", "perl -CS -ne 'print' x.py", "perl -pi.bak -e 's/a/b/' src/pkg/*.py", 'perl -pe "s/VERSION/$VERSION/" a.ts > "$TMPDIR/v.ts"', `perl -E "say '$GREETING'" > "$TMPDIR/g.txt"`, `perl -le "print '$USER'"`, 'perl -e "print qq{$HOME\\n}"', 'perl -ne "print if /$P/" a.ts'])
+      for (const state of [clean, dirty]) if (verdict(line, state) !== undefined) wrong.push(`refused: ${line} -> ${verdict(line, state)}`);
     // SHOULD 6: `:~` and `=~` past a `/` are letters, as bash reads them.
     for (const line of ["cp a.ts sub/a:~b", "echo x > sub/x=~y"]) if (verdict(line) !== undefined) wrong.push(`refused: ${line} -> ${verdict(line)}`);
     expect(wrong).toEqual([]);

@@ -899,7 +899,7 @@ function optionMayHide(name: string, args: Arg[]): Arg | undefined {
 const DECLARES = new Set(["declare", "typeset", "local"]);
 
 /** One command as the walk sees it; `dynamic` marks the words that hold an expansion, `sources` are their glob sources. */
-function commandProblem(words: string[], at: Where, scope: ShellScope, dynamic?: boolean[], sources?: string[]): string | undefined {
+function commandProblem(words: string[], at: Where, scope: ShellScope, dynamic?: boolean[], sources?: string[], singles?: boolean[]): string | undefined {
   const env = Object.keys(at.env);
   const marker = env.find((k) => (AGENT_MARKERS as readonly string[]).includes(k) || k === OWNER_LABEL_VAR || k === SESSION_KEY_VAR);
   if (marker) return `\`${marker}=...\` changes who Orchid thinks is calling. Run the command as it is.`;
@@ -908,7 +908,7 @@ function commandProblem(words: string[], at: Where, scope: ShellScope, dynamic?:
   // A word Orchid made (xargs' input) may be any name: a glob that is never matched on disk.
   const argWords: Arg[] = args.map((text, k) => {
     const source = sources?.[k + 1] ?? textSource(text);
-    return dynamic?.[k + 1] && !mayExpand(source) ? { text, source: "*", made: true } : { text, source };
+    return dynamic?.[k + 1] && !mayExpand(source) ? { text, source: "*", made: true } : { text, source, ...(singles?.[k + 1] ? { single: true } : {}), ...(!at.ran && source.startsWith("~") ? { homeSure: true } : {}) };
   });
   const hidden = optionMayHide(name, argWords);
   if (hidden && ARCHIVERS.has(name)) return `\`${hidden.text}\` may expand to a name that starts with @ or - once bash expands it (a file named @spec or ${RISKY_LETTER[name]} there, say), which ${name === "zip" ? "zip reads as a file of patterns or an option" : "bsdtar reads as an archive that may list files to read, and tar as an option"}, so Orchid can't tell what ${name} reads or writes. Write ./${hidden.text} instead of ${hidden.text}.`;
@@ -1063,11 +1063,11 @@ function shellDecision(command: string, given: ShellScope): string[] {
   const unsure = walkCommands<string | undefined>(
     command,
     start,
-    (words, at, _depth, dynamic, _patterns, sources) => {
+    (words, at, _depth, dynamic, _patterns, sources, singles) => {
       tmpScript = !!tmp && shellOfTmpScript(words, dynamic, (w) => inSessionTmp(w, tmp));
       const view = line.visit(at);
-      const problem = commandProblem(words, at, { ...scope, disk: view }, dynamic, sources);
-      if (problem) out.push(view !== STEADY ? becauseOfLine(problem, view, words.join(" "), commandProblem(words, at, { ...scope, disk: STEADY }, dynamic, sources)) : problem);
+      const problem = commandProblem(words, at, { ...scope, disk: view }, dynamic, sources, singles);
+      if (problem) out.push(view !== STEADY ? becauseOfLine(problem, view, words.join(" "), commandProblem(words, at, { ...scope, disk: STEADY }, dynamic, sources, singles)) : problem);
       return undefined;
     },
     // A line Orchid cannot read may write anything: refused here as by the permission callback (round 13).

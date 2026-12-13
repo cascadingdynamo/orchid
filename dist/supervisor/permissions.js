@@ -98,7 +98,7 @@ function redirectProblem(r, scope, cwd, disk) {
     if (scope.worktree && line?.linked)
         return `\`${r.op} ${target}\` may write through a link another command on this line makes, which Orchid can't follow before it is there. Run the command that makes the link on a line of its own first.`;
     return scope.worktree
-        ? `\`${r.op} ${target}\` writes ${file ? "outside your worktree" : "where Orchid cannot tell"}.${file ? "" : namedCauses({ target: r.target, dirKnown: cwd !== undefined, tmpOk: false, ...(scope.worktree ? { worktree: scope.worktree } : {}) })} Write files inside ${scope.worktree}, or drop the redirect and read the output.`
+        ? `\`${r.op} ${target}\` writes ${file ? "outside your worktree" : "where Orchid cannot tell"}.${file ? "" : namedCauses({ target: r.target, redirect: true, dirKnown: cwd !== undefined, tmpOk: false, ...(scope.worktree ? { worktree: scope.worktree } : {}) })} Write files inside ${scope.worktree}, or drop the redirect and read the output.`
         : `\`${r.op} ${target}\` writes a file. Drop the redirect and read the output, or write the file with the Write tool.`;
 }
 /** Why a command may not run; `program` is set only when the program itself isn't allowed (#495). */
@@ -234,7 +234,7 @@ function sandboxedLine(command, scope, say) {
             return;
         say(`\`${what}\` writes outside your worktree (${scope.worktree}). Write it inside your worktree${words ? "" : ', or under "$TMPDIR/"'}.`);
     };
-    const unsure = walkCommands(command, scope.cwd ?? UNKNOWN, (words, at, _depth, dynamic, _patterns, sources) => {
+    const unsure = walkCommands(command, scope.cwd ?? UNKNOWN, (words, at, _depth, dynamic, _patterns, sources, singles) => {
         const name = commandName(words[0]);
         const base = globUnescape(sources[0]).split("/").at(-1);
         if ((dynamic[0] || mayExpand(sources[0])) && /[$`*?[\]{}]/.test(base)) {
@@ -244,7 +244,7 @@ function sandboxedLine(command, scope, say) {
         if (OWNERS.has(name))
             say(`\`${name}\` is not allowed. ${instead(name) ?? ""}`.trim(), name);
         if (scope.worktree) {
-            const writes = programWrites(name, words.slice(1).map((text, k) => ({ text, source: sources[k + 1] ?? globEscape(text), ...(dynamic[k + 1] ? { made: true } : {}) })));
+            const writes = programWrites(name, words.slice(1).map((text, k) => { const source = sources[k + 1] ?? globEscape(text); return { text, source, ...(dynamic[k + 1] ? { made: true } : {}), ...(singles[k + 1] ? { single: true } : {}), ...(!at.ran && source.startsWith("~") ? { homeSure: true } : {}) }; }));
             const local = localPathWords(words, sources);
             if (typeof writes !== "string")
                 for (const w of writes)

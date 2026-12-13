@@ -137,14 +137,17 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   // Cut review 4: what kind of command stops Orchid trusting $TMPDIR, for the instruction a refusal gives (advice only; the distrust itself is mayLink's).
   { file: "shell/write-target.ts", holds: 'const makes = name === "ln" || (name === "cp" && words.slice(1).some((w) => /^-[a-zA-Z]*[sl]|^--(?:symbolic-)?link$/.test(w)))', why: "advice only: whether the cause makes a link (its instruction: copy instead)" },
   { file: "shell/write-target.ts", holds: 'const fromTmp = name === "mv" && sources.slice(1, -1).some((s, k) => !words[k + 1]!.startsWith("-")', why: "advice only: whether an mv moves out of the temp folder (its instruction: cp, then rm); the source is read by namesTmpdir" },
-  { file: "authority/writes.ts", holds: 'files: args.slice(k).filter((a) => !literal(a) || !a.text.startsWith("-"))', why: "perl read as in place where Orchid can't be sure: every word that may be a file is one (a word bash works out counts)" },
+  // Cut review 5: a leading `~` the line may have set to anything ends perl's switches only as the last word.
+  { file: "authority/writes.ts", holds: 'if (a.source.startsWith("~") && a.homeSure !== true) return k === args.length - 1;', why: "perl's reader: a word whose glob source starts with an unmarked ~ (the source, not the text, is read)" },
+  { file: "supervisor/permissions.ts", holds: 'return { text, source, ...(dynamic[k + 1] ? { made: true } : {}), ...(singles[k + 1] ? { single: true } : {}), ...(!at.ran && source.startsWith("~") ? { homeSure: true } : {}) };', why: "marks a glob source with an unmarked leading ~ as the session's home where nothing ran before (perl's reader)" },
+  { file: "authority/writes.ts", holds: 'files: args.slice(from).filter((a) => !literal(a) || !a.text.startsWith("-"))', why: "perl read as in place where Orchid can't be sure: every word that may be a file is one (a word bash works out counts)" },
   { file: "authority/writes.ts", holds: 'if (c === "V" ? rest.startsWith(":") : /^t?[:=]/.test(rest)) break;', why: "perl's switch letters, in a word already checked literal (perlSwitches)" },
   // Cut review 2, P4: a word whose source says no expansion, starting with a literal ~, is a relative name: `./` keeps the next reader from taking it as home.
   { file: "authority/bash.ts", holds: "const problem = plain(alt.startsWith(`${LIT}~`) ? `./${globUnescape(alt)}` : globUnescape(alt));", why: "a glob source: a ~ marked literal is a folder named ~" },
   { file: "authority/bash.ts", holds: 'const p = expandPath(dir, word.text.startsWith("~") ? `./${word.text}` : word.text);', why: "reached only where mayExpand(word.source) said bash rewrites nothing: a leading ~ there is literal" },
   // Cut review 2, item 2: perl's switches as perlrun reads them; bash rewrites none of these (a word that may expand is read as in place, by the caller).
   ...([
-    'if (a.text === "--") {',
+    'if (a.text === "--" && literal(a)) {',
     'if (!a.text.startsWith("-") || a.text === "-") break;',
   ] as const).map((holds) => ({ file: "authority/writes.ts", holds, why: "perl's switch words, after a made word (one bash works out) is read as maybe -i: the rest are literal; any i in an unknown bundle is read as in place" })),
   { file: "supervisor/permissions.ts", holds: 'const absolute = (w: string) => w.startsWith("~")', why: "a glob source: an unmarked leading ~ is the home folder" },

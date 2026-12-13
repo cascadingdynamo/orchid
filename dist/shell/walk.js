@@ -256,10 +256,10 @@ const KEYWORDS = new Set(["{", "!", "if", "then", "else", "elif", "do", "while",
 const WRAPPERS = new Set(["command", "exec", "nohup", "builtin", "noglob", "stdbuf", "ionice", "sudo", "doas", "nice", "timeout"]);
 /** Arguments xargs adds from its input: unknown, so a git call under xargs is judged as one with unknown values. */
 const FROM_STDIN = { text: "<stdin>", dynamic: true };
-const arg = (w) => ({ text: w.text, dynamic: w.expands || w.braces, pattern: w.pattern, source: w.source });
+const arg = (w) => ({ text: w.text, dynamic: w.expands || w.braces, pattern: w.pattern, source: w.source, ...(w.single ? { single: true } : {}) });
 /** A word's glob source; a word Orchid made (xargs' input) is read as written, its globs live. */
 const sourceOf = (a) => a.source ?? textSource(a.text);
-const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}), ...(at.targets ? { targets: at.targets } : {}), ...(at.lastCd ? { lastCd: at.lastCd } : {}) });
+const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}), ...(at.targets ? { targets: at.targets } : {}), ...(at.lastCd ? { lastCd: at.lastCd } : {}), ...(at.ran ? { ran: true } : {}) });
 /**
  * Calls `visit` on every view of every simple command in `command`: as written, then with each
  * wrapper peeled off (`env`, `timeout 60`, `xargs`, `flock`, `orchid run ... --`), and inside
@@ -348,9 +348,11 @@ function walkList(list, at, w, depth, loop = false) {
                     return found;
             }
             // `(( ... ))` is arithmetic in this shell: seen as the command `((` with its text.
-            const arith = item.kind === "subshell" && item.arith !== undefined ? w.visit(["((", item.arith], here, depth, [false, true], [false, false], ["((", globEscape(item.arith)]) : undefined;
+            const arith = item.kind === "subshell" && item.arith !== undefined ? w.visit(["((", item.arith], here, depth, [false, true], [false, false], ["((", globEscape(item.arith)], [false, false]) : undefined;
             if (arith)
                 return arith;
+            if (item.kind === "subshell" && item.arith !== undefined)
+                here.ran = at.ran = true;
             if (item.kind === "case") {
                 const found = walkCase(item, here, w, depth, rule.loop);
                 if (found)
@@ -484,7 +486,7 @@ function moveDir(name, args, at) {
     if (["cd", "pushd", "popd"].includes(name)) {
         const folder = a0(args);
         // `to`: where a literal folder leads by name, from a known place (advice.ts joins a write to the cd only inside the worktree).
-        const to = folder && !folder.dynamic && !folder.pattern && at.dir !== UNKNOWN && !/^[-~]/.test(folder.text) ? path.resolve(at.dir, folder.text) : undefined;
+        const to = folder && !folder.dynamic && !folder.pattern && at.dir !== UNKNOWN && !/^[-+~]/.test(folder.text) ? path.resolve(at.dir, folder.text) : undefined;
         at.lastCd = { shown: [name, ...args.map((a) => a.text)].join(" ").slice(0, 60), ...(folder?.dynamic ? { folder: { text: folder.text, source: sourceOf(folder) } } : {}), ...(to ? { to } : {}) };
     }
     const tmp = a0(args) && at.targets ? tmpdirPlace(a0(args), at.targets) : undefined;
@@ -586,6 +588,7 @@ function walkCommandIn(cmd, at, w, depth) {
         if (!words.length) {
             if (guard === 0)
                 Object.assign(at.env, local.env);
+            at.ran = true;
             const found = names.length ? w.assign?.(names, local) : undefined;
             if (found)
                 return found;
@@ -593,7 +596,8 @@ function walkCommandIn(cmd, at, w, depth) {
         }
         const found = w.visit(words.map((x) => x.text), local, depth, words.map((x) => x.dynamic), 
         // A word Orchid made (xargs' input) may be anything: counted as a glob.
-        words.map((x) => x.pattern ?? true), words.map(sourceOf));
+        words.map((x) => x.pattern ?? true), words.map(sourceOf), words.map((x) => x.single === true));
+        at.ran = true;
         if (found)
             return found;
         const name = commandName(words[0].text);

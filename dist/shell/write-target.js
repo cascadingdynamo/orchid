@@ -96,7 +96,7 @@ export function lineTargets(command, start, ownTmp) {
             distrusts(shown, "sets a variable whose name Orchid can't read", "state");
     };
     // A wrapper's or shell's words the walk can't follow run in a child process, which sets nothing here; a line it can't read may.
-    const unsure = walkCommands(command, start, (words, at, _depth, dynamic, _patterns, sources) => {
+    const unsure = walkCommands(command, start, (words, at, _depth, dynamic, _patterns, sources, singles) => {
         const name = commandName(words[0] ?? "");
         const shown = words.join(" ");
         if (["alias", "hash", "enable", "source", ".", "eval"].includes(name)) {
@@ -106,13 +106,15 @@ export function lineTargets(command, start, ownTmp) {
         // A link made on the line (`ln -s "$PWD" "$TMPDIR/w"`) isn't there to resolve before it runs. The
         // table's answer (writes.ts): ln makes one, a move may move one, a copy with only no-link options none.
         // A word whose only expansion is $TMPDIR is a path in the temp folder, never an option (a sed script with it is read as written, #634).
-        const links = mayLink(name, argsOf(words, dynamic, sources).map((a, k) => tmpdirFilled(sources[k + 1] ?? a.source, ownTmp) ?? a), at.dir, ownTmp);
+        const links = mayLink(name, argsOf(words, dynamic, sources, singles, at).map((a, k) => tmpdirFilled(sources[k + 1] ?? a.source, ownTmp) ?? a), at.dir, ownTmp);
         if (links) {
-            const written = programWrites(name, argsOf(words, dynamic, sources));
+            const written = programWrites(name, argsOf(words, dynamic, sources, singles, at));
             // ln, and cp's -s/-l (which the table marks as copies that may relocate a link), make a link.
             const makes = name === "ln" || (name === "cp" && words.slice(1).some((w) => /^-[a-zA-Z]*[sl]|^--(?:symbolic-)?link$/.test(w))) || (typeof written !== "string" && written.some((x) => x.link?.how === "link"));
             const fromTmp = name === "mv" && sources.slice(1, -1).some((s, k) => !words[k + 1].startsWith("-") && namesTmpdir({ text: words[k + 1], source: s }));
-            distrusts(shown, links, makes ? "link" : fromTmp ? "fromTmp" : "files");
+            const last = sources.length - 1;
+            const intoTmp = name === "mv" && last > 1 && namesTmpdir({ text: words[last], source: sources[last] });
+            distrusts(shown, links, makes ? "link" : fromTmp ? "fromTmp" : intoTmp ? "intoTmp" : "files");
         }
         for (const n of assignedVariables(words, dynamic))
             note(n, shown);
