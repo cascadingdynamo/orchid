@@ -499,10 +499,14 @@ What happens depends on the files:
 | A sandboxed worker's command whose loss Orchid can't see: files named only when the line runs (`rm "$f"`, `rm *.log`, `> "$f"`), a delete after an `mv`, or a program like `dd`, `patch` or `unzip` | Refused, with what to do instead. A program you listed in `workerBash` asks as before |
 | Anything outside the agent's worktree, the worktree itself, the project, or `.git` | Never |
 
-Every check reads a write's target through one reader (`src/shell/write-target.ts`), with quotes mixed
-as bash mixes them. Where something on the line stops Orchid trusting `$TMPDIR` (`export PATH=...`, a
-move that may put a link there), the refusal names that command and advises running it on its own. A
-refusal's advice, followed as written, runs (`test/authority/refusal-advice.test.ts`).
+Every check reads a word holding a variable, where a write lands, through one reader
+(`src/shell/write-target.ts`), with quotes mixed as bash mixes them; a literal name the hook and the
+line's disk view still read with every name a glob may match. A refusal names what in the target is
+unknown (a variable, `..`, a link out of the temp folder, a `cd` that may fail). Where something on the
+line stops Orchid trusting `$TMPDIR` (`export PATH=...`, a move that may put a link there, an in-place
+edit's backup), a refusal of a write to `"$TMPDIR/..."` names that command, and advises running it on
+its own, or dropping it where it sets TMPDIR or may change what commands run. A refusal's advice,
+followed as written with the rest of the line kept, runs (`test/authority/refusal-advice.test.ts`).
 
 A `.env` under `node_modules` or `.git` isn't looked for. Orchid can't see what a script or an
 interpreter (`node`, `python`) deletes or writes; snapshots are what covers that.
