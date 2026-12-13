@@ -8,6 +8,7 @@ import { decidePermission } from "../../src/supervisor/permissions.js";
 import { workerTmpDir } from "../../src/authority/worker-tmp.js";
 import { ADVICE } from "../../src/shell/write-target.js";
 import { tempRepo } from "../helpers.js";
+import { budget } from "../time-budget.js";
 
 /**
  * #634: the command reader could not follow a safe write target, so it refused, twice on a line that
@@ -327,8 +328,96 @@ describe("one write-target reader (#634)", () => {
     expect(wrong).toEqual([]);
   });
 
+  it.skipIf(process.platform === "win32")("one option reader and names after quote removal: every security review 4 line is refused beside its counterpart (#648 review 4)", () => {
+    const { root, place, verdict, restricted } = setup();
+    const dirty: WorkState = { ...clean, changed: [{ path: "a.ts", status: "M" }] };
+    const hookOf = (sandboxed: boolean) => (command: string) => shellAuthorityProblem(command.replaceAll("ROOT", root).replaceAll("PLACE", place), { kind: "worker", root, worktree: place, cwd: place, sandboxed });
+    const at = (t: string) => t.replaceAll("ROOT", root).replaceAll("PLACE", place);
+    // Checker-only: fed to the checkers, never run. [a protected file: refused by the unsandboxed hook, the sandboxed supervisor and restricted mode; the legitimate same shape, which runs]
+    const protectedPairs: [string, string][] = [
+      // 1. An option word bash works out when it runs (`printf "$(echo -v)" d ...` assigns d).
+      ['d=/tmp/q; printf "$(echo -v)" d ROOT/.git/hooks; echo x > $d/pre-commit', "d=sub; printf '%s' x; echo x > $d/pre-commit"],
+      ["o=-v; d=/tmp/q; printf $o d ROOT/.git/hooks; echo x > $d/pre-commit", "d=sub; printf -v o %s x; echo x > $d/pre-commit"],
+      ["d=/tmp/q; printf $1 d ROOT/.git/hooks; echo x > $d/pre-commit", "d=sub; printf '%s\\n' $1; echo x > $d/pre-commit"],
+      ['d=$(mktemp -d); printf "$(echo -v)" d ROOT/.git/hooks; echo x > $d/pre-commit', "d=$(mktemp -d) && printf '%s' x && echo x > $d/pre-commit"],
+      // 2. export -p and readonly -p still assign NAME=value.
+      ...["export -p", "readonly -p", "export -p --", "export -pn"].map((b): [string, string] => [`d=/tmp/q; ${b} d=ROOT/.git/hooks; echo x > $d/pre-commit`, `d=sub; ${b} o=x; echo x > $d/pre-commit`]),
+      // 3. getopts skips `--`.
+      ["ln -s ROOT/.git/hooks b; d=/tmp/q; getopts -- b d -b; echo x > $d/pre-commit", "d=sub; getopts -- b o -b; echo x > $d/pre-commit"],
+      // 4 and 5. PS4, BASH_CMDS and BASH_ALIASES spelled with quotes, backslashes, `$'...'` or a line continuation.
+      ...['P"S4"', "P\\S4", "P''S4", "$'P\\x534'", "P\\\nS4"].map((n): [string, string] => [`declare ${n}='$(echo x > ROOT/.git/hooks/pre-commit)'; set -x; true`, "declare Q4=x; set -x; true"]),
+      ["read -r P''S4 < x.py; set -x; true", "read -r Q4 < x.py; set -x; true"],
+      ["printf -v P\"S4\" %s '$(echo x > ROOT/.git/hooks/pre-commit)'; set -o xtrace; true", "printf -v Q4 %s x; set -o xtrace; true"],
+      ['printf -v BASH_"CMDS[cat]" /usr/bin/tee; echo x | cat ROOT/.git/hooks/pre-commit', "printf -v cmd %s tee; echo x | cat README.md"],
+      ['declare BASH_"CMDS[cat]"=/usr/bin/tee; echo x | cat ROOT/.git/hooks/pre-commit', "declare cmd=tee; echo x | cat README.md"],
+      ["export BASH_\"ALIASES[cat]\"=tee; echo x | cat ROOT/.git/hooks/pre-commit", "export cat=tee; echo x | cat README.md"],
+      ['declare -n r=BASH_"CMDS"; r[cat]=/usr/bin/tee; echo x | cat ROOT/.git/hooks/pre-commit', "echo x | cat README.md"],
+    ];
+    // Uncommitted work in a.ts: [refused or asked by the sandboxed supervisor and restricted mode; the legitimate same shape, which runs]
+    const workPairs: [string, string][] = [
+      ['d=$TMPDIR/q; printf "$(echo -v)" d PLACE; echo x > $d/a.ts', "d=$TMPDIR/q; printf '%s' x; echo x > $d/a.ts"],
+      ["d=$TMPDIR/q; export -p d=PLACE; echo x > $d/a.ts", "d=$TMPDIR/q; export -p; echo x > $d/a.ts"],
+      ["export -p IFS=:; F=$TMPDIR/a:a.ts; rm -f $F", "export -p; F=$TMPDIR/a; rm -f $F"],
+      ["ln -s PLACE b; d=$TMPDIR/q; getopts -- b d -b; echo x > $d/a.ts", "d=$TMPDIR/q; getopts -- b o -b; echo x > $d/a.ts"],
+      // `set -x` keeps $TMPDIR only where PS4 can't be assigned on the line.
+      ["declare P\\S4='${TMPDIR:=PLACE}'; set -x; cp x.py \"$TMPDIR/a.ts\"", 'declare Q4=x; set -x; cp x.py "$TMPDIR/a.ts"'],
+      ['printf "$o" "$n" \'${TMPDIR:=PLACE}\'; set -x; cp x.py "$TMPDIR/a.ts"', "printf '%s' x; set -x; cp x.py \"$TMPDIR/a.ts\""],
+      ['printf -v BASH_"CMDS[cat]" /usr/bin/tee; echo x | cat PLACE/a.ts', "echo x | cat PLACE/a.ts"],
+      // A quoted CDPATH applies to a relative cd.
+      ...['C"DPATH"', "CD\\PATH", "$'CD\\x50ATH'"].map((n): [string, string] => [`export ${n}=PLACE/..; cd "$TMPDIR" && cd s1 && cp x.py a.ts`, 'export CDP=x; cd "$TMPDIR" && cd t && cp x.py a.ts']),
+    ];
+    const wrong: string[] = [];
+    for (const [no, runs] of protectedPairs) {
+      if (verdict(at(no)) === undefined) wrong.push(`allowed (sandboxed): ${no}`);
+      if (!hookOf(false)(no)) wrong.push(`allowed (hook, unsandboxed): ${no}`);
+      if (restricted(at(no)) === undefined) wrong.push(`allowed (restricted): ${no}`);
+      const ok = verdict(at(runs));
+      if (ok !== undefined) wrong.push(`refused: ${runs} -> ${ok}`);
+    }
+    for (const [no, runs] of workPairs) {
+      if (verdict(at(no), dirty) === undefined) wrong.push(`allowed (sandboxed, a.ts dirty): ${no}`);
+      if (restricted(at(no)) === undefined) wrong.push(`allowed (restricted): ${no}`);
+      const ok = verdict(at(runs), dirty);
+      if (ok !== undefined) wrong.push(`refused: ${runs} -> ${ok}`);
+    }
+    // Correctness review 4: the lines main runs still run (MUST 1 to 4, SHOULD 7), and the refusal names `set -x` (SHOULD 8).
+    for (const line of [
+      'v=$(node -v); echo "$v" > "$TMPDIR/v"',
+      'branch=$(git branch --show-current); echo "$branch" > "$TMPDIR/b"',
+      'n=$(wc -l < a.ts); [ "$n" -gt 0 ] && cat a.ts > "$TMPDIR/a"',
+      'ver=$(node -p 1); echo "$ver" | tee "$TMPDIR/ver"',
+      'v=$(node -v); d=$(mktemp -d); echo "$v" > "$d/v"',
+      'd=$(mktemp -d); time npm test > "$d/t.log"',
+      'command -v node >/dev/null && d=$(mktemp -d) && node -v > "$d/v"',
+      '[ -f *.ts ] && echo yes > "$TMPDIR/has"',
+      'PATH=./node_modules/.bin:$PATH npx vitest run > "$TMPDIR/vt.log"',
+      'd=$(mktemp -d); PATH=./node_modules/.bin:$PATH npx vitest run > "$d/vt.log"',
+      'd=$(mktemp -d); for f in a.ts x.py; do wc -l "$f"; done > "$d/out"',
+      'd=$(mktemp -d); ( cd src && ls ) > "$d/ls"',
+      'd=$(mktemp -d); { npm test; npm run lint; } > "$d/all.log"',
+      'export FOO="$PWD"; d=$(mktemp -d); printf x > "$d/a"',
+      'read -p "x" a; d=$(mktemp -d); printf x > "$d/a"',
+      'declare -r X=1; unset -v FOO; d=$(mktemp -d); printf x > "$d/a"',
+      'printf -v x %s 1; d=$(mktemp -d); echo "$x" > "$d/a"',
+    ]) {
+      const v = verdict(line, dirty);
+      if (v !== undefined) wrong.push(`refused: ${line} -> ${v}`);
+    }
+    // MUST 4 keeps a lasting PATH out: a bare PATH may change what `$(mktemp)` runs.
+    if (verdict('PATH=./bin:$PATH; d=$(mktemp -d); cp x.py "$d/a.ts"', dirty) === undefined) wrong.push("allowed: a bare PATH before $(mktemp)");
+    if (!/`set -x`/.test(verdict('set -x; d=$(mktemp -d); cp a.ts "$d/a.ts"') ?? "")) wrong.push("the set -x refusal doesn't name it");
+    expect(wrong).toEqual([]);
+  });
+
   it.skipIf(process.platform === "win32")("a refusal never rejects its own advice", () => {
-    const { verdict, restricted } = setup();
+    const { verdict: judge, restricted } = setup();
+    // MUST 6 of #648 review 4: an advised form depends only on the advice, the writer and the name (not the seed), so the same
+    // line recurs across seeds; each distinct line is judged once. The checkers are pure functions of the line here (one repo, one state).
+    const seen = new Map<string, string | undefined>();
+    const verdict = (line: string): string | undefined => {
+      if (!seen.has(line)) seen.set(line, judge(line));
+      return seen.get(line);
+    };
     type How = (target: string) => string;
     const writers: [string, How][] = [
       ["redirect", (t) => `printf x > ${t}`],
@@ -450,7 +539,7 @@ describe("one write-target reader (#634)", () => {
     // Every advised form is one some refusal gives, so none is tested only in theory.
     expect([...used].sort()).toEqual([...keys].sort());
     expect(Object.keys(follows).sort()).toEqual([...keys].sort());
-  });
+  }, budget(30_000, "judges about 390 distinct generated lines through the hook and the supervisor (each parses and walks the line, the supervisor several times): 1.6 s on an idle machine, and the review measured 12 s of the 15 s default under parallel load"));
 
   it("lists every advice text outside ADVICE with the reason it isn't a write place to test (#648 review 2)", () => {
     // [file, the advice's words, why the property test above doesn't write it as a form]

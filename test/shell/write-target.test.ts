@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { UNKNOWN, walkCommands } from "../../src/shell/walk.js";
+import { assignedVariables, builtinArgs, namesText, UNKNOWN, walkCommands } from "../../src/shell/walk.js";
 import { BASH_COMMANDS, lineTargets, steadyLine, writeTarget, type Target } from "../../src/shell/write-target.js";
 
 /**
@@ -142,15 +142,33 @@ describe("the steady-line grammar (#648 review 3)", () => {
       "while IFS= read -r l; do echo \"$l\"; done | sort",
       "D=$TMPDIR/x && { [ -d \"$D\" ] || mkdir -p \"$D\"; } && printf x > \"$D/a\"",
       "case x in x) :;; esac; ( cd sub && ls )",
+      // #648 review 4: a redirect that fails skips a body with no cd in it, which changes nothing the reader follows (SHOULD 7);
+      // a `( )` body runs in a child shell either way.
+      "while read l; do :; done < a",
+      "{ :; } > x",
+      "d=$(mktemp -d); { npm test; npm run lint; } > \"$d/all.log\"",
+      "d=$(mktemp -d); ( cd src && ls ) > \"$d/ls\"",
+      "d=$(mktemp -d); for f in a b; do wc -l \"$f\"; done > \"$d/out\"",
+      // `time` and `command` read through to the command they run, judged by the same rule (MUST 2); a glob in `[` that can't be -v or -R (MUST 3).
+      "d=$(mktemp -d); time npm test > \"$d/t.log\"",
+      "command -v node >/dev/null && d=$(mktemp -d)",
+      "d=$(mktemp -d); [ -f *.ts ] && echo yes > \"$d/has\"",
+      // Assigning builtins with literal options and plain literal names; values may expand (round 4, variant B).
+      "export FOO=\"$PWD\"; d=$(mktemp -d); printf x > \"$d/a\"",
+      "read -r -p x a; read -rd '' b < a.ts; d=$(mktemp -d)",
+      "declare -x X=1; local -r y=1; unset -v k; d=$(mktemp -d)",
+      // Through `time -p`, printf -v assigns only the plain name it is given, which the walk counts (never followed after).
+      "time -p printf -v f x",
     ];
     const unsteady = [
       // An assignment inside a compound command or a redirect on one (it may skip the body), arithmetic, select.
       "if true; then D=x; fi",
       "for i in a; do D=x; done",
-      "while read l; do :; done < a",
+      "while read l; do cd x; done < a",
       "{ D=/tmp; } < /nonexistent",
       "( D=/tmp ) > x",
-      "{ :; } > x",
+      "{ cd x; } > y",
+      "if true; then cd x; fi > y",
       "(( 1 ))",
       "select x in a; do :; done",
       // A bare assignment where it may not count, or to a name bash reads itself.
@@ -173,7 +191,17 @@ describe("the steady-line grammar (#648 review 3)", () => {
       "declare -n x=y",
       "for IFS in a; do :; done",
       "time D=x",
-      "time -p printf -v f x",
+      "time -p trap 'f=x' DEBUG",
+      "IFS=/ time -p export Z",
+      "command \"$c\" x",
+      "[ -f -? ]",
+      "[ * ]",
+      // A word bash works out when it runs, in an assigning builtin's option or name (security review 4, class 1).
+      "printf \"$(echo -v)\" d x",
+      "printf $o d x",
+      "export \"$n\"=x",
+      "read -r \"$n\"",
+      "declare -$o x=1",
       "command -p trap 'f=x' DEBUG",
       "builtin -- trap 'f=x' DEBUG",
       "command -p wait -p f",
@@ -304,6 +332,63 @@ describe("the steady-line grammar (#648 review 3)", () => {
       .flatMap((f) => (readFileSync(path.join(root, "src", f), "utf8").match(/\bsteadyLine\(/g) ?? []).map(() => f.split(path.sep).join("/")));
     // Its definition and its one call, in lineTargets: every check reads steadiness through LineTargets.
     expect(callers).toEqual(["shell/write-target.ts", "shell/write-target.ts"]);
+  });
+});
+
+describe("one option reader and names after quote removal (#648 review 4)", () => {
+  it("reads an assigning builtin's options once: what assignedVariables counts is what steadyLine lets the reader follow", () => {
+    // [the builtin's words, whether it assigns d]. Each sits on `d=/q; <words>; echo > "$d/x"`: d is followed exactly when nothing else assigns it.
+    const table: [string, boolean][] = [
+      // bash's setattr.def: export -p and readonly -p print only when given no operands; NAME=value still assigns (security review 4, class 2).
+      ["export -p d=x", true],
+      ["readonly -p d=x", true],
+      ["export -pn d=x", true],
+      ["export -p -- d=x", true],
+      ["export -p", false],
+      ["export -p o=x", false],
+      // declare, typeset and local -p only print.
+      ["declare -p d", false],
+      ["declare d=1", true],
+      ["local -r d", true],
+      ["unset -v d", true],
+      // getopts skips one `--` (class 3).
+      ["getopts -- b d", true],
+      ["getopts b d", true],
+      ["getopts -- b o", false],
+      ["printf -v d %s x", true],
+      ["printf -v o %s x", false],
+      ["read -r d", true],
+      ["read -ra d", true],
+      ["read -r -p x o", false],
+    ];
+    const wrong: string[] = [];
+    for (const [words, assigns] of table) {
+      const counted = assignedVariables(words.split(" ")).includes("d");
+      const followed = lineTargets(`d=/q; ${words}; echo > "$d/x"`, "/w", "/t").vars.has("d");
+      if (counted !== assigns) wrong.push(`assignedVariables: ${words} -> ${counted}`);
+      if (followed === assigns) wrong.push(`followed: ${words} -> ${followed}`);
+    }
+    // Through `time -p` and `command`, the same reader judges the command they run.
+    for (const words of ["time -p read d", "command read d", "command -p -- export -p d=x"]) if (lineTargets(`d=/q; ${words}; echo > "$d/x"`, "/w", "/t").vars.has("d")) wrong.push(`followed: ${words}`);
+    expect(wrong).toEqual([]);
+    expect(builtinArgs("getopts", ["--", "b", "d"])).toMatchObject({ operands: 1, dashdash: true });
+    expect(builtinArgs("export", ["-p", "d=x"])).toMatchObject({ letters: "p", operands: 1, printOnly: false });
+    expect(builtinArgs("declare", ["-p", "d"])).toMatchObject({ printOnly: true });
+  });
+
+  it("matches the names bash reads itself after quote removal: PS4, BASH_CMDS, BASH_ALIASES, CDPATH", () => {
+    // Quotes, backslashes, `$'...'` and line continuations spell the same name to bash (security review 4, items 4 and 5).
+    for (const line of ['declare P"S4"=x', "export P\\S4=x", "read -r P''S4", "declare $'P\\x534'=x", "declare P\\\nS4=x", 'printf -v BASH_"CMDS[cat]" x', "export BASH_'ALIASES'=x", "export C\"DPATH\"=x", "export $'CD\\x50ATH'=x"])
+      expect(namesText(line), line).toMatch(/\bPS4\b|BASH_CMDS|BASH_ALIASES|CDPATH/);
+    // A name split across words never joins: no false match.
+    for (const line of ['echo "P" "S4"', "echo P S4", "PS=4", "_PS4=x"]) expect(namesText(line), line).not.toMatch(/\bPS4\b/);
+    // The walk stops at a remap however it is spelled; the same line with another name walks on.
+    const unsure = (c: string) => walkCommands(c, "/w", () => undefined, (why) => why, 0);
+    for (const line of ['declare P"S4"=x; set -x; true', "declare $'PS\\x34'=x; set -x; true", 'printf -v BASH_"CMDS[cat]" /usr/bin/tee; cat a', "export BASH_\\ALIASES=x"]) expect(unsure(line), line).toBe("remaps");
+    for (const line of ['declare Q"S4"=x; set -x; true', 'printf -v BASH_"VERSINFO2" x; cat a']) expect(unsure(line), line).toBeUndefined();
+    // A quoted CDPATH makes the line unsteady and the walk read relative cds as CDPATH may send them.
+    expect(steadyLine('export C"DPATH"=/x; d=$(mktemp -d)').unsteady?.cause).toBe("CDPATH named on it");
+    expect(steadyLine('export CDP=/x; d=$(mktemp -d)').unsteady).toBeUndefined();
   });
 });
 
