@@ -38,7 +38,6 @@ async function setup(options: { config?: OrchidConfig; supervised?: boolean } = 
   const ledger = project.ledger;
   ledger.addStream({ id: "settings", display_name: "Settings", worktree: wt });
   ledger.addTask({ id: "T3", title: "Settings panel", stream_id: "settings" });
-  const agent = ledger.registerAgent({ role: "worker", id: "a7", task_id: "T3", stream_id: "settings", worktree_path: wt, session_id: "sub-7", status: "running" });
   const client = new FakeChatClient(CHANNELS, ["tasks"]);
   let now = Date.now();
   const runner = new FakeSessionRunner((m, s) => s.emit({ type: "text", text: `heard: ${m.slice(0, 60)}` }));
@@ -46,6 +45,8 @@ async function setup(options: { config?: OrchidConfig; supervised?: boolean } = 
   const bot = new ControlBot(client, { ownerId: OWNER, project, supervisor, pollMs: 0, agentImages: { now: () => now } });
   await bot.start();
   if (supervisor) await supervisor.start();
+  // The orchestrator's subagent, bound once the supervisor runs it: a row running before the start is an earlier daemon's, settled at start (#274).
+  const agent = ledger.registerAgent({ role: "worker", id: "a7", task_id: "T3", stream_id: "settings", worktree_path: wt, session_id: "sub-7", status: "running" });
   const config = options.config ?? DEFAULT_CONFIG;
   const hook = (payload: HookPayload) => HANDLERS["post-tool-use"]({ agent_id: "sub-7", cwd: wt, ...payload }, { project, config, env: {} });
   const pre = (payload: HookPayload) => HANDLERS["pre-tool-use"]({ agent_id: "sub-7", cwd: wt, ...payload }, { project, config, env: {} });
