@@ -67,7 +67,7 @@ splits into a second assignment). Each round's fix was a larger grammar (`steady
 
 Main has them, and the cut changes none: PS4 with `set -x`, `BASH_CMDS`/`BASH_ALIASES`/`hash -p` remaps
 (quoted or not); `export -p NAME=v`, `getopts --`, `jobs -x declare TMPDIR=…` and DEBUG traps changing a
-followed name; `D=$(mktemp -d); rm -rf $D/`. Filed as issues (see PR #648), each to close refuse-only
+followed name (#669); `D=$(mktemp -d); rm -rf $D/` (#670). The remaps are #668. Each is to close refuse-only
 beside its legitimate counterpart.
 
 ## Guards
