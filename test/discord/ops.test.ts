@@ -242,7 +242,8 @@ describe("Waiting on you", () => {
     expect(waiting()).toHaveLength(1);
     expect(waiting()[0]!.content).toBe("**Waiting on you** · 0\nNothing needs you right now. Orchid keeps working.");
     expect(t.client.pinned).toContain(waiting()[0]!.id);
-    expect(t.client.statuses.at(-1)).toBe("stopped");
+    // No orchestrator runs here: the owner's state is Idle (src/owner/snapshot.ts, #539).
+    expect(t.client.statuses.at(-1)).toBe("Idle");
     t.ledger.addTask({ id: "T7", title: "Add sum.js" });
     const q = t.ledger.askQuestion({ text: "Approve the plan for T7?", agent_id: "plan:T7", recommend: "approve", why: "Test reason." });
     await t.bot.sync();
@@ -263,7 +264,7 @@ describe("Waiting on you", () => {
     await t.client.press(card, `q:${q.id}:approve`, OWNER);
     expect(waiting()).toHaveLength(1);
     expect(waiting()[0]!.content).toContain("Nothing needs you right now.");
-    expect(t.client.statuses.at(-1)).toBe("stopped");
+    expect(t.client.statuses.at(-1)).toBe("Idle");
   });
 });
 

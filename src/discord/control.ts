@@ -5,7 +5,8 @@ import { DECLINE_MEMORY_DAYS, streamModel } from "../models/record.js";
 import { modeBadge } from "../authority/sandbox.js";
 import { BACKUP_FAILED } from "../backup/index.js";
 import { bugReport, formatBugReport } from "../bugs/bugs.js";
-import { loadConfig, type OrchidConfig } from "../config.js";
+import { DEFAULT_CONFIG, loadConfig, type OrchidConfig } from "../config.js";
+import { ownerState, STATE_LABEL } from "../owner/snapshot.js";
 import { eventGate, gatesReport, reviewSlotLines } from "../ledger/gates-report.js";
 import type { ImagePost } from "../ledger/images.js";
 import { changeable, noteable, pollAnswer, recommendationLine, tasksWithOpenQuestion, widgetFor } from "../ledger/questions.js";
@@ -1988,9 +1989,21 @@ export class ControlBot {
     }
   }
 
+  /** The owner's state (src/owner/snapshot.ts): the line the supervise window, `orchid status` and the dashboard print (#539). */
+  private ownerNow(): ReturnType<typeof ownerState> {
+    const root = this.options.project.paths.root;
+    let config: OrchidConfig;
+    try {
+      config = loadConfig(root);
+    } catch {
+      // As hoursSource: a config that does not load never stops the status.
+      config = DEFAULT_CONFIG;
+    }
+    return ownerState({ ledger: this.ledger, root, config, supervisor: this.options.supervisor });
+  }
+
   private updateStatus(mine: number): void {
-    const sup = this.options.supervisor?.status();
-    const state = sup?.limit ? "waiting for the usage limit" : sup?.state === "paused" ? "paused" : sup && sup.state !== "stopped" && sup.state !== "halted" ? "working" : "stopped";
+    const state = STATE_LABEL[this.ownerNow().state];
     // Idle is a lasting state, so it stays in the status line beside the waiting count, with
     // when work starts again for the working-hours Idle; Maintenance is the roadmap-done Idle (#415).
     const st = idleStatus(this.ledger, this.hoursSource());
@@ -2506,7 +2519,7 @@ export class ControlBot {
   }
 
   statusText(): string {
-    const lines: string[] = [];
+    const lines: string[] = [`State: ${this.ownerNow().line}`];
     const sup = this.options.supervisor?.status();
     if (sup) {
       const ctx = sup.context ? `${Math.round(sup.context.fraction * 100)}% context` : "context unknown";
@@ -2556,12 +2569,9 @@ export class ControlBot {
 
   /** One line for the cross-project status. */
   summaryLine(): string {
-    const sup = this.options.supervisor?.status();
-    const state = sup ? (sup.limit ? "waiting for the usage limit" : sup.state) : "not supervised";
     const streams = this.ledger.listStreams().filter((x) => holdsSlot(this.ledger, x)).length;
     const running = this.ledger.listAgents().filter((a) => a.status === "running").length;
-    const questions = this.ledger.listQuestions("open").length;
-    return `**${this.projectName}**: ${state}; ${streams} stream(s), ${running} agent(s) running, ${questions ? `${questions} open question(s)` : "no open questions"}.`;
+    return `**${this.projectName}**: ${this.ownerNow().line} ${streams} stream(s), ${running} agent(s) running.`;
   }
 
   /** /orchid status: this project in full, then a line per project; or one named project in full. */

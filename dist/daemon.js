@@ -62,6 +62,7 @@ import { DELIVERED_KEY } from "./supervisor/owner-decisions.js";
 import { spikeBranches } from "./streams/spike.js";
 import { NEEDS_YOU, openQuestionsBlock, questionBlock, START_NO_DISCORD, terminalSafe } from "./ledger/answer-how.js";
 import { roadmapPath } from "./authority/owner-files.js";
+import { OWNER_STATE_SETTING, ownerState } from "./owner/snapshot.js";
 /**
  * Read the projects file: a JSON list of { name, root, channels?, supervise? }.
  * Relative roots resolve against the file's folder.
@@ -261,6 +262,31 @@ export async function startDaemon(options) {
             const name = `${terminalSafe(s.id)} --commit ${sha.slice(0, 10)}`;
             tell(`${NEEDS_YOU} [${r.entry.name}] Stream ${terminalSafe(s.id)} is finished. To merge it into main: ${r.supervisor ? "stop Orchid (Ctrl+C), " : ""}run \`orchid stream merge ${name}\`${r.supervisor ? `, then start Orchid again with \`${startCommand}\`` : ""}.`);
         }
+    };
+    /**
+     * The owner's state (src/owner/snapshot.ts), never the supervisor's process state (#539): printed
+     * at start and whenever its line changes, and kept for `orchid status`. Read again only when the
+     * ledger, the supervisor or the minute changed, so a quiet project costs one query per look.
+     */
+    const stateTold = new Map();
+    const tellState = (r) => {
+        const { ledger, paths } = r.project;
+        if (!ledger.isOpen)
+            return;
+        const now = Date.now();
+        const seen = `${ledger.lastEventId()} ${r.supervisor?.state} ${r.supervisor?.status().turnActive} ${Math.floor(now / 60_000)}`;
+        const last = stateTold.get(r.project);
+        if (last?.seen === seen)
+            return;
+        const cfg = configOf(r);
+        if (!cfg)
+            return;
+        const { line } = ownerState({ ledger, root: paths.root, config: cfg, supervisor: r.supervisor }, now);
+        stateTold.set(r.project, { seen, line });
+        if (last?.line === line)
+            return;
+        ledger.setSetting(OWNER_STATE_SETTING, line);
+        log(`[${r.entry.name}] state: ${line}`);
     };
     /** Log a line and leave it as the actor's trace (src/actors/registry.ts). */
     const act = (r, name, line, o) => {
@@ -484,7 +510,7 @@ export async function startDaemon(options) {
                         else
                             log(line);
                     },
-                    state: (s) => log(`[${entry.name}] state: ${s}`),
+                    state: () => tellState({ entry, project, supervisor, bot }),
                 });
                 // Without Discord the terminal is the only place to see the orchestrator talk.
                 if (!options.chat)
@@ -554,6 +580,7 @@ export async function startDaemon(options) {
                 log(`[${entry.name}] paused in ${project.paths.root}.`);
             else
                 log(`[${entry.name}] ${supervisor ? "supervising" : "watching"} ${project.paths.root}`);
+            tellState({ entry, project, supervisor, bot });
             // A lasting state, so the terminal says it at each start (Discord's notice is posted once, on entering).
             if (fixesAllowed(project.ledger))
                 log(`[${entry.name}] ${roadmapDoneLine(config.hookCommand)}`);
@@ -1121,6 +1148,8 @@ export async function startDaemon(options) {
         };
         if (!options.chat && (options.questionMs ?? 2000) > 0)
             timers.push(everyTick("daemon terminal questions", tellOwner, options.questionMs ?? 2000, { live, onError: onError("daemon terminal questions") }));
+        if ((options.questionMs ?? 2000) > 0)
+            timers.push(everyTick("daemon owner state", () => running.forEach(tellState), options.questionMs ?? 2000, { live, onError: onError("daemon owner state") }));
         const roadmapTick = async () => {
             for (const r of running) {
                 const cfg = configOf(r);
@@ -1191,6 +1220,7 @@ export async function startDaemon(options) {
             tidyBranches: tidy,
             checkOwners: () => checks.forEach((c) => c()),
             tellOwner,
+            tellState: () => running.forEach(tellState),
             held: () => alive.held,
             stopped: done,
             async stop() {
