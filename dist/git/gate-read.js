@@ -66,7 +66,11 @@ export function sharedReads(fn) {
         return fn();
     shared = { reads: new Map(), gits: gitsStarted() };
     try {
-        return fn();
+        const out = fn();
+        // Synchronous only: the call would end at the first await, and the reads after it would not be shared.
+        if (typeof out?.then === "function")
+            throw new Error("sharedReads takes a synchronous function: reads after an await would not be shared.");
+        return out;
     }
     finally {
         shared = undefined;

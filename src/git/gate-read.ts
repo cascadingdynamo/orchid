@@ -88,11 +88,14 @@ let shared: { reads: Map<string, Run>; gits: number } | undefined;
  * may move what was read): a read after a write is asked of git again. A call inside another shares
  * the outer one's reads.
  */
-export function sharedReads<T>(fn: () => T): T {
+export function sharedReads<T>(fn: () => T extends PromiseLike<unknown> ? never : T): T {
   if (shared) return fn();
   shared = { reads: new Map(), gits: gitsStarted() };
   try {
-    return fn();
+    const out = fn();
+    // Synchronous only: the call would end at the first await, and the reads after it would not be shared.
+    if (typeof (out as { then?: unknown } | null)?.then === "function") throw new Error("sharedReads takes a synchronous function: reads after an await would not be shared.");
+    return out;
   } finally {
     shared = undefined;
   }

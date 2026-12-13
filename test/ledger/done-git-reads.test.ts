@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { loadConfig } from "../../src/config.js";
 import { execGit } from "../../src/git/daemon-git.js";
-import { commitAt, sharedReads } from "../../src/git/gate-read.js";
+import { commitAt, setGateReadTimeout, sharedReads } from "../../src/git/gate-read.js";
 import { watchGit } from "../../src/git/process.js";
 import { checkMove } from "../../src/ledger/gates.js";
 import { git, runPassed, selfChecked, tempRepo, testEnv, testLedger } from "../helpers.js";
@@ -129,6 +129,30 @@ describe("sharedReads (#662)", () => {
       expect(moved).not.toBe(first);
       expect(commitAt(repo, "HEAD")).toMatchObject({ ok: true, out: moved });
     });
+  });
+
+  it("never keeps a failed read: once the cause is gone, the same read goes to git again and succeeds", () => {
+    const repo = tempRepo();
+    sharedReads(() => {
+      // A budget no git can meet: the read fails as a timeout would.
+      const restore = setGateReadTimeout(1);
+      try {
+        expect(commitAt(repo, "HEAD")).toMatchObject({ ok: false });
+      } finally {
+        restore();
+      }
+      const seen: string[] = [];
+      watchGit((args) => seen.push(args.join(" ")));
+      const again = commitAt(repo, "HEAD");
+      watchGit(undefined);
+      expect(again).toMatchObject({ ok: true, out: git(repo, "rev-parse", "HEAD") });
+      expect(seen.length).toBeGreaterThan(0);
+    });
+  });
+
+  it("refuses an async function, whose reads after an await would not be shared", async () => {
+    // @ts-expect-error: a function that returns a promise is refused by its type too.
+    expect(() => sharedReads(async () => 1)).toThrow("synchronous");
   });
 
   it("keeps nothing past its call, even one that throws", () => {

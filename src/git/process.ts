@@ -119,6 +119,7 @@ export function watchGit(fn: ((args: string[], cwd: string) => void) | undefined
 
 /** The program and args a git run starts: git itself, or the jail with git after it. */
 function started(args: string[], options: { env?: NodeJS.ProcessEnv; cwd: string }): [string, string[], string] {
+  // Counting at the start is enough because every git started here is waited for: a write has finished before the next read checks the count.
   gitsRun++;
   watcher?.(args, options.cwd);
   const jail = jailer?.(args, options.env, options.cwd);

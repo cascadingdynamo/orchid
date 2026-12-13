@@ -17,8 +17,8 @@ different bases (the config's base, the stream's start, the merge with main), so
 would change eight gate signatures and still miss the reads they share. Sharing at the one reader
 removes every repeat, including ones a future gate adds.
 
-**Never stale across a write:** the shared reads live for one checkMove call only (the judgment has
-no side effects: Orchid's own record is made after it, #638), and they are dropped as soon as any
+**Never stale across a write:** the shared reads live for one checkMove call only (the judgment makes
+no git writes: it writes only ledger settings and the plan template, and Orchid's own record is made after it, #638), and they are dropped as soon as any
 other git starts in the process (a commit, a merge, a fetch, a checkout), counted where every git
 starts (src/git/process.ts). Only answers are kept; a failure (a lock, a timeout) is asked again.
 A git another process runs during the judgment is not seen, as before: the gates already read at
