@@ -119,7 +119,7 @@ export function registerHonestyCommands(program, task, ctx) {
         deps.out([
             `${id}: ${t.title}${t.issue ? ` (issue #${t.issue})` : ""}, ${statusLabel(p.ledger, t)}.`,
             ...(request ? requestNote(p, t, request) : []),
-            ...decided.map((q) => `The owner decided in question #${q.id} ("${q.text}"): ${q.answer}. That answer changes the request where they differ.`),
+            ...decided.map((q) => `The owner decided in question #${q.id} ("${q.text}"): "${q.answer ?? ""}". That answer changes the request where they differ.`),
             r ? `Proof to re-run on the default branch: ${r.command}${r.test ? ` (test ${r.test})` : ""}; it showed: ${r.output}` : "No reproduction recorded: re-run the task's tests on the default branch.",
             "## Proof",
             "- <the command you re-ran on the default branch> => <what it printed>",

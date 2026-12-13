@@ -124,7 +124,7 @@ export function draftPlanText(task: Task, roadmap?: string, kind: TaskKind = "no
     `# ${task.id}: ${task.title}`,
     "",
     "## Scope",
-    section ? `From the roadmap (${task.roadmap_ref}):\n\n${section}` : `${task.title}.${task.roadmap_ref ? ` (Roadmap: ${task.roadmap_ref}; no matching heading was found.)` : ""}`,
+    section ? `From the roadmap (${task.roadmap_ref}):\n\n${section}` : `${task.title}${task.roadmap_ref ? `\n\n(Roadmap: ${task.roadmap_ref}; no matching heading was found.)` : ""}`,
     "",
     "## Risk",
     "medium. This is Orchid's guess: change it if the task is riskier or safer, and say why.",

@@ -2009,7 +2009,7 @@ export async function runCli(argv, deps) {
                 const t = admitFinish(p.ledger, config, next.stream.id, who().id);
                 refresh();
                 deps.out([
-                    `Finish stream ${next.stream.id}: PR #${next.pr} is stuck and no fix round is under way, so Orchid added ${t.id} to it under ${next.authorisedBy}, its approved work: ${t.title}.`,
+                    `Finish stream ${next.stream.id}: PR #${next.pr} is stuck and no fix round is under way, so Orchid added ${t.id} to it under ${next.authorisedBy}, its approved work: ${t.title}`,
                     `Register its editor: ${cmd} agent register --role worker --kind implementer --task ${t.id}`,
                     `Point the agent at: the stream notes ${streamNotesPath(p.paths.dir, next.stream.id)}${next.stream.worktree ? `, worktree ${next.stream.worktree}` : ""}, and PR #${next.pr}'s open findings.`,
                 ].join("\n"));

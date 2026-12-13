@@ -402,9 +402,9 @@ export function firstPlanSection(ledger: Ledger, cmd: string, openSections: numb
     const q = awaited.find((x) => x.agent_id === intentTag(kind) && ownerAnswered(x));
     return q ? `answered (question #${q.id}), Orchid applies it shortly` : undefined;
   };
-  lines.push(`- Purpose: ${purpose ? purpose.sentence : (pending("purpose") ?? "not set yet")}.`);
-  lines.push(`- The owner's answer about the next release: ${release ? release.text : (pending("release") ?? "not given yet")}.`);
-  if (out) lines.push(`- Out of scope (plan no work for it): ${out.text}.`);
+  lines.push(`- Purpose: ${purpose ? purpose.sentence : (pending("purpose") ?? "not set yet")}`);
+  lines.push(`- The owner's answer about the next release: ${release ? release.text : (pending("release") ?? "not given yet")}`);
+  if (out) lines.push(`- Out of scope (plan no work for it): ${out.text}`);
   else {
     const given = pending("out-of-scope");
     if (given) lines.push(`- Out of scope: ${given}, and it shows here then.`);
