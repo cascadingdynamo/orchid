@@ -55,13 +55,22 @@ describe("the weekly health sweep", () => {
     expect(added).toHaveLength(1);
     const bugTask = added[0]!;
     expect(bugTask).toMatchObject({ lane: MAINTENANCE_LANE, status: "inbox", milestone: NEXT_RELEASE, stream_id: "core" });
-    expect(bugTask.title).toMatch(/Cost: .*Benefit: /);
+    expect(bugTask.title).toMatch(/\(cost: .*; benefit: /);
     expect(servesOf(t.ledger, bugTask.id)).toMatchObject({ kind: "bug", ref: expect.stringMatching(/^bug#\d+$/) });
     expect(foundBy(t.ledger, bugTask.id)).toBe("orchid");
     expect(t.ledger.listTasks().filter((x) => x.status === "inbox")).toHaveLength(1);
     // Never filed twice, even after the task is dropped.
     t.ledger.updateTask(bugTask.id, { status: "dropped" });
     expect(fileFindings(t.ledger, found).added).toHaveLength(0);
+    t.p.close();
+  });
+
+  it("stores a one-line task title whatever the bug title ends with (#543 review)", () => {
+    const t = setup();
+    const title = "Fix the cause of bug #7: run `npm\ntest`";
+    const { added } = fileFindings(t.ledger, [{ key: "bug:7", title, why: "seen 4 times", cost: "a task", benefit: "the class stops recurring", area: "src" }]);
+    expect(added[0]!.title).toBe("Fix the cause of bug #7: run `npm test` (cost: a task; benefit: the class stops recurring; seen 4 times)");
+    expect(added[0]!.title).not.toContain("\n");
     t.p.close();
   });
 

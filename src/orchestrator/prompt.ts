@@ -21,7 +21,6 @@ import { LINE_BREAK, readText } from "../text/lines.js";
 import { bashPrograms } from "../supervisor/permissions.js";
 import { READ_ONLY_NAMES } from "../supervisor/readonly.js";
 import { roadmapPath } from "../authority/owner-files.js";
-import { appendStop } from "../text/sentence.js";
 
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 
@@ -403,9 +402,9 @@ export function firstPlanSection(ledger: Ledger, cmd: string, openSections: numb
     const q = awaited.find((x) => x.agent_id === intentTag(kind) && ownerAnswered(x));
     return q ? `answered (question #${q.id}), Orchid applies it shortly` : undefined;
   };
-  lines.push(`- Purpose: ${appendStop(purpose ? purpose.sentence : (pending("purpose") ?? "not set yet"))}`);
-  lines.push(`- The owner's answer about the next release: ${appendStop(release ? release.text : (pending("release") ?? "not given yet"))}`);
-  if (out) lines.push(`- Out of scope (plan no work for it): ${appendStop(out.text)}`);
+  lines.push(`- Purpose: ${purpose ? purpose.sentence : (pending("purpose") ?? "not set yet")}`);
+  lines.push(`- The owner's answer about the next release: ${release ? release.text : (pending("release") ?? "not given yet")}`);
+  if (out) lines.push(`- Out of scope (plan no work for it): ${out.text}`);
   else {
     const given = pending("out-of-scope");
     if (given) lines.push(`- Out of scope: ${given}, and it shows here then.`);

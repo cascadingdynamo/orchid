@@ -122,7 +122,6 @@ import { RESTART_CODE } from "../update/update.js";
 import { LINE_BREAK, readText, rewriteText } from "../text/lines.js";
 import { spawnProblem } from "../supervisor/spawn.js";
 import { refuseWorker, WorkerRefused } from "../supervisor/workers.js";
-import { appendStop } from "../text/sentence.js";
 async function readStdin() {
     const chunks = [];
     for await (const chunk of process.stdin)
@@ -2010,7 +2009,7 @@ export async function runCli(argv, deps) {
                 const t = admitFinish(p.ledger, config, next.stream.id, who().id);
                 refresh();
                 deps.out([
-                    `Finish stream ${next.stream.id}: PR #${next.pr} is stuck and no fix round is under way, so Orchid added ${t.id} to it under ${next.authorisedBy}, its approved work: ${appendStop(t.title)}`,
+                    `Finish stream ${next.stream.id}: PR #${next.pr} is stuck and no fix round is under way, so Orchid added ${t.id} to it under ${next.authorisedBy}, its approved work: ${t.title}`,
                     `Register its editor: ${cmd} agent register --role worker --kind implementer --task ${t.id}`,
                     `Point the agent at: the stream notes ${streamNotesPath(p.paths.dir, next.stream.id)}${next.stream.worktree ? `, worktree ${next.stream.worktree}` : ""}, and PR #${next.pr}'s open findings.`,
                 ].join("\n"));

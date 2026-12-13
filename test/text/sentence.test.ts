@@ -7,7 +7,7 @@ import { OWNER } from "../../src/authority/index.js";
 import { applyIntent, askIntent } from "../../src/direction/intent.js";
 import { firstPlanSection } from "../../src/orchestrator/prompt.js";
 import { ownerDecisions } from "../../src/supervisor/owner-decisions.js";
-import { appendStop, sentence } from "../../src/text/sentence.js";
+import { sentence } from "../../src/text/sentence.js";
 import { tempDir, tempRepo, testLedger } from "../helpers.js";
 
 describe("sentence ends agent text with exactly one mark (#543)", () => {
@@ -57,26 +57,8 @@ describe("sentence ends agent text with exactly one mark (#543)", () => {
   });
 });
 
-describe("appendStop never alters the owner's words or text a model reads (#543 review)", () => {
-  it.each([
-    ["Use `cd ..`", "Use `cd ..`\n"],
-    ["move it to ../..", "move it to ../.."],
-    ["x = 1;", "x = 1;."],
-    ["Yes...", "Yes..."],
-    ["Use the list:", "Use the list:."],
-    ["Ship it", "Ship it."],
-    ["Ship it.", "Ship it."],
-    ["Ship it?!", "Ship it?!"],
-    ['he said "go."', 'he said "go."'],
-    ["終わり。", "終わり。"],
-    ["Ship it   ", "Ship it."],
-    ["Release:\n```\nnpm run build\n```", "Release:\n```\nnpm run build\n```\n"],
-    ["line one\nline two", "line one\nline two\n"],
-  ])("%j gives %j", (text, want) => {
-    expect(appendStop(text)).toBe(want);
-  });
-
-  it("the display form, by contrast, re-punctuates agent text", () => {
+describe("the display form re-punctuates agent text (#543)", () => {
+  it("rewrites the end, which is why owner text and model input never use it", () => {
     expect(sentence("x = 1;")).toBe("x = 1.");
     expect(sentence("Yes...")).toBe("Yes.");
   });
@@ -92,9 +74,8 @@ describe("the owner's answers reach the model verbatim (#543 review)", () => {
       ledger.answerQuestion(q.id, a, OWNER);
     }
     const text = ownerDecisions(ledger, "orchid", 0, Date.now()).text;
-    for (const a of ANSWERS) expect(text).toContain(`): ${a}`);
-    expect(text).toContain("): Use the list:.");
-    expect(text).toContain("): x = 1;.");
+    for (const a of ANSWERS) expect(text).toContain(`): "${a}".`);
+    expect(text).toContain('): "x = 1;".');
     expect(text).not.toContain("Use `cd `");
   });
 
@@ -108,9 +89,9 @@ describe("the owner's answers reach the model verbatim (#543 review)", () => {
     ledger.answerQuestion(q("out-of-scope").id, "move it to ../..", OWNER);
     applyIntent(ledger, path.join(repo, "ROADMAP.md"), OWNER, "approvals");
     const text = firstPlanSection(ledger, "orchid", undefined).join("\n");
-    expect(text).toContain(`next release: ${release}\n`);
+    // The fence closes because the next item starts on its own line.
+    expect(text).toContain(`next release: ${release}\n- Out of scope (plan no work for it): move it to ../..`);
     expect(text).not.toContain("```.");
-    expect(text).toContain("(plan no work for it): move it to ../..\n");
   });
 });
 
@@ -161,17 +142,19 @@ describe("a goal's name is never re-punctuated, only the agent's text (#543 revi
   });
 });
 
-// Builders of text a model reads, or that quotes the owner: they use appendStop, never sentence().
+// Builders of text a model reads, or that quotes the owner: the text stays verbatim, so they never
+// import the display helper.
+const IMPORTS_SENTENCE = /from "[./]*text\/sentence\.js"/;
 const MODEL_INPUT = ["src/orchestrator/prompt.ts", "src/supervisor/owner-decisions.ts", "src/cli/honesty.ts", "src/cli/app.ts", "src/ledger/plans.ts", "src/maintenance/sweep.ts"];
 
 describe("model-input builders never re-punctuate text (#543 review class guard)", () => {
-  it("none of them calls sentence(); they use appendStop()", () => {
+  it("none of them imports text/sentence", () => {
     const root = path.resolve(__dirname, "../..");
-    for (const rel of MODEL_INPUT) {
-      const src = readFileSync(path.join(root, rel), "utf8");
-      expect(/\bsentence\(/.test(src), `${rel} calls sentence()`).toBe(false);
-      expect(src, rel).toContain("appendStop(");
-    }
+    for (const rel of MODEL_INPUT) expect(readFileSync(path.join(root, rel), "utf8"), rel).not.toMatch(IMPORTS_SENTENCE);
+  });
+
+  it("the guard does see the import (display builders legitimately have it)", () => {
+    expect(readFileSync(path.resolve(__dirname, "../../src/direction/plan-pieces.ts"), "utf8")).toMatch(IMPORTS_SENTENCE);
   });
 });
 

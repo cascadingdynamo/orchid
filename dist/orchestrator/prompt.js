@@ -18,7 +18,6 @@ import { LINE_BREAK, readText } from "../text/lines.js";
 import { bashPrograms } from "../supervisor/permissions.js";
 import { READ_ONLY_NAMES } from "../supervisor/readonly.js";
 import { roadmapPath } from "../authority/owner-files.js";
-import { appendStop } from "../text/sentence.js";
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 /** The task of the registered agent an Agent or Task spawn names with `[orchid:<id>]` in its description or prompt. */
 export function spawnTaskId(ledger, input) {
@@ -244,10 +243,10 @@ export function firstPlanSection(ledger, cmd, openSections) {
         const q = awaited.find((x) => x.agent_id === intentTag(kind) && ownerAnswered(x));
         return q ? `answered (question #${q.id}), Orchid applies it shortly` : undefined;
     };
-    lines.push(`- Purpose: ${appendStop(purpose ? purpose.sentence : (pending("purpose") ?? "not set yet"))}`);
-    lines.push(`- The owner's answer about the next release: ${appendStop(release ? release.text : (pending("release") ?? "not given yet"))}`);
+    lines.push(`- Purpose: ${purpose ? purpose.sentence : (pending("purpose") ?? "not set yet")}`);
+    lines.push(`- The owner's answer about the next release: ${release ? release.text : (pending("release") ?? "not given yet")}`);
     if (out)
-        lines.push(`- Out of scope (plan no work for it): ${appendStop(out.text)}`);
+        lines.push(`- Out of scope (plan no work for it): ${out.text}`);
     else {
         const given = pending("out-of-scope");
         if (given)

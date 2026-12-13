@@ -17,7 +17,6 @@ import { commitAt } from "../git/gate-read.js";
 import { awaitingVerification, CANT_REPRODUCE_LABEL, checkRecorderProblem, closeQuestion, recordVerification, ownerFiled, parseVerification, recordCantReproduce, recordReproduction, reproduction, taskChecklist, uncheckedPoints } from "../streams/verify.js";
 import { statusLabel } from "../streams/work-state.js";
 import { readText } from "../text/lines.js";
-import { appendStop } from "../text/sentence.js";
 /** Who runs the command (callerOf): a worker is named by its binding, its session record or its worktree, so independence holds. */
 const callerHere = (deps, _p) => callerOf(deps);
 /** The label the command's records carry: the caller's id, or "cli" for the owner's own terminal. */
@@ -120,7 +119,7 @@ export function registerHonestyCommands(program, task, ctx) {
         deps.out([
             `${id}: ${t.title}${t.issue ? ` (issue #${t.issue})` : ""}, ${statusLabel(p.ledger, t)}.`,
             ...(request ? requestNote(p, t, request) : []),
-            ...decided.map((q) => `The owner decided in question #${q.id} ("${q.text}"): ${appendStop(q.answer ?? "")} That answer changes the request where they differ.`),
+            ...decided.map((q) => `The owner decided in question #${q.id} ("${q.text}"): "${q.answer ?? ""}". That answer changes the request where they differ.`),
             r ? `Proof to re-run on the default branch: ${r.command}${r.test ? ` (test ${r.test})` : ""}; it showed: ${r.output}` : "No reproduction recorded: re-run the task's tests on the default branch.",
             "## Proof",
             "- <the command you re-ran on the default branch> => <what it printed>",
