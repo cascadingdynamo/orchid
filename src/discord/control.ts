@@ -1307,11 +1307,14 @@ export class ControlBot {
       const head = `Stream ${thread ? this.links.thread(stream.display_name, thread) : stream.display_name} has finished all its tasks and waits to be merged (branch ${stream.branch ?? "?"}${pr ? `, ${this.links.pr(pr.number)}` : ""}). Its slot is free.`;
       // Where streams land through PRs, Orchid merges them itself (src/streams/land.ts): nothing to ask.
       const how = this.landing();
-      if (how === "pr") await this.post("orchestrator", `${head} Orchid merges its PR once the checks are green.`);
-      else if (how === "hand") await this.post("orchestrator", `${head} Orchid found no CI to wait for, so the orchestrator merges its PR. To merge on this machine without PRs, set merge.requirePr to false.`);
-      else if (sha) await this.postWithShortcut(`${head} React ✅ and Orchid merges commit ${sha.slice(0, 7)} into main.`, "✅", { action: "merge", stream: stream.id, sha });
-      else await this.post("orchestrator", `${head} Orchid can't merge it yet: it has no record of a commit whose checks passed, so a task in it has to be finished again.`);
-      // After the post: one Discord did not take is offered again.
+      let post: string | undefined;
+      if (how === "pr") post = await this.sendOrchestrator(`${head} Orchid merges its PR once the checks are green.`);
+      else if (how === "hand") post = await this.sendOrchestrator(`${head} Orchid found no CI to wait for, so the orchestrator merges its PR. To merge on this machine without PRs, set merge.requirePr to false.`);
+      else if (sha) post = await this.postWithShortcut(`${head} React ✅ and Orchid merges commit ${sha.slice(0, 7)} into main.`, "✅", { action: "merge", stream: stream.id, sha });
+      else post = await this.sendOrchestrator(`${head} Orchid can't merge it yet: it has no record of a commit whose checks passed, so a task in it has to be finished again.`);
+      // One Discord did not take is offered again next sync; one it took is what the pin links (src/discord/waiting.ts).
+      if (!post) continue;
+      this.ledger.setSetting(SETTING_MERGE_POST(stream.id), post);
       this.ledger.setSetting(offered, sha ?? "none");
     }
   }
@@ -1321,14 +1324,21 @@ export class ControlBot {
    * posts: ✅ on "waits to be merged" has Orchid merge it into main, 🔁 on "Blocked"/"Paused"
    * puts the task back to ready. Orchid adds the emoji itself, so it is one tap.
    */
-  private async postWithShortcut(text: string, emoji: string, shortcut: { action: "merge"; stream: string; sha: string } | { action: "retry"; task: string }): Promise<void> {
+  private async postWithShortcut(text: string, emoji: string, shortcut: { action: "merge"; stream: string; sha: string } | { action: "retry"; task: string }): Promise<string | undefined> {
+    const id = await this.sendOrchestrator(text, false);
+    if (!id) return undefined;
+    this.ledger.setSetting(`react:${id}`, JSON.stringify({ ...shortcut, emoji, text }));
+    await this.client.addReaction?.(this.ids.orchestrator, id, emoji).catch(() => {});
+    return id;
+  }
+
+  /** One message in #orchestrator: its id, or undefined when Discord did not take it. */
+  private async sendOrchestrator(text: string, linkRefs = true): Promise<string | undefined> {
     try {
-      const msg = await this.client.send(this.ids.orchestrator, text);
-      this.ledger.setSetting(`react:${msg.id}`, JSON.stringify({ ...shortcut, emoji, text }));
-      if (shortcut.action === "merge") this.ledger.setSetting(SETTING_MERGE_POST(shortcut.stream), msg.id);
-      await this.client.addReaction?.(this.ids.orchestrator, msg.id, emoji).catch(() => {});
+      return (await this.client.send(this.ids.orchestrator, linkRefs ? this.links.refs(text) : text)).id;
     } catch (err) {
       console.error(`Discord send to #${this.names.orchestrator} failed:`, (err as Error).message);
+      return undefined;
     }
   }
 

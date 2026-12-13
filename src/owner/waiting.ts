@@ -7,13 +7,15 @@ import path from "node:path";
 import { joinStamps, resolveGitDirs, StampCache, stampPaths } from "../fs/stamp-cache.js";
 import { CI_PATHS, prRequired } from "../streams/merge.js";
 import { awaitingMerge } from "../streams/next.js";
+import { LAND_APPROVED_PREFIX } from "../streams/local-land.js";
+import { isSpikeStream } from "../streams/spike.js";
 import { LINE_BREAK } from "../text/lines.js";
 
 /**
  * "Waiting on you", decided once (#544 slice 2, design §2.4; #317 class 5). Discord's pinned
  * message, the dashboard and the terminal each used to collect it with rules of their own; now
  * each reads these entries and only formats them, in its own order:
- * - Discord's pin (src/discord/waiting.ts): questions and merges with a post to react to, unsorted;
+ * - Discord's pin (src/discord/waiting.ts): every kind but a halt and proposals, unsorted;
  * - the dashboard (src/dashboard-view.ts): every kind but proposals, critical first, then oldest;
  * - the owner's state (src/owner/snapshot.ts), which the supervise window, `orchid status`, the
  *   dashboard and Discord print: every kind but proposals.
@@ -43,11 +45,11 @@ export interface WaitingEntry {
   question?: Question;
   /** The task it is about: the question's task, or the blocked or proposed task itself. */
   task?: { id: string; title: string; lane: string; severity: string };
-  /** A merge: the stream, and Discord's post to react to, when it made one. */
+  /** A merge: the stream, and Discord's post about it, when it made one. */
   stream?: { id: string; name: string; post?: string };
 }
 
-/** What waitingOnOwner reads. With `root` and `config`, merges Orchid lands itself are left out (prRequired). */
+/** What waitingOnOwner reads. With `root` and `config`, merges the owner does not land are left out (landsLocally). */
 export interface WaitingSource {
   ledger: Ledger;
   root?: string;
@@ -57,6 +59,7 @@ export interface WaitingSource {
 
 /** Discord's markers, kept in the ledger's settings (src/discord/control.ts). */
 export const SETTING_REMINDED = (id: number) => `remind:${id}`;
+/** Discord's post about a finished stream: one to react ✅ to has a `react:<id>` shortcut, else it says why it can't be merged yet. */
 export const SETTING_MERGE_POST = (stream: string) => `merge-wait:${stream}`;
 
 const firstLine = (s: string) => s.split(LINE_BREAK)[0]!.trim();
@@ -67,14 +70,16 @@ function isApproval(q: Question): boolean {
 }
 
 /**
- * prRequired's answer, kept while the repository's git config and its CI files are unchanged
+ * Whether the owner lands finished streams (landsLocally: the owner's ✅ merges into local main), not
+ * Orchid through a PR or the orchestrator by hand: the same decision Discord's merge post makes
+ * (src/discord/control.ts offerMerges). prRequired's part of it is kept while the repository's git config and its CI files are unchanged
  * (src/fs/stamp-cache.ts): it runs git, and the daemon and Discord read this every few seconds (#539).
  * shortcut: a remote defined in an [include]d file, config.worktree or the global or system config
  * is not stamped, so adding one there shows only once .git/config or a CI path changes; stamp those
  * files too if a project ever defines its remote there.
  */
-const landing = new StampCache<boolean>("whether streams land through PRs");
-function landsThroughPrs(root: string, config: OrchidConfig): boolean {
+const landing = new StampCache<boolean>("whether the owner lands finished streams");
+function ownerLands(root: string, config: OrchidConfig): boolean {
   const key = JSON.stringify([root, config.merge?.requirePr, remoteOf(config), config.github?.repo, config.forge]);
   const dirs = resolveGitDirs(root);
   const stamp = () => (dirs ? joinStamps(stampPaths([path.join(dirs.common, "config"), ...CI_PATHS.map((p) => path.join(root, p))])) : undefined);
@@ -84,10 +89,11 @@ function landsThroughPrs(root: string, config: OrchidConfig): boolean {
     return landing.get(key, stamp, () => {
       const r = prRequired(root, config);
       if (r.unsure) {
-        guess = r.on;
+        guess = false;
         throw UNSURE;
       }
-      return r.on;
+      // landsLocally, with prRequired's answer read once.
+      return !r.on && (config.merge?.requirePr === false || !(config.github?.repo || config.forge));
     });
   } catch (err) {
     if (err === UNSURE) return guess!;
@@ -123,11 +129,14 @@ export function waitingOnOwner(src: WaitingSource, now: number = Date.now()): Wa
       task: task ? { id: task.id, title: task.title, lane: task.lane, severity: task.severity } : undefined,
     });
   }
-  // Where streams land through PRs, Orchid merges them itself (src/streams/land.ts): nothing to ask.
-  // Asked only once a stream waits, and kept while git config and CI files are unchanged (landsThroughPrs), since prRequired reads git and the daemon and Discord read this every few seconds (#539).
-  const finished = ledger.listStreams().filter((s) => awaitingMerge(ledger, s));
-  const landsItself = finished.length > 0 && src.root !== undefined && src.config !== undefined && landsThroughPrs(src.root, src.config);
-  for (const s of landsItself ? [] : finished) {
+  // Only the streams the owner lands, the ones Discord offers a merge for (offerMerges): Orchid merges
+  // PRs itself, the orchestrator merges a PR with no CI, a spike never lands, and an approved one is landing.
+  // Asked only once a stream waits, and kept while git config and CI files are unchanged (ownerLands), since prRequired reads git and the daemon and Discord read this every few seconds (#539).
+  const finished = ledger
+    .listStreams()
+    .filter((s) => awaitingMerge(ledger, s) && !isSpikeStream(ledger, s) && ledger.streamTasks(s.id).some((t) => t.status === "done") && !ledger.getSetting(`${LAND_APPROVED_PREFIX}${s.id}`));
+  const ownersToLand = finished.length > 0 && (src.root === undefined || src.config === undefined || ownerLands(src.root, src.config));
+  for (const s of ownersToLand ? finished : []) {
     const post = ledger.getSetting(SETTING_MERGE_POST(s.id)) ?? undefined;
     entries.push({ key: `merge:${s.id}`, kind: "merge", critical: false, title: `Merge ${s.display_name}?`, from: s.display_name, since: s.updated_at, overdue: false, stream: { id: s.id, name: s.display_name, post } });
   }

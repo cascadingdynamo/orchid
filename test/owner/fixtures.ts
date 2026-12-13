@@ -33,7 +33,7 @@ function fixTimes(ledger: Ledger): void {
   ss.forEach((s, i) => ledger.db.prepare("UPDATE streams SET updated_at = ?1, created_at = ?1 WHERE id = ?2").run(at(45 - i * 5), s.id));
 }
 
-/** Every kind and rule: questions of each kind, a reminded one, a task's own question, merges with and without a post, blocked tasks, a halt. */
+/** Every kind and rule: questions of each kind, a reminded one, a task's own question, merges with and without a post, blocked tasks in and out of a stream, a halt. */
 function full(): Fixture {
   const root = tempRepo();
   const ledger = testProject(root).ledger;
@@ -53,7 +53,10 @@ function full(): Fixture {
   ledger.askQuestion({ text: "Run the archive now?", kind: "action", run: "task promote T5", recommend: "run", why: "Nothing else waits." });
   ledger.updateTask("T5", { status: "blocked" });
   ledger.setSetting(SETTING_REMINDED(text.id), "1");
+  // Web's post is one to react ✅ to; API has none yet. Docs has a thread, where its blocked task is discussed.
   ledger.setSetting(SETTING_MERGE_POST("web"), "m-web");
+  ledger.setSetting("react:m-web", JSON.stringify({ action: "merge", stream: "web", sha: "abc1234", emoji: "✅" }));
+  ledger.setSetting("forum:stream:docs", "th-docs");
   fixTimes(ledger);
   return { name: "full", ledger, root, config: DEFAULT_CONFIG, supervisor: sup("halted", "Claude Code has no sandbox here.\nFix it.") };
 }

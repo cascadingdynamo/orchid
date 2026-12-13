@@ -48,8 +48,9 @@ async function statusLine(root: string, supervision?: { running: boolean }): Pro
 }
 
 /** A daemon on a fresh project, its first turn over; `chat` adds the Discord bot. */
-async function daemonOn(o: { chat?: FakeChatClient } = {}): Promise<{ daemon: Daemon; root: string; lines: string[]; ledger: Ledger; window: () => string | undefined }> {
+async function daemonOn(o: { chat?: FakeChatClient; before?: (root: string) => void } = {}): Promise<{ daemon: Daemon; root: string; lines: string[]; ledger: Ledger; window: () => string | undefined }> {
   const root = tempRepo();
+  o.before?.(root);
   const lines: string[] = [];
   const daemon = await startDaemon({ projects: [{ name: "app", root }], runner: new FakeSessionRunner(), pollMs: 0, watchMs: 0, questionMs: 0, log: (t) => lines.push(t), ...(o.chat ? { chat: { client: o.chat, ownerId: DISCORD_OWNER } } : {}) });
   const sup = daemon.projects[0]!.supervisor!;
@@ -150,6 +151,12 @@ describe("every surface prints the one owner state (#539)", () => {
         ["nothing waits", () => {}],
         ["one question", () => void ledger.askQuestion({ text: "Ship the site?", recommend: "approve", why: "The checks pass." })],
         ["a question and a blocked task", () => void (ledger.addTask({ id: "T9", title: "Parser" }), ledger.updateTask("T9", { status: "blocked" }))],
+        // A worker whose agent row says running, which asked and has done nothing since: it does not work.
+        ["a worker that asked and did nothing since", () => {
+          ledger.addTask({ id: "T1", title: "Add sum.js" });
+          ledger.registerAgent({ role: "worker", id: "w1", task_id: "T1", status: "running" });
+          ledger.askQuestion({ agent_id: "w1", text: "Which file?", options: ["a.js", "b.js"], recommend: "a.js", why: "It exists." });
+        }],
         // The owner's /orchid pause, the way a pause is made (a "paused" setting written by anyone else is put back).
         ["paused, with both still waiting", async () => void (await client.command("pause", DISCORD_OWNER))],
       ];
@@ -162,6 +169,7 @@ describe("every surface prints the one owner state (#539)", () => {
         expect(projectView({ name: "app", root, ledger, config: loadConfig(root), supervisor: r.supervisor }, Date.now()).owner, name).toBe(owner.line);
         expect((await client.command("status", DISCORD_OWNER))[0]!.split("\n")[0], name).toBe(`State: ${owner.line}`);
         expect(r.bot!.summaryLine(), name).toContain(`${owner.line} 0 stream(s), ${owner.workersWorking} worker(s) working.`);
+        if (name.startsWith("a worker")) expect([owner.workersWorking, ledger.getAgent("w1")?.status], name).toEqual([0, "running"]);
         await r.bot!.sync();
         const presence = client.statuses.at(-1)!;
         const lead = owner.state === "paused" ? "Paused · " : "";
@@ -174,6 +182,64 @@ describe("every surface prints the one owner state (#539)", () => {
       }
     } finally {
       await daemon.stop();
+    }
+  });
+
+  it("guard: a finished stream the owner does not land waits on no one; one the owner lands names the post that went up, on every surface", async () => {
+    const finish = (ledger: Ledger) => {
+      ledger.addStream({ id: "web", display_name: "Web", lane: "feature" });
+      ledger.addTask({ id: "W1", title: "Page", stream_id: "web", status: "done" });
+    };
+    const surfaces = async (o: { daemon: Daemon; root: string; ledger: Ledger; window: () => string | undefined }, client: FakeChatClient) => {
+      const r = o.daemon.projects[0]!;
+      await r.bot!.sync();
+      o.daemon.tellState();
+      const owner = ownerState({ ledger: o.ledger, root: o.root, config: loadConfig(o.root), supervisor: r.supervisor });
+      return {
+        owner,
+        window: o.window(),
+        status: await statusLine(o.root),
+        dashboard: projectView({ name: "app", root: o.root, ledger: o.ledger, config: loadConfig(o.root), supervisor: r.supervisor }, Date.now()).waiting.map((w) => w.key),
+        presence: client.statuses.at(-1),
+        pin: o.ledger.getSetting("discord.waitingText")!,
+        post: client.sent.filter((m) => m.channelId === "o" && m.content.includes("waits to be merged")).at(-1),
+      };
+    };
+    const chans = { inbox: "i", orchestrator: "o", alerts: "a", activity: "ac" };
+
+    // Hand mode: a remote and a forge, no CI. The orchestrator merges its PR, so it waits on no one.
+    const hand = new FakeChatClient(chans, ["tasks"]);
+    const h = await daemonOn({ chat: hand, before: (root) => {
+      execFileSync("git", ["remote", "add", "origin", "https://example.invalid/demo.git"], { cwd: root });
+      writeFileSync(path.join(root, CONFIG_FILE), JSON.stringify({ github: { repo: "me/demo" } }));
+    } });
+    try {
+      finish(h.ledger);
+      const s = await surfaces(h, hand);
+      expect(s.post?.content).toContain("the orchestrator merges its PR");
+      expect(s.owner.waiting.map((e) => e.key)).toEqual([]);
+      expect([s.window, s.status, s.dashboard, s.presence, s.pin.split("\n")[0]]).toEqual([IDLE, `State: ${IDLE}`, [], "Nothing to do", "**Waiting on you** · 0"]);
+    } finally {
+      await h.daemon.stop();
+    }
+
+    // Its counterpart, local landing with no commit whose checks passed: the owner's to merge, and the pin links the post that says why not yet.
+    const local = new FakeChatClient(chans, ["tasks"]);
+    const l = await daemonOn({ chat: local });
+    try {
+      // The first post Discord does not take is offered again, not marked offered.
+      local.failSends = true;
+      finish(l.ledger);
+      await l.daemon.projects[0]!.bot!.sync();
+      expect(l.ledger.getSetting("merge.offered:web")).toBeUndefined();
+      local.failSends = false;
+      const s = await surfaces(l, local);
+      expect(s.post?.content).toContain("Orchid can't merge it yet");
+      const line = "Waiting on you (1): stream Web waits for your merge.";
+      expect([s.window, s.status, s.dashboard, s.presence]).toEqual([line, `State: ${line}`, ["merge:web"], "1 waiting on you"]);
+      expect(s.pin).toContain(`1. Merge **Web**: see its post ([post](<${local.messageUrl("o", s.post!.id)}>)`);
+    } finally {
+      await l.daemon.stop();
     }
   });
 
@@ -290,7 +356,7 @@ describe("every surface prints the one owner state (#539)", () => {
     }
   });
 
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("keeps no answer from a git read that failed: the next read asks git again, and the line names the merge while git can't tell", async () => {
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("keeps no answer from a git read that failed: the next read asks git again, and no merge is listed while git can't tell", async () => {
     const f = FIXTURES.full!();
     const config = { ...DEFAULT_CONFIG };
     const gitConfig = path.join(f.root, ".git", "config");
@@ -304,11 +370,12 @@ describe("every surface prints the one owner state (#539)", () => {
         return gitsStarted() - g;
       });
       expect(reads[1], "the failed read was kept").toBeGreaterThan(0);
+      expect(ownerState({ ledger: f.ledger, root: f.root, config }, NOW + 2).waiting.map((e) => e.key)).not.toContain("merge:web");
     } finally {
       chmodSync(gitConfig, 0o644);
     }
     // Its counterpart: readable again, git's answer (no remote: Orchid does not land itself) lists the merges.
-    expect(ownerState({ ledger: f.ledger, root: f.root, config }, NOW + 2).waiting.map((e) => e.key)).toContain("merge:web");
+    expect(ownerState({ ledger: f.ledger, root: f.root, config }, NOW + 3).waiting.map((e) => e.key)).toContain("merge:web");
   }, budget(20_000, "waits for git's stamps to age past two seconds"));
 
   it("counts what waits in the weekly summary as every surface does, leaving out streams Orchid lands itself", () => {

@@ -168,7 +168,7 @@ function holdShort(b: Budget): string {
     case "warning":
       return "Blocked: usage pacing";
     case "hard":
-      return "Blocked: usage.hardLimit";
+      return "Blocked: usage hard limit";
     case "limited":
       return b.hold.apiBudget ? "Blocked: API budget" : "Blocked: usage limit";
     default:
