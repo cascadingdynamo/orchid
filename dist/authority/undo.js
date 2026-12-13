@@ -4,7 +4,7 @@ import { backupDir, backupNow, currentTips, saveTips, latestSnapshot, restoreFil
 const key = (id) => `undo:${id}`;
 export function saveUndoPoint(ledger, root, input, now = new Date()) {
     const snap = backupNow(ledger, root, input.place, { now, force: true, label: `undo ${input.id}` });
-    const point = { ...input, at: now.toISOString(), snapshot: snap?.commit ?? "", tips: currentTips(root) };
+    const point = { ...input, command: redactSecrets(input.command), at: now.toISOString(), snapshot: snap?.commit ?? "", tips: currentTips(root) };
     ledger.setSetting(key(input.id), JSON.stringify(point));
     ledger.logEvent("undo.saved", { id: input.id, place: input.place, snapshot: point.snapshot, command: redactSecrets(input.command).slice(0, 300) }, "supervisor");
     return point;
