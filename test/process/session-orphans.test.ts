@@ -156,6 +156,19 @@ describe("a dead daemon's session processes (#661)", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32")("guard: a session process that ignores SIGTERM is ended by SIGKILL after the grace", async () => {
+    const stubborn = standIn(["--session-id=s-stubborn"], {}, `process.on("SIGTERM", () => {}); console.log("ready"); setInterval(() => {}, 1000)`);
+    try {
+      await firstLine(stubborn.child);
+      const row: ProcRow = { pid: stubborn.child.pid!, ppid: 1, start: processStart(stubborn.child.pid!)!, args: [...SDK_ARGS, "--session-id=s-stubborn"] };
+      const swept = await stopSessionOrphans([{ session: "s-stubborn", keyHash: "x" }], { graceMs: 300, table: () => [row] });
+      expect(swept).toEqual({ stopped: [stubborn.child.pid], left: [], refused: [] });
+      expect(await stubborn.exited).toBe("SIGKILL");
+    } finally {
+      stubborn.child.kill("SIGKILL");
+    }
+  });
+
   it("guard: never signals a pid that now names another process (a reused pid), nor counts it as stopped", async () => {
     const { child, exited } = standIn(["--session-id=s-reused"], {});
     try {

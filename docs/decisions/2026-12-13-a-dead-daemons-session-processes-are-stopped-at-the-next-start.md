@@ -39,8 +39,11 @@ starts any session:
   stream-json arguments unless it carries the key or descends from a root. So the owner's own
   `claude`, even one resuming a recorded session by hand with `--session-id=<id>` (under its shell,
   or left to init with `nohup`), a `grep -e --session-id=<id>`, or a shell whose quoted command
-  holds that text (under its shell or left to init) keeps running. Another project's sessions are
-  in another ledger.
+  holds that text (under its shell or left to init) keeps running. The one exception: a process
+  left to init (pid 1 as parent) whose arguments carry a recorded session id together with both
+  `--input-format stream-json` and `--output-format stream-json` is taken for a session process,
+  whoever started it; the owner would have to start Claude Code by hand the way the SDK does, with
+  that session's id. Another project's sessions are in another ledger.
 - **How:** SIGTERM (git removes its lock files on it). After up to 3 seconds the table is read
   again, for children the targets started since the first read (still under a slow parent, or on
   Linux carrying the session's key after their parent died), which get SIGTERM too; at most three
