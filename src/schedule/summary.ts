@@ -1,3 +1,4 @@
+import { ownerWaiting } from "../owner/snapshot.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { overrideReport } from "../ledger/warnings.js";
 import { SENT_EVENTS } from "../measure/ledger.js";
@@ -48,7 +49,7 @@ export function workSummary(ledger: Ledger, since: number, now: number): string 
   const open = [...tasks.values()].filter((t) => !["done", "dropped"].includes(t.status));
   lines.push(`Open tasks: ${open.length} (${["running", "verifying", "ready", "blocked"].map((s) => `${open.filter((t) => t.status === s).length} ${s}`).join(", ")}).`);
   if (runs) lines.push(`Runs: ${runs}, ${failed} failed.`);
-  if (asked || answered) lines.push(`Questions: ${asked} asked, ${answered} answered; ${ledger.listQuestions("open").length} waiting on you.`);
+  if (asked || answered) lines.push(`Questions: ${asked} asked, ${answered} answered; ${ownerWaiting({ ledger }).length} waiting on you.`);
   if (overridden) {
     const top = overrideReport(ledger).filter((r) => r.overridden).slice(0, 3);
     lines.push(`Warnings gone past with a reason: ${overridden}${top.length ? ` (most: ${top.map((r) => `${r.rule} ${r.overridden}`).join(", ")})` : ""}.`);

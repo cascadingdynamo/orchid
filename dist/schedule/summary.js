@@ -1,3 +1,4 @@
+import { ownerWaiting } from "../owner/snapshot.js";
 import { overrideReport } from "../ledger/warnings.js";
 import { SENT_EVENTS } from "../measure/ledger.js";
 const SINCE_KEY = "summary.last";
@@ -60,7 +61,7 @@ export function workSummary(ledger, since, now) {
     if (runs)
         lines.push(`Runs: ${runs}, ${failed} failed.`);
     if (asked || answered)
-        lines.push(`Questions: ${asked} asked, ${answered} answered; ${ledger.listQuestions("open").length} waiting on you.`);
+        lines.push(`Questions: ${asked} asked, ${answered} answered; ${ownerWaiting({ ledger }).length} waiting on you.`);
     if (overridden) {
         const top = overrideReport(ledger).filter((r) => r.overridden).slice(0, 3);
         lines.push(`Warnings gone past with a reason: ${overridden}${top.length ? ` (most: ${top.map((r) => `${r.rule} ${r.overridden}`).join(", ")})` : ""}.`);

@@ -71,12 +71,12 @@ describe.each(SIZES)("supervise --no-discord at $cols x $rows", (size) => {
     // Its counterpart: every question answered, Orchid started again, nothing waits on the owner.
     for (let id = 1; id <= open; id++) orchid(project, env, "question", "answer", String(id), "Nothing yet");
     const again = startJourney({ argv: ["supervise", "--no-discord"], cwd: project, env, ...size, captures: `${captures}-answered`, dir }, onCleanup);
-    await again.expectScreen(/\[demo\] state: Idle: nothing is running and nothing needs you\./, "the window says nothing waits once every question is answered", { ms: WAIT.start, inTranscript: true });
+    await again.expectScreen(/\[demo\] state: Idle: no work is in progress and nothing needs you\./, "the window says nothing waits once every question is answered", { ms: WAIT.start, inTranscript: true });
     await again.capture("idle");
-    expect(lastState(again.transcript())).toBe("Idle: nothing is running and nothing needs you.");
+    expect(lastState(again.transcript())).toBe("Idle: no work is in progress and nothing needs you.");
     const after = orchid(project, env, "status", "--no-reconcile");
     writeFileSync(path.join(captures, "orchid-status-answered.txt"), after);
-    expect(after.split("\n")[0]).toBe("State: Idle: nothing is running and nothing needs you.");
+    expect(after.split("\n")[0]).toBe("State: Idle: no work is in progress and nothing needs you.");
     expect((await again.stop())?.exitCode, again.transcript()).toBe(0);
     await again.captureTranscript();
   }, budget(90_000, "inits a project, starts supervise twice from source with the questions answered between"));

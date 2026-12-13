@@ -20,7 +20,7 @@ import { clearWait } from "./pressure.js";
 import { verifiedBase } from "../authority/real-base.js";
 import { GIT_OUTPUT, readText } from "../text/lines.js";
 /** Files that mean the repository runs CI on its forge. */
-const CI_PATHS = [".github/workflows", ".gitlab-ci.yml", ".forgejo/workflows", ".gitea/workflows", ".woodpecker.yml", ".woodpecker"];
+export const CI_PATHS = [".github/workflows", ".gitlab-ci.yml", ".forgejo/workflows", ".gitea/workflows", ".woodpecker.yml", ".woodpecker"];
 /**
  * A git write (fetch, update-ref, a fast-forward): whether it worked. Reads go through
  * src/git/gate-read.ts, where a failure is never an answer (#322).

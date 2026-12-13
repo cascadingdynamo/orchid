@@ -169,7 +169,7 @@ ledger, so the restart loses none of them. Each start prints the questions still
 
 The window states where things stand for you at start and whenever it changes, in one of five
 states: Working, Waiting on you (with how many things wait, naming the first), Idle, Paused or
-Blocked, for example `[demo] state: Waiting on you (1): question #4 "Ship the site?".` It is the
+Blocked (also when usage pacing holds ready work back), each with how many things wait on you, for example `[demo] state: Waiting on you (1): question #4 "Ship the site?".` It is the
 owner's state, not whether the orchestrator's session runs: `orchid status` leads with the same
 line, and the dashboard and Discord's `/orchid status` show it too (`src/owner/snapshot.ts`).
 

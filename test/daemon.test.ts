@@ -78,8 +78,8 @@ describe("daemon", () => {
       const status = await client.command("status", OWNER, {}, "app-inbox");
       expect(status).toHaveLength(1);
       // The owner's state leads (src/owner/snapshot.ts, #539); the orchestrator's session state follows as a detail.
-      expect(status[0]).toMatch(/^\*\*app\*\*\nState: (Idle: nothing is running and nothing needs you|Working: the orchestrator is mid-turn)\.\nOrchestrator: \*\*running\*\*/);
-      expect(status[0]).toMatch(/All projects:\n\*\*app\*\*: (Idle|Working): .* 0 stream\(s\), 0 agent\(s\) running\.\n\*\*site\*\*: Paused: the owner paused Orchid, so nothing new starts\. 1 thing waits on you: question #\d+ ".*"\. 0 stream\(s\), 0 agent\(s\) running\./);
+      expect(status[0]).toMatch(/^\*\*app\*\*\nState: (Idle: no work is in progress and nothing needs you|Working: the orchestrator is mid-turn)\.\nOrchestrator: \*\*running\*\*/);
+      expect(status[0]).toMatch(/All projects:\n\*\*app\*\*: (Idle|Working): .* 0 stream\(s\), 0 agent\(s\) running\.\n\*\*site\*\*: Paused: the owner paused Orchid, so nothing new starts\. 1 thing waits on you\. 0 stream\(s\), 0 agent\(s\) running\./);
       // Filtered to one project, from anywhere.
       const site = await client.command("status", OWNER, { project: "Site" }, "app-inbox");
       expect(site[0]).toMatch(/^\*\*site\*\*\nState: Paused: .*\nOrchestrator: \*\*paused\*\*/);
@@ -178,7 +178,9 @@ describe("daemon", () => {
         expect(out, `start ${start}`).not.toContain("supervising");
         // Without Discord the terminal marks what needs the owner (#495): the halt is one event, so one marked line (#503).
         expect(lines.filter((l) => l.startsWith(">> ")), `start ${start}`).toEqual([expect.stringMatching(/^>> \[app\] Not starting agents: Claude Code has no sandbox on native Windows/)]);
-        expect(lines.at(-1), `start ${start}`).toMatch(/^\[app\] halted in .+: nothing runs until the above is fixed\.$/);
+        // The start line, then the owner's state, which a halt blocks (src/owner/snapshot.ts, #539).
+        expect(lines.at(-2), `start ${start}`).toMatch(/^\[app\] halted in .+: nothing runs until the above is fixed\.$/);
+        expect(lines.at(-1), `start ${start}`).toMatch(/^\[app\] state: Blocked: Not starting agents: /);
         // The halt's alert owns what to do; the start line adds the checkout, not the steps again (#541).
         expect(out.match(/restart orchid supervise/g), `start ${start}`).toHaveLength(1);
       } finally {
@@ -201,7 +203,8 @@ describe("daemon", () => {
         await new Promise((r) => setTimeout(r, 20));
         posts += client.inChannel("alerts").filter((m) => m.content.includes("Not starting agents")).length;
         expect(lines.join("\n"), `start ${start}`).toContain("Not starting agents: Claude Code has no sandbox on native Windows");
-        expect(lines.at(-1), `start ${start}`).toMatch(/^\[app\] halted in .+: nothing runs until the above is fixed\.$/);
+        expect(lines.at(-2), `start ${start}`).toMatch(/^\[app\] halted in .+: nothing runs until the above is fixed\.$/);
+        expect(lines.at(-1), `start ${start}`).toMatch(/^\[app\] state: Blocked: /);
       } finally {
         await daemon.stop();
       }
@@ -226,7 +229,10 @@ describe("daemon", () => {
         expect(out).not.toContain("supervising");
         const steps = discord ? /\/orchid resume/g : /`orchid resume`/g;
         expect(out.match(steps), out).toHaveLength(1);
-        expect(lines.at(-1)).toBe(`[app] paused in ${daemon.projects[0]!.project.paths.root}.`);
+        expect(lines.at(-2)).toBe(`[app] paused in ${daemon.projects[0]!.project.paths.root}.`);
+        // The owner's state follows the start line, never before it (#539), and names no steps of its own.
+        expect(lines.at(-1)).toBe("[app] state: Paused: the owner paused Orchid, so nothing new starts.");
+        expect(lines.filter((l) => l.includes("state:"))).toHaveLength(1);
         if (discord) expect(client.inChannel("alerts").filter((m) => m.content.includes("/orchid resume"))).toHaveLength(1);
       } finally {
         await daemon.stop();

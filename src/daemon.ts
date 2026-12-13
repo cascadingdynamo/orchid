@@ -16,7 +16,7 @@ import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { CONFIG_FILE, loadConfig, projectBase, type OrchidConfig } from "./config.js";
+import { CONFIG_FILE, DEFAULT_CONFIG, loadConfig, projectBase, type OrchidConfig } from "./config.js";
 import { baseBranchProblem, baseMoved, baseNotice, describeBase, holdBase, keepBase, releaseHeldBase } from "./git/base-branch.js";
 import type { ChatClient } from "./discord/chat.js";
 import { ControlBot, DEFAULT_CHANNELS, type ChannelNames } from "./discord/control.js";
@@ -71,7 +71,7 @@ import { DELIVERED_KEY } from "./supervisor/owner-decisions.js";
 import { spikeBranches } from "./streams/spike.js";
 import { NEEDS_YOU, openQuestionsBlock, questionBlock, START_NO_DISCORD, terminalSafe } from "./ledger/answer-how.js";
 import { roadmapPath } from "./authority/owner-files.js";
-import { OWNER_STATE_SETTING, ownerState } from "./owner/snapshot.js";
+import { keepOwnerState, ownerState, ownerStateKey } from "./owner/snapshot.js";
 
 export interface ProjectEntry {
   name: string;
@@ -370,22 +370,27 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   /**
    * The owner's state (src/owner/snapshot.ts), never the supervisor's process state (#539): printed
    * at start and whenever its line changes, and kept for `orchid status`. Read again only when the
-   * ledger, the supervisor or the minute changed, so a quiet project costs one query per look.
+   * ledger, the supervisor or the minute changed (ownerStateKey), so a quiet project costs one
+   * query per look. Only after the start line: a supervisor's first state comes inside its start.
    */
-  const stateTold = new Map<Project, { seen: string; line: string }>();
-  const tellState = (r: Pick<RunningProject, "entry" | "project" | "supervisor" | "bot">) => {
+  const stateTold = new Map<Project, { seen: string; line: string; config: OrchidConfig; configAt: number }>();
+  const stateLive = new Set<Project>();
+  const tellState = (r: Pick<RunningProject, "entry" | "project" | "supervisor">) => {
     const { ledger, paths } = r.project;
-    if (!ledger.isOpen) return;
+    if (stopping || !stateLive.has(r.project) || !ledger.isOpen) return;
     const now = Date.now();
-    const seen = `${ledger.lastEventId()} ${r.supervisor?.state} ${r.supervisor?.status().turnActive} ${Math.floor(now / 60_000)}`;
+    const seen = ownerStateKey(ledger, r.supervisor, now);
     const last = stateTold.get(r.project);
     if (last?.seen === seen) return;
-    const cfg = configOf(r);
-    if (!cfg) return;
-    const { line } = ownerState({ ledger, root: paths.root, config: cfg, supervisor: r.supervisor }, now);
-    stateTold.set(r.project, { seen, line });
+    // Read again once a minute: loading it runs git (the base branch). A config that does not load
+    // still gets a fresh line (its problem is told by configOf), never a frozen one.
+    const fresh = !last || now - last.configAt >= 60_000;
+    const config = fresh ? (configOf(r) ?? DEFAULT_CONFIG) : last.config;
+    const owner = ownerState({ ledger, root: paths.root, config, supervisor: r.supervisor }, now);
+    const { line } = owner;
+    stateTold.set(r.project, { seen, line, config, configAt: fresh ? now : last.configAt });
     if (last?.line === line) return;
-    ledger.setSetting(OWNER_STATE_SETTING, line);
+    keepOwnerState(ledger, owner);
     log(`[${r.entry.name}] state: ${line}`);
   };
   /** Log a line and leave it as the actor's trace (src/actors/registry.ts). */
@@ -429,6 +434,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       await quietly(() => r.watch?.stop());
       await quietly(() => r.agents?.close());
       if (r.supervisor || failed) await quietly(() => clearSupervisorLock(r.project.paths.dir));
+      // `orchid status` builds the line itself once this run's is gone (#539).
+      await quietly(() => r.project.ledger.isOpen && keepOwnerState(r.project.ledger, undefined));
       if (failed) await quietly(() => r.project.ledger.isOpen && r.project.ledger.logEvent("orchid.start_failed", { error: failed }, "supervisor"));
       releaseHeldBase(r.entry.root);
       await quietly(() => r.project.close());
@@ -574,6 +581,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           timers.push(everyTick("daemon owner watch", check, options.watchMs ?? 3000, { live: () => live() && project.ledger.isOpen, onError: onError("daemon owner watch") }));
         }
       }
+      // The last run's line is not this one's: until this run says its own, `orchid status` builds it (#539).
+      keepOwnerState(project.ledger, undefined);
       if (supervisor) {
         supervisor.on({
           alert: (t, o) => {
@@ -586,7 +595,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             if (o?.needsYou) tell(`${NEEDS_YOU} ${line}`);
             else log(line);
           },
-          state: () => tellState({ entry, project, supervisor, bot }),
+          state: () => tellState({ entry, project, supervisor }),
         });
         // Without Discord the terminal is the only place to see the orchestrator talk.
         if (!options.chat) supervisor.on({ text: (t) => log(`[${entry.name}] orchestrator: ${t}`) });
@@ -642,7 +651,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (supervisor?.state === "halted") log(`[${entry.name}] halted in ${project.paths.root}: nothing runs until the above is fixed.`);
       else if (supervisor?.state === "paused") log(`[${entry.name}] paused in ${project.paths.root}.`);
       else log(`[${entry.name}] ${supervisor ? "supervising" : "watching"} ${project.paths.root}`);
-      tellState({ entry, project, supervisor, bot });
+      stateLive.add(project);
+      tellState({ entry, project, supervisor });
       // A lasting state, so the terminal says it at each start (Discord's notice is posted once, on entering).
       if (fixesAllowed(project.ledger)) log(`[${entry.name}] ${roadmapDoneLine(config.hookCommand)}`);
       // Without Discord the terminal is where questions reach the owner: what is open, once per start,

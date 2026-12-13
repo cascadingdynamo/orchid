@@ -126,7 +126,7 @@ import { RESTART_CODE, type Shell } from "../update/update.js";
 import { LINE_BREAK, readText, rewriteText } from "../text/lines.js";
 import { spawnProblem } from "../supervisor/spawn.js";
 import { refuseWorker, WorkerRefused, type WorkerSessionInfo, type WorkerStart } from "../supervisor/workers.js";
-import { OWNER_STATE_SETTING, ownerState } from "../owner/snapshot.js";
+import { ownerStateOutside } from "../owner/snapshot.js";
 
 export interface CliDeps {
   cwd: string;
@@ -500,7 +500,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // The owner's state leads (#539): while Orchid runs, the line its window printed last, since only
       // its process knows a turn, a halt or a limit; otherwise the same builder, from the ledger.
       const supervised = (deps.supervision ?? supervision)(p.paths.dir).running;
-      const owner = (supervised && p.ledger.getSetting(OWNER_STATE_SETTING)) || ownerState({ ledger: p.ledger, root: p.paths.root, config: loadConfig(p.paths.root), running: supervised }).line;
+      const owner = ownerStateOutside({ ledger: p.ledger, root: p.paths.root, config: loadConfig(p.paths.root), running: supervised });
       if (opts.json) {
         json({ owner, ...snapshot, sandbox: p.ledger.getSetting(MODE_SETTING) ?? null, models: modelsInUse(p.ledger), reconcile: result ?? null });
         return;
@@ -520,7 +520,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const malformed = opts.reconcile && who().kind === "owner" ? p.ledger.takeMalformedNotes() : [];
       const models = modelsLine(modelsInUse(p.ledger));
       const notes = [...(models ? [models] : []), ...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...workerStatuses(p.ledger, supervised).map((w) => `${workerLine(w, ago)}.`), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...pressureLines(integrationPressure(p.ledger, loadConfig(p.paths.root))), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
-      deps.out(`State: ${owner}\n`);
+      deps.out(`State: ${owner.line}\n`);
       if (notes.length) deps.out(notes.join("\n") + "\n");
       deps.out(renderStateMarkdown(snapshot));
     });

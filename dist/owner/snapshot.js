@@ -1,4 +1,7 @@
 import { idleStatus, isPaused } from "../actors/index.js";
+import { workerStatuses } from "../streams/worker-status.js";
+import { usageBudget } from "../streams/usage.js";
+import { holdReason } from "../streams/usage-hold.js";
 import { LINE_BREAK } from "../text/lines.js";
 import { waitingOnOwner } from "./waiting.js";
 export const STATE_LABEL = { working: "Working", waiting: "Waiting on you", idle: "Idle", paused: "Paused", blocked: "Blocked" };
@@ -27,32 +30,33 @@ function waitingList(waiting) {
     const first = waitingName(waiting[0]);
     return waiting.length > 1 ? `${first}, and ${waiting.length - 1} more` : first;
 }
-/**
- * The owner's state and its line. Precedence: paused, then blocked (halted, a usage or budget
- * stop), then working (a turn or a worker runs), then waiting (nothing runs and something needs
- * the owner), then idle. While paused, blocked or working, the line still says how many things wait
- * on the owner (a halt is the state's own reason, not counted again).
- */
 export function ownerStateOf(i) {
     const sup = i.supervisor;
     const waiting = i.waiting.filter((e) => e.kind !== "halted");
     const n = waiting.length;
-    const also = n ? ` ${count(n, "thing waits", "things wait")} on you: ${waitingList(waiting)}.` : "";
-    const say = (state, reason) => ({ state, line: `${STATE_LABEL[state]}: ${reason}${/[.?!]$/.test(reason) ? "" : "."}${also}` });
+    // Beside another state, only the count: the waiting state's own line names them.
+    const also = n ? ` ${count(n, "thing waits", "things wait")} on you.` : "";
+    const say = (state, reason, short = STATE_LABEL[state]) => ({ state, line: `${STATE_LABEL[state]}: ${reason}${/[.?!]$/.test(reason) ? "" : "."}${also}`, short, waitingCount: n });
     if (i.paused || sup?.state === "paused")
         return say("paused", "the owner paused Orchid, so nothing new starts.");
+    if (i.setupProblem)
+        return say("blocked", firstLine(i.setupProblem), "Blocked: setup");
     if (sup?.state === "halted")
-        return say("blocked", firstLine(sup.haltReason ?? "the orchestrator halted."));
+        return say("blocked", firstLine(sup.haltReason ?? "the orchestrator halted."), "Blocked: halted");
     if (sup?.state === "limited" || sup?.limit) {
         if (sup.limit?.kind === "budget")
-            return say("blocked", "stopped at the API budget: raise apiBudget.monthlyUsd or wait for the next month.");
-        return say("blocked", sup.limit?.resumeAt ? `usage limit reached; work resumes at ${utc(sup.limit.resumeAt)}.` : "usage limit reached; work resumes when it resets.");
+            return say("blocked", "stopped at the API budget: raise apiBudget.monthlyUsd or wait for the next month.", "Blocked: API budget");
+        const at = sup.limit?.resumeAt ? utc(sup.limit.resumeAt) : undefined;
+        return say("blocked", at ? `usage limit reached; work resumes at ${at}.` : "usage limit reached; work resumes when it resets.", at ? `Usage limit until ${at}` : "Usage limit");
     }
+    // A checkpoint and a fresh session (supervisor.ts), or a start the line has not seen yet.
+    if (sup?.state === "clearing" || sup?.state === "starting")
+        return say("working", "the orchestrator is starting a fresh session.");
     if (i.turnActive || i.agentsRunning > 0) {
-        return say("working", [i.turnActive ? "the orchestrator is mid-turn" : "", i.agentsRunning ? count(i.agentsRunning, "worker runs", "workers run") : ""].filter(Boolean).join("; "));
+        return say("working", [i.turnActive ? "the orchestrator is mid-turn" : "", i.agentsRunning ? count(i.agentsRunning, "worker works", "workers work") : ""].filter(Boolean).join("; "));
     }
     if (n)
-        return { state: "waiting", line: `${STATE_LABEL.waiting} (${n}): ${waitingList(waiting)}.` };
+        return { state: "waiting", line: `${STATE_LABEL.waiting} (${n}): ${waitingList(waiting)}.`, short: `${STATE_LABEL.waiting} (${n})`, waitingCount: n };
     if (!i.running)
         return say("idle", "Orchid is not running here; `orchid supervise` starts it.");
     if (!sup)
@@ -61,7 +65,11 @@ export function ownerStateOf(i) {
         return say("idle", "the roadmap is done (Maintenance). Orchid fixes reproduced bugs and security issues, and starts no new features.");
     if (i.idle)
         return say("idle", i.idle.reason?.replace(/^Idle /, "") ?? "no new development starts.");
-    return say("idle", "nothing is running and nothing needs you.");
+    // Ready work held back by the usage budget, below the limit itself: nothing runs, and not for lack of work.
+    const held = i.usageHold?.();
+    if (held)
+        return say("blocked", held, "Blocked: usage pacing");
+    return say("idle", "no work is in progress and nothing needs you.");
 }
 /**
  * The one builder of the owner's state: what waits on the owner (waitingOnOwner, as the dashboard
@@ -70,20 +78,65 @@ export function ownerStateOf(i) {
 export function ownerState(src, now = Date.now()) {
     const { ledger, config, supervisor } = src;
     const running = src.running ?? true;
-    const waiting = waitingOnOwner({ ledger, root: src.root, config, supervisor }, now).filter((e) => e.kind !== "proposal");
+    const waiting = ownerWaiting({ ledger, root: src.root, config, supervisor }, now);
     const st = idleStatus(ledger, config, now);
     const status = supervisor?.status();
-    const { state, line } = ownerStateOf({
+    const owner = ownerStateOf({
         paused: isPaused(ledger),
         idle: st.state === "working" ? null : { maintenance: st.state === "maintenance", reason: st.line ?? null },
         supervisor: supervisor ? { state: supervisor.state, haltReason: supervisor.haltReason, limit: status?.limit } : undefined,
         running,
         turnActive: !!status?.turnActive,
-        // A worker marked running by an Orchid that is not running has stopped (workerStatuses).
-        agentsRunning: running ? ledger.listAgents({ active: true }).filter((a) => a.role === "worker" && a.status === "running").length : 0,
+        // The house rule for a worker: one that asked and did nothing since waits; with Orchid stopped, none runs.
+        agentsRunning: workerStatuses(ledger, running).filter((w) => w.state === "working").length,
         waiting,
+        usageHold: () => {
+            if (!ledger.tasksWithStatus(["ready"]).length)
+                return undefined;
+            const b = usageBudget(ledger, config, now);
+            return b.level === "limited" || b.level === "hard" ? holdReason(b, config.usage, { cmd: config.hookCommand }) : undefined;
+        },
     });
-    return { state, line, waiting };
+    return { ...owner, waiting };
 }
-/** The daemon's last line, for `orchid status` while it runs: only its process knows the turn, a halt or a limit. */
+/** What waits on the owner, as every surface counts it: waitingOnOwner less proposed work (not counted yet). */
+export function ownerWaiting(src, now = Date.now()) {
+    return waitingOnOwner(src, now).filter((e) => e.kind !== "proposal");
+}
+/**
+ * When a frequent reader (the daemon's window, Discord's sync) must build the state again: the
+ * ledger logged an event, a worker made a tool call (its heartbeat: one that asked and went on works
+ * again), the supervisor's state or turn changed, or a minute passed. Another change that logs no
+ * event (a setting alone, such as a pause in a watch-only daemon) shows within the minute.
+ */
+export function ownerStateKey(ledger, supervisor, now = Date.now()) {
+    // The newest heartbeat, read through the settings' key index (noteToolCall writes `heartbeat:<agent>`).
+    const beat = ledger.db.prepare("SELECT MAX(value) AS v FROM kv WHERE key >= 'heartbeat:' AND key < 'heartbeat;'").get().v;
+    return `${ledger.lastEventId()} ${beat} ${supervisor?.state} ${supervisor?.status().turnActive} ${Math.floor(now / 60_000)}`;
+}
+/** The daemon's last state, for `orchid status` while it runs: only its process knows the turn, a halt or a limit. */
 export const OWNER_STATE_SETTING = "owner.state";
+/** The daemon keeps its line for `orchid status`, or clears it (a start, a stop). */
+export function keepOwnerState(ledger, o) {
+    ledger.setSetting(OWNER_STATE_SETTING, o ? JSON.stringify({ state: o.state, line: o.line }) : undefined);
+}
+/** A daemon that runs but has not said its state yet is starting its orchestrator. */
+const STARTING = { state: "starting", status: () => ({}) };
+/**
+ * The state from outside the daemon (`orchid status`): while Orchid runs, the line its window
+ * printed last; before it says one, "starting"; with Orchid stopped, built here from the ledger.
+ */
+export function ownerStateOutside(src, now = Date.now()) {
+    if (src.running) {
+        try {
+            const kept = JSON.parse(src.ledger.getSetting(OWNER_STATE_SETTING) ?? "null");
+            if (kept && typeof kept.line === "string" && typeof kept.state === "string")
+                return { state: kept.state, line: kept.line };
+        }
+        catch {
+            // Not the daemon's JSON (an older Orchid's plain line): built here instead.
+        }
+    }
+    const { state, line } = ownerState({ ...src, supervisor: src.running ? STARTING : undefined }, now);
+    return { state, line };
+}

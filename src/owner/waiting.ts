@@ -2,7 +2,10 @@ import type { OrchidConfig } from "../config.js";
 import type { Ledger, Question } from "../ledger/ledger.js";
 import { questionTaskId, tasksWithOpenQuestion } from "../ledger/questions.js";
 import { TERMINAL_ASKER } from "../ledger/answer-how.js";
-import { prRequired } from "../streams/merge.js";
+import { remoteOf } from "../streams/landed.js";
+import path from "node:path";
+import { joinStamps, resolveGitDirs, StampCache, stampPaths } from "../fs/stamp-cache.js";
+import { CI_PATHS, prRequired } from "../streams/merge.js";
 import { awaitingMerge } from "../streams/next.js";
 import { LINE_BREAK } from "../text/lines.js";
 
@@ -63,6 +66,18 @@ function isApproval(q: Question): boolean {
   return q.kind === "action" || q.agent_id === TERMINAL_ASKER || !!q.subject?.startsWith("piece:");
 }
 
+/**
+ * prRequired's answer, kept while the repository's git config and its CI files are unchanged
+ * (src/fs/stamp-cache.ts): it runs git, and the daemon and Discord read this every few seconds (#539).
+ */
+const landing = new StampCache<boolean>("whether streams land through PRs");
+function landsThroughPrs(root: string, config: OrchidConfig): boolean {
+  const key = JSON.stringify([root, config.merge?.requirePr, remoteOf(config), config.github?.repo, config.forge]);
+  const dirs = resolveGitDirs(root);
+  const stamp = () => (dirs ? joinStamps(stampPaths([path.join(dirs.common, "config"), ...CI_PATHS.map((p) => path.join(root, p))])) : undefined);
+  return landing.get(key, stamp, () => prRequired(root, config).on);
+}
+
 /** Everything that waits on the owner now, in collection order. */
 export function waitingOnOwner(src: WaitingSource, now: number = Date.now()): WaitingEntry[] {
   const { ledger } = src;
@@ -91,9 +106,9 @@ export function waitingOnOwner(src: WaitingSource, now: number = Date.now()): Wa
     });
   }
   // Where streams land through PRs, Orchid merges them itself (src/streams/land.ts): nothing to ask.
-  // Asked only once a stream waits, since prRequired reads git and the daemon reads this often (#539).
+  // Asked only once a stream waits, and kept while git config and CI files are unchanged (landsThroughPrs), since prRequired reads git and the daemon and Discord read this every few seconds (#539).
   const finished = ledger.listStreams().filter((s) => awaitingMerge(ledger, s));
-  const landsItself = finished.length > 0 && src.root !== undefined && src.config !== undefined && prRequired(src.root, src.config).on;
+  const landsItself = finished.length > 0 && src.root !== undefined && src.config !== undefined && landsThroughPrs(src.root, src.config);
   for (const s of landsItself ? [] : finished) {
     const post = ledger.getSetting(SETTING_MERGE_POST(s.id)) ?? undefined;
     entries.push({ key: `merge:${s.id}`, kind: "merge", critical: false, title: `Merge ${s.display_name}?`, from: s.display_name, since: s.updated_at, overdue: false, stream: { id: s.id, name: s.display_name, post } });

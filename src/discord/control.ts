@@ -6,7 +6,7 @@ import { modeBadge } from "../authority/sandbox.js";
 import { BACKUP_FAILED } from "../backup/index.js";
 import { bugReport, formatBugReport } from "../bugs/bugs.js";
 import { DEFAULT_CONFIG, loadConfig, type OrchidConfig } from "../config.js";
-import { ownerState, STATE_LABEL } from "../owner/snapshot.js";
+import { ownerState, ownerStateKey } from "../owner/snapshot.js";
 import { eventGate, gatesReport, reviewSlotLines } from "../ledger/gates-report.js";
 import type { ImagePost } from "../ledger/images.js";
 import { changeable, noteable, pollAnswer, recommendationLine, tasksWithOpenQuestion, widgetFor } from "../ledger/questions.js";
@@ -1472,7 +1472,7 @@ export class ControlBot {
     if (ready.length) lines.push(`Up next: ${ready.slice(0, 4).map((t) => this.taskName(t)).join(", ")}${ready.length > 4 ? ` and ${ready.length - 4} more` : ""}.`);
     const planned = loose.filter((t) => t.status === "planned").length;
     const inbox = loose.filter((t) => t.status === "inbox").length;
-    const questions = this.ledger.listQuestions("open").length;
+    const questions = this.waitingCount();
     const rest = [planned ? `${planned} being planned` : "", inbox ? `${inbox} in the inbox` : "", questions ? `${questions} ${this.links.message("waiting on you", this.ids.inbox, this.ledger.getSetting("discord.waitingMessage"))}` : ""].filter(Boolean);
     if (rest.length) lines.push(`${rest.join(", ")}.`.replace(/^./, (c) => c.toUpperCase()));
     const warnings = warningLine(this.ledger);
@@ -1935,9 +1935,9 @@ export class ControlBot {
 
   // ---- waiting on you -------------------------------------------------------------
 
-  /** How many things wait on the owner, for the bot's status. */
+  /** How many things wait on the owner, for the bot's status: the owner state's count, as every surface says it (#539). */
   waitingCount(): number {
-    return waitingItems(this.ledger, this.links, this.ids.inbox, this.ids.orchestrator).length;
+    return this.ownerNow().waitingCount;
   }
 
   /**
@@ -1973,7 +1973,7 @@ export class ControlBot {
       const waiting = this.links.message("Waiting on you", this.ids.inbox, this.ledger.getSetting("discord.waitingMessage"));
       await this.post("inbox", `<@${this.options.ownerId}> ${list} ${due.length === 1 ? "has" : "have"} waited ${minutes}+ minutes and the orchestrator is idle. See ${waiting}.`, undefined, [this.options.ownerId]);
     }
-    this.updateStatus(items.length);
+    this.updateStatus(this.waitingCount());
   }
 
   /**
@@ -1989,30 +1989,46 @@ export class ControlBot {
     }
   }
 
-  /** The owner's state (src/owner/snapshot.ts): the line the supervise window, `orchid status` and the dashboard print (#539). */
+  /**
+   * The owner's state (src/owner/snapshot.ts): the line the supervise window, `orchid status` and the
+   * dashboard print (#539). Built again only when ownerStateKey changes, as the daemon's window
+   * does, since the sync reads it every 2 s.
+   */
   private ownerNow(): ReturnType<typeof ownerState> {
+    const key = ownerStateKey(this.ledger, this.options.supervisor);
+    if (this.owner?.key === key) return this.owner.value;
     const root = this.options.project.paths.root;
-    let config: OrchidConfig;
-    try {
-      config = loadConfig(root);
-    } catch {
-      // As hoursSource: a config that does not load never stops the status.
-      config = DEFAULT_CONFIG;
+    const now = Date.now();
+    // Read again once a minute: loading it runs git (the base branch).
+    let config = this.owner && now - this.owner.configAt < 60_000 ? this.owner.config : undefined;
+    const configAt = config ? this.owner!.configAt : now;
+    if (!config) {
+      try {
+        config = loadConfig(root);
+      } catch {
+        // As hoursSource: a config that does not load never stops the status.
+        config = DEFAULT_CONFIG;
+      }
     }
-    return ownerState({ ledger: this.ledger, root, config, supervisor: this.options.supervisor });
+    const value = ownerState({ ledger: this.ledger, root, config, supervisor: this.options.supervisor }, now);
+    this.owner = { key, value, config, configAt };
+    return value;
   }
 
+  private owner?: { key: string; value: ReturnType<typeof ownerState>; config: OrchidConfig; configAt: number };
+
   private updateStatus(mine: number): void {
-    const owner = this.ownerNow().state;
-    // The presence's "Idle" is /orchid idle's, which the owner toggles here: with Idle off and nothing to do it says so instead.
-    const state = owner === "idle" ? "Nothing to do" : STATE_LABEL[owner];
+    const owner = this.ownerNow();
     // Idle is a lasting state, so it stays in the status line beside the waiting count, with
     // when work starts again for the working-hours Idle; Maintenance is the roadmap-done Idle (#415).
     const st = idleStatus(this.ledger, this.hoursSource());
     const idle = st.state === "maintenance" ? "Maintenance" : st.state !== "idle" ? undefined : st.idle?.by === HOURS && st.untilText ? `Idle until ${st.untilText}` : "Idle";
     // Unsandboxed agents are a lasting state too: the badge leads the line (src/authority/sandbox.ts).
     const badge = modeBadge(this.ledger);
-    const base = (waiting: number) => (waiting ? `${idle ? `${idle} · ` : ""}${waiting} waiting on you` : (idle ?? state));
+    // The presence's "Idle" is /orchid idle's, which the owner toggles here: with Idle off and nothing to do it says so.
+    // Working, Paused and Blocked lead the count, Blocked with its cause ("Usage limit until 14:00 UTC", "Blocked: halted").
+    const lead = idle ?? (owner.state === "working" || owner.state === "paused" || owner.state === "blocked" ? owner.short : undefined);
+    const base = (waiting: number) => (waiting ? `${lead ? `${lead} · ` : ""}${waiting} waiting on you` : (lead ?? "Nothing to do"));
     const line = (waiting: number) => (badge ? `${badge} · ${base(waiting)}` : base(waiting));
     if (this.scope) {
       // Each Orchid reports its own line; the presence joins every project's (one bot user for all).
