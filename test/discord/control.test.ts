@@ -243,8 +243,8 @@ describe("ControlBot", () => {
     expect(t.client.pinned).toContain(board()[0]!.id);
     t.ledger.updateTask("M1", { status: "running" });
     await t.bot.sync();
-    // A start has no line of Orchid's: the orchestrator's message is its notice, the board its state (#635).
-    expect(t.client.inChannel("orchestrator").map((m) => m.content).filter((c) => !c.startsWith("**Orchid board**"))).toEqual([]);
+    // One start line, no why line, pointing at the board for what the worker does (#635).
+    expect(t.client.inChannel("orchestrator").map((m) => m.content).filter((c) => !c.startsWith("**Orchid board**"))).toEqual([`Started **Add sum.js** (M1) in math. [The board](<${t.client.messageUrl("c-orch", board()[0]!.id)}>) shows what its worker is doing.`]);
     expect(board()).toHaveLength(1);
     expect(board()[0]!.content).toContain("working on **Add sum.js** (M1)");
     t.ledger.updateTask("M1", { status: "done" });

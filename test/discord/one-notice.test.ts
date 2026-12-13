@@ -12,7 +12,7 @@ const NOTICES = new Set([CHANNELS.inbox, CHANNELS.orchestrator, CHANNELS.alerts]
 afterEach(() => vi.restoreAllMocks());
 
 describe("one notice per event over a worker's life (#635)", () => {
-  it("guard: a worker's start, work and end post at most one notice each, and its activity line on the board is edited in place", async () => {
+  it("guard: a worker's start, work and end post one notice each, naming a stream once, and its activity line on the board is edited in place", async () => {
     const project = testProject(tempRepo());
     const ledger = project.ledger;
     const client = new FakeChatClient(CHANNELS, ["tasks"]);
@@ -35,22 +35,23 @@ describe("one notice per event over a worker's life (#635)", () => {
     // Past the board's edit throttle, so the activity line may change.
     const later = () => vi.spyOn(Date, "now").mockReturnValue((now += 16_000));
 
-    // Start: the orchestrator's own message is the notice; Orchid adds no "Started" or "Why this, why now" post.
+    // Start: one line, no "Why this, why now", the stream named once as it is the task's id, and a
+    // link to the board. A start while the owner is answered is guarded in worker-status.test.ts.
     ledger.registerAgent({ id: "w1", role: "worker", task_id: "mdlinkcheck", stream_id: "mdlinkcheck", status: "running" });
     ledger.updateTask("mdlinkcheck", { status: "running" });
     await bot.sync();
-    expect(noticesSince()).toEqual([]);
-    expect(board.content).toMatch(/`w1` \(mdlinkcheck\): working, starting, last active <t:\d+:R>/);
+    expect(noticesSince()).toEqual([`Started **Markdown link checker CLI** (mdlinkcheck). [The board](<${client.messageUrl(CHANNELS.orchestrator, board.id)}>) shows what its worker is doing.`]);
+    expect(board.content).toMatch(/`w1` \(mdlinkcheck\): working, starting, since <t:\d+:R>/);
 
     // Work: what it does changes the one board line in place, never a new message.
     noteToolCall(ledger, "w1", "Edit", { file_path: "/x/src/parse.py" });
     later();
     await bot.sync();
-    expect(board.content).toMatch(/`w1` \(mdlinkcheck\): working, editing `parse\.py`, last active <t:\d+:R>/);
+    expect(board.content).toMatch(/`w1` \(mdlinkcheck\): working, editing `parse\.py`, since <t:\d+:R>/);
     noteToolCall(ledger, "w1", "Bash", { command: "pytest -q" });
     later();
     await bot.sync();
-    expect(board.content).toMatch(/`w1` \(mdlinkcheck\): working, running `pytest`, last active <t:\d+:R>/);
+    expect(board.content).toMatch(/`w1` \(mdlinkcheck\): working, running `pytest`, since <t:\d+:R>/);
     expect(noticesSince()).toEqual([]);
 
     // End: its last task built and the worker gone, the stream's merge post is the one notice.

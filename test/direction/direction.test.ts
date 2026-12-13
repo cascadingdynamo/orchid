@@ -674,8 +674,9 @@ describe("why this, why now, and Not now (#86)", () => {
     expect(whyLine(t.ledger, "parser")).toBe("Why this, why now: Parser → release goal M3 → purpose: Make a video editor app anyone can script; Parser errors → owner request #12");
     const post = t.client.posts.find((p) => p.title === "Parser")!;
     expect(post.messages[0]!.split("\n")[0]).toBe("Why this, why now: Parser → release goal M3 → purpose: Make a video editor app anyone can script; Parser errors → owner request #12");
-    // The start's notice is the orchestrator's own message (#635): Orchid posts no start line, and no why line, there.
-    expect(t.client.inChannel("orchestrator").filter((m) => /Why this, why now|Started \*\*Parser\*\*/.test(m.content))).toEqual([]);
+    // The start's notice is one line with no why line (#635): the why line is the stream post's.
+    expect(t.client.inChannel("orchestrator").filter((m) => /Why this, why now/.test(m.content))).toEqual([]);
+    expect(t.client.inChannel("orchestrator").filter((m) => m.content.startsWith("Started **Parser**"))).toHaveLength(1);
 
     // Git commits on the branch, so there is work to keep.
     git(repo, "checkout", "-q", "feat/parser");
