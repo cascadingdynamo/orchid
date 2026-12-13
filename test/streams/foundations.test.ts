@@ -1,13 +1,14 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { OWNER } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG, loadConfig } from "../../src/config.js";
-import type { Ledger } from "../../src/ledger/ledger.js";
+import type { Ledger, Task } from "../../src/ledger/ledger.js";
 import { setTaskKind } from "../../src/ledger/spec.js";
 import { buildOrchestratorPrompt } from "../../src/orchestrator/prompt.js";
 import { noteFoundationChange } from "../../src/streams/foundations.js";
-import { nextWork, streamNotesPath } from "../../src/streams/next.js";
+import { nextWork, sameFileStream, streamNotesPath } from "../../src/streams/next.js";
 import { git, tempRepo, testLedger, testProject, testEnv } from "../helpers.js";
 
 /**
@@ -229,6 +230,36 @@ describe("fixes to the same file share one stream; fixes to different files open
     expect(await next()).toBe(0);
     expect(out.join("\n")).toMatch(/^Open a fix stream for F3/m);
     expect(ledger.getTask("F3")!.stream_id).toBeNull();
+    ledger.close();
+  });
+
+  it("shared folders and hub files don't queue work on one stream, critical work never queues, and a waiting stream takes none, beside a shared source file that does", () => {
+    const r = cliRepo();
+    const ledger = testLedger(path.join(r, ".orchid", "orchid.db"));
+    taskWithPlan(r, ledger, "F1", ["docs/guide/", "README.md", "docs/doc-map.json", "package.json", "src/**", "web/x.ts"], "fix-x");
+    ledger.addStream({ id: "fix-x", lane: "fix" });
+    ledger.updateTask("F1", { status: "running", lane: "fix" });
+    const ready = (id: string, files: string[], extra: Partial<Task> = {}) => {
+      taskWithPlan(r, ledger, id, files);
+      ledger.updateTask(id, { status: "ready", lane: "fix", ...extra });
+      return ledger.getTask(id)!;
+    };
+    // Only folders, globs and hub files in common: no reason to share a stream.
+    expect(sameFileStream(ledger, ready("H1", ["docs/guide/", "README.md", "docs/doc-map.json", "package.json", "src/**", "other/y.ts"]))).toBeUndefined();
+    // The counterpart: a shared source file queues it.
+    expect(sameFileStream(ledger, ready("S1", ["web/x.ts"]))).toMatchObject({ stream: { id: "fix-x" }, file: "web/x.ts" });
+    // A critical fix to the same file keeps its own stream and the critical path.
+    expect(sameFileStream(ledger, ready("C1", ["web/x.ts"], { severity: "critical" }))).toBeUndefined();
+    // A stream whose work waits on the owner's answer takes no queued work.
+    ledger.registerAgent({ role: "orchestrator", id: "o1", status: "running" });
+    ledger.updateTask("F1", { status: "paused" });
+    const q = ledger.askQuestion({ agent_id: "o1", subject: "task:F1", text: "Which way should F1 go?", options: ["this way", "that way"], recommend: "this way", why: "It keeps the change small." });
+    expect(sameFileStream(ledger, ready("S2", ["web/x.ts"]))).toBeUndefined();
+    ledger.answerQuestion(q.id, "this way", OWNER);
+    expect(sameFileStream(ledger, ledger.getTask("S2")!)).toMatchObject({ stream: { id: "fix-x" } });
+    // A stream waiting on another stream takes no queued work.
+    ledger.updateStream("fix-x", { status: "waiting" });
+    expect(sameFileStream(ledger, ledger.getTask("S2")!)).toBeUndefined();
     ledger.close();
   });
 });

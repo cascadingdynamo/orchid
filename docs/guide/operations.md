@@ -112,11 +112,13 @@ finish and merge-main tasks of its stream, count too. Priority orders work withi
 an agent's priority never puts its improvement ahead of your request. Work that can't start
 doesn't hold anything back: while your request is blocked, an improvement still starts.
 
-A ready task whose plan's Files name a file that an open stream's tasks already change joins that
-stream instead of opening one of its own (#638): two fixes to one file in parallel streams would
-each need main merged in after the other lands. It joins only a stream in its lane that still
-takes work, and only within its tier (no low-risk task beside unfinished high-risk work). Work in
-other files still opens its own stream and runs in parallel.
+A ready task whose plan's Files name a source file that an open stream's tasks already change joins
+that stream instead of opening one of its own (#638): two fixes to one source file in parallel
+streams would each need main merged in after the other lands. Folders, globs and files most changes
+share (anything under `docs/`, README, CHANGELOG, `package.json` and lockfiles) don't count. It
+joins only a stream in its lane that is open (not waiting on another stream or on your answer), and
+only within its tier (no low-risk task beside unfinished high-risk work). A critical task never
+joins: it gets its own stream. Work in other files still opens its own stream and runs in parallel.
 
 ### Finish before starting
 

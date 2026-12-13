@@ -226,22 +226,31 @@ export function streamArea(ledger: Ledger, stream: Stream): string[] {
 }
 
 /**
+ * Files many changes touch without colliding in code: hub docs, the changelog, manifests and
+ * lockfiles. Sharing one of them is no reason to queue work on one stream (#638 review). The one list.
+ */
+const SHARED_FILES = /^(docs\/|(README|CHANGELOG)(\.md)?$|package(-lock)?\.json$|yarn\.lock$|pnpm-lock\.yaml$|bun\.lockb?$)/i;
+
+/** The source files a task's plan names: no folders, globs, or shared hub files (SHARED_FILES). */
+const sourceFiles = (task: Task) => planFiles(task).filter((f) => !f.endsWith("/") && !/[*?[\]{}]/.test(f) && !SHARED_FILES.test(f));
+
+/**
  * The open stream `task` queues on instead of opening a stream of its own (#638, gate run 2: fixes
  * to one file in parallel streams made each merge queue a merge of main for the others): one
- * whose tasks' plans name a file `task`'s plan names, in its lane, taking new work, and within its
- * tier (#339 P9: no low-risk work beside unfinished high-risk work). Same file only; work in
- * other files still opens its own stream and runs in parallel.
+ * whose tasks' plans name a source file `task`'s plan names (sourceFiles), in its lane, open and
+ * not waiting on a dependency or on the owner, and within its tier (#339 P9: no low-risk work beside
+ * unfinished high-risk work). A critical task never queues: it keeps its own stream and the
+ * critical path. Work in other files still opens its own stream and runs in parallel.
  */
 export function sameFileStream(ledger: Ledger, task: Task): { stream: Stream; file: string } | undefined {
-  const mine = new Set(planFiles(task));
-  if (!mine.size || isSpikeTask(ledger, task.id)) return undefined;
-  const lane = task.severity === "critical" ? "fix" : task.lane;
+  const mine = new Set(sourceFiles(task));
+  if (!mine.size || task.severity === "critical" || isSpikeTask(ledger, task.id)) return undefined;
   const high = (t: Task) => t.risk === "high";
   for (const stream of ledger.listStreams()) {
-    if (stream.lane !== lane || !takesNewWork(ledger, stream)) continue;
+    if (stream.lane !== task.lane || stream.status !== "open" || !takesNewWork(ledger, stream)) continue;
     const tasks = ledger.streamTasks(stream.id).filter((t) => t.status !== "dropped");
-    if (tasks.some((t) => t.status !== "done" && high(t) !== high(task))) continue;
-    const file = tasks.flatMap(planFiles).find((f) => mine.has(f));
+    if (tasks.some((t) => (t.status !== "done" && high(t) !== high(task)) || taskWaitsFor(ledger, t).length)) continue;
+    const file = tasks.flatMap(sourceFiles).find((f) => mine.has(f));
     if (file) return { stream, file };
   }
   return undefined;

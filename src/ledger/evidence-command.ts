@@ -5,7 +5,7 @@ import type { OrchidConfig } from "../config.js";
 import { hasShellControl, unwrappedKind } from "../jobs/kinds.js";
 import { LOCKFILES } from "../setup/lockfile.js";
 import type { GateResult } from "./gates.js";
-import type { Ledger, Task } from "./ledger.js";
+import type { Ledger, Run, Task } from "./ledger.js";
 
 /**
  * The done gate's evidence is a passing run on the final commit, but any command passes:
@@ -65,11 +65,21 @@ function ranTest(command: string, accepted: string[]): boolean {
   return accepted.some((a) => ran === a || (ran.startsWith(`${a} `) && !hasShellControl(ran.slice(a.length))));
 }
 
+const passes = (ledger: Ledger, task: Task, commit: string) =>
+  ledger.listRuns({ task_id: task.id, limit: 500 }).filter((r) => r.commit_sha === commit && r.clean === 1 && r.exit_code === 0 && r.kind !== "check");
+
+/** A passing run of the project's test command on `commit`, from a clean tree; undefined when none is configured or none ran it. */
+export function testCommandRun(ledger: Ledger, config: OrchidConfig, task: Task, commit: string, cwd: string): Run | undefined {
+  const configured = configuredTestCommands(config);
+  const ok = configured.length ? accepted(configured, cwd) : [];
+  return ok.length ? passes(ledger, task, commit).find((r) => ranTest(r.command, ok)) : undefined;
+}
+
 /** The finding when no passing run on `commit` ran the configured test command, else undefined. */
 export function evidenceCommandGate(ledger: Ledger, config: OrchidConfig, task: Task, commit: string, cwd: string): GateResult | undefined {
   const configured = configuredTestCommands(config);
   if (!configured.length) return undefined;
-  const runs = ledger.listRuns({ task_id: task.id, limit: 500 }).filter((r) => r.commit_sha === commit && r.clean === 1 && r.exit_code === 0 && r.kind !== "check");
+  const runs = passes(ledger, task, commit);
   if (!runs.length) return undefined;
   const ok = accepted(configured, cwd);
   if (runs.some((r) => ranTest(r.command, ok))) return undefined;

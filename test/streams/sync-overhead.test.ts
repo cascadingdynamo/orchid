@@ -5,8 +5,9 @@ import { runCli } from "../../src/cli/app.js";
 import { loadConfig } from "../../src/config.js";
 import { bringBackStreams } from "../../src/streams/bring-back.js";
 import { approveLanding, landApproved, landLocally, noteBuilt } from "../../src/streams/local-land.js";
-import { SYNC_DONE_WHEN, selfCheck } from "../../src/ledger/selfcheck.js";
+import { SYNC_DONE_WHEN, recordSelfCheck, selfCheck } from "../../src/ledger/selfcheck.js";
 import { git, runPassed, tempRepo, testEnv, testLedger } from "../helpers.js";
+import { budget } from "../time-budget.js";
 
 /**
  * Merging main into a stream (#622): no worker after every merge for every other stream; a stream
@@ -21,9 +22,13 @@ async function orchid(cwd: string, argv: string[]) {
 }
 
 /** A project with no remote and the named streams, each with one task (`A1` for `a`) in its own clone. */
-async function project(streams: string[]) {
+async function project(streams: string[], config?: object) {
   const repo = tempRepo();
   writeFileSync(path.join(repo, "lib.js"), "export const f = () => 1;\n");
+  if (config) {
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify(config));
+    writeFileSync(path.join(repo, "package.json"), JSON.stringify({ name: "x", scripts: { test: "node -e 0" } }));
+  }
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "lib");
   for (const s of streams) {
@@ -142,10 +147,13 @@ describe("cleanup after a local merge (#622)", () => {
   });
 });
 
+// Each lands one stream locally, holds another for main, and goes through the real `orchid run` and `orchid task done` in its clone.
+const SYNC_BUDGET = budget(30_000, "two stream clones, a local landing, and real orchid run and task done calls in a clone");
+
 describe("Orchid's own merge-main task records its own self-check (#638)", () => {
-  /** b is held for main; its sync task is ready for a worker. */
+  /** b is held for main; its sync task is ready for a worker. The project's test command is `npm test` (node -e 0). */
   async function held() {
-    const p = await project(["a", "b"]);
+    const p = await project(["a", "b"], { release: { enabled: false, checks: ["npm test"] } });
     const a = p.commit("a", { "a.txt": "a\n" });
     await p.done("A1");
     expect(landLocally(p.env, "a", a)).toMatchObject({ merged: true });
@@ -162,34 +170,124 @@ describe("Orchid's own merge-main task records its own self-check (#638)", () =>
       const code = await runCli(argv, { cwd: p.place("b"), env: testEnv({ ORCHID_ROLE: "worker", ORCHID_TASK_ID: sync }), out: (t) => out.push(t), err: (t) => err.push(t), echoRuns: false });
       return { code, out: out.join("\n"), err: err.join("\n") };
     };
-    return { ...p, sync, cli };
+    const test = () => runPassed(cli(["run", "test", "--task", sync, "--", "node -e 0"]));
+    const finish = () => cli(["task", "done", sync]);
+    return { ...p, sync, cli, test, finish };
   }
 
   it("a sync task that merges main cleanly and passes its checks reaches done with no agent-written self-check", async () => {
     const p = await held();
     mergeMain(p, "b");
-    await runPassed(p.cli(["run", "test", "--task", p.sync, "--", "true"]));
-    const r = await p.cli(["task", "done", p.sync]);
+    await p.test();
+    const r = await p.finish();
     expect(r.code, r.err).toBe(0);
     expect(p.ledger.getTask(p.sync)!.status).toBe("done");
-    expect(selfCheck(p.ledger, p.sync)?.doneWhen).toEqual([{ text: SYNC_DONE_WHEN, proof: expect.stringMatching(/is in [0-9a-f]{10}, and run #\d+ \(true\) passed on it/) }]);
+    expect(selfCheck(p.ledger, p.sync)).toMatchObject({ byOrchid: true, doneWhen: [{ text: SYNC_DONE_WHEN, proof: expect.stringMatching(/is git's own clean merge of main \([0-9a-f]{10}\) into [0-9a-f]{10}, and run #\d+ \(node -e 0\) passed on it/) }] });
     expect(p.ledger.eventsSince(0, "task.selfcheck").at(-1)).toMatchObject({ actor: "supervisor", payload: { task: p.sync } });
-  });
+  }, SYNC_BUDGET);
 
   it("one whose checks fail, or that did not merge main in, stays held", async () => {
     const p = await held();
     // Main not merged in, checks pass on the old head: held, saying what is missing.
-    await runPassed(p.cli(["run", "test", "--task", p.sync, "--", "true"]));
-    const unmerged = await p.cli(["task", "done", p.sync]);
+    await p.test();
+    const unmerged = await p.finish();
     expect(unmerged.code).toBe(1);
-    expect(unmerged.err).toMatch(/main \([0-9a-f]{12}\) is not merged into [0-9a-f]{10} yet: merge it in and run the checks again/);
+    expect(unmerged.err).toMatch(/main \([0-9a-f]{10}\) is not merged into [0-9a-f]{10} yet: merge it in and run the checks again/);
     // Merged, but its checks fail on the merged commit: held by the evidence gate.
     mergeMain(p, "b");
     await p.cli(["run", "test", "--task", p.sync, "--", "false"]);
-    const failing = await p.cli(["task", "done", p.sync]);
+    const failing = await p.finish();
     expect(failing.code).toBe(1);
     expect(failing.err).toMatch(/has no passing run on [0-9a-f]{10}/);
     expect(p.ledger.getTask(p.sync)!.status).not.toBe("done");
     expect(selfCheck(p.ledger, p.sync)).toBeUndefined();
-  });
+  }, SYNC_BUDGET);
+
+  it("a forged local main branch or a tag shadowing main's short id in the worker's clone does not count as main merged in", async () => {
+    const p = await held();
+    const short = p.sync.slice(-12);
+    git(p.place("b"), "branch", "-f", "main", "HEAD");
+    git(p.place("b"), "tag", short, "HEAD");
+    await p.test();
+    const r = await p.finish();
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/main \([0-9a-f]{10}\) is not merged into/);
+    expect(selfCheck(p.ledger, p.sync)).toBeUndefined();
+  }, SYNC_BUDGET);
+
+  it("a passing `true` is not the project's tests: held until the test command passes on the merged commit", async () => {
+    const p = await held();
+    mergeMain(p, "b");
+    await runPassed(p.cli(["run", "test", "--task", p.sync, "--", "true"]));
+    const r = await p.finish();
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("no passing run of the project's test command (`npm test`)");
+    expect(selfCheck(p.ledger, p.sync)).toBeUndefined();
+    // The counterpart: the project's test command passes there, and Orchid records it.
+    await p.test();
+    expect((await p.finish()).code).toBe(0);
+  }, SYNC_BUDGET);
+
+  it("a sync with an extra edit needs the worker's own self-check, beside the clean merge Orchid vouches for", async () => {
+    const p = await held();
+    mergeMain(p, "b");
+    p.commit("b", { "b.txt": "b, and an edit nobody reviewed\n" });
+    await p.test();
+    const r = await p.finish();
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/is not git's own merge of main \([0-9a-f]{10}\) into [0-9a-f]{10}: it changes more than that merge does/);
+    expect(r.err).toContain(`orchid task selfcheck ${p.sync} --file -`);
+    expect(selfCheck(p.ledger, p.sync)).toBeUndefined();
+  }, SYNC_BUDGET);
+
+  it("a merge whose conflict the worker resolved needs the worker's own self-check", async () => {
+    const p = await project(["a", "b"], { release: { enabled: false, checks: ["npm test"] } });
+    const a = p.commit("a", { "lib.js": "export const f = () => 2;\n" });
+    await p.done("A1");
+    expect(landLocally(p.env, "a", a)).toMatchObject({ merged: true });
+    const b = p.commit("b", { "lib.js": "export const f = () => 3;\n" });
+    await p.done("B1");
+    approveLanding(p.ledger, "b", b);
+    landApproved(p.env);
+    const sync = `b-sync-${p.main().slice(0, 12)}`;
+    p.ledger.updateTask(sync, { status: "verifying" });
+    git(p.place("b"), "fetch", "-q", "origin", "main");
+    git(p.place("b"), "-c", "user.name=w", "-c", "user.email=w@x", "merge", "-q", "--no-edit", "-X", "ours", "FETCH_HEAD");
+    const cli = async (argv: string[]) => {
+      const err: string[] = [];
+      const code = await runCli(argv, { cwd: p.place("b"), env: testEnv({ ORCHID_ROLE: "worker", ORCHID_TASK_ID: sync }), out: () => {}, err: (t) => err.push(t), echoRuns: false });
+      return { code, err: err.join("\n") };
+    };
+    await runPassed(cli(["run", "test", "--task", sync, "--", "node -e 0"]));
+    const r = await cli(["task", "done", sync]);
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/conflicts in lib\.js, and Orchid does not vouch for how a conflict was resolved/);
+    expect(selfCheck(p.ledger, sync)).toBeUndefined();
+  }, SYNC_BUDGET);
+
+  it("keeps a self-check the worker recorded, even an incomplete one, beside the clean merge Orchid records for", async () => {
+    const p = await held();
+    mergeMain(p, "b");
+    await p.test();
+    const mine = { doneWhen: [], failureModes: [{ text: "the worker's own note", proof: "" }], docPromises: [], commit: git(p.place("b"), "rev-parse", "HEAD") };
+    recordSelfCheck(p.ledger, p.sync, mine, "w1");
+    const r = await p.finish();
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(`orchid task selfcheck ${p.sync} --file -`);
+    expect(selfCheck(p.ledger, p.sync)).toMatchObject(mine);
+    expect(selfCheck(p.ledger, p.sync)?.byOrchid).toBeUndefined();
+  }, SYNC_BUDGET);
+
+  it("a task with a sync-form id that Orchid did not make never gets Orchid's self-check", async () => {
+    const p = await held();
+    // As if adopted into the stream: the id has the form, but Orchid's note is not there.
+    const id = `b-sync-${"0123456789ab"}`;
+    p.ledger.addTask({ id, title: "Looks like a sync", status: "verifying", stream_id: "b" });
+    mergeMain(p, "b");
+    await runPassed(p.cli(["run", "test", "--task", id, "--", "node -e 0"]));
+    const r = await p.cli(["task", "done", id]);
+    expect(r.code).toBe(1);
+    expect(r.err).not.toContain(SYNC_DONE_WHEN);
+    expect(selfCheck(p.ledger, id)).toBeUndefined();
+  }, SYNC_BUDGET);
 });
