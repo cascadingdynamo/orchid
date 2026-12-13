@@ -33,9 +33,10 @@ the same line, and two refused a line written exactly as their own advice said.
     simple command);
   - an assignment before a command (`IFS= read -r l`, `while IFS= read -r l`) lasts for that command
     only and is allowed, except before a POSIX special builtin, where POSIX mode keeps it;
-  - `set` only with options that change no word, variable or assignment (`-e`, `-u`, `-x`, `-v`,
-    `-o pipefail|errexit|nounset|xtrace|verbose`): the everyday `set -euo pipefail` header. This is the
-    one widening of the review's starting list, made so round 1's `set -e` lines keep running.
+  - `set` only with options that change no word, variable or assignment: the everyday `set -euo pipefail`
+    header, made so round 1's `set -e` lines keep running. Round 2 listed `-x`, `-v` and xtrace here too;
+    round 3 took `-x`/xtrace out of the steady set (PS4 runs code before every traced command), and the
+    steady set is now `-e`, `-u`, `-o pipefail|errexit|nounset`.
   Anything else makes the line unsteady, and then every variable it sets is unknown, as before #634: a
   function (any form), trap (any, EXIT included, for now), alias, unalias, enable, hash, source, eval,
   coproc, other `set` options, `shopt`, `wait -p`, `exec` with a redirect or `{var}`, a lasting IFS
@@ -106,6 +107,50 @@ the same line, and two refused a line written exactly as their own advice said.
   `time` or `command` is no longer followed either. The refusal names the construct and advises the path written out or the line as
   a script. A refusal on a line with a trap and no variable says so: "Orchid can't place the files this
   line writes on a line with a trap (`trap`)".
+- **One option reader, names after quote removal** (#648 review 4). Security review 4 found that the
+  steady rules and `assignedVariables` each read a builtin's options from the word's text, and bash reads
+  them otherwise: `printf "$(echo -v)" d x` assigns d (an option word bash works out when it runs);
+  `export -p d=x` and `readonly -p d=x` still assign (only declare, typeset and local -p print, bash's
+  setattr.def); `getopts -- b d` skips the `--` and assigns d. And PS4, BASH_CMDS, BASH_ALIASES and
+  CDPATH were matched in the raw line, so `P"S4"`, `P\S4`, `BASH_"CMDS[cat]"` and `C"DPATH"` slipped by.
+  - `builtinArgs` (walk.ts) is the one reader of an assigning builtin's leading options (declare,
+    typeset, local, export, readonly, unset, read, printf, mapfile, getopts, each with bash 5.3's option
+    letters); `assignedVariables` and `steadyLine` both ask it, so what is counted as assigned is what
+    the grammar judges.
+  - `namesText` (walk.ts) is a line after quote removal: line continuations dropped, `$'...'` decoded,
+    quotes and backslashes removed. The walk refuses PS4, BASH_CMDS and BASH_ALIASES there ("remaps"),
+    and CDPATH there makes relative cds unknown and the line unsteady. It only over-matches.
+  - On a steady line an assigning builtin needs literal option words and literal plain names
+    (steadyName: no special, SHELL_READS, BASH*, PS*), options from bash's own set minus those that
+    change what is assigned (`-n`, `-i`, `-a`/`-A`, `-I`); a value may expand (`export FOO="$PWD"`).
+    printf's first word must be literal (it may otherwise be `-v`); `printf -v NAME` and getopts count
+    NAME through the shared reader.
+  - `$TMPDIR` under `set -x`: the gate stays open only where PS4 can't be assigned on the line. PS4
+    named anywhere after quote removal stops the walk; every assigning builtin's names are read
+    literally; and a printf whose first word expands shuts the gate when the line traces.
+  Departure from the controller's round-4 decision as written, by the owner's decision: the decision
+  allowed an assigning builtin on a steady line only with every word literal and options from a short
+  list (read: -r; the others none; no `--`), and made `printf -v` and getopts unsteady. Checked against
+  main (e93637ed), that refuses lines main runs: main follows a `$(mktemp -d)` or `$TMPDIR/...`
+  variable for the "holds no work" check on any line, so `export FOO="$PWD"; d=$(mktemp -d); printf x >
+  "$d/a"`, `read -p x a; d=$(mktemp -d); ...`, `declare -r X=1; ...`, `local -r x=1; ...`, `unset -v
+  FOO; ...` and `printf -v x %s 1; d=$(mktemp -d); ...` ran there and would be refused. Literal option
+  words and names close every hole of the review just as well, since bash assigns only the names it
+  reads, after quote removal.
+  Two lines main runs are refused, each for a reason:
+  - `d=$(mktemp -d); printf "$fmt" a > "$d/x"`: a printf whose first word expands may be `-vd` (or
+    `-v` before d), the shape of review 4's first hole; main has that hole in sandboxed mode. Writing
+    the format literally (`printf '%s' "$fmt"`) runs.
+  - `declare -i n=1; echo x > "$TMPDIR/x"` (from round 3): every later assignment to an `-i` name is
+    evaluated as arithmetic, which may assign TMPDIR from a value the line reads (`read n`).
+  Also from correctness review 4: a variable holding a value the reader doesn't follow (`v=$(node -v)`)
+  no longer costs the line its `$TMPDIR`; `time` and `command -v` are read through to the command they
+  run; a glob in `test`/`[` counts only where it may become `-v` or `-R`; a PATH prefix on one command
+  no longer makes `$TMPDIR` unknown (a bare or exported PATH still does, and a `$(mktemp)` folder after
+  it); a redirect on a `{ }`, loop, if or case matters only where its body has a `cd` (a `( )` body runs
+  in a child shell); the `set -x` refusal names `set -x`. The sandboxed line's check now reads a program's
+  word through the variables the line makes known (`knownWord`), so `f=ROOT/a.ts; sed -i s/a/b/ "$f"` gets
+  the answer of `sed -i s/a/b/ ROOT/a.ts`.
 - **An empty unquoted word** (#648 review 2): a mktemp folder that may be empty, used as a whole
   unquoted word outside a cd (`cp x.py a.ts $d`), drops out and shifts the words after it, so it is
   never followed there (unless surely filled, `d=$(mktemp -d) && ...`). Quoted, `"$d"` stays a word.
@@ -157,6 +202,14 @@ the same line, and two refused a line written exactly as their own advice said.
   restricted-mode refusal no longer advises `"$TMPDIR/<name>"`, which restricted mode refuses.
 
 ## Guards
+
+- #648 review 4: refusal-advice.test.ts "one option reader and names after quote removal" puts every
+  security-review-4 line (printf's option word, `export -p`/`readonly -p`, `getopts --`, PS4, BASH_CMDS,
+  BASH_ALIASES and CDPATH spelled with quotes, backslashes, `$'...'` or a line continuation) beside its
+  legitimate counterpart through the unsandboxed hook, the sandboxed supervisor and restricted mode, and
+  checks that the correctness-review-4 lines run; write-target.test.ts checks that `assignedVariables`
+  and the reader agree on what each builtin assigns, and what `namesText` and the walk make of each
+  spelling. The advice property test judges each distinct line once and states its time budget.
 
 - #648 review 3: every security-review-3 line (the five classes and the pre-existing ones) is a
   must-refuse line beside its legitimate counterpart (refusal-advice.test.ts, "only the shell changes its
