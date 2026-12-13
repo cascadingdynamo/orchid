@@ -17,7 +17,8 @@ The test stays in the suite. If you cannot make it happen after an honest try, s
 **Check before close.** `orchid task checklist <task>` prints the proof to re-run and every
 point of the issue. In the worktree Orchid made for you on the default branch (registered with
 `orchid agent register --role worker --kind reviewer --verify <task>`; you stay inside it),
-re-run the proof, then check each point against what the code really does. Write the report in
+re-run the proof through the queue, in the background (`orchid run test --task <id> -- <command>`;
+a bare test command leaves no record and is flagged), then check each point against what the code really does. Write the report in
 the shape the checklist prints: under `## Proof`, the command you ran `=>` what it printed; under
 `## Checklist`, `- [x] <point> => <evidence>` for a point that holds, `- [ ] <point> => <what is wrong>`
 for one that does not. Record it on stdin, with no file to save:

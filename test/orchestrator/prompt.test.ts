@@ -5,6 +5,7 @@ import { loadConfig } from "../../src/config.js";
 import { OWNER_ONLY } from "../../src/authority/owner-only.js";
 import { buildOrchestratorPrompt, mechanismRules } from "../../src/orchestrator/prompt.js";
 import { orchidRoot } from "../../src/update/update.js";
+import { wrapAdvice, wrappedRun } from "../../src/jobs/kinds.js";
 import { workerPrompt } from "../../src/supervisor/workers.js";
 import type { Agent } from "../../src/ledger/ledger.js";
 import { git, tempRepo, testProject } from "../helpers.js";
@@ -102,6 +103,17 @@ describe("mechanisms earn their place (#103, rules 1-3; #140, the owner's princi
     expect(brief).toContain("Before changing anything, run the project's tests through the queue on your worktree");
     expect(brief).toContain("A red start is fixed first, or reported");
     expect(brief).toContain("The Done when lines were fixed when the task was planned: attach proof to each, never reword, drop or weaken one");
+  });
+
+  it("guard: every checking brief names the wrapped test command, from the same wording as the worker line (#636)", () => {
+    const repo = tempRepo();
+    // The worker line and the unwrapped_run advice come from wrappedRun; the static briefs must say the same.
+    expect(flat(prompt(repo))).toContain(`go through \`${wrappedRun("orchid")}\``);
+    for (const f of ["reviewer.md", "verifier.md"]) {
+      expect(flat(readFileSync(path.join(orchidRoot(), "plugin", "agents", f), "utf8")), f).toContain(wrappedRun("orchid", "test"));
+    }
+    expect(flat(readFileSync(path.join(orchidRoot(), "plugin", "agents", "blind-reviewer.md"), "utf8"))).toContain(wrappedRun("orchid", "test", null));
+    expect(wrapAdvice("npm test", "test", "orchid", "T3")).toContain(wrappedRun("orchid", "test", "T3", "npm test"));
   });
 
   it("the implementer brief carries the same rules", () => {

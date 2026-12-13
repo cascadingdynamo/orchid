@@ -21,6 +21,7 @@ import { LINE_BREAK, readText } from "../text/lines.js";
 import { bashPrograms } from "../supervisor/permissions.js";
 import { READ_ONLY_NAMES } from "../supervisor/readonly.js";
 import { roadmapPath } from "../authority/owner-files.js";
+import { wrappedRun } from "../jobs/kinds.js";
 
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 
@@ -146,7 +147,7 @@ function bashLines(cmd: string, config: OrchidConfig): string[] {
     `- Bash runs only ${bashPrograms(config, "orchestrator").join(", ")} (orchestratorBash in orchid.config.json) and the read-only`,
     `  ${READ_ONLY_NAMES.join(", ")} (with safe arguments; find without -exec), joined with \`&&\` or \`;\` and piped into read-only`,
     "  programs. Orchid refuses a whole line for one word, and then none of it runs: run a command on its own when it might be refused.",
-    `  Check for a tool with \`which <tool>\`; versions, builds and installs are a worker's job (\`${cmd} run <kind> --task <id> -- <command>\`).`,
+    `  Check for a tool with \`which <tool>\`; versions, builds and installs are a worker's job (\`${wrappedRun(cmd)}\`).`,
     "  No `$VAR`, `$( )`, subshells or loops (a sandboxed worker may use them); `node --version` runs. Put text that holds backticks or `$` in single quotes",
     "  (`stream note s 'use `name(args)`'`); in double quotes bash would run it.",
     "  Write file globs as `./*`, not `*`, and put `--` before file names (`grep -n foo -- ./*.ts`): bash puts each file a glob",
@@ -271,7 +272,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
     `- \`${cmd} status\` shows the current state at any time.`,
     ...bashLines(cmd, config),
     `- Read an issue with \`${cmd} issues show <n>\` and a pull request with \`${cmd} pr show <n>\`; agents never run gh, glab or tea.`,
-    `- Tests, builds and checks go through \`${cmd} run <kind> --task <id> -- <command>\` (kinds: ${Object.keys(config.jobKinds).join(", ")}),`,
+    `- Tests, builds and checks go through \`${wrappedRun(cmd)}\` (kinds: ${Object.keys(config.jobKinds).join(", ")}),`,
     "  which waits for a free slot on this machine and records the result as the task's evidence. Tell every",
     "  worker this, and to start it with the Bash tool's background option: a busy queue outlasts a Bash call.",
   );

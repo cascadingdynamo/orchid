@@ -14,7 +14,8 @@ import { LINE_BREAK } from "../text/lines.js";
  *   most (`orchid warn report`).
  * - Each warning is shown once per task, rule and spot. The spot is a hash of the code or text
  *   it is about, so the warning comes back when that code changes. A fresh agent on the same
- *   task sees the earlier reason instead of the warning.
+ *   task sees the earlier reason instead of the warning. Once a reason is accepted, the stream's
+ *   later tasks are not warned again for the same rule, file and spot (#636).
  * - A check that runs again (the done gate on a new head commit, a move tried again) settles its
  *   earlier warnings: one whose finding is gone is resolved and drops out of the open list, so
  *   fixed findings need no reason (the first real run had agents give 1,206 reasons, mostly for
@@ -49,9 +50,20 @@ export interface StoredWarning extends WarningInput {
 const KEY = (id: string) => `warning:${id}`;
 const INDEX = "warnings.index";
 
+const spotHash = (w: WarningInput) => createHash("sha1").update(w.spot ?? w.message).digest("hex");
+
 export function warningId(w: WarningInput): string {
-  const spot = createHash("sha1").update(w.spot ?? w.message).digest("hex");
-  return "W" + createHash("sha1").update([w.task ?? "-", w.rule, w.file ?? "-", spot].join("\0")).digest("hex").slice(0, 6);
+  return "W" + createHash("sha1").update([w.task ?? "-", w.rule, w.file ?? "-", spotHash(w)].join("\0")).digest("hex").slice(0, 6);
+}
+
+/**
+ * Where a reason given on one task also covers the stream's later tasks (#636): keyed by the
+ * stream, rule, file and spot (the text the finding is about, not its line number, which shifts
+ * when lines above change). A task outside any stream has none, so its reasons stay its own.
+ */
+function acceptedKey(ledger: Ledger, w: WarningInput): string | undefined {
+  const stream = w.task ? ledger.getTask(w.task)?.stream_id : undefined;
+  return stream ? `warning.accepted:${stream}:${createHash("sha1").update([w.rule, w.file ?? "-", spotHash(w)].join("\0")).digest("hex")}` : undefined;
 }
 
 export function getWarning(ledger: Ledger, id: string): StoredWarning | undefined {
@@ -83,6 +95,9 @@ export function formatWarning(w: StoredWarning, hookCommand = "orchid"): string 
 export function raiseWarning(ledger: Ledger, w: WarningInput, options: { agent?: string; hookCommand?: string } = {}): { id: string; show?: string } {
   const id = warningId(w);
   const known = getWarning(ledger, id);
+  // A reason accepted earlier in this stream for the same rule, file and text: not a new event.
+  const accepted = known ? undefined : acceptedKey(ledger, w);
+  if (accepted && ledger.getSetting(accepted)) return { id };
   // A resolved finding that is back is a new warning: its old reason was about code that changed since.
   if (!known || known.resolvedAt) {
     const stored: StoredWarning = { ...w, id, at: new Date().toISOString() };
@@ -160,6 +175,8 @@ export function acknowledge(ledger: Ledger, id: string, reason: string, by: stri
   if (line.length < 8) throw new Error("Give a real reason, in one line: why is going ahead right here?");
   const done: StoredWarning = { ...w, reason: line, by, reasonAt: new Date().toISOString() };
   ledger.setSetting(KEY(id), JSON.stringify(done));
+  const accepted = acceptedKey(ledger, w);
+  if (accepted) ledger.setSetting(accepted, id);
   ledger.logEvent("warning.overridden", { id, rule: w.rule, task: w.task ?? null, reason: line }, by);
   return done;
 }

@@ -25,6 +25,26 @@ describe("the warn-mode standard", () => {
     l.close();
   });
 
+  it("guard: a reason accepted in a stream covers that text for the stream's later tasks, and nothing else (#636)", () => {
+    const l = new Ledger(path.join(tempDir(), "orchid.db"));
+    l.addStream({ id: "s1", lane: "fix" });
+    l.addStream({ id: "s2", lane: "fix" });
+    for (const [id, stream] of [["T1", "s1"], ["T2", "s1"], ["T3", "s1"], ["T9", "s2"]] as const) l.addTask({ id, title: id, stream_id: stream });
+    const first = raiseWarning(l, W, { agent: "a1" });
+    acknowledge(l, first.id, "the bug number is the why here", "a1");
+    // The same text on the stream's next tasks, even after lines above moved it: one warning in all.
+    expect(raiseWarning(l, { ...W, task: "T2" }, { agent: "a2" }).show).toBeUndefined();
+    expect(raiseWarning(l, { ...W, task: "T3", line: 9 }, { agent: "a3" }).show).toBeUndefined();
+    expect(l.listEvents({ kind: "warning.raised" })).toHaveLength(1);
+    expect(openWarnings(l, "T2")).toEqual([]);
+    // Strict otherwise: a changed line, another file, another rule, another stream are each warned.
+    expect(raiseWarning(l, { ...W, task: "T2", spot: "// updated to fix the other bug" }, { agent: "a2" }).show).toMatch(/^Orchid warning/);
+    expect(raiseWarning(l, { ...W, task: "T2", file: "src/b.ts" }, { agent: "a2" }).show).toMatch(/^Orchid warning/);
+    expect(raiseWarning(l, { ...W, task: "T2", rule: "docs" }, { agent: "a2" }).show).toMatch(/^Orchid warning/);
+    expect(raiseWarning(l, { ...W, task: "T9" }, { agent: "a9" }).show).toMatch(/^Orchid warning/);
+    l.close();
+  });
+
   it("holds an agent's move at a warning until it gives a reason; the owner goes ahead with a note", async () => {
     const repo = tempRepo();
     const out: string[] = [];
