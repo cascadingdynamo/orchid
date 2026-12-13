@@ -358,10 +358,11 @@ export async function startDaemon(options) {
             const claimLedger = new Ledger(dbFile, { root: entry.root, actor: "supervisor" });
             // A daemon from before the claim row names itself only in supervisor.json: beside one, refuse too,
             // unless the claim proves that same daemon gone (supervisor.json is judged by pid alone off Linux).
+            // A live claim holder is the one named: supervisor.json may still name a dead daemon's reused pid until the holder writes its own.
             const lock = supervision(path.join(entry.root, ".orchid"));
             let claim;
             try {
-                claim = lock.running && lock.pid > 0 && lock.pid !== process.pid && !claimProvesGone(claimLedger, lock.pid) ? { other: lock } : claimDaemon(claimLedger);
+                claim = lock.running && lock.pid > 0 && lock.pid !== process.pid && !claimProvesGone(claimLedger, lock.pid) ? { other: claimHolder(claimLedger) ?? lock } : claimDaemon(claimLedger);
             }
             finally {
                 claimLedger.close();

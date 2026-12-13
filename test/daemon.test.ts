@@ -8,7 +8,7 @@ import { FakeChatClient } from "../src/discord/fake.js";
 import { FakeSessionRunner } from "../src/supervisor/fake.js";
 import { Account, accountFromEnv } from "../src/streams/account.js";
 import { usageReadings, type SavedReading } from "../src/streams/usage.js";
-import { tempDir, tempRepo, testLedger } from "./helpers.js";
+import { NO_SUCH_PID, tempDir, tempRepo, testLedger } from "./helpers.js";
 import { spawn } from "node:child_process";
 import { DAEMON_CLAIM } from "../src/authority/daemon-claim.js";
 import { WORKER_STARTING } from "../src/supervisor/workers.js";
@@ -349,6 +349,42 @@ describe("daemon", () => {
     } finally {
       other.kill();
       await exited;
+    }
+  });
+
+  it("guard: claimProvesGone never waves a live daemon past supervisor.json (#274)", async () => {
+    const a = tempRepo();
+    const runner = new FakeSessionRunner();
+    await (await startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} })).stop();
+    const orchidDir = path.join(a, ".orchid");
+    const db = path.join(orchidDir, "orchid.db");
+    const live = () => {
+      const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+      return { child, exited: new Promise((r) => child.once("exit", r)) };
+    };
+    const claimFor = (pid: number, start: string) => {
+      const l = testLedger(db);
+      l.setSetting(DAEMON_CLAIM, JSON.stringify({ pid, host: os.hostname(), start, token: "ab12" }));
+      l.close();
+    };
+    const other = live();
+    const holder = live();
+    try {
+      // supervisor.json names a live daemon, by pid alone, as macOS and Windows record it.
+      writeSupervisorLock(orchidDir, { pid: other.child.pid!, token: null, discord: false, at: new Date().toISOString() });
+      // The claim names that same daemon, with its real start: it is not gone.
+      claimFor(other.child.pid!, processStart(other.child.pid!) ?? "");
+      await expect(startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} })).rejects.toThrow(refusal(other.child.pid!));
+      // The claim names a different, dead pid: it proves nothing about supervisor.json's daemon (one from before the claim row).
+      claimFor(NO_SUCH_PID, "");
+      await expect(startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} })).rejects.toThrow(refusal(other.child.pid!));
+      // A live claim holder whose supervisor.json is not written yet: the advice names the holder, not supervisor.json's pid.
+      claimFor(holder.child.pid!, processStart(holder.child.pid!) ?? "");
+      await expect(startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} })).rejects.toThrow(refusal(holder.child.pid!));
+    } finally {
+      other.child.kill();
+      holder.child.kill();
+      await Promise.all([other.exited, holder.exited]);
     }
   });
 
