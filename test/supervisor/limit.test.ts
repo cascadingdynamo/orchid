@@ -200,7 +200,7 @@ describe("usage limit", () => {
     c.ledger.setSetting("paused", "1");
     await c.supervisor.start();
     expect(c.supervisor.state).toBe("paused");
-    expect(c.alerts[0]).toBe("Orchid is paused from a previous run: nothing runs until you resume. Stop Orchid, run `orchid resume`, and start it again.");
+    expect(c.alerts[0]).toBe("Orchid is paused from a previous run. Stop Orchid, run `orchid resume`, and start it again.");
     await c.supervisor.stop();
 
     const d = setup(() => {}, tempRepo());
@@ -280,7 +280,7 @@ describe("usage limit", () => {
     await waitFor(() => t.supervisor.state === "paused", "paused");
     expect(t.runner.sessions).toHaveLength(1);
     expect(t.alerts.join("\n")).not.toContain("Resumed after the usage limit");
-    expect(t.alerts.at(-1)).toBe("The usage limit is over, but Orchid is paused: nothing runs until you resume, and the interrupted tasks come first then.");
+    expect(t.alerts.at(-1)).toBe("The usage limit is over, but Orchid is paused: nothing runs until you send /orchid resume, and the interrupted tasks come first then.");
     expect(t.ledger.getTask("T1")!.status).toBe("paused");
     expect(JSON.parse(t.ledger.getSetting("paused.work")!)).toMatchObject({ pausedTasks: ["T1"] });
     expect(t.ledger.getSetting("usage.limit")).toBeUndefined();
