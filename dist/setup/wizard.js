@@ -61,7 +61,7 @@ async function wizardSteps(o, s) {
     o.out(formatChecks(machine.filter((c) => c.name !== "Discord")));
     const blocking = machine.filter((c) => c.level === "fail" && c.blocking);
     s.todo.push(...blocking.map((c) => `${c.name}: ${c.fix ?? c.detail}`));
-    // Node, git or the config: the project step needs them. Claude Code alone blocks only the plugin install.
+    // Node, git or the config: the project step needs them. Claude Code alone blocks only installing the plugin.
     if (blocking.some((c) => !CLAUDE_CHECKS.has(c.name)))
         return 1;
     const claudeReady = !blocking.length;

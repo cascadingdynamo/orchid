@@ -68,7 +68,7 @@ interface WizardState {
   todo: string[];
   /** The project step ran, so its checks are worth showing. */
   project: boolean;
-  /** The plugin install was left for a run with Claude Code ready. */
+  /** Installing the plugin was left for a run with Claude Code ready. */
   pluginLater: boolean;
   start: string;
 }
@@ -101,7 +101,7 @@ async function wizardSteps(o: WizardOptions, s: WizardState): Promise<number> {
   o.out(formatChecks(machine.filter((c) => c.name !== "Discord")));
   const blocking = machine.filter((c) => c.level === "fail" && c.blocking);
   s.todo.push(...blocking.map((c) => `${c.name}: ${c.fix ?? c.detail}`));
-  // Node, git or the config: the project step needs them. Claude Code alone blocks only the plugin install.
+  // Node, git or the config: the project step needs them. Claude Code alone blocks only installing the plugin.
   if (blocking.some((c) => !CLAUDE_CHECKS.has(c.name))) return 1;
   const claudeReady = !blocking.length;
   if (!claudeReady) o.out("\nClaude Code is not ready (marked ✗ above). Setup does the steps that don't need it now, and says what is left at the end.");
