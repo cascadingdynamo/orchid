@@ -134,7 +134,11 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   ] as const).map(([file, holds]) => ({ file, holds, why: "a glob source, or the text it names once mayExpandPastTilde said bash rewrites nothing in it but a leading ~ (an unmarked one is the home folder)" })),
   { file: "shell/write-target.ts", holds: 'return rel !== "" && !rel.startsWith("..")', why: "a resolved relative path" },
   { file: "shell/write-target.ts", holds: 'if (typeof word === "string" && /[*?[\\]{}~]/.test(word)) return false;', why: "text whose quoting is lost: any glob or ~ letter, quoted or not, is read as bash's, so the word is refused as a temp name (stricter than the source)" },
-  { file: "authority/destructive.ts", holds: "const globOnly = word !== undefined && !/[$`]/.test(word.text)", why: "advice only: which refusal text a word Orchid already couldn't place gets" },
+  // Cut review 4: what kind of command stops Orchid trusting $TMPDIR, for the instruction a refusal gives (advice only; the distrust itself is mayLink's).
+  { file: "shell/write-target.ts", holds: 'const makes = name === "ln" || (name === "cp" && words.slice(1).some((w) => /^-[a-zA-Z]*[sl]|^--(?:symbolic-)?link$/.test(w)))', why: "advice only: whether the cause makes a link (its instruction: copy instead)" },
+  { file: "shell/write-target.ts", holds: 'const fromTmp = name === "mv" && sources.slice(1, -1).some((s, k) => !words[k + 1]!.startsWith("-")', why: "advice only: whether an mv moves out of the temp folder (its instruction: cp, then rm); the source is read by namesTmpdir" },
+  { file: "authority/writes.ts", holds: 'files: args.slice(k).filter((a) => !literal(a) || !a.text.startsWith("-"))', why: "perl read as in place where Orchid can't be sure: every word that may be a file is one (a word bash works out counts)" },
+  { file: "authority/writes.ts", holds: 'if (c === "V" ? rest.startsWith(":") : /^t?[:=]/.test(rest)) break;', why: "perl's switch letters, in a word already checked literal (perlSwitches)" },
   // Cut review 2, P4: a word whose source says no expansion, starting with a literal ~, is a relative name: `./` keeps the next reader from taking it as home.
   { file: "authority/bash.ts", holds: "const problem = plain(alt.startsWith(`${LIT}~`) ? `./${globUnescape(alt)}` : globUnescape(alt));", why: "a glob source: a ~ marked literal is a folder named ~" },
   { file: "authority/bash.ts", holds: 'const p = expandPath(dir, word.text.startsWith("~") ? `./${word.text}` : word.text);', why: "reached only where mayExpand(word.source) said bash rewrites nothing: a leading ~ there is literal" },
@@ -142,7 +146,6 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   ...([
     'if (a.text === "--") {',
     'if (!a.text.startsWith("-") || a.text === "-") break;',
-    "if (t.slice(j + 1).includes(\"i\")) inPlace = `Orchid can't read perl's switches \\`${t}\\`, so it can't tell whether perl edits files in place.",
   ] as const).map((holds) => ({ file: "authority/writes.ts", holds, why: "perl's switch words, after a made word (one bash works out) is read as maybe -i: the rest are literal; any i in an unknown bundle is read as in place" })),
   { file: "supervisor/permissions.ts", holds: 'const absolute = (w: string) => w.startsWith("~")', why: "a glob source: an unmarked leading ~ is the home folder" },
   {

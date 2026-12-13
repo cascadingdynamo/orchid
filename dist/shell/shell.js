@@ -15,6 +15,8 @@
 import { globEscape, LIT } from "./glob.js";
 class ShellError extends Error {
 }
+/** Whether a `~` after this much of a word is where bash expands it: after the first `=` of `NAME=`, or a `:` after it. */
+export const afterAssignment = (before) => /^[A-Za-z_]\w*=(?:[^=]*:)?$/.test(before);
 const BREAK = " \t\n;&|()<>";
 const isBreak = (c) => c === undefined || BREAK.includes(c);
 const newWord = () => ({ text: "", quoted: false, expands: false, braces: false, pattern: false, source: "", substitutions: [] });
@@ -362,9 +364,10 @@ class Parser {
                 if (c === "[" && bracket < 0)
                     bracket = w.source.length;
                 // Bash expands a leading `~` only when its whole prefix up to the first `/` is unquoted: `~""/x`,
-                // `~"/x"`, `~\/x` and `~$U/x` keep it a letter (cut review 3, P1).
-                const quotedPrefix = c === "~" && this.pos === start && /['"\\$`]/.test(/^[^\s;&|()<>/]*/.exec(this.s.slice(this.pos + 1))[0]);
-                if (c === "~" && !quotedPrefix && (this.pos === start || /[=:]/.test(this.s[this.pos - 1])))
+                // `~"/x"`, `~\/x` and `~$U/x` keep it a letter (cut review 3, P1); bash drops `\⏎` first, so `~\⏎/x`
+                // is home (cut review 4). After `=` or `:` only in a word shaped like an assignment (`a=~/x`, not `sub/a:~b`).
+                const quotedPrefix = c === "~" && this.pos === start && /['"\\$`]/.test(/^[^\s;&|()<>/]*/.exec(this.s.slice(this.pos + 1).replace(/\\\n/g, ""))[0]);
+                if (c === "~" && !quotedPrefix && (this.pos === start || afterAssignment(this.s.slice(start, this.pos))))
                     w.pattern = true;
                 // LIT itself in the command is text, never a mark.
                 if (c === LIT || quotedPrefix)

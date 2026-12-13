@@ -281,9 +281,11 @@ describe("everyday lines through both checks, sandboxed (#598, #599)", () => {
       // advice.ts: each cause a refusal names comes with a fixed instruction; the line it means runs (cut review 3).
       ['f=a.ts; printf x > "$f"', '`$f` in `$f` is known only when the line runs: write the name out, under "$TMPDIR/" or in your worktree', 'f=a.ts; printf x > "$TMPDIR/a.ts"'],
       ["mkdir -p sub/d && cd sub/d && cat > a.md <<'E'\nx\nE\ncat > b.md <<'E'\ny\nE", "`cd sub/d` before it may fail, and the shell then stays where it was: join the cd to the write with &&", "mkdir -p sub/d && cd sub/d && cat > b.md <<'E'\ny\nE"],
-      ['cd "$TMPDIR"; printf x > u.txt', "join the cd to the write with &&", 'cd "$TMPDIR" && printf x > u.txt'],
+      ['cd sub; printf x > u.txt', "join the cd to the write with &&", "cd sub && printf x > u.txt"],
+      // A cd into the temp folder isn't joined to (#675): the file is named without it.
+      ['cd "$TMPDIR"; printf x > u.txt', 'name the file by its full path in your worktree, or as "$TMPDIR/<name>", not through the cd', 'printf x > "$TMPDIR/u.txt"'],
       ['cd "$(echo sub)" && cp a.ts b.ts', "write the cd's folder out", "cd sub && cp a.ts b.ts"],
-      ['export PATH="$PWD/bin:$PATH"; printf x > "$TMPDIR/a"', "run it as its own command, and the write as another", 'printf x > "$TMPDIR/a"'],
+      ['export PATH="$PWD/bin:$PATH"; printf x > "$TMPDIR/a"', "a separate command wouldn't keep what it sets, so drop the redirect and read the output", 'export PATH="$PWD/bin:$PATH"; printf x'],
       ["rm -f *.log", "name them: `rm a.log b.log`", "rm a.log b.log"],
       ["cp -t out a.ts", "with the folder last", "cp a.ts out/"],
       ["echo x | tee a.ts", "`tee -a`", "echo x | tee -a a.ts"],

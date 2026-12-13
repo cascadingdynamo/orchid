@@ -1,6 +1,6 @@
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
-import { braceWords, extglobAt, globEscape, globUnescape, LIT, mayExpand, mayStartWith, unmarked } from "../shell/glob.js";
+import { braceWords, extglobAt, globEscape, globUnescape, hasGlob, LIT, mayExpand, mayStartWith, unmarked } from "../shell/glob.js";
 import { mayHave, readings, settingValues, surelyHas, type ReadOption } from "../shell/options.js";
 import { flagOnlyWord, readOnlyProblem, sedOnlyPrints } from "../supervisor/readonly.js";
 import { remotePath, remoteWords } from "./remote.js";
@@ -915,29 +915,41 @@ function backups(file: Arg, suffix: Arg): Written[] {
   return [named, path.posix.join(path.posix.dirname(file.text), named)].map((text) => ({ text, source: mayExpand(file.source) ? `${globEscape(path.posix.dirname(text))}/*` : globEscape(text), link }));
 }
 
-/** Perl's switches that take the rest of their word (perlrun); only -e, -E, -I, -M and -m take the next word when nothing follows. */
-const PERL_REST = new Set(["e", "E", "I", "M", "m", "x", "C", "F", "d", "D", "V"]);
-const PERL_NEXT = new Set(["e", "E", "I", "M", "m"]);
-/** Perl's switches that take nothing (perlrun; -g is -0777 since 5.36). */
+/** A backup suffix that may be anything: a perl in-place edit Orchid can't read (perlSwitches). */
+const UNSURE_SUFFIX: Arg = { text: "$S", source: "$S" };
+
+/** Perl's switches that take nothing (perl.c moreswitches; -g is -0777 since 5.36). */
 const PERL_FLAGS = new Set([..."acfgnpsStTuUvwWXh"]);
 
 /**
- * perl's switches read as perl reads them (perlrun, cut review 2: `-0777pi` is in place): a bundle of
- * flags, `-0` and `-l` with their digits, `-i` with the rest of its word as the suffix, and the switches
- * that take a value. `inPlace`: the suffix source ("" for none), or a string where Orchid can't tell;
+ * perl's switches read only where Orchid can be sure (perl.c moreswitches; cut review 4, the controller's
+ * class fix): every word up to the script must be literal, and every letter one whose reading of the
+ * rest of its word is confirmed: flags; `-0` and `-l` with their digits; `-i` with the rest as the
+ * suffix; `-x`, `-C`, `-D`, `-F` take the rest; `-V` only with `:`, `-d` only with `[t]:` or `[t]=`
+ * (else the bundle goes on: `-Vpi`, `-dpi` are in place); `-e`, `-E`, `-I` the rest or the next word;
+ * `-M`, `-m` the rest. Anything else may be in place, as main read any `-i`: every later word that
+ * isn't plainly a switch is then an edited file, with a backup whose place can't be read (UNSURE).
  * `files`: the words after the switches and the script.
  */
-function perlSwitches(args: Arg[]): { inPlace?: Arg | string; files: Arg[] } {
-  let inPlace: Arg | string | undefined;
+function perlSwitches(args: Arg[]): { inPlace?: Arg; files: Arg[] } {
+  const literal = (a: Arg | undefined) => a !== undefined && !a.made && !mayExpand(a.source);
+  // A word bash works out that can't start with `-` ends the switches as a literal file does (`~/.bashrc`, `src/*.py`); a glob
+  // may vanish (nullglob), so it does only where the word after it would end them too.
+  const plainFile = (a: Arg): boolean => {
+    if (a.made || mayStartWith(a.source, "-")) return false;
+    const next = args[args.indexOf(a) + 1];
+    return !hasGlob(a.source) || next === undefined || (literal(next) ? !mayStartWith(next.source, "-") : plainFile(next));
+  };
+  // `_why` says what Orchid can't read, for whoever reads this code; the checks judge the files.
+  const unsure = (_why: string) => ({ inPlace: UNSURE_SUFFIX, files: args.slice(k).filter((a) => !literal(a) || !a.text.startsWith("-")) });
+  let inPlace: Arg | undefined;
   let script = false;
   let k = 0;
   for (; k < args.length; k++) {
     const a = args[k]!;
-    // A word bash works out before any script may itself be a switch, -i among them.
-    if (a.made) {
-      if (!script) inPlace = `\`${a.text}\` is known only when the line runs, and may be perl's -i, so Orchid can't tell whether perl edits files in place.`;
-      break;
-    }
+    // A word bash works out may be a switch, -i among them, or vanish and make the next one a switch.
+    if (!literal(a) && plainFile(a)) break;
+    if (!literal(a)) return unsure(`\`${a.text}\` is known only when the line runs, and may be or hide one of perl's switches`);
     if (a.text === "--") {
       k++;
       break;
@@ -946,27 +958,32 @@ function perlSwitches(args: Arg[]): { inPlace?: Arg | string; files: Arg[] } {
     const t = a.text;
     for (let j = 1; j < t.length; j++) {
       const c = t[j]!;
-      if (c === "0") j += /^(?:x[0-9a-fA-F]*|[0-7]*)/.exec(t.slice(j + 1))![0].length;
-      else if (c === "l") j += /^[0-7]*/.exec(t.slice(j + 1))![0].length;
+      const rest = t.slice(j + 1);
+      if (c === "0") j += /^(?:x[0-9a-fA-F]*|[0-7]*)/.exec(rest)![0].length;
+      else if (c === "l") j += /^[0-7]*/.exec(rest)![0].length;
       else if (c === "i") {
         // The suffix's glob source: past the source characters of `-...i`, each a letter or a marked one.
         let at = 0;
         for (let n = 0; n <= j; n++) at += a.source[at] === LIT ? 2 : 1;
         const source = a.source.slice(at);
-        inPlace = mayExpand(source) ? `\`${t}\` holds perl's backup suffix, and bash may rewrite it, so Orchid can't tell where perl writes the backup. Write the suffix out in quotes.` : { text: t.slice(j + 1), source };
+        if (mayExpand(source)) return unsure(`\`${t}\` holds perl's backup suffix, and bash may rewrite it`);
+        inPlace = { text: rest, source };
         break;
-      } else if (PERL_REST.has(c)) {
-        if (c === "e" || c === "E") script = true;
-        // `-F` takes its pattern only from its own word: `perl -F -i …` is in place (cut review 3).
-        if (j === t.length - 1 && PERL_NEXT.has(c)) k++;
+      } else if (c === "V" || c === "d") {
+        if (c === "V" ? rest.startsWith(":") : /^t?[:=]/.test(rest)) break;
+      } else if ("xCDF".includes(c)) break;
+      else if (c === "M" || c === "m") {
+        if (rest === "") return unsure(`\`-${c}\` takes its module from its own word`);
         break;
-      } else if (!PERL_FLAGS.has(c)) {
-        // A switch Orchid doesn't know: what follows it in the word may be anything, an `i` included.
-        if (t.slice(j + 1).includes("i")) inPlace = `Orchid can't read perl's switches \`${t}\`, so it can't tell whether perl edits files in place. Write each switch as its own word.`;
+      } else if (c === "e" || c === "E" || c === "I") {
+        if (c !== "I") script = true;
+        if (rest === "" && !literal(args[++k])) return unsure(`the word after \`${t}\` is known only when the line runs`);
         break;
-      }
+      } else if (!PERL_FLAGS.has(c)) return unsure(`Orchid doesn't read perl's switch \`-${c}\` in \`${t}\``);
     }
   }
+  // Without -e, the next word is the script: one bash works out may be a switch too.
+  if (!script && k < args.length && !literal(args[k]) && !plainFile(args[k]!)) return unsure(`\`${args[k]!.text}\` is known only when the line runs, and may be one of perl's switches`);
   return { ...(inPlace !== undefined ? { inPlace } : {}), files: args.slice(script ? k : k + 1) };
 }
 
@@ -974,7 +991,6 @@ function perlSwitches(args: Arg[]): { inPlace?: Arg | string; files: Arg[] } {
 function perlInPlace(args: Arg[]): Writes {
   const { inPlace, files } = perlSwitches(args);
   if (inPlace === undefined) return [];
-  if (typeof inPlace === "string") return inPlace;
   return inPlace.text === "" ? files : files.flatMap((f) => [f, ...backups(f, inPlace)]);
 }
 

@@ -88,10 +88,11 @@ const secretsAsk = (how, secrets) => ({ class: "ask", kind: "delete", what: `${h
 const nameThemOn = (shown, scope, here, writer, word) => {
     const head = `Orchid can't tell which files \`${shown.slice(0, 80)}\` deletes or writes over.`;
     const folder = /^rm\b.* ([\w.-][\w./-]*)\/\*$/.exec(shown)?.[1];
-    // A glob alone, its folder known: the files are listed, or the folder deleted.
-    const globOnly = word !== undefined && !/[$`]/.test(word.text) && here?.dirKnown;
-    if (word && here && !globOnly)
-        return refuse(`${head}${namedCauses({ ...here, target: word, ...(writer ? { writer: writer.join(" ") } : {}), ...(scope.targets ? { line: scope.targets } : {}) })}`);
+    const causes = word && here ? namedCauses({ ...here, target: word, ...(writer ? { writer: writer.join(" ") } : {}), ...(scope.targets ? { line: scope.targets } : {}), ...(scope.worktree ? { worktree: scope.worktree } : {}) }) : "";
+    // A delete whose only unknown is a glob, its folder known: the files are listed, or the folder deleted. Anything else names its causes.
+    const globOnly = /^rm\b/.test(shown) && here?.dirKnown && !/`[$`~]/.test(causes);
+    if (causes && !globOnly)
+        return refuse(`${head}${causes}`);
     return refuse(`${head} ${folder && !/^\.+$/.test(folder) ? `Delete the folder instead: \`rm -rf ${folder}\`.` : "List the files, then name them: `rm a.log b.log`."}`);
 };
 const refuse = (problem) => ({ class: "never", kind: "delete", problem });
@@ -448,7 +449,7 @@ export function destructiveCommand(command, scope) {
         // The session's own temp folder holds no work.
         const temp = holdsNoWork(r.target, targets);
         if (file === undefined && scope.unlisted && !temp)
-            found.push(refuse(`Orchid can't tell which file \`> ${r.target.text}\` empties.${namedCauses({ target: r.target, line: targets, dirKnown: at.dir !== UNKNOWN, ...(at.lastCd ? { cd: at.lastCd } : {}) })}`));
+            found.push(refuse(`Orchid can't tell which file \`> ${r.target.text}\` empties.${namedCauses({ target: r.target, line: targets, dirKnown: at.dir !== UNKNOWN, ...(at.lastCd ? { cd: at.lastCd } : {}), ...(scope.worktree ? { worktree: scope.worktree } : {}) })}`));
         const boundary = place(scope.worktree ?? scope.root);
         if (file && file !== LOOP && boundary !== undefined && within(boundary, file)) {
             const relp = path.relative(boundary, file).split(path.sep).join("/");

@@ -98,7 +98,7 @@ function redirectProblem(r, scope, cwd, disk) {
     if (scope.worktree && line?.linked)
         return `\`${r.op} ${target}\` may write through a link another command on this line makes, which Orchid can't follow before it is there. Run the command that makes the link on a line of its own first.`;
     return scope.worktree
-        ? `\`${r.op} ${target}\` writes ${file ? "outside your worktree" : "where Orchid cannot tell"}.${file ? "" : namedCauses({ target: r.target, dirKnown: cwd !== undefined, tmpOk: false })} Write files inside ${scope.worktree}, or drop the redirect and read the output.`
+        ? `\`${r.op} ${target}\` writes ${file ? "outside your worktree" : "where Orchid cannot tell"}.${file ? "" : namedCauses({ target: r.target, dirKnown: cwd !== undefined, tmpOk: false, ...(scope.worktree ? { worktree: scope.worktree } : {}) })} Write files inside ${scope.worktree}, or drop the redirect and read the output.`
         : `\`${r.op} ${target}\` writes a file. Drop the redirect and read the output, or write the file with the Write tool.`;
 }
 /** Why a command may not run; `program` is set only when the program itself isn't allowed (#495). */

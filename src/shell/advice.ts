@@ -1,45 +1,76 @@
+import { tryReal, within } from "../authority/real-path.js";
 import { globUnescape, LIT, textSource } from "./glob.js";
-import { namesTmpdir, type LineTargets } from "./write-target.js";
+import { namesTmpdir, type Distrust, type LineTargets } from "./write-target.js";
 
 /**
  * A refusal of a write Orchid can't place names every unknown part of the line, each with a short fixed
  * instruction (#648, the owner's decision after cut review 3). It never rewrites the command: a rewritten
- * line can do another job (empty a file, drop a command the rest needs). Each instruction's example runs
- * in every mode that shows it (test/authority/refusal-advice.test.ts); an instruction is a direction for
- * that cause, not a promise that the whole line then runs.
+ * line can do another job (empty a file, drop a command the rest needs). Each instruction's example, and
+ * the instruction followed on the lines it is given for, runs in every mode that shows it
+ * (test/authority/refusal-advice.test.ts). `PLACE` in an example stands for the worktree's full path.
  */
 export const INSTRUCTIONS = {
-  /** An expansion in the target; `tmp` where the mode lets a worker write `"$TMPDIR/..."`. */
   nameOut: { say: 'write the name out, under "$TMPDIR/" or in your worktree', examples: ['printf x > "$TMPDIR/u.txt"', "printf x > sub/u.txt"] },
   nameOutHere: { say: "write the name out, in your worktree", examples: ["printf x > sub/u.txt"] },
+  quotedDollar: { say: 'write "$TMPDIR/…" in double quotes for your temp folder', examples: ['printf x > "$TMPDIR/u.txt"'] },
   noDotDot: { say: "name the file without `..`", examples: ["printf x > sub/u.txt"] },
   joinCd: { say: "join the cd to the write with &&", examples: ["cd sub && printf x > u.txt"] },
   cdOut: { say: "write the cd's folder out", examples: ["cd sub && printf x > u.txt"] },
-  fromTop: { say: "name the file from your worktree's top", examples: ["printf x > sub/u.txt"] },
-  ownCommand: {
-    say: "run it as its own command, and the write as another (what it changes may not carry over to the write)",
-    examples: ['export PATH="$PWD/bin:$PATH"', 'printf x > "$TMPDIR/u.txt"'],
+  /** After a cd whose folder isn't a literal path inside the worktree: a place that doesn't depend on it. */
+  notThroughCd: { say: 'name the file by its full path in your worktree, or as "$TMPDIR/<name>", not through the cd', examples: ["printf x > PLACE/u.txt", 'printf x > "$TMPDIR/u.txt"'] },
+  fullPath: { say: "give the file's full path in your worktree, or drop the redirect and read the output", examples: ["printf x > PLACE/u.txt", "printf x"] },
+  keepState: {
+    say: "a separate command wouldn't keep what it sets, so drop the redirect and read the output, or write the file into your worktree by its full path",
+    examples: ["source x.sh && npm test", "PATH=./node_modules/.bin:$PATH npm test > PLACE/vt.log"],
   },
+  ownCommand: { say: "run it as its own command first, then the write", examples: ["mv README.md R.md", 'printf x > "$TMPDIR/u.txt"'] },
+  copyOut: { say: "copy it with cp, then delete the temp file with rm", examples: ['cp "$TMPDIR/p.py" sub/p.py && rm -f "$TMPDIR/p.py"'] },
+  noLinkMade: { say: "copy the file instead of making a link (a plain cp)", examples: ['cp a.ts "$TMPDIR/w6"'] },
   intoWorktree: { say: "write into your worktree instead", examples: ["mv x.py sub/x.py"] },
+  plainParts: { say: "write that part as plain commands", examples: ['printf x > "$TMPDIR/u.txt"'] },
   noLink: { say: "name a place in your temp folder that no link leads out of", examples: ['printf x > "$TMPDIR/u.txt"'] },
 } as const;
 
 export interface Refused {
   /** The word Orchid can't place. */
   target?: { text: string; source?: string };
-  /** The command that writes it, as lineTargets shows a command (its words joined): a cause that is this command isn't moved out. */
+  /** The command that writes it, as lineTargets shows a command (its words joined). */
   writer?: string;
   line?: LineTargets;
   /** Whether Orchid knows the folder the shell is in at the write, and the last cd before it. */
   dirKnown?: boolean;
-  cd?: { shown: string; folder?: { text: string; source: string } };
+  cd?: { shown: string; folder?: { text: string; source: string }; to?: string };
   /** Whether this mode lets a worker write `"$TMPDIR/..."` (restricted mode doesn't). */
   tmpOk?: boolean;
+  /** The worktree: a write is joined to a cd only where the cd leads inside it. */
+  worktree?: string;
 }
 
-/** Each part of a word bash works out when the line runs, as written; a head `$TMPDIR` the line trusts is not one. */
+/** The most causes a refusal lists; the rest are counted. */
+const MAX_CAUSES = 5;
+const UNTRUSTED = ", so Orchid can't trust `$TMPDIR` on this line";
+const cut = (s: string) => (s.length > 80 ? `${s.slice(0, 77)}...` : s);
+
+/** A word as written, near enough: its quoted (marked) runs in single quotes, so a quote that matters shows. */
+function asWritten(source: string): string {
+  let out = "";
+  let quoted = false;
+  for (let i = 0; i < source.length; i++) {
+    const marked = source[i] === LIT;
+    const c = marked ? source[++i]! : source[i]!;
+    if (marked !== quoted) out += "'";
+    quoted = marked;
+    out += marked && c === "'" ? "'\\''" : c;
+  }
+  return quoted ? `${out}'` : out;
+}
+
+/** Each part of a word bash works out when the line runs, as written; a head `$TMPDIR` is named by what stops Orchid trusting it. */
 function expansions(source: string, skipHead: boolean): string[] {
   const out: string[] = [];
+  // A tilde Orchid didn't mark a letter: `~+`, `~-`, a name, or a `~` after an assignment's `=` or `:`.
+  const tilde = /^~[+-]?/.exec(source) ?? /(?<=^[A-Za-z_]\w*=(?:[^=]*:)?)~/.exec(source);
+  if (tilde) out.push(tilde[0]);
   const re = /\$\{[^}]*\}|\$\([^)]*\)?|\$\w+|\$.|`[^`]*`?|[*?[{]/g;
   for (let m = re.exec(source); m; m = re.exec(source)) {
     if ((m.index > 0 && source[m.index - 1] === LIT) || (m.index === 0 && skipHead)) continue;
@@ -48,32 +79,58 @@ function expansions(source: string, skipHead: boolean): string[] {
   return [...new Set(out)];
 }
 
-/** Every unknown part of the line, each with its instruction, as one sentence starting with a space; "" for none. */
+/** The instruction for a command that stops Orchid trusting `$TMPDIR`; `self`: it is the command that writes. */
+function forDistrust(d: Distrust, self: boolean): string {
+  if (d.kind === "fromTmp") return INSTRUCTIONS.copyOut.say;
+  if (d.kind === "link") return INSTRUCTIONS.noLinkMade.say;
+  if (d.kind === "state") return INSTRUCTIONS.keepState.say;
+  if (d.kind === "unread") return INSTRUCTIONS.plainParts.say;
+  return self ? INSTRUCTIONS.intoWorktree.say : INSTRUCTIONS.ownCommand.say;
+}
+
+/** Every unknown part of the line, each with its instruction, as sentences starting with a space; "" for none. */
 export function namedCauses(r: Refused): string {
+  // Each cause with its instruction; causes that share an instruction are listed together, and it is said once.
   const parts: string[] = [];
   const nameOut = r.tmpOk === false ? INSTRUCTIONS.nameOutHere.say : INSTRUCTIONS.nameOut.say;
+  const source = r.target ? (r.target.source ?? textSource(r.target.text)) : "";
+  const shown = r.target ? `\`${cut(r.target.source && /[$`~*?[{]/.test(globUnescape(source)) ? asWritten(source) : r.target.text)}\`` : "";
+  const xs = r.target ? expansions(source, r.line !== undefined && namesTmpdir(r.target)) : [];
+  for (const x of xs) parts.push(`\`${x}\` in ${shown} is known only when the line runs: ${nameOut}`);
   if (r.target) {
-    const source = r.target.source ?? textSource(r.target.text);
-    const shown = `\`${r.target.text}\``;
-    // A head `$TMPDIR` is named below by what stops Orchid trusting it, where a line was read.
-    for (const x of expansions(source, r.line !== undefined && namesTmpdir(r.target))) parts.push(`\`${x}\` in ${shown} is known only when the line runs: ${nameOut}`);
+    if (source.includes(`${LIT}$`)) parts.push(`the \`$\` in ${shown} is quoted, so it names a folder called \`${r.target.text.split("/")[0]}\` here: ${INSTRUCTIONS.quotedDollar.say}`);
     if (globUnescape(source).split("/").includes("..")) parts.push(`\`..\` in ${shown} may lead out of the folder it starts in: ${INSTRUCTIONS.noDotDot.say}`);
   }
   // The shell's folder matters only to a relative name.
-  const relative = !r.target || !(namesTmpdir(r.target) || /^[/~]/.test(globUnescape(r.target.source ?? textSource(r.target.text))));
+  const relative = !r.target || !(namesTmpdir(r.target) || /^[/~]/.test(globUnescape(source)));
   if (r.dirKnown === false && relative) {
     const folder = r.cd?.folder;
-    const xs = folder ? expansions(folder.source, r.line !== undefined && namesTmpdir(folder)) : [];
-    for (const x of xs) parts.push(`\`${x}\` in \`${r.cd!.shown}\` is known only when the line runs: ${INSTRUCTIONS.cdOut.say}`);
-    if (r.cd && !xs.length) parts.push(`\`${r.cd.shown}\` before it may fail, and the shell then stays where it was: ${INSTRUCTIONS.joinCd.say}`);
-    if (!r.cd) parts.push(`Orchid can't tell which folder the shell is in here: ${INSTRUCTIONS.fromTop.say}`);
+    const cdXs = folder ? expansions(folder.source, r.line !== undefined && namesTmpdir(folder)) : [];
+    // Joined with &&, a cd leads where its folder does: only a literal folder inside the worktree is safe to write through (#675).
+    const inside = r.cd?.to !== undefined && r.worktree !== undefined && within(tryReal(r.cd.to) ?? r.cd.to, tryReal(r.worktree) ?? r.worktree);
+    for (const x of cdXs) parts.push(`\`${x}\` in \`${r.cd!.shown}\` is known only when the line runs: ${namesTmpdir(folder!) ? INSTRUCTIONS.notThroughCd.say : INSTRUCTIONS.cdOut.say}`);
+    if (r.cd && !cdXs.length) parts.push(`\`${r.cd.shown}\` before it may fail, and the shell then stays where it was: ${inside ? INSTRUCTIONS.joinCd.say : INSTRUCTIONS.notThroughCd.say}`);
+    if (!r.cd) parts.push(`Orchid can't tell which folder the shell is in here: ${INSTRUCTIONS.fullPath.say}`);
   }
-  // Every command that stops Orchid trusting `$TMPDIR`, where the write depends on it.
+  // Every command that stops Orchid trusting `$TMPDIR`, where the write depends on it; the writer itself
+  // only where nothing in its target is unknown already (writing the name out is then enough).
   if (r.target && (namesTmpdir(r.target) || r.dirKnown === false))
     for (const d of r.line?.distrusts ?? []) {
-      const what = d.command ? `\`${d.command.slice(0, 60)}\` ${d.why}` : d.why;
-      parts.push(`${what}, so Orchid can't trust \`$TMPDIR\` on this line: ${d.command && d.command === r.writer ? INSTRUCTIONS.intoWorktree.say : INSTRUCTIONS.ownCommand.say}`);
+      const self = d.command !== "" && d.command === r.writer;
+      if (self && xs.length) continue;
+      const what = d.command ? `\`${cut(d.command)}\` ${d.why}` : d.why;
+      parts.push(`${what}${UNTRUSTED}: ${forDistrust(d, self)}`);
     }
-  if (!parts.length && r.target && namesTmpdir(r.target)) parts.push(`\`${r.target.text}\` may lead out of your temp folder through a link: ${INSTRUCTIONS.noLink.say}`);
-  return parts.length ? ` Orchid can't place it. ${parts.map((p) => p[0]!.toUpperCase() + p.slice(1)).join(". ")}.` : "";
+  if (!parts.length && r.target && namesTmpdir(r.target)) parts.push(`${shown} may lead out of your temp folder through a link: ${INSTRUCTIONS.noLink.say}`);
+  if (!parts.length) return "";
+  const bySay = new Map<string, string[]>();
+  for (const p of parts.slice(0, MAX_CAUSES)) {
+    const at = p.lastIndexOf(": ");
+    const [cause, say] = [p.slice(0, at), p.slice(at + 2)];
+    bySay.set(say, [...(bySay.get(say) ?? []), cause]);
+  }
+  const once = (causes: string[]) => causes.map((c, i) => (i < causes.length - 1 && c.endsWith(UNTRUSTED) && causes[i + 1]!.endsWith(UNTRUSTED) ? c.slice(0, -UNTRUSTED.length) : c));
+  const listed = [...bySay].map(([say, causes]) => `${once(causes).join("; ")}: ${say}`).map((p) => p[0]!.toUpperCase() + p.slice(1));
+  const more = parts.length > MAX_CAUSES ? ` And ${parts.length - MAX_CAUSES} more like them.` : "";
+  return ` ${listed.join(". ")}.${more}`;
 }

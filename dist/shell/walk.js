@@ -483,7 +483,9 @@ const a0 = (args) => cdOperands(args)?.[0];
 function moveDir(name, args, at) {
     if (["cd", "pushd", "popd"].includes(name)) {
         const folder = a0(args);
-        at.lastCd = { shown: [name, ...args.map((a) => a.text)].join(" ").slice(0, 60), ...(folder?.dynamic ? { folder: { text: folder.text, source: sourceOf(folder) } } : {}) };
+        // `to`: where a literal folder leads by name, from a known place (advice.ts joins a write to the cd only inside the worktree).
+        const to = folder && !folder.dynamic && !folder.pattern && at.dir !== UNKNOWN && !/^[-~]/.test(folder.text) ? path.resolve(at.dir, folder.text) : undefined;
+        at.lastCd = { shown: [name, ...args.map((a) => a.text)].join(" ").slice(0, 60), ...(folder?.dynamic ? { folder: { text: folder.text, source: sourceOf(folder) } } : {}), ...(to ? { to } : {}) };
     }
     const tmp = a0(args) && at.targets ? tmpdirPlace(a0(args), at.targets) : undefined;
     const named = (a) => a === undefined

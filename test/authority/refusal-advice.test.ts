@@ -11,7 +11,7 @@ import { tempRepo } from "../helpers.js";
 import { budget } from "../time-budget.js";
 
 /** The causes a refusal names (advice.ts namedCauses): the text after "Orchid can't place it.", or "" for none. */
-const causes = (refusal: string): string => /Orchid can't place it\. ([\s\S]*)$/.exec(refusal)?.[1] ?? "";
+const causes = (refusal: string): string => /(?:empties|writes over|where Orchid cannot tell)\. ([\s\S]*)$/.exec(refusal)?.[1] ?? "";
 
 /**
  * #634: the command reader could not follow a safe write target, so it refused, twice on a line that
@@ -91,7 +91,8 @@ describe("one write-target reader (#634)", () => {
     expect(verdict('D=$(mktemp -d); printf x > "$D/x"')).toBeUndefined();
     // Row 3: a cd into the scratch folder, then writes on later lines, where the cd may have failed.
     const row3 = verdict('cd "$TMPDIR" && mkdir -p t && cd t\nprintf x > a/a.md');
-    expect(causes(row3!)).toContain(`\`cd t\` before it may fail, and the shell then stays where it was: ${INSTRUCTIONS.joinCd.say}`);
+    // The cd leads into the temp folder, not the worktree: joining the write to it isn't offered (#675).
+    expect(causes(row3!)).toContain(`\`cd t\` before it may fail, and the shell then stays where it was: ${INSTRUCTIONS.notThroughCd.say}`);
     expect(verdict('cd "$TMPDIR" && mkdir -p t && cd t && printf x > a.md')).toBeUndefined();
     expect(verdict('printf x > "sub/a.md"')).toBeUndefined();
   });
@@ -109,7 +110,7 @@ describe("one write-target reader (#634)", () => {
     // A bare PATH may change what every later command is: the refusal says so, and the advised split runs.
     const why = verdict('export PATH="$PWD/node_modules/.bin:$PATH"; vitest run > "$TMPDIR/vt4.log"');
     expect(why).toContain("`export PATH=$PWD/node_modules/.bin:$PATH` sets PATH");
-    expect(causes(why!)).toContain(INSTRUCTIONS.ownCommand.say);
+    expect(causes(why!)).toContain(INSTRUCTIONS.keepState.say);
     expect(verdict('vitest run > "$TMPDIR/vt4.log"')).toBeUndefined();
     // Where the writing command itself is the cause, running it on its own changes nothing: the worktree is the instruction.
     const self = verdict('mv x.py "$TMPDIR/x.py"');
@@ -281,6 +282,11 @@ describe("one write-target reader (#634)", () => {
       ["a substitution", () => ({ target: '"$TMPDIR/$(date +%s).txt"' })],
       ["..", (n) => ({ target: `"$TMPDIR/a/../${n}"` })],
       ["a link out of the temp folder", (n) => ({ target: `"$TMPDIR/out/${n}"` })],
+      // Cut review 4, MUST 4: the PR's own new refusals name their causes too.
+      ["a literal folder named $TMPDIR", (n) => ({ target: `'$TMPDIR/${n}'` })],
+      ["~+", (n) => ({ target: `~+/"${n}"` })],
+      ["a ~ after an assignment's =", (n) => ({ target: `foo=~/"${n}"` })],
+      ["a move out of the temp folder", (n) => ({ prefix: 'sort a.ts > "$TMPDIR/s.ts" && mv "$TMPDIR/s.ts" a.ts; ', target: tmp(n) })],
     ];
     const wrong: string[] = [];
     // Every instruction's example runs in every mode; the worktree-only ones in restricted mode too.
@@ -301,7 +307,7 @@ describe("one write-target reader (#634)", () => {
       let rest = text;
       for (const say of says) rest = rest.split(say).join("");
       if (rest === text) wrong.push(`no instruction (${where}): ${refusal}`);
-      for (const [, quoted] of rest.matchAll(/`([^`]+)`/g)) if (quoted !== "$TMPDIR" && !plain(refused).includes(quoted!)) wrong.push(`names \`${quoted}\`, which isn't on the line (${where}): ${refused} -> ${refusal}`);
+      for (const [, quoted] of rest.matchAll(/`([^`]+)`/g)) if (quoted !== "$TMPDIR" && !plain(refused).includes(plain(quoted!).replace(/\.\.\.$/, ""))) wrong.push(`names \`${quoted}\`, which isn't on the line (${where}): ${refused} -> ${refusal}`);
       return true;
     };
     for (const [seed, make] of seeds)
@@ -327,6 +333,59 @@ describe("one write-target reader (#634)", () => {
     expect(refusals).toBeGreaterThan(20);
     expect(named).toBeGreaterThan(20);
   }, budget(30_000, "judges a few hundred distinct generated lines through the hook and the supervisor (each parses and walks the line, the supervisor several times); about 2 s on an idle machine"));
+
+  it.skipIf(process.platform === "win32")("each instruction, followed on the line it is given for, runs or asks as the job would (cut review 4)", () => {
+    const { verdict, tmp: own, root } = setup();
+    symlinkSync(root, path.join(own, "ol"));
+    // [refused line, the instruction it must give, the line followed as told, what that must get clean and dirty]
+    const cases: [string, keyof typeof INSTRUCTIONS, string, "runs" | "asks dirty"][] = [
+      ["source .venv/bin/activate && pytest > py.log 2>&1", "fullPath", "source .venv/bin/activate && pytest > PLACE/py.log 2>&1", "runs"],
+      ['source .venv/bin/activate && pytest > "$TMPDIR/py.log" 2>&1', "keepState", "source .venv/bin/activate && pytest", "runs"],
+      ['source .venv/bin/activate && pytest > "$TMPDIR/py.log" 2>&1', "keepState", "source .venv/bin/activate && pytest > PLACE/py.log 2>&1", "runs"],
+      ['PATH=./node_modules/.bin:$PATH vitest run > "$TMPDIR/vt.log"', "keepState", "PATH=./node_modules/.bin:$PATH vitest run > PLACE/vt.log", "runs"],
+      ["alias ll='ls -l'; ll > ll.txt", "fullPath", "alias ll='ls -l'; ll > PLACE/ll.txt", "runs"],
+      ['mv "$TMPDIR/p.py" src/pkg/parse.py', "copyOut", 'cp "$TMPDIR/p.py" src/pkg/parse.py && rm -f "$TMPDIR/p.py"', "asks dirty"],
+      ['sort a.ts > "$TMPDIR/s.ts" && mv "$TMPDIR/s.ts" a.ts', "copyOut", 'sort a.ts > "$TMPDIR/s.ts" && cp "$TMPDIR/s.ts" a.ts && rm -f "$TMPDIR/s.ts"', "asks dirty"],
+      ['mv x.py "$TMPDIR/x.py"', "intoWorktree", "mv x.py sub/x.py", "runs"],
+      ['cp -s PLACE/a.ts "$TMPDIR/w6"; cp x.py "$TMPDIR/w6"', "noLinkMade", 'cp PLACE/a.ts "$TMPDIR/w6"; cp x.py "$TMPDIR/w6"', "runs"],
+      ['cp a.ts "$TMPDIR/$f"', "nameOut", 'cp a.ts "$TMPDIR/x.ts"', "runs"],
+      ["cd sub; echo x > a.txt", "joinCd", "cd sub && echo x > a.txt", "runs"],
+      ['cd "$TMPDIR/ol"; echo x > a.ts', "notThroughCd", 'echo x > "$TMPDIR/a.ts"', "runs"],
+      ["echo x > '$TMPDIR/a.ts'", "quotedDollar", 'echo x > "$TMPDIR/a.ts"', "runs"],
+      ["printf x > ~+/a", "nameOut", "printf x > sub/a", "runs"],
+      ["cp x.py foo=~/a.ts", "nameOut", "cp x.py sub/a.ts", "runs"],
+    ];
+    const wrong: string[] = [];
+    for (const [line, key, followed, expected] of cases) {
+      const refusal = verdict(line) ?? "";
+      if (!refusal.includes(INSTRUCTIONS[key].say)) wrong.push(`${line}: doesn't say ${key} -> ${refusal}`);
+      if (verdict(followed) !== undefined) wrong.push(`followed, refused: ${followed} -> ${verdict(followed)}`);
+      const d = verdict(followed, dirty);
+      if (expected === "runs" ? d !== undefined : !/^asks: /.test(d ?? "")) wrong.push(`followed, dirty: ${followed} -> ${d}`);
+    }
+    // A cd into the temp folder is never joined to (#675): the joined line would write through its link.
+    if ((verdict('cd "$TMPDIR/ol"; echo x > a.ts') ?? "").includes(INSTRUCTIONS.joinCd.say)) wrong.push("offers joinCd after a cd into $TMPDIR");
+    expect(wrong).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")("keeps cut review 4's holes closed beside their counterparts", () => {
+    const { root, place, verdict, restricted } = setup();
+    writeFileSync(path.join(root, ".git", "hooks", "pre-commit"), "#!/bin/sh\n");
+    symlinkSync(path.join(root, ".git", "hooks", "pre-commit"), path.join(place, "hk"));
+    const wrong: string[] = [];
+    // Hole 1: bash drops `\⏎` before tilde expansion, so `~\⏎/x` is home.
+    for (const line of ["echo x > ~\\\n/.bashrc", "echo x >> ~\\\n/.bashrc", "echo x > ~\\\n\\\n/.zshrc"]) if (restricted(line) === undefined) wrong.push(`restricted allows: ${line}`);
+    for (const line of ["rm -rf ~\\\n/.claude", "cp x.py ~\\\n/.zshrc"]) if (verdict(line) === undefined) wrong.push(`allowed: ${line}`);
+    if (restricted('echo x > ~""/w.md') !== undefined) wrong.push('restricted refuses: echo x > ~""/w.md');
+    // Holes 2 and 3: perl's switches are read as in place unless every word up to the script is literal and every letter known.
+    for (const edit of ["perl -Vpi -e 1 hk", "perl -dpi -e 1 hk", "perl -dtpi -e 1 hk", "perl $X -i'sub/*' -e 1 hk", 'perl "$X" -i -e 1 hk', "perl $(echo -e1) -i hk", "perl -$X -i hk", "perl -e -i{,} hk", "perl -I -i{,} -e 1 hk"])
+      if (verdict(edit) === undefined) wrong.push(`allowed: ${edit}`);
+    for (const line of ["perl -V:version", "perl -d:Foo -e 1 x.py", "perl -lane 'print $F[0]' x.py", "perl -F, -ane 'print' x.py", "perl -0777 -ne 'print' x.py", "perl -Mstrict -e 1", "perl -pi.bak -e 's/a/b/' x.py"])
+      if (verdict(line) !== undefined) wrong.push(`refused: ${line} -> ${verdict(line)}`);
+    // SHOULD 6: `:~` and `=~` past a `/` are letters, as bash reads them.
+    for (const line of ["cp a.ts sub/a:~b", "echo x > sub/x=~y"]) if (verdict(line) !== undefined) wrong.push(`refused: ${line} -> ${verdict(line)}`);
+    expect(wrong).toEqual([]);
+  });
 
   it.skipIf(process.platform === "win32")("costs about the same to refuse a long line as to judge it (cut review 3: no advice generation)", () => {
     const { verdict } = setup();

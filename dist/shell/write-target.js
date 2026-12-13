@@ -6,6 +6,7 @@ import { argsOf } from "../authority/line-disk.js";
 import { onlyNoLinkOptions, programWrites } from "../authority/writes.js";
 import { commandName } from "./command-name.js";
 import { globEscape, globUnescape, LIT, mayExpand, mayExpandPastTilde, textSource } from "./glob.js";
+import { afterAssignment } from "./shell.js";
 import { ANY_VARIABLE, assignedVariables, driveRelative, UNKNOWN, walkCommands, windowsPath } from "./walk.js";
 /** An unquoted `$NAME` or `${NAME}` at the start of a glob source. */
 const VARIABLE = /^\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/;
@@ -83,16 +84,16 @@ export function lineTargets(command, start, ownTmp) {
     const values = new Map();
     const found = [];
     const bare = new Map();
-    const distrusts = (shown, why) => void (found.some((d) => d.command === shown && d.why === why) || found.push({ command: shown, why }));
+    const distrusts = (shown, why, kind) => void (found.some((d) => d.command === shown && d.why === why) || found.push({ command: shown, why, kind }));
     let redefines = /\bfunction\b|\(\s*\)|\$'/.test(command) || (command.match(/mktemp/g) ?? []).length !== (command.match(/\$\(mktemp(?: -d)?\)/g) ?? []).length;
     const note = (name, shown, value) => {
         counts.set(name, (counts.get(name) ?? 0) + 1);
         if (value !== undefined)
             values.set(name, value);
         if (name === "TMPDIR" || name === "PATH")
-            distrusts(shown, `sets ${name}`);
+            distrusts(shown, `sets ${name}`, "state");
         if (name === ANY_VARIABLE)
-            distrusts(shown, "sets a variable whose name Orchid can't read");
+            distrusts(shown, "sets a variable whose name Orchid can't read", "state");
     };
     // A wrapper's or shell's words the walk can't follow run in a child process, which sets nothing here; a line it can't read may.
     const unsure = walkCommands(command, start, (words, at, _depth, dynamic, _patterns, sources) => {
@@ -100,21 +101,26 @@ export function lineTargets(command, start, ownTmp) {
         const shown = words.join(" ");
         if (["alias", "hash", "enable", "source", ".", "eval"].includes(name)) {
             redefines = true;
-            distrusts(shown, "may change what a command runs or where the shell is");
+            distrusts(shown, "may change what a command runs or where the shell is", name === "hash" ? "files" : "state");
         }
         // A link made on the line (`ln -s "$PWD" "$TMPDIR/w"`) isn't there to resolve before it runs. The
         // table's answer (writes.ts): ln makes one, a move may move one, a copy with only no-link options none.
         // A word whose only expansion is $TMPDIR is a path in the temp folder, never an option (a sed script with it is read as written, #634).
         const links = mayLink(name, argsOf(words, dynamic, sources).map((a, k) => tmpdirFilled(sources[k + 1] ?? a.source, ownTmp) ?? a), at.dir, ownTmp);
-        if (links)
-            distrusts(shown, links);
+        if (links) {
+            const written = programWrites(name, argsOf(words, dynamic, sources));
+            // ln, and cp's -s/-l (which the table marks as copies that may relocate a link), make a link.
+            const makes = name === "ln" || (name === "cp" && words.slice(1).some((w) => /^-[a-zA-Z]*[sl]|^--(?:symbolic-)?link$/.test(w))) || (typeof written !== "string" && written.some((x) => x.link?.how === "link"));
+            const fromTmp = name === "mv" && sources.slice(1, -1).some((s, k) => !words[k + 1].startsWith("-") && namesTmpdir({ text: words[k + 1], source: s }));
+            distrusts(shown, links, makes ? "link" : fromTmp ? "fromTmp" : "files");
+        }
         for (const n of assignedVariables(words, dynamic))
             note(n, shown);
         // A prefix (`PATH=./bin mktemp`) sets these for that command, or bare ones before it (noted, and blamed, where they were set).
         // A value set bare before (`TMPDIR=src; cmd`) is in the walk's env too: blamed where it was set.
         for (const n of ["TMPDIR", "PATH"])
             if (n in at.env && bare.get(n) !== at.env[n])
-                distrusts(`${n}=${at.env[n]}`, `sets ${n} for \`${shown}\``);
+                distrusts(`${n}=${at.env[n]}`, `sets ${n} for \`${shown}\``, "state");
         if ("TMPDIR" in at.env || "PATH" in at.env)
             counts.set("PATH", (counts.get("PATH") ?? 0) + 1);
         return undefined;
@@ -126,7 +132,7 @@ export function lineTargets(command, start, ownTmp) {
         return undefined;
     });
     if (unsure)
-        distrusts("", "Orchid can't read every part of this line");
+        distrusts("", "Orchid can't read every part of this line", "unread");
     const tmpdirKnown = found.length === 0;
     const tmpVars = new Set();
     if (tmpdirKnown)
@@ -153,7 +159,7 @@ function innerTildesLiteral(source) {
         if (c === LIT)
             out += c + (source[++i] ?? "");
         else
-            out += c === "~" && i > 0 && !/[=:]/.test(source[i - 1]) ? LIT + c : c;
+            out += c === "~" && i > 0 && !afterAssignment(globUnescape(source.slice(0, i))) ? LIT + c : c;
     }
     return out;
 }

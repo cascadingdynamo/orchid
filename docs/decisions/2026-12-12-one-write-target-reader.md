@@ -55,21 +55,33 @@ splits into a second assignment). Each round's fix was a larger grammar (`steady
 - **An in-place edit's backup moves a link** (cut review 1; narrows #672 P4, does not close it): sed `-i SUFFIX`, `-iSUFFIX`,
   `-i'SUFFIX'`, `--in-place=SUFFIX`, with `-e` or `-f`, and perl's switches read as perlrun reads them
   (`-0777pi`, `-l0pi`, `-0777pi'sub/*'`; `-F` takes its pattern only from its own word, so `perl -F -i …`
-  is in place; only -e, -E, -I, -M and -m take the next word; a bundle with a switch Orchid doesn't know
-  and a later `i` is read as in place), rename the file edited to its backup, so a link edited becomes a link at the backup's name.
+  is in place; only -e, -E, -I, -M and -m take the next word), rename the file edited to its backup, so a link edited becomes a link at the backup's name.
   The table (writes.ts `backups`) marks each backup. A backup counts as moving a link (like mv: the line no
   longer trusts `$TMPDIR`, and line-disk refuses a later command beside it) only where the file edited is a
   link now or can't be placed, the backup's own place can't be read, or it lands in the temp folder from
   outside it (cut review 2, item 4). So `sed -i.bak s/a/a/ al; echo x > al.bak`, the exact #672 line
   `sed -i'sub/*' s/a/a/ hk; cp x.py sub/hk`, and `perl -0777pi -e … hk` are refused, while
   `sed -i.bak 's/a/b/' x.py; npm test > "$TMPDIR/t.log"` and `perl -pi.bak -e … x.py && …` run, as on main.
+  **perl is read as not in place only where Orchid can be sure** (cut review 4, the controller's class
+  fix): every word up to the script is literal, or one bash works out that can't start with `-` and can't
+  vanish (`~/.bashrc`; a glob only where the word after it would end the switches too, for nullglob), and
+  every letter of every bundle is one whose rest-of-word reading was checked against perl's source
+  (perl.c `moreswitches`): `-V` and `-d` go on to the next letter unless `:` (or `t:`, `=`) follows, so
+  `-Vpi`, `-dpi` and `-dtpi` edit in place (the reviewer ran them on a scratch file). Anything else is read
+  as an in-place edit whose backup's place can't be read: `perl $X -i'sub/*' …`, `"$X"`, `$(echo -e1)`,
+  `-$X -i…`, `perl -e -i{,} hk`, `perl -I -i{,} …`, `perl -pe 1 "$X" al`, an unknown letter. Every
+  everyday one-liner still runs: `-lane`, `-F,`, `-0777 -ne`, `-Mstrict -e`, `-pi.bak`, `-V:version`,
+  `-d:Foo`, `-pi.bak -e … src/pkg/*.py`.
   Still open in #672 (cut review 3, P2): an edited file Orchid can't place (`sed -i.bak s/a/a/ $X; echo x >
-  al.bak`, a glob, braces, a loop variable, `find -exec`, `xargs`), one an earlier readable command turns
-  into a link (`git checkout HEAD -- sl; sed -i'sub/*' …`), and perl's in-place switch held in a word bash
-  works out after the script (`perl -pe 1 "$X" al`). perl's own code (`perl -e 'rename …'`) reaches the
+  al.bak`, a glob, braces, a loop variable, `find -exec`, `xargs`), and one an earlier readable command turns
+  into a link (`git checkout HEAD -- sl; sed -i'sub/*' …`). In the unsandboxed hook, `npm test; sed -i.bak
+  's/a/b/' a.ts; rm -f a.ts.bak` goes from run to refused: the rm removes the link itself, so that form
+  closes no hole (the `echo x > a.ts.bak` forms do); it is the price of the P4 class. perl's own code (`perl -e 'rename …'`) reaches the
   same, and main accepts it.
-- **`~`** (cut reviews 2 and 3): bash expands `~` only at a word's start (and after `:` or `=`), and only
-  when its whole prefix up to the first `/` is unquoted. So `a.ts~` and `src/~tmp` are plain names, and a
+- **`~`** (cut reviews 2, 3 and 4): bash expands `~` only at a word's start, and after the `=` or a `:`
+  of a word shaped like an assignment (`foo=~/x`, `PATH=a:~/bin`; not `sub/x=~y` or `a:~/x`), and only
+  when its whole prefix up to the first `/` is unquoted. bash drops a `\⏎` while it reads the line, before
+  that test, so `~\⏎/.bashrc` is home (cut review 4, security 1). So `a.ts~` and `src/~tmp` are plain names, and a
   quoted or escaped `~` (`"~/w.md"`, `\~/w.md`, `~""/w.md`, `~"/w.md"`, `~\/w.md`) is a folder named
   `~`; the parser marks it a letter, and every checker reads it so: the destructive check passes the word's source at every call
   (`resolvePath` requires it), so emptying a file with work there asks; the hook reads it as `./~/…`, so a
@@ -83,14 +95,25 @@ splits into a second assignment). Each round's fix was a larger grammar (`steady
   uncommitted work; over uncommitted work the owner is asked (the ordinary rule for losing work), not refused.
 - **Causes named, never a rewritten command** (the owner's decision after cut review 3; src/shell/advice.ts):
   a refusal of a write Orchid can't place names every unknown part of the line, each with a short fixed
-  instruction: an expansion in the target ("write the name out, under "$TMPDIR/" or in your worktree"; in
-  restricted mode only the worktree), `..` ("name the file without `..`"), a cd that may fail ("join the
-  cd to the write with &&"), an expansion in a cd's folder (named: `$f` in `cd "$TMPDIR/$f"`; "write the
-  cd's folder out"), an unknown folder ("name the file from your worktree's top"), and every command that
-  stops Orchid trusting `$TMPDIR` (`lineTargets` records each: "run it as its own command, and the write
-  as another"; where that command is the writer itself, "write into your worktree instead"). The text
-  says once that what a command changes may not carry over to the write: an instruction is a direction
-  for its cause, not a promise the whole line then runs. Round 3's generated "This runs: …" forms were
+  instruction: an expansion in the target, `~+`/`~-` and an assignment's `~` among them ("write the name
+  out, under "$TMPDIR/" or in your worktree"; in restricted mode only the worktree), a quoted `$` (a folder
+  named `$TMPDIR`: "write "$TMPDIR/…" in double quotes"), `..` ("name the file without `..`"), a cd that
+  may fail ("join the cd to the write with &&" only where the cd's folder is a literal path inside the
+  worktree; a cd into `$TMPDIR` is #675, so there "name the file by its full path in your worktree, or as
+  "$TMPDIR/<name>", not through the cd"), an expansion in a cd's folder, an unknown folder ("give the
+  file's full path in your worktree, or drop the redirect and read the output": after source or alias a
+  name from the worktree's top is still refused), and every command that stops Orchid trusting `$TMPDIR`
+  (`lineTargets` records each with its kind). Its instruction follows the kind (cut review 4): state a
+  separate command wouldn't keep (source, `.`, alias, enable, eval, PATH or TMPDIR set by prefix, export or
+  assignment): "drop the redirect and read the output, or write the file into your worktree by its full
+  path"; an mv out of the temp folder: "copy it with cp, then delete the temp file with rm"; a link maker
+  (ln, `cp -s`, `cp -l`): "copy the file instead of making a link"; a command that changes files (mv, `cp
+  -r`, hash -r): "run it as its own command first, then the write"; the writer itself: "write into your
+  worktree instead", unless its target already names an expansion. Causes that share an instruction are
+  listed together and it is said once; at most five causes are listed, then "and N more like them", and
+  a shown word is cut at 80 characters. A target with a quote that matters is shown with its quoted part
+  in single quotes (`$TMP'D'IR/a.ts`), an equivalent spelling (the parser keeps no raw text). The test
+  follows each instruction on the line it is given for, where that is mechanical. Round 3's generated "This runs: …" forms were
   removed: they could empty or delete files (`rm -f "$TMPDIR/a.ts"` → `rm -f "a.ts"`), drop commands the
   rest needed, steer around the owner's ask with a temp script, show #675's open hole as "This runs", and
   took 21 s on a 150-redirect line while the supervisor waited. No decision is made to build advice, so
