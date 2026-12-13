@@ -226,8 +226,9 @@ function sandboxedLine(command, scope, say) {
     const targets = lineTargets(command, scope.cwd ?? UNKNOWN, scope.tmp);
     const stray = (what, word, at) => {
         // A name only known when it runs: the sandbox decides. Each folder the shell may be in: judged from all.
+        // A reading with a variable empty (mktemp failed) lands outside only where the sandbox stops it; inside, the other checks judge it.
         const t = scope.worktree && !DEVICES.has(word.text) ? writeTarget(word, at, targets) : undefined;
-        const out = (t?.paths ?? []).find((file) => !(tryReal(file) === tryReal(scope.worktree) || writesInside(scope.worktree, file) || scope.writable?.some((w) => within(tryReal(file) ?? file, tryReal(w) ?? w))));
+        const out = (t?.paths ?? []).filter((p) => !t?.emptied?.includes(p)).find((file) => !(tryReal(file) === tryReal(scope.worktree) || writesInside(scope.worktree, file) || scope.writable?.some((w) => within(tryReal(file) ?? file, tryReal(w) ?? w))));
         if (out !== undefined)
             say(`\`${what}\` writes outside your worktree (${scope.worktree}). Write inside it, or to ${ADVICE.tmpName.say}.`);
     };
@@ -243,9 +244,10 @@ function sandboxedLine(command, scope, say) {
         if (scope.worktree) {
             const writes = programWrites(name, words.slice(1).map((text, k) => ({ text, source: sources[k + 1] ?? globEscape(text), ...(dynamic[k + 1] ? { made: true } : {}) })));
             const local = localPathWords(words, sources);
+            // A word with a variable (marked made) is judged too: the one reader follows what the line makes known, and leaves the rest to the sandbox.
             if (typeof writes !== "string")
                 for (const w of writes)
-                    if (!w.made && !w.unplaced && local(w.text))
+                    if (!w.unplaced && local(w.text))
                         stray(`${name} ... ${w.text}`, w, at);
         }
         return undefined;

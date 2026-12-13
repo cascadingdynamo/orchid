@@ -1,3 +1,4 @@
+import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { tryReal } from "../authority/real-path.js";
@@ -11,6 +12,14 @@ const MKTEMP = /^\$\(mktemp(?: -d)?\)$/;
 const PLAIN_VALUE = /^[\w./@+,:%=-]+$/;
 /** An unquoted `$NAME` or `${NAME}` at the start of `s`. */
 const VARIABLE = /^\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/;
+/**
+ * Variables bash gives a meaning of its own, never followed whatever the line assigns: `_` is the last
+ * word of the command before, the rest bash sets, ignores an assignment to or makes read-only.
+ */
+const SPECIAL = new Set(["_", "RANDOM", "SRANDOM", "SECONDS", "LINENO", "EPOCHSECONDS", "EPOCHREALTIME", "GROUPS", "DIRSTACK", "UID", "EUID", "PPID", "HOSTNAME", "HOSTTYPE", "MACHTYPE", "OSTYPE", "OLDPWD", "PWD", "HOME", "IFS", "PATH", "CDPATH", "SHELLOPTS", "OPTIND", "OPTARG", "REPLY", "PIPESTATUS", "HISTCMD", "FUNCNAME", "COLUMNS", "LINES", "SHLVL", "MAPFILE", "COPROC", "GLOBIGNORE", "TMPDIR"]);
+const special = (name) => SPECIAL.has(name) || /^(BASH|COMP_|READLINE_|HIST)/.test(name);
+/** Most readings one word is judged by; past it the word is unknown. */
+const MAX_READINGS = 8;
 /** `$TMPDIR` or `$NAME` at the start of a glob source, and the rest: plain names with no `..`, nothing bash would rewrite. */
 function headVariable(source) {
     const m = VARIABLE.exec(source);
@@ -37,6 +46,22 @@ function valueOf(assignment) {
     const text = globUnescape(value);
     return !mayExpand(value) && PLAIN_VALUE.test(text) && !text.startsWith("-") ? { kind: "literal", text } : undefined;
 }
+/** The set reading of a folder `$(mktemp -d)` made for `name`, under the worker's temp folder: a name mktemp never makes (its X's are random). */
+const freshFolder = (ownTmp, name) => path.join(ownTmp, `tmp.${name}.XXXXXXXXXX`);
+/** What lstat says of `p`, or undefined where nothing is there (a file on the way included). */
+function lstatOf(p) {
+    try {
+        return lstatSync(p, { throwIfNoEntry: false });
+    }
+    catch {
+        return undefined;
+    }
+}
+/** Whether `inner` lies at or under `outer` (`self`: at counts), as paths. */
+function under(inner, outer, self) {
+    const rel = path.relative(outer, inner);
+    return rel === "" ? self : !rel.startsWith("..") && !path.isAbsolute(rel);
+}
 /**
  * The line read once for the variables its words may use (#617, #634), from the parsed line, never its
  * raw text: whether `$TMPDIR` is the session's own folder here, and which variables are set exactly
@@ -47,6 +72,8 @@ export function lineTargets(command, start, ownTmp) {
     const assignments = new Map();
     let evals = false;
     let makesLinks = false;
+    const links = [];
+    const own = ownTmp === undefined ? undefined : (tryReal(ownTmp) ?? ownTmp);
     let redefinesMktemp = (command.match(/mktemp/g) ?? []).length !== (command.match(/\$\(mktemp(?: -d)?\)/g) ?? []).length;
     const relied = new Set();
     const note = (name) => counts.set(name, (counts.get(name) ?? 0) + 1);
@@ -65,81 +92,130 @@ export function lineTargets(command, start, ownTmp) {
         const args = argsOf(words, dynamic, sources).map((a, k) => {
             if (!dynamic[k + 1])
                 return a;
-            const known = knownSource(sources[k + 1] ?? a.source, at, assumed, relied);
+            const known = knownSource(sources[k + 1] ?? a.source, at, assumed, relied)?.find((r) => !r.fresh && r.text !== "")?.text;
             if (known !== undefined)
                 return { text: globUnescape(known), source: known };
             const head = headVariable(sources[k + 1] ?? "");
             return head && (head.name === "TMPDIR" || (assignments.has(head.name) && assignments.get(head.name) === at.assigned?.[head.name])) && (relied.add(head.name), true) ? { text: "/t", source: "/t" } : a;
         });
         const w = programWrites(name, args);
-        if (typeof w === "string" || w.some((x) => x.link !== undefined && (x.link.how === "link" || x.link.ifMoved !== undefined || !onlyNoLinkOptions(name, args))))
+        if (typeof w === "string")
             makesLinks = true;
+        else
+            for (const x of w)
+                if (x.link !== undefined && (x.link.how === "link" || x.link.ifMoved !== undefined || !onlyNoLinkOptions(name, args)))
+                    linkAt(x, x.link.how === "link" ? [] : x.lands ? [x.lands.source] : (x.link.ifMoved ?? w.flatMap((y) => (y.lands ? [y.lands.source] : []))), at);
         for (const n of assignedVariables(words, dynamic))
             note(n);
         // A prefix (`PATH=./bin mktemp`) sets these for that command, or bare ones before it.
         if ("TMPDIR" in at.env || "PATH" in at.env)
             note("PATH");
+        if ("IFS" in at.env)
+            note("IFS");
         return undefined;
     }, (why) => why !== "unknown", 0, undefined, (names, at) => {
         for (const n of names) {
             note(n);
             const a = at.assigned?.[n];
-            if (a !== undefined)
+            if (a !== undefined && !special(n))
                 assignments.set(n, a);
         }
         return undefined;
-    });
+    }, 
+    // Walked with the same assumption, so a cd to a variable lands where the checks' walks put it.
+    { targets: assumed });
     const sets = (n) => counts.has(n) || counts.has(ANY_VARIABLE);
-    const steady = !unsure && !evals && !counts.has(ANY_VARIABLE);
+    // A line that sets IFS splits an unquoted word where Orchid doesn't read it (`IFS=:; rm $F`).
+    const steady = !unsure && !evals && !counts.has(ANY_VARIABLE) && !counts.has("IFS");
     const tmpdirKnown = steady && !makesLinks && !sets("TMPDIR") && !sets("PATH");
     const vars = new Map();
     for (const [name, assignment] of assignments) {
         const v = valueOf(assignment);
-        if (!v || counts.get(name) !== 1 || !steady)
+        if (!v || counts.get(name) !== 1 || !steady || special(name))
             continue;
         if (v.kind === "literal" || (tmpdirKnown && (v.kind === "tmp" || !redefinesMktemp)))
             vars.set(name, assignment);
     }
     // Read as a path above, so no option: only right if it is one of the variables the line made known.
     const held = [...relied].every((n) => n === "TMPDIR" || vars.has(n));
-    return { tmpdirKnown: tmpdirKnown && held, vars: held ? vars : new Map([...vars].filter(([n]) => valueOf(vars.get(n))?.kind === "literal")), ...(ownTmp ? { ownTmp } : {}) };
+    return {
+        tmpdirKnown: tmpdirKnown && held,
+        vars: held ? vars : new Map([...vars].filter(([n]) => valueOf(vars.get(n))?.kind === "literal")),
+        ...(ownTmp ? { ownTmp } : {}),
+        ...(links.length ? { links } : {}),
+    };
+    /**
+     * A name a link may be made at (ln), or a copy or move may put one (writes.ts LinkMade): `$TMPDIR`
+     * stays the session's own folder unless it lands at or above a path in it, which is then unknown
+     * (`ln -s "$PWD" "$TMPDIR/w"`; `cp -r src "$TMPDIR/s"` may copy links under s). The name itself is
+     * one only where what lands there may be a link: ln's, or a source that is a link now, isn't there
+     * yet, or can't be placed. Without the worker's folder, or where the name can't be placed, any link
+     * on the line makes `$TMPDIR` unknown, as before.
+     */
+    function linkAt(x, sources, at) {
+        const t = own === undefined ? undefined : writeTarget(x, at, assumed);
+        if (!t?.paths.length || (t.tmp === "fresh" && !t.paths.length))
+            return void (makesLinks = true);
+        const placed = sources.map((s) => writeTarget(s, at, assumed));
+        const from = sources.length && placed.every((f) => f?.paths.length) ? placed.flatMap((f) => f.paths) : undefined;
+        const self = !from || from.some((p) => {
+            const st = lstatOf(p);
+            return st === undefined || st.isSymbolicLink();
+        });
+        for (const p of t.paths) {
+            const real = tryReal(p);
+            if (real === undefined)
+                return void (makesLinks = true);
+            if (under(real, own, true) || under(own, real, true))
+                links.push({ path: real, self, ...(from ? { from } : {}), ...(at.seq !== undefined ? { seq: at.seq } : {}) });
+        }
+    }
 }
-/** The value `$name` has at `at`, as a literal path, where the line makes it known; undefined otherwise. */
-function variableValue(name, at, line, relied) {
+/** Every value `$name` may have at `at`, as literal text, where the line makes it known; undefined otherwise. */
+function variableValues(name, at, line, relied) {
     if (name === "TMPDIR")
-        return line.tmpdirKnown && line.ownTmp ? (relied?.add(name), line.ownTmp) : undefined;
+        return line.tmpdirKnown && line.ownTmp ? (relied?.add(name), [{ text: line.ownTmp }]) : undefined;
     const assignment = line.vars.get(name);
-    // Set before this word, by that very assignment: one set later on the line (or in a loop's next turn) is not yet there.
+    // Set before this word, by that very assignment, certain to have run (walk.ts PlaceRule): one set later, or only on some paths, is unknown.
     if (assignment === undefined || at.assigned?.[name] !== assignment)
         return undefined;
     const v = valueOf(assignment);
-    if (!v || v.kind === "fresh")
+    if (!v)
         return undefined;
     relied?.add(name);
     if (v.kind === "literal")
-        return v.text;
-    return line.tmpdirKnown && line.ownTmp ? path.join(line.ownTmp, v.rest) : undefined;
+        return [{ text: v.text }];
+    if (v.kind === "tmp")
+        return line.tmpdirKnown && line.ownTmp ? [{ text: path.join(line.ownTmp, v.rest) }] : undefined;
+    // A mktemp folder; and, unless only `&&` after the assignment reaches here, the empty value of a mktemp that failed.
+    const set = line.ownTmp ? { text: freshFolder(line.ownTmp, name) } : { text: "", fresh: true };
+    return at.filled?.includes(name) ? [set] : [set, { text: "", empty: true }];
 }
-/** A glob source with each unquoted variable the line makes known expanded (marked literal), or undefined where one isn't known. */
+/** Every reading of a glob source, each unquoted variable the line makes known put in (marked literal); undefined where one isn't known or there are too many. */
 function knownSource(source, at, line, relied) {
-    let out = "";
+    let out = [{ text: "" }];
     for (let i = 0; i < source.length; i++) {
         const c = source[i];
         if (c === LIT) {
-            out += c + (source[++i] ?? "");
+            const lit = c + (source[++i] ?? "");
+            for (const r of out)
+                r.text += lit;
             continue;
         }
         if (c === "`")
             return undefined;
         if (c !== "$") {
-            out += c;
+            for (const r of out)
+                r.text += c;
             continue;
         }
         const m = VARIABLE.exec(source.slice(i));
-        const value = m ? variableValue((m[1] ?? m[2]), at, line, relied) : undefined;
-        if (value === undefined)
+        const values = m ? variableValues((m[1] ?? m[2]), at, line, relied) : undefined;
+        if (values === undefined)
             return undefined;
-        out += globEscape(value);
+        out = out.flatMap((r) => values.map((v) => ({ text: r.text + globEscape(v.text), ...(r.empty || v.empty ? { empty: true } : {}), ...(r.fresh || v.fresh ? { fresh: true } : {}) })));
+        if (out.length > MAX_READINGS)
+            return undefined;
         i += m[0].length - 1;
     }
     return out;
@@ -161,22 +237,47 @@ export function writeTarget(word, at, line) {
     // A word Orchid made is read as written, its globs and variables live (walk.ts sourceOf).
     const source = word.source ?? word.text;
     const head = headVariable(source);
-    const tmp = line && head && inTmpByName(head.name, at, line);
-    if (line && head && tmp === "fresh")
-        return { paths: [], tmp };
-    const known = line ? knownSource(source, at, line) : mayExpandPastTilde(source) ? undefined : source;
-    // An unquoted leading `~` is the home folder; `~name`, `~+` and `~-` are folders Orchid doesn't read here.
-    if (known === undefined || mayExpandPastTilde(known) || /^~[^/]/.test(known))
+    const tmp = line && head ? inTmpByName(head.name, at, line) : undefined;
+    const readings = line ? knownSource(source, at, line) : [{ text: source }];
+    if (readings === undefined)
         return tmp ? { paths: [], tmp } : undefined;
-    const text = known.startsWith("~") ? homedir() + globUnescape(known.slice(1)) : globUnescape(known);
-    // A `..` after a variable (`"$TMPDIR/../a.ts"`) leaves the place the variable names: not followed (#617 review).
-    if (known !== source && text.split(/[\\/]/).includes(".."))
+    const paths = [];
+    const emptied = [];
+    let vanishes = false;
+    for (const r of readings) {
+        // A folder mktemp made, with no path to name it by: nothing was there before, so nothing to judge in it.
+        if (r.fresh)
+            continue;
+        const known = r.text;
+        // An unquoted leading `~` is the home folder; `~name`, `~+` and `~-` are folders Orchid doesn't read here.
+        if (mayExpandPastTilde(known) || /^~[^/]/.test(known))
+            return tmp ? { paths: [], tmp } : undefined;
+        const text = known.startsWith("~") ? homedir() + globUnescape(known.slice(1)) : globUnescape(known);
+        // The empty word names no file (`rm "$d"` with d empty removes nothing).
+        if (text === "") {
+            vanishes = true;
+            continue;
+        }
+        // A `..` after a variable (`"$TMPDIR/../a.ts"`) leaves the place the variable names: not followed (#617 review).
+        if (known !== source && text.split(/[\\/]/).includes(".."))
+            return undefined;
+        const dirs = !path.isAbsolute(windowsPath(text)) && at.dir === UNKNOWN && at.maybe ? at.maybe : [at.dir];
+        for (const d of dirs) {
+            const p = placeText(text, d);
+            if (p === undefined)
+                return undefined;
+            if (!paths.includes(p))
+                paths.push(p);
+            if (r.empty)
+                emptied.push(p);
+        }
+    }
+    // A link the line may make at or above it (lineTargets): where it leads isn't there to follow yet.
+    // Every OTHER command of the line, before or after (a pipeline's parts and a loop's body run in any order, as line-disk.ts reads them): the command that makes it writes the name itself.
+    if (line?.links && paths.some((p) => line.links.some((l) => (l.seq === undefined || l.seq !== at.seq) && throughLink(tryReal(p) ?? p, l))))
         return undefined;
-    const dirs = !path.isAbsolute(windowsPath(text)) && at.dir === UNKNOWN && at.maybe ? at.maybe : [at.dir];
-    const paths = dirs.map((d) => placeText(text, d));
-    if (paths.some((p) => p === undefined))
-        return undefined;
-    return { paths: paths, ...(tmp ? { tmp } : {}) };
+    const fresh = tmp ?? (readings.some((r) => r.fresh) ? "fresh" : undefined);
+    return { paths, ...(fresh ? { tmp: fresh } : {}), ...(emptied.length ? { emptied } : {}), ...(vanishes ? { vanishes: true } : {}) };
 }
 /** Whether `$name` at the head of a word puts it in the session's own temp folder: under $TMPDIR, or under a folder mktemp made. */
 function inTmpByName(name, at, line) {
@@ -188,7 +289,30 @@ function inTmpByName(name, at, line) {
     if (assignment === undefined || at.assigned?.[name] !== assignment)
         return undefined;
     const v = valueOf(assignment);
-    return v.kind === "tmp" ? "own" : v.kind === "fresh" ? "fresh" : undefined;
+    return v?.kind === "tmp" ? "own" : v?.kind === "fresh" ? "fresh" : undefined;
+}
+/** Whether `p` may lead through link `l` the line makes: at it (`self`), or under it where what lands there may hold a link on the way. */
+function throughLink(p, l) {
+    if (!under(p, l.path, true))
+        return false;
+    const rel = path.relative(l.path, p);
+    if (rel === "")
+        return l.self;
+    if (!l.from)
+        return true;
+    // A copy or move lands the source's own tree: a link only where the source holds one (nothing lands where it holds nothing).
+    return l.from.some((src) => {
+        let q = src;
+        for (const part of rel.split(path.sep)) {
+            q = path.join(q, part);
+            const st = lstatOf(q);
+            if (st === undefined)
+                return false;
+            if (st.isSymbolicLink())
+                return true;
+        }
+        return false;
+    });
 }
 /**
  * Whether a word read without its place (a script a shell runs, `bash "$TMPDIR/run.sh"`) names the
@@ -209,10 +333,11 @@ export function inSessionTmp(word, line) {
  * them (`$TMPDIR/w` may be a link into the worktree, #617 review); the folder itself only with `self`.
  */
 export function inOwnTmp(target, ownTmp, self = false) {
-    if (target.tmp === "fresh")
-        return true;
+    // Only a nameless fresh folder (no ownTmp) has no path: every other reading, an empty one too, is judged where it lands.
+    if (!target.paths.length)
+        return target.tmp === "fresh";
     const own = ownTmp === undefined ? undefined : tryReal(ownTmp);
-    if (own === undefined || !target.paths.length)
+    if (own === undefined)
         return false;
     return target.paths.every((p) => {
         const to = tryReal(p);
@@ -236,7 +361,7 @@ export const ADVICE = {
     /** A fresh folder mktemp makes on the same line. */
     mktemp: { say: "a folder `d=$(mktemp -d)` made on this line", write: (how, name) => `d=$(mktemp -d); ${how(`"$d/${name}"`)}` },
     /** A name relative to the worktree, with no cd before it. */
-    worktreeName: { say: "from your worktree (`sub/<name>`)", write: (how, name) => how(`"sub/${name}"`) },
+    worktreeName: { say: "from your worktree (`<folder>/<name>`)", write: (how, name) => how(`"sub/${name}"`) },
     /** The write joined to its cd with &&. */
     joinCd: { say: "join it to its `cd` with &&", write: (how, name) => `cd sub && ${how(`"${name}"`)}` },
 };
