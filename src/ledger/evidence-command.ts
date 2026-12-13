@@ -68,11 +68,15 @@ function ranTest(command: string, accepted: string[]): boolean {
 const passes = (ledger: Ledger, task: Task, commit: string) =>
   ledger.listRuns({ task_id: task.id, limit: 500 }).filter((r) => r.commit_sha === commit && r.clean === 1 && r.exit_code === 0 && r.kind !== "check");
 
-/** A passing run of the project's test command on `commit`, from a clean tree; undefined when none is configured or none ran it. */
+/**
+ * A passing run of the project's test command on `commit`, from a clean tree, exactly as configured
+ * (or another spelling of the same script) with no arguments added: `npm test -- -t nothing` can run
+ * no test at all, so it is no proof for a record Orchid signs (#638). Undefined when none ran it.
+ */
 export function testCommandRun(ledger: Ledger, config: OrchidConfig, task: Task, commit: string, cwd: string): Run | undefined {
   const configured = configuredTestCommands(config);
   const ok = configured.length ? accepted(configured, cwd) : [];
-  return ok.length ? passes(ledger, task, commit).find((r) => ranTest(r.command, ok)) : undefined;
+  return ok.length ? passes(ledger, task, commit).find((r) => ok.includes(squash(r.command))) : undefined;
 }
 
 /** The finding when no passing run on `commit` ran the configured test command, else undefined. */

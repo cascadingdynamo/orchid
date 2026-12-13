@@ -12,6 +12,7 @@ import { placesIn } from "../git/daemon-git.js";
 import { agentIdProblem } from "../ledger/ledger.js";
 import { claimReviewerSession, isBoundReviewer, releaseReviewerSession } from "../streams/blind-review.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
+import { syncBrief } from "../ledger/selfcheck.js";
 import { writeHandoff } from "../streams/heal.js";
 import { askedOwner, questionAgent } from "../streams/worker-status.js";
 import { IMPLEMENTER_TYPE } from "./spawn.js";
@@ -249,7 +250,7 @@ export class WorkerPool {
                 config,
                 cwd: place,
                 sessionId: session,
-                systemPromptAppend: workerPrompt(type, ledger.getAgent(agent.id), config.hookCommand, plan.mode === "sandboxed" ? networkRule(config.agentSandbox.allowedDomains, ledger, config.hookCommand) : undefined, agent.task_id ? carriedApprovals(ledger, agent.task_id, place, agent.id) : []),
+                systemPromptAppend: workerPrompt(type, ledger.getAgent(agent.id), config.hookCommand, plan.mode === "sandboxed" ? networkRule(config.agentSandbox.allowedDomains, ledger, config.hookCommand) : undefined, agent.task_id ? carriedApprovals(ledger, agent.task_id, place, agent.id) : [], agent.task_id ? syncBrief(ledger, agent.task_id, config) : []),
                 firstMessage: req.prompt,
                 life,
                 env: { root, orchidDir: project.paths.dir, extra: this.o.env, identity: { role: "worker", session, agent: agent.id, task: agent.task_id ?? undefined, socket: r.server?.path, key } },
@@ -490,7 +491,7 @@ function isWorkerPlace(root, place) {
     return [...placesIn(root, "worktrees"), ...placesIn(root, "checks")].some((p) => samePlace(p, place));
 }
 /** What a worker session is told about itself, after its type's brief. */
-export function workerPrompt(type, agent, cmd, network, carried = []) {
+export function workerPrompt(type, agent, cmd, network, carried = [], task = []) {
     const what = [agent.task_id ? `task ${agent.task_id}` : undefined, agent.stream_id ? `stream ${agent.stream_id}` : undefined].filter(Boolean).join(", ");
     return [
         type.brief,
@@ -514,6 +515,8 @@ export function workerPrompt(type, agent, cmd, network, carried = []) {
             c.command,
             "```",
         ]),
+        // What the task itself needs that no plan says (Orchid's own merge-main task, #638).
+        ...task,
     ].join("\n");
 }
 /** A worker that is gone leaves its running task to another: owned by no one, and paused for `orchid next` to offer, or blocked (#615). */

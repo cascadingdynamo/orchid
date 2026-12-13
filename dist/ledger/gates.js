@@ -301,17 +301,18 @@ export function checkMove(ctx, task, to, options = {}) {
                 }
                 // The first blocking finding refuses; else the first warning (off-mode findings go last).
                 const rank = (r) => RANK[effectiveMode(ctx.ledger, config, r.gate, task)];
-                // Orchid's own record goes in only once nothing else blocks: judging has no side effects.
+                // Orchid's own record settles its finding once nothing else blocks; it goes back to the caller unmade.
                 const own = findings.find((r) => r.record);
-                if (own && !findings.some((r) => r !== own && rank(r) >= RANK.block)) {
-                    own.record();
+                const record = own && !findings.some((r) => r !== own && rank(r) >= RANK.block) ? own.record : undefined;
+                if (record)
                     findings.splice(findings.indexOf(own), 1);
-                }
                 const first = findings.find((r) => rank(r) >= RANK.block) ?? findings.find((r) => rank(r) === RANK.warn) ?? findings[0];
                 if (first) {
                     const warned = findings.filter((r) => r !== first && rank(r) === RANK.warn).map((r) => r.gate);
-                    return warned.length && rank(first) >= RANK.block ? { ...first, reason: `${first.reason} (Also warned: ${warned.join(", ")}.)` } : first;
+                    return warned.length && rank(first) >= RANK.block ? { ...first, reason: `${first.reason} (Also warned: ${warned.join(", ")}.)` } : { ...first, record };
                 }
+                if (record)
+                    return { ok: true, record };
             }
             return { ok: true };
         }

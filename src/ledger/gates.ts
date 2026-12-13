@@ -116,7 +116,11 @@ export interface GateResult {
   gate?: GateName;
   /** The fix for a warning raised from this result, where the gate's usual one (GATE_FIX) would mislead. */
   fix?: string;
-  /** Orchid's own record that settles this finding (selfcheck.ts, #638), made only once no other gate blocks. */
+  /**
+   * Orchid's own record that settles a finding (selfcheck.ts, #638). checkMove hands it on only when
+   * no other gate blocks, and the caller makes it only at the point the move happens: judging and a
+   * refused move have no side effects.
+   */
   record?: () => void;
 }
 
@@ -324,17 +328,16 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
         }
         // The first blocking finding refuses; else the first warning (off-mode findings go last).
         const rank = (r: GateResult) => RANK[effectiveMode(ctx.ledger, config, r.gate, task)];
-        // Orchid's own record goes in only once nothing else blocks: judging has no side effects.
+        // Orchid's own record settles its finding once nothing else blocks; it goes back to the caller unmade.
         const own = findings.find((r) => r.record);
-        if (own && !findings.some((r) => r !== own && rank(r) >= RANK.block)) {
-          own.record!();
-          findings.splice(findings.indexOf(own), 1);
-        }
+        const record = own && !findings.some((r) => r !== own && rank(r) >= RANK.block) ? own.record : undefined;
+        if (record) findings.splice(findings.indexOf(own!), 1);
         const first = findings.find((r) => rank(r) >= RANK.block) ?? findings.find((r) => rank(r) === RANK.warn) ?? findings[0];
         if (first) {
           const warned = findings.filter((r) => r !== first && rank(r) === RANK.warn).map((r) => r.gate);
-          return warned.length && rank(first) >= RANK.block ? { ...first, reason: `${first.reason} (Also warned: ${warned.join(", ")}.)` } : first;
+          return warned.length && rank(first) >= RANK.block ? { ...first, reason: `${first.reason} (Also warned: ${warned.join(", ")}.)` } : { ...first, record };
         }
+        if (record) return { ok: true, record };
       }
       return { ok: true };
     }

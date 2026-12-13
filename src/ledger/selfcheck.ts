@@ -225,6 +225,25 @@ export function taskDoneWhen(ledger: Ledger, task: Task): string[] {
   return [...new Set([...own, ...fixedDoneWhen(ledger, task.id), ...doneWhenLines(planText(task)), ...doneWhenLines(issue ?? undefined)])];
 }
 
+/**
+ * What a worker on Orchid's own merge-main task is told (#638, gate run 2: a sync whose merge
+ * conflicted sat in verifying, its worker never having written a self-check). Empty for any other task.
+ */
+export function syncBrief(ledger: Ledger, taskId: string, config: Pick<OrchidConfig, "release" | "jobKinds" | "hookCommand">): string[] {
+  if (!syncMade(ledger, taskId)) return [];
+  const cmd = config.hookCommand;
+  const tests = configuredTestCommands(config);
+  return [
+    "",
+    `## ${taskId} is Orchid's merge-main task`,
+    "",
+    `It has no plan. Its one Done when line is built in: "${SYNC_DONE_WHEN}".`,
+    `Merge main in, commit, then run the project's test command exactly as configured, with nothing added: \`${cmd} run test --task ${taskId} -- ${tests[0] ?? "<the project's test command>"}\`.`,
+    `If git merged main in with no conflict and you changed nothing else, Orchid records the self-check itself at \`${cmd} task done ${taskId}\`.`,
+    `If you resolved a conflict or changed anything else, record the self-check yourself before \`${cmd} task done ${taskId}\`: \`${cmd} task selfcheck ${taskId} --template\` prints it with the Done when line; map that line to the passing run, name how your conflict resolution could fail and the test that catches it, and pass it on stdin with \`${cmd} task selfcheck ${taskId} --file -\`.`,
+  ];
+}
+
 /** What Orchid needs to judge its own merge-main task (#638): its main checkout, the config, and the head the done gate judges. */
 export interface SyncJudge {
   root: string;
@@ -314,7 +333,10 @@ export function selfCheckProblemsAt(check: SelfCheck | undefined, doneWhen: stri
 export function selfCheckGate(ledger: Ledger, task: Task, cwd: string, base: string, judge?: SyncJudge): { ok: false; reason: string; gate: GateName; record?: () => void } | undefined {
   const doneWhen = taskDoneWhen(ledger, task);
   const changed = changedPromiseDocs(cwd, base);
-  const problems = selfCheckProblemsAt(selfCheck(ledger, task.id), doneWhen, changed);
+  // Orchid's own record vouches for the one commit it names, never a later one (#638).
+  const stored = selfCheck(ledger, task.id);
+  const check = stored?.byOrchid && stored.commit !== judge?.commit ? undefined : stored;
+  const problems = selfCheckProblemsAt(check, doneWhen, changed);
   if (!problems.length) return undefined;
   const write = `Write it and record it: orchid task selfcheck ${task.id} --file - (the self-check on stdin; orchid task selfcheck ${task.id} --template prints one to fill in).`;
   const own = judge ? syncSelfCheck(ledger, task, cwd, judge, doneWhen, changed) : undefined;

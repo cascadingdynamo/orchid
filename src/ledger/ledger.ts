@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type Database from "../db/sqlite.js";
 import { confirmTarget } from "./answer-how.js";
 import { openLedgerDb } from "./open.js";
+import { syncMadeKey } from "./task-ids.js";
 import { branchKey, holderConflict, placeClaimProblem, readPlace, type ClaimHolder, type HolderConflict, type PlaceClaim, type PlaceRead } from "./stream-place.js";
 import type { PlaceOverlap } from "../authority/real-path.js";
 import { hostname } from "node:os";
@@ -659,6 +660,8 @@ export class Ledger {
       const sets = Object.keys(changes).map((f) => `${f} = @${f}`);
       this.db.prepare(`UPDATE tasks SET ${sets.join(", ")}, updated_at = @updated_at WHERE id = @id`).run(params);
       this.event("task.updated", { id, to: changes });
+      // An ended task needs no note that Orchid made it as a merge-main task (#638).
+      if (changes.status === "done" || changes.status === "dropped") this.setSetting(syncMadeKey(id), undefined);
       return this.getTask(id)!;
     })();
   }
