@@ -1,0 +1,110 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { UNKNOWN, walkCommands } from "../../src/shell/walk.js";
+import { inSessionTmp, lineTargets, writesIntoTmp, writeTarget, type Target } from "../../src/shell/write-target.js";
+
+/**
+ * The one write-target reader (#634), cut to main's following (#648; following more is #665). These pin
+ * what the reader follows and what it leaves unknown, and guard that no other module reads a
+ * `$NAME/...` path word, `$TMPDIR` or a mktemp folder on its own again.
+ */
+
+const START = "/w/s1";
+const OWN = "/t/own";
+
+/** Where each redirect of `command` lands, in order, as the reader says with the line's targets. */
+function targets(command: string): (Target | undefined)[] {
+  const line = lineTargets(command, START, OWN);
+  const out: (Target | undefined)[] = [];
+  walkCommands(command, START, () => undefined, () => undefined, 0, (r, at) => void (r.op.startsWith(">") && out.push(writeTarget(r.target, at.dir, line))), undefined, { targets: line });
+  return out;
+}
+
+describe("one write-target reader (#634)", () => {
+  it("follows $TMPDIR, and a variable set once to $TMPDIR/... or a plain mktemp folder only as holding no work (main's rule)", () => {
+    expect(targets('printf x > "$TMPDIR/a b/c.md"')).toEqual([{ paths: ["/t/own/a b/c.md"], tmp: "own" }]);
+    expect(targets('cd "$TMPDIR/t" && printf x > a.md')).toEqual([{ paths: ["/t/own/t/a.md"] }]);
+    expect(targets('d=$(mktemp -d); printf x > "$d/x"')).toEqual([{ paths: [], tmp: "made" }]);
+    expect(targets('R=$TMPDIR/fx; printf x > "$R/x"')).toEqual([{ paths: [], tmp: "made" }]);
+    // Never past the folder, never the folder itself.
+    expect(targets('printf x > "$TMPDIR/../a.ts"')).toEqual([undefined]);
+    expect(targets('printf x > "$TMPDIR/"')).toEqual([undefined]);
+    // A literal path in a variable is not followed (#665), nor one set twice, by read, or to anything else.
+    for (const line of ['f=sub; printf x > "$f/a"', 'd=$(mktemp -d); d=x; printf x > "$d/a"', 'read d < a; printf x > "$d/a"', 'd=$HOME; printf x > "$d/a"']) expect(targets(line), line).toEqual([undefined]);
+  });
+
+  it("reads mixed quoting the way bash does", () => {
+    // The name ends at a quoted letter: `"$TMP"'DIR/x'` is $TMP, then DIR/x.
+    expect(targets(`printf x > "$TMP"'DIR/x'`)).toEqual([undefined]);
+    expect(targets(`printf x > "$TMPDIR"'/x'`)).toEqual([{ paths: ["/t/own/x"], tmp: "own" }]);
+    // A sed script whose only expansion is $TMPDIR is read with a path in it, so it no longer makes $TMPDIR unknown.
+    expect(lineTargets(`sed -n 's|a|'"$TMPDIR"'|p' -- x.py > "$TMPDIR/t"`, START).tmpdirKnown).toBe(true);
+    expect(lineTargets(`sed -n 's|a|'"$X"'|p' -- x.py > "$TMPDIR/t"`, START).tmpdirKnown).toBe(false);
+    expect(writeTarget({ text: "~/a", source: "~/a" }, START)).toEqual({ paths: [path.join(homedir(), "a")] });
+  });
+
+  it("names the command that stops Orchid trusting $TMPDIR, in walk order", () => {
+    const cases: [string, string, number][] = [
+      ['export PATH="$PWD/bin:$PATH"; printf x > "$TMPDIR/a"', "sets PATH", 0],
+      ['TMPDIR=src; printf x > "$TMPDIR/a"', "sets TMPDIR", 0],
+      ['printf x > R.md; mv README.md R.md; printf x > "$TMPDIR/a"', "may make or move a link", 1],
+      ['source x.sh; printf x > "$TMPDIR/a"', "may change what a command runs", 0],
+    ];
+    for (const [line, why, seq] of cases) {
+      const d = lineTargets(line, START).distrust;
+      expect(d?.why, line).toBe(why);
+      expect(d?.seq, line).toBe(seq);
+    }
+    expect(lineTargets('declare -i n=1; ulimit -n 9; printf x > "$TMPDIR/a"', START).distrust).toBeUndefined();
+  });
+
+  it("advises the temp folder only to a writer that can write there without making it unknown", () => {
+    expect(writesIntoTmp(["cp", "a.ts", "$D/"])).toBe(true);
+    expect(writesIntoTmp(["tee", "x"])).toBe(true);
+    expect(writesIntoTmp(["mv", "a.ts", "x"])).toBe(false);
+    expect(writesIntoTmp(["cp", "-r", "src", "x"])).toBe(false);
+    expect(writesIntoTmp(["ln", "-s", "a.ts", "x"])).toBe(false);
+  });
+
+  it("reads a word without its place (a script a shell runs) only by $TMPDIR or a variable main follows", () => {
+    expect(inSessionTmp("$TMPDIR/run.sh", lineTargets('bash "$TMPDIR/run.sh"', START))).toBe(true);
+    expect(inSessionTmp("$TMPDIR/run.sh", lineTargets('PATH=x; bash "$TMPDIR/run.sh"', START))).toBe(false);
+    expect(inSessionTmp("$X/run.sh", lineTargets('bash "$X/run.sh"', START))).toBe(false);
+    expect(writeTarget({ text: "$TMPDIR/x" }, UNKNOWN)).toBeUndefined();
+  });
+});
+
+describe("no other module reads a write target on its own (#634)", () => {
+  const root = path.join(import.meta.dirname, "..", "..");
+  const sources = readdirSync(path.join(root, "src"), { recursive: true, encoding: "utf8" })
+    .filter((f) => f.endsWith(".ts"))
+    .map((f) => path.posix.join("src", f.split(path.sep).join("/")));
+  const lines = (f: string) => readFileSync(path.join(root, f), "utf8").split("\n").map((l, i) => ({ at: `${f}:${i + 1}`, l }));
+
+  it("only write-target.ts reads a `$NAME/...` path word, $TMPDIR or a mktemp folder", () => {
+    // A regex for a word that starts with a variable (`/^\$\{?(\w+)\}?.../`), for $TMPDIR, or for `$(mktemp)`.
+    const reads = /\\\$\\\{\?\(\\w|\\\$\\\{\?TMPDIR|\\\$TMPDIR|\\\$\\\(mktemp/;
+    const found = sources.filter((f) => f !== "src/shell/write-target.ts").flatMap((f) => lines(f).filter(({ l }) => reads.test(l)).map(({ at, l }) => `${at}: ${l.trim()}`));
+    expect(found).toEqual([]);
+  });
+
+  it("every module that judges where a redirect lands reads it through writeTarget", () => {
+    // A check of a write redirect (`WRITE_OPS.has(r.op)`, `WRITES.has(...)`, `r.op.includes(">")`, `r.op !== ">"`).
+    const judges = /WRITE_OPS\.has\(|WRITES\.has\(|r\.op\.includes\(">"\)|r\.op !== ">"/;
+    /**
+     * [file, why it doesn't]: these two read a redirect's literal name glob-aware (every name a glob may match),
+     * which writeTarget doesn't, and follow no variable (the guard above holds them to that). Following one
+     * there is #665, which would route them here.
+     */
+    const globAware: [string, string][] = [
+      ["src/authority/bash.ts", "the hook's protected-path check (writtenProblem) judges every name a glob may match"],
+      ["src/authority/line-disk.ts", "the line's disk view (nameOf) records every name a glob may match"],
+    ];
+    const files = sources.filter((f) => judges.test(readFileSync(path.join(root, f), "utf8")));
+    expect(files.length).toBeGreaterThanOrEqual(5);
+    for (const f of files.filter((f) => !globAware.some(([g]) => g === f))) expect(readFileSync(path.join(root, f), "utf8"), f).toMatch(/\bwriteTarget\(/);
+    for (const [f] of globAware) expect(files, f).toContain(f);
+  });
+});

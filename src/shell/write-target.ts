@@ -73,6 +73,22 @@ function tmpdirFilled(source: string): { text: string; source: string } | undefi
   return filled === source || mayExpand(filled) ? undefined : { text: globUnescape(filled), source: filled };
 }
 
+/** Why a program with these words may change links on the way to the temp folder, or undefined (writes.ts: ln makes one, a move may move one, a copy with only no-link options none). */
+function mayLink(name: string, args: { text: string; source: string }[]): string | undefined {
+  const w = programWrites(name, args);
+  if (typeof w === "string") return "may write files Orchid can't name";
+  return w.some((x) => x.link !== undefined && (x.link.how === "link" || x.link.ifMoved !== undefined || !onlyNoLinkOptions(name, args))) ? "may make or move a link" : undefined;
+}
+
+/**
+ * Whether this command, its target named `"$TMPDIR/<name>"`, keeps the temp folder known: a refusal
+ * advises the temp folder to a command only then (mv, `cp -r` and ln may move or make a link there,
+ * which makes `$TMPDIR` unknown to Orchid on main's rule).
+ */
+export function writesIntoTmp(words: readonly string[]): boolean {
+  return !mayLink(commandName(words[0] ?? ""), words.slice(1).map((text) => (text.includes("$") ? { text: "/t/x", source: "/t/x" } : { text, source: globEscape(text) })));
+}
+
 /**
  * The line read once for what its write targets may use (#617, #634), from the parsed line, never its
  * raw text: whether `$TMPDIR` is the session's own folder here (and if not, which command stops it),
@@ -105,10 +121,8 @@ export function lineTargets(command: string, start: string, ownTmp?: string): Li
       // A link made on the line (`ln -s "$PWD" "$TMPDIR/w"`) isn't there to resolve before it runs. The
       // table's answer (writes.ts): ln makes one, a move may move one, a copy with only no-link options none.
       // A word whose only expansion is $TMPDIR is a path in the temp folder, never an option (a sed script with it is read as written, #634).
-      const args = argsOf(words, dynamic, sources).map((a, k) => tmpdirFilled(sources[k + 1] ?? a.source) ?? a);
-      const w = programWrites(name, args);
-      if (typeof w === "string") distrusts(shown, "may write files Orchid can't name");
-      else if (w.some((x) => x.link !== undefined && (x.link.how === "link" || x.link.ifMoved !== undefined || !onlyNoLinkOptions(name, args)))) distrusts(shown, "may make or move a link");
+      const links = mayLink(name, argsOf(words, dynamic, sources).map((a, k) => tmpdirFilled(sources[k + 1] ?? a.source) ?? a));
+      if (links) distrusts(shown, links);
       for (const n of assignedVariables(words, dynamic)) note(n, shown);
       // A prefix (`PATH=./bin mktemp`) sets these for that command, or bare ones before it.
       if ("TMPDIR" in at.env || "PATH" in at.env) note("PATH", shown);
@@ -214,14 +228,16 @@ export const ADVICE = {
 export type AdviceKey = keyof typeof ADVICE;
 
 /**
- * The cause and advice for a write under `$TMPDIR` on a line where something stops Orchid trusting it
- * (#634, correctness review 5 MUST 2): names that command, and advises moving it to its own command,
- * unless it is the writing command itself (`self`), where only a name from the worktree runs.
+ * The cause and advice for a refused write on a line where something stops Orchid trusting `$TMPDIR`
+ * (#634, correctness review 5 MUST 2): names that command, and advises only what runs. `fix`:
+ * `ownCommand`, move that command to its own command (another command than the writer); `tmp`, the
+ * writer's own unknown word was the cause, so naming the target `"$TMPDIR/<name>"` clears it; `worktree`,
+ * only a name from the worktree runs (the writer itself may make or move a link there).
  */
-export function distrustAdvice(line: LineTargets, self: boolean): string {
+export function distrustAdvice(line: LineTargets, fix: "ownCommand" | "tmp" | "worktree"): string {
   const d = line.distrust;
   if (!d) return "";
   const cause = d.command ? `\`${d.command}\` ${d.why}` : d.why;
-  const own = d.command && !self ? `Run \`${d.command}\` ${ADVICE.ownCommand.say}, or name the file ` : "Name the file ";
+  const own = fix === "ownCommand" && d.command ? `Run \`${d.command}\` ${ADVICE.ownCommand.say}, or name the file ` : fix === "tmp" ? `Name the file as ${ADVICE.tmpName.say}, or ` : "Name the file ";
   return ` On this line Orchid can't trust \`$TMPDIR\`: ${cause}. ${own}${ADVICE.worktreeName.say}.`;
 }

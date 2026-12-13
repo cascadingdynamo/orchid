@@ -6,7 +6,7 @@ import path from "node:path";
 import { commandName } from "../shell/command-name.js";
 import { mayExpand, mayStartWith } from "../shell/glob.js";
 import { UNKNOWN, walkCommands } from "../shell/walk.js";
-import { ADVICE, distrustAdvice, holdsNoWork, inSessionTmp, lineTargets, writeTarget, type LineTargets } from "../shell/write-target.js";
+import { ADVICE, distrustAdvice, holdsNoWork, inSessionTmp, lineTargets, writesIntoTmp, writeTarget, type LineTargets } from "../shell/write-target.js";
 import { gitSubcommand, parseGitArgs } from "./git-args.js";
 import { tryReal } from "./real-path.js";
 import { LINE_BREAK } from "../text/lines.js";
@@ -144,10 +144,10 @@ const secretsAsk = (how: string, secrets: string[]): DestructiveVerdict => ({ cl
  * A worker can write the names out, so a delete Orchid can't place is refused with that advice; the owner isn't asked.
  * Where the line stops Orchid trusting `$TMPDIR` (`line.distrust`), the temp folder is no advice: the cause is named instead (#634).
  */
-const nameThemOn = (shown: string, line?: LineTargets, self = false): DestructiveVerdict => {
+const nameThemOn = (shown: string, line?: LineTargets, self = false, tmpOk = true): DestructiveVerdict => {
   const folder = /^rm\b.* ([\w.-][\w./-]*)\/\*$/.exec(shown)?.[1];
-  const tmp = line?.distrust ? "" : `, or as ${ADVICE.tmpName.say}`;
-  const more = !shown.includes("$") ? "" : line?.distrust ? distrustAdvice(line, self) : ` A file in your temp folder: name it as ${ADVICE.tmpName.say}.`;
+  const tmp = line?.distrust || !tmpOk ? "" : `, or as ${ADVICE.tmpName.say}`;
+  const more = !shown.includes("$") ? "" : line?.distrust ? distrustAdvice(line, !tmpOk ? "worktree" : self ? "tmp" : "ownCommand") : tmpOk ? ` A file in your temp folder: name it as ${ADVICE.tmpName.say}.` : "";
   return refuse(`Orchid can't tell which files \`${shown.slice(0, 80)}\` deletes or writes over. ${folder && !/^\.+$/.test(folder) ? `Delete the folder instead: \`rm -rf ${folder}\`.` : /^(cp|mv)\b/.test(shown) ? `Name each file ${ADVICE.worktreeName.say}, with no \`cd\` before it that may fail${tmp}.` : "List the files, then name them: `rm a.log b.log`."}${more}`);
 };
 
@@ -227,7 +227,7 @@ function commandVerdicts(words: string[], dir: string, scope: DestructiveScope, 
   const name = commandName(words[0] ?? "");
   const args = words.slice(1);
   const out: DestructiveVerdict[] = [];
-  const nameThem = (shown: string) => nameThemOn(shown, scope.targets, self);
+  const nameThem = (shown: string) => nameThemOn(shown, scope.targets, self, writesIntoTmp(words));
   // A word's glob source, read by the one write-target reader (several words of one text and different quoting: none).
   const sourceOf = (w: string) => {
     const all = new Set(words.flatMap((x, k) => (x === w ? [sources[k] ?? x] : [])));
@@ -475,7 +475,7 @@ export function destructiveCommand(command: string, scope: DestructiveScope): De
       // The session's own temp folder holds no work.
       const temp = holdsNoWork(r.target, targets);
       // A redirect is walked before its command: the command that may make `$TMPDIR` unknown is this one when it is the next visited.
-      const advice = targets.distrust ? distrustAdvice(targets, targets.distrust.seq === visits) : ` Name it ${ADVICE.worktreeName.say} with no \`cd\` before it that may fail, ${ADVICE.joinCd.say}, or write ${ADVICE.tmpUnder.say}.`;
+      const advice = targets.distrust ? distrustAdvice(targets, targets.distrust.seq === visits ? "worktree" : "ownCommand") : ` Name it ${ADVICE.worktreeName.say} with no \`cd\` before it that may fail, ${ADVICE.joinCd.say}, or write ${ADVICE.tmpUnder.say}.`;
       if (file === undefined && scope.unlisted && !temp) found.push(refuse(`Orchid can't tell which file \`> ${r.target.text}\` empties.${advice}`));
       const boundary = place(scope.worktree ?? scope.root);
       if (file && file !== LOOP && boundary !== undefined && within(boundary, file)) {

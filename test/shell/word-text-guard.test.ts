@@ -38,7 +38,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   // before the operand skip (permissions.ts), and a remote source's landing here is judged (writes.ts remotePath).
   ...([
     ["supervisor/permissions.ts", "if (!local(word)) continue;"],
-    ["supervisor/restricted.ts", "for (const target of targets) if (local(target)) never ??= outside(at.dir, target);"],
+    ["supervisor/restricted.ts", "for (const target of targets) if (local(target)) never ??= outside(at.dir, { text: target });"],
     ["authority/destructive.ts", "if (!local(w)) return;"],
     ["authority/bash.ts", "if (!local(written.text) || (written.lands && !local(written.lands.target.text))) continue;"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "skips a word on another host (remote.ts localPathWords), which counts one only when bash leaves it as written (mayExpand)" })),
@@ -127,11 +127,13 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   { file: "authority/writes.ts", holds: "if (before.some((a) => /^--(base-directory|search-path)/.test(a.text)))", why: "fd's words before its command: fdExecAt stops at the first word bash may rewrite, which fdRead refuses" },
   { file: "authority/writes.ts", holds: 'const words = before.filter((a) => !a.text.startsWith("-"));', why: "fd's words before its command: fdExecAt stops at the first word bash may rewrite, which fdRead refuses" },
   { file: "authority/line-disk.ts", holds: 'return (process.platform === "win32" ? /[~$*?[{]/ : /[~$*?[{\\\\]/).test(text)', why: "a symbolic link's text read from disk (readlink), never a word bash expands: a letter Orchid would read otherwise makes it unknown" },
-  {
-    file: "supervisor/permissions.ts",
-    holds: 'target.startsWith("~/")',
-    why: "resolveTarget refuses a redirect target with any glob, brace, $ or backtick first (/[*?[\\]{}$`]/), so the text is what bash writes to",
-  },
+  // The one write-target reader (#634): it reads a word's glob source, whose marks say what bash expands.
+  ...([
+    ["shell/write-target.ts", "if (/[*?[\\]{}$`]/.test(text) || driveRelative(text)) return undefined;"],
+    ["shell/write-target.ts", "const p = placeText(source.startsWith(\"~\") ? homedir()"],
+  ] as const).map(([file, holds]) => ({ file, holds, why: "a glob source, or the text it names once mayExpandPastTilde said bash rewrites nothing in it but a leading ~ (an unmarked one is the home folder)" })),
+  { file: "shell/write-target.ts", holds: 'return rel !== "" && !rel.startsWith("..")', why: "a resolved relative path" },
+  { file: "shell/write-target.ts", holds: '(text.includes("$") ? { text: "/t/x", source: "/t/x" }', why: "advice only (writesIntoTmp): a word that may hold a variable is put as a temp path, the target the advice names" },
   { file: "supervisor/permissions.ts", holds: 'const absolute = (w: string) => w.startsWith("~")', why: "a glob source: an unmarked leading ~ is the home folder" },
   {
     file: "supervisor/permissions.ts",
@@ -324,7 +326,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["shell/walk.ts", ": a.dynamic && !/^(~|\\$HOME|\\$\\{HOME\\})/.test(a.text)"],
     ["shell/walk.ts", "const to = rest === undefined || rest.length > 1 ? UNKNOWN : rest[0]?.te"],
     ["shell/walk.ts", "const after = c > 0 && words[c + 1]?.text === \"--\" ? c + 2 : c + 1;"],
-    ["supervisor/permissions.ts", "const after = (to === undefined ? homedir() : to === \"-\" ? undefined : r"],
+    ["supervisor/permissions.ts", "const after = (to === undefined ? homedir() : to.text === \"-\" ? undefined"],
     ["authority/bash.ts", "const target = to === \"-\" ? UNKNOWN : expandPath(dir, to);"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "cdOperands: an operand bash may rewrite is placed UNKNOWN by literalPlace, and an option word with an expansion fails /^-[LPe@]+$/" })),
   ...([

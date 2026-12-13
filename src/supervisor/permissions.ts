@@ -22,7 +22,7 @@ import { gitSubcommand, parseGitArgs } from "../authority/git-args.js";
 import { localPathWords, rsyncRemote, tarRemote } from "../authority/remote.js";
 import { commandName } from "../shell/command-name.js";
 import { parseShell, type Command, type Redirect } from "../shell/shell.js";
-import { ADVICE, writeTarget } from "../shell/write-target.js";
+import { ADVICE, writesIntoTmp, writeTarget } from "../shell/write-target.js";
 import { appMenuDirs, orchidStateDirs } from "../setup/user-paths.js";
 import { spawnModelRefusal } from "../models/pick.js";
 
@@ -253,13 +253,14 @@ const OWNERS = new Set([...INSTEAD[0]![0], "sudo", "doas", "su", "pkexec"]);
  * a program named in plain text, not the owner's; and no write written outside the worktree.
  */
 function sandboxedLine(command: string, scope: BashScope, say: (problem: string, program?: string) => void): void {
-  const stray = (what: string, word: { text: string; source?: string }, dir: string) => {
+  // `words`: the program that writes, where it isn't a redirect: the temp folder is advised only where it may write there (writesIntoTmp).
+  const stray = (what: string, word: { text: string; source?: string }, dir: string, words?: string[]) => {
     const text = word.text;
     const file = resolveTarget(word, dir === UNKNOWN ? undefined : dir);
     // A name only known when it runs: the sandbox decides.
     if (!scope.worktree || !file || DEVICES.has(text) || tryReal(file) === tryReal(scope.worktree) || writesInside(scope.worktree, file)) return;
     if (scope.writable?.some((w) => within(tryReal(file) ?? file, tryReal(w) ?? w))) return;
-    say(`\`${what}\` writes outside your worktree (${scope.worktree}). Write inside it, or to ${ADVICE.tmpName.say}.`);
+    say(`\`${what}\` writes outside your worktree (${scope.worktree}). Write it inside, ${ADVICE.worktreeName.say}${!words || writesIntoTmp(words) ? `, or to ${ADVICE.tmpName.say}` : ""}.`);
   };
   const unsure = walkCommands<true>(
     command,
@@ -275,7 +276,7 @@ function sandboxedLine(command: string, scope: BashScope, say: (problem: string,
       if (scope.worktree) {
         const writes = programWrites(name, words.slice(1).map((text, k) => ({ text, source: sources[k + 1] ?? globEscape(text), ...(dynamic[k + 1] ? { made: true } : {}) })));
         const local = localPathWords(words, sources);
-        if (typeof writes !== "string") for (const w of writes) if (!w.made && !w.unplaced && local(w.text)) stray(`${name} ... ${w.text}`, w, at.dir);
+        if (typeof writes !== "string") for (const w of writes) if (!w.made && !w.unplaced && local(w.text)) stray(`${name} ... ${w.text}`, w, at.dir, words);
       }
       return undefined;
     },
