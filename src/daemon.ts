@@ -25,7 +25,7 @@ import type { PushNotifier } from "./discord/notify.js";
 import { mainRepoRoot } from "./git/worktrees.js";
 import { Project, projectPaths } from "./ledger/project.js";
 import { PidSessionProbe } from "./ledger/reconcile.js";
-import { clearSupervisorLock, ensureSupervisorLock, forgetAllSessions, OWNER, OWNER_LABEL_VAR, SESSION_KEY_VAR, supervision, writeSupervisorLock } from "./authority/index.js";
+import { clearSupervisorLock, ensureSupervisorLock, forgetAllSessions, recordedSessions, OWNER, OWNER_LABEL_VAR, SESSION_KEY_VAR, supervision, writeSupervisorLock } from "./authority/index.js";
 import { ownerInteraction } from "./authority/applied.js";
 import { agentSocketPath, serveAgents, SOCKET_VAR, type AgentServer } from "./daemon/rpc.js";
 import { agentCliHandler } from "./daemon/agent-call.js";
@@ -66,6 +66,7 @@ import { weekPerSession } from "./streams/ratio.js";
 import { hoursAt } from "./actors/hours.js";
 import { actorRuns, idleAfter, trace, workingHours, type ActorName, type OwnerYes, type TraceMode } from "./actors/index.js";
 import { Ledger } from "./ledger/ledger.js";
+import { stopSessionOrphans } from "./process/session-orphans.js";
 import { claimDaemon, claimHolder, claimProvesGone, otherDaemonProblem, releaseDaemonClaim } from "./authority/daemon-claim.js";
 import { everyTick, type Tick } from "./db/ticks.js";
 import { DELIVERED_KEY } from "./supervisor/owner-decisions.js";
@@ -484,7 +485,21 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       starting = { entry, project };
       // No session of an earlier daemon runs under this one: their records name no one (src/authority/session-record.ts).
       // A watch-only project beside a live daemon (by its claim, or by supervisor.json for a claim under an old host name) forgets none of its sessions (#274).
-      const forgotten = claimHolder(project.ledger) || (entry.supervise === false && supervision(project.paths.dir).running) ? 0 : forgetAllSessions(project.ledger);
+      const settles = !(claimHolder(project.ledger) || (entry.supervise === false && supervision(project.paths.dir).running));
+      // Their processes first (#661): an earlier daemon killed hard left them running, and nothing below
+      // (its tasks given back, a new worker in the same place) may happen while they still edit.
+      if (settles) {
+        const sessions = recordedSessions(project.ledger);
+        const look = `look for processes the earlier daemon's ${sessions.length} session(s) may have left running`;
+        const swept = await stopSessionOrphans(sessions).catch((err: Error) => {
+          log(`[${entry.name}] Could not ${look}: ${err.message}`);
+          return null;
+        });
+        if (swept === undefined) log(`[${entry.name}] Cannot ${look}: this system gives Orchid no process start time to tell them from a later process with the same pid. End any leftover claude process of this project yourself.`);
+        else if (swept?.stopped.length) log(`[${entry.name}] Stopped ${swept.stopped.length} process(es) the earlier daemon's sessions left running (pid ${swept.stopped.join(", ")}).`);
+        if (swept?.left.length) log(`[${entry.name}] Could not stop pid ${swept.left.join(", ")}, left running by the earlier daemon's sessions, even with SIGKILL.`);
+      }
+      const forgotten = settles ? forgetAllSessions(project.ledger) : 0;
       if (forgotten) log(`[${entry.name}] Forgot ${forgotten} session record(s) from an earlier start.`);
       const config = loadConfig(project.paths.root);
       if (entry.supervise !== false) log(`[${entry.name}] ${describeBase(projectBase(project.paths.root))}`);

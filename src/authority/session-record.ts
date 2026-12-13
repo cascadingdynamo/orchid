@@ -37,6 +37,18 @@ export function forgetSession(store: Pick<RecordStore, "setSetting">, session: s
   store.setSetting(keyOf(session), undefined);
 }
 
+/** Every record's session id and key hash, unparseable ones left out: what an earlier daemon's leftover session processes are known by (#661). */
+export function recordedSessions(store: Pick<RecordStore, "settingsWithPrefix">): { session: string; keyHash: string }[] {
+  return store.settingsWithPrefix(PREFIX).flatMap((r) => {
+    try {
+      const v = JSON.parse(r.value) as Partial<SessionRecord>;
+      return typeof v.session === "string" && typeof v.keyHash === "string" ? [{ session: v.session, keyHash: v.keyHash }] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
 /**
  * Forget every record: the daemon does this as it starts, since no session of a previous daemon
  * still runs under it. Returns how many were forgotten.
