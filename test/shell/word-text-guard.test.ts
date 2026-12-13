@@ -134,9 +134,19 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   ] as const).map(([file, holds]) => ({ file, holds, why: "a glob source, or the text it names once mayExpandPastTilde said bash rewrites nothing in it but a leading ~ (an unmarked one is the home folder)" })),
   { file: "shell/write-target.ts", holds: 'return rel !== "" && !rel.startsWith("..")', why: "a resolved relative path" },
   { file: "shell/write-target.ts", holds: 'if (typeof word === "string" && /[*?[\\]{}~]/.test(word)) return false;', why: "text whose quoting is lost: any glob or ~ letter, quoted or not, is read as bash's, so the word is refused as a temp name (stricter than the source)" },
-  { file: "shell/walk.ts", holds: "args.every((a) => !/^[/~]/.test(a.text)", why: "advice only: whether a cd stays under one into $TMPDIR, for the refusal's text (CdBefore.viaTmp); the place itself is literalPlace's" },
   { file: "authority/destructive.ts", holds: "const globOnly = word !== undefined && !/[$`]/.test(word.text)", why: "advice only: which refusal text a word Orchid already couldn't place gets" },
-  { file: "shell/write-target.ts", holds: '(text.includes("$") ? { text: "/t/x", source: "/t/x" }', why: "advice only (writesIntoTmp): a word that may hold a variable is put as a temp path, the target the advice names" },
+  // Cut review 2: advice.ts matches the line's own parsed words to rewrite it there; the checker then judges the rewritten line.
+  { file: "shell/advice.ts", holds: "const prefix = sp.words.find((w) => w.text === d.command && /^\\w+=/.test(w.text));", why: "advice only: finds the prefix word lineTargets named, to write the line without it; the form is judged in full before it is shown" },
+  { file: "shell/advice.ts", holds: 'if (ws.length !== 3 || ws.map((w) => w.text).join("\\0") !== r.writer.join("\\0") || ws.some((w) => w.text.startsWith("-") || !w.at)) continue', why: "advice only: finds the refused mv to write as a copy; the form is judged in full before it is shown" },
+  // Cut review 2, P4: a word whose source says no expansion, starting with a literal ~, is a relative name: `./` keeps the next reader from taking it as home.
+  { file: "authority/bash.ts", holds: "const problem = plain(alt.startsWith(`${LIT}~`) ? `./${globUnescape(alt)}` : globUnescape(alt));", why: "a glob source: a ~ marked literal is a folder named ~" },
+  { file: "authority/bash.ts", holds: 'const p = expandPath(dir, word.text.startsWith("~") ? `./${word.text}` : word.text);', why: "reached only where mayExpand(word.source) said bash rewrites nothing: a leading ~ there is literal" },
+  // Cut review 2, item 2: perl's switches as perlrun reads them; bash rewrites none of these (a word that may expand is read as in place, by the caller).
+  ...([
+    'if (a.text === "--") {',
+    'if (!a.text.startsWith("-") || a.text === "-") break;',
+    "if (t.slice(j + 1).includes(\"i\")) inPlace = `Orchid can't read perl's switches \\`${t}\\`, so it can't tell whether perl edits files in place.",
+  ] as const).map((holds) => ({ file: "authority/writes.ts", holds, why: "perl's switch words, after a made word (one bash works out) is read as maybe -i: the rest are literal; any i in an unknown bundle is read as in place" })),
   { file: "supervisor/permissions.ts", holds: 'const absolute = (w: string) => w.startsWith("~")', why: "a glob source: an unmarked leading ~ is the home folder" },
   {
     file: "supervisor/permissions.ts",
@@ -389,7 +399,6 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["authority/writes.ts", "const could = all.includes(name) ? [name] : name.length >= 3 ? all.filter((l) => l.startsWith(name))"],
     ["authority/writes.ts", "const end = args.findIndex((a) => a.text === \"--\" && !a.made);"],
     ["authority/writes.ts", "return [...before.filter((a) => a.made || a.text === \"-\" || !a.text.startsWith(\"-\")),"],
-    ["authority/writes.ts", "const i = args.find((x) => /^-[a-zA-Z]*i/.test(x.text));"],
     ["authority/writes.ts", "ex: (a) => readSimple(a, { valued: \"cSTuwWi\", long: [] }).operands.filter((o) => !o.text.startsWith(\"+\")),"],
     ["authority/writes.ts", "runs.push({ primary: t, program, args: inner.slice(1), words: inner.map((x) => x.text).join(\" \"), cwd: t === \"-execdir\" || t === \"-okdir\" ? \"found\" : \"runner\" });"],
     ["authority/writes.ts", "if (writing) out.push(...given(read.options, [\"-f\", \"--file\"]).map(valueArg).filter((v) => v.text !== \"-\"));"],

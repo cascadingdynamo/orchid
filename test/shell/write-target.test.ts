@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { UNKNOWN, walkCommands } from "../../src/shell/walk.js";
-import { inSessionTmp, lineTargets, writesIntoTmp, writeTarget, type Target } from "../../src/shell/write-target.js";
+import { inSessionTmp, lineTargets, writeTarget, type Target } from "../../src/shell/write-target.js";
 
 /**
  * The one write-target reader (#634), cut to main's following (#648; following more is #665). These pin
@@ -60,20 +60,10 @@ describe("one write-target reader (#634)", () => {
       // A prefix is blamed as itself, not as the program it is set for.
       ['PATH=/x printf x > "$TMPDIR/a"', "sets PATH for `printf x`", 0],
     ];
-    for (const [line, why, seq] of cases) {
-      const d = lineTargets(line, START).distrust;
-      expect(d?.why, line).toBe(why);
-      expect(d?.seq, line).toBe(seq);
-    }
-    expect(lineTargets('declare -i n=1; ulimit -n 9; printf x > "$TMPDIR/a"', START).distrust).toBeUndefined();
-  });
-
-  it("advises the temp folder only to a writer that can write there without making it unknown", () => {
-    expect(writesIntoTmp(["cp", "a.ts", "$D/"])).toBe(true);
-    expect(writesIntoTmp(["tee", "x"])).toBe(true);
-    expect(writesIntoTmp(["mv", "a.ts", "x"])).toBe(false);
-    expect(writesIntoTmp(["cp", "-r", "src", "x"])).toBe(false);
-    expect(writesIntoTmp(["ln", "-s", "a.ts", "x"])).toBe(false);
+    for (const [line, why] of cases) expect(lineTargets(line, START).distrusts.map((d) => d.why), line).toEqual([why]);
+    expect(lineTargets('declare -i n=1; ulimit -n 9; printf x > "$TMPDIR/a"', START).distrusts).toEqual([]);
+    // Every cause on the line, in order (cut review 2: a refusal names them all).
+    expect(lineTargets('ln -s a.ts sub/l; PATH=./bin:$PATH make > "$TMPDIR/x"', START).distrusts.map((d) => d.why)).toEqual(["may make or move a link", "sets PATH for `make`"]);
   });
 
   it("reads a word without its place (a script a shell runs) only by $TMPDIR or a variable main follows", () => {

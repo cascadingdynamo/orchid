@@ -40,6 +40,8 @@ export interface Word {
   substitutions: List[];
   /** Holds backticks whose content Orchid cannot read as shell: what runs there is unknown. */
   opaque?: boolean;
+  /** Where it is written in the text its parser read (the line, or a backtick's or heredoc's own text): a refusal rewrites the line there (advice.ts). */
+  at?: [number, number];
 }
 
 export interface Redirect {
@@ -436,6 +438,7 @@ class Parser {
     }
     if (bracket >= 0 && w.source.indexOf("]", bracket) >= 0) w.pattern = true;
     if (w.expands && !bareExpansion && !w.braces && !w.pattern && !/\$(?:[@]|\{[^}]*@)/.test(w.text)) w.single = true;
+    w.at = [start, this.pos];
     return w;
   }
 

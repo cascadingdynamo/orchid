@@ -278,17 +278,17 @@ describe("everyday lines through both checks, sandboxed (#598, #599)", () => {
     };
     // The refused line, words its advice says, and the line that advice gives.
     const cases: [string, string, string][] = [
-      ['f=a.ts; printf x > "$f"', '`$f` in `$f` is known only when the line runs. Write the name out: from your worktree (`sub/<name>`), or as `"$TMPDIR/<name>"`', 'f=a.ts; printf x > "$TMPDIR/a.ts"'],
-      ["mkdir -p sub/d && cd sub/d && cat > a.md <<'E'\nx\nE\ncat > b.md <<'E'\ny\nE", "A `cd` before it (`cd sub/d`) may fail, and the shell then stays where it was. To run it, join it to that `cd` with &&", "mkdir -p sub/d && cd sub/d && cat > b.md <<'E'\ny\nE"],
-      ['cd "$TMPDIR"; printf x > u.txt', "join it to that `cd` with &&", 'cd "$TMPDIR" && printf x > u.txt'],
-      ['cd "$(echo sub)" && cp a.ts b.ts', "write its folder out and join the write to it with &&", "cd sub && cp a.ts b.ts"],
-      // The mktemp folder form is no longer advised (#648 scope cut): a write into it is followed on a redirect only.
-      ['export PATH="$PWD/bin:$PATH"; printf x > "$TMPDIR/a"', "as its own command; this line's write then runs as written", 'printf x > "$TMPDIR/a"'],
+      // advice.ts: the forms a refusal shows are the ones the same checker runs (cut review 2).
+      ['f=a.ts; printf x > "$f"', '`$f` in `$f` is known only when the line runs. This runs: `f=a.ts; printf x > "$TMPDIR/out.txt"`', 'f=a.ts; printf x > "$TMPDIR/out.txt"'],
+      ["mkdir -p sub/d && cd sub/d && cat > a.md <<'E'\nx\nE\ncat > b.md <<'E'\ny\nE", "`cd sub/d` before it may fail", "mkdir -p sub/d && cd sub/d && cat > a.md <<'E'\nx\nE\ncat > \"$TMPDIR/b.md\" <<'E'\ny\nE"],
+      ['cd "$TMPDIR"; printf x > u.txt', '`cd "$TMPDIR" && printf x > u.txt`', 'cd "$TMPDIR" && printf x > u.txt'],
+      ['cd "$(echo sub)" && cp a.ts b.ts', 'then this runs: `bash "$TMPDIR/run.sh"`', 'bash "$TMPDIR/run.sh"'],
+      ['export PATH="$PWD/bin:$PATH"; printf x > "$TMPDIR/a"', '`printf x > "$TMPDIR/a"`', 'printf x > "$TMPDIR/a"'],
       ["rm -f *.log", "name them: `rm a.log b.log`", "rm a.log b.log"],
       ["cp -t out a.ts", "with the folder last", "cp a.ts out/"],
       ["echo x | tee a.ts", "`tee -a`", "echo x | tee -a a.ts"],
       ["mv a.ts c.ts && rm c.ts", "Run it as its own command", "rm c.ts"],
-      ["echo x > ~/x", '"$TMPDIR/<name>"', 'echo x > "$TMPDIR/x"'],
+      ["echo x > ~/x", '`echo x > "$TMPDIR/x"`', 'echo x > "$TMPDIR/x"'],
     ];
     for (const [line, advice, form] of cases) {
       expect(verdict(line), line).toContain(advice);

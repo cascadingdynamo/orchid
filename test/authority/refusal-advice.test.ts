@@ -6,9 +6,14 @@ import { shellAuthorityProblem, worktreesRoot, type WorkState } from "../../src/
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
 import { workerTmpDir } from "../../src/authority/worker-tmp.js";
-import { ADVICE } from "../../src/shell/write-target.js";
 import { tempRepo } from "../helpers.js";
 import { budget } from "../time-budget.js";
+
+/** The lines a refusal says run (advice.ts checkedAdvice): "This runs: `a`, or `b`.", or the script fallback. */
+export function shownForms(refusal: string): string[] {
+  const m = /(?:This runs|then this runs): `([\s\S]*?)`\.(?: |$)/.exec(refusal);
+  return m ? m[1]!.split("`, or `") : [];
+}
 
 /**
  * #634: the command reader could not follow a safe write target, so it refused, twice on a line that
@@ -80,13 +85,15 @@ describe("one write-target reader (#634)", () => {
     const { verdict } = setup();
     // Row 1: a copy into a mktemp folder held in a variable. Main follows such a variable for a redirect only; so does the cut.
     const row1 = verdict('D=$(mktemp -d); cp README.md "$D/"');
-    expect(row1).toMatch(/^supervisor: [\s\S]*`\$D` in `\$D\/` is known only when the line runs[\s\S]*`"\$TMPDIR\/<name>"`/);
-    expect(row1).not.toContain("mktemp");
+    expect(row1).toMatch(/^supervisor: [\s\S]*`\$D` in `\$D\/` is known only when the line runs/);
+    expect(shownForms(row1!)).toEqual(['D=$(mktemp -d); cp README.md "$TMPDIR/out.txt"', 'D=$(mktemp -d); cp README.md "out.txt"']);
+    // mktemp is not what Orchid blames: the forms keep it, as they keep the rest of the line.
+    expect(row1!.split("This runs")[0]).not.toContain("mktemp");
     expect(verdict('cp README.md "$TMPDIR/README.md"')).toBeUndefined();
     expect(verdict('D=$(mktemp -d); printf x > "$D/x"')).toBeUndefined();
     // Row 3: a cd into the scratch folder, then writes on later lines, where the cd may have failed.
     const row3 = verdict('cd "$TMPDIR" && mkdir -p t && cd t\nprintf x > a/a.md');
-    expect(row3).toContain(ADVICE.joinCd.say);
+    expect(shownForms(row3!)).toContain('cd "$TMPDIR" && mkdir -p t && cd t && printf x > a/a.md');
     expect(verdict('cd "$TMPDIR" && mkdir -p t && cd t && printf x > a.md')).toBeUndefined();
     expect(verdict('printf x > "sub/a.md"')).toBeUndefined();
   });
@@ -104,12 +111,12 @@ describe("one write-target reader (#634)", () => {
     // A bare PATH may change what every later command is: the refusal says so, and the advised split runs.
     const why = verdict('export PATH="$PWD/node_modules/.bin:$PATH"; vitest run > "$TMPDIR/vt4.log"');
     expect(why).toContain("`export PATH=$PWD/node_modules/.bin:$PATH` sets PATH");
-    expect(why).toContain(ADVICE.ownCommand.say);
+    expect(shownForms(why!)).toContain('vitest run > "$TMPDIR/vt4.log"');
     expect(verdict('vitest run > "$TMPDIR/vt4.log"')).toBeUndefined();
-    // Where the writing command itself is the cause, moving it to its own command would change nothing: only the worktree is advised.
+    // Where the writing command itself is the cause, it is never dropped: a move becomes a copy and a delete.
     const self = verdict('mv x.py "$TMPDIR/x.py"');
     expect(self).toContain("may make or move a link");
-    expect(self).not.toContain(ADVICE.ownCommand.say);
+    expect(shownForms(self!)).toContain('cp x.py "$TMPDIR/x.py" && rm -f x.py');
     expect(verdict('mv x.py "sub/x.py"')).toBeUndefined();
   });
 
@@ -147,11 +154,55 @@ describe("one write-target reader (#634)", () => {
       expect(verdict(`${edit}; echo x > hk.bak`), edit).toMatch(/^hook: /);
       expect(verdict(`${edit.replace("hk", "x.py")}; echo x > sub/n.txt`), edit).toBeUndefined();
     }
-    // A sed backup suffix holding `$TMPDIR` moves a link too: the temp folder is no longer known on that line.
+    // A sed backup suffix holding `$TMPDIR` names a backup Orchid doesn't read: the temp folder is no longer known on that line.
     expect(verdict(`sed --in-place='$TMPDIR' s/a/b/ x.py; echo x > "$TMPDIR/a"`)).toMatch(/can't trust `\$TMPDIR`/);
+    // Cut review 2, item 4: a backup that moves a plain file into the temp folder from outside counts too; one within it, or of a plain file in the worktree, doesn't.
+    expect(verdict(`sed -i"$TMPDIR"/'*' s/a/a/ x.py; cp x.py "$TMPDIR/q"`)).toMatch(/can't trust `\$TMPDIR`/);
+    expect(verdict(`sed -i.bak 's/a/b/' "$TMPDIR/p.py"; rm "$TMPDIR/p.py.bak"`)).toBeUndefined();
+    expect(verdict(`cp a.ts "$TMPDIR/a.ts" && sed -i.bak 's/a/b/' "$TMPDIR/a.ts"`)).toBeUndefined();
     // Item 3: a glob in the name of a script a shell runs is bash's, not a name in the temp folder.
     expect(verdict("git commit -m x; bash $TMPDIR/*")).toBeDefined();
     expect(verdict('bash "$TMPDIR/run.sh"')).toBeUndefined();
+  });
+
+  it.skipIf(process.platform === "win32")("keeps cut review 2's holes closed beside the everyday lines main runs", () => {
+    const { root, place, verdict } = setup();
+    const hooks = path.join(root, ".git", "hooks");
+    writeFileSync(path.join(hooks, "pre-commit"), "#!/bin/sh\n");
+    symlinkSync(path.join(hooks, "pre-commit"), path.join(place, "hk"));
+    for (const d of ["~", "src/pkg/~"]) {
+      mkdirSync(path.join(place, d));
+      writeFileSync(path.join(place, d, "w.md"), "work\n");
+    }
+    const work: WorkState = { ...clean, changed: [{ path: "~/w.md", status: "A" }, { path: "src/pkg/~/w.md", status: "A" }] };
+    const wrong: string[] = [];
+    // Item 1: a quoted or escaped leading `~` is a folder named ~ here: emptying a file with work in it asks, in every spelling.
+    for (const line of ['echo x > "~/w.md"', "printf x > \\~/w.md", ": > '~/w.md'", 'echo x 2> "~/w.md"', 'echo x | tee "~/w.md"', 'cd src/pkg && echo x > "~/w.md"', "cd src/pkg && printf x > \\~/w.md", 'cd src/pkg && echo x | tee "~/w.md"'])
+      // tee over a file it can't name is refused outright (as on main); every other spelling asks.
+      if (!(line.includes("tee") ? /^(asks|supervisor): / : /^asks: /).test(verdict(line, work) ?? "")) wrong.push(`doesn't ask: ${line} -> ${verdict(line, work)}`);
+    // Its counterpart: a new file under that name runs.
+    if (verdict('printf x > "~/a"', work) !== undefined) wrong.push('refused: printf x > "~/a"');
+    // Item 2: perl's digit-first bundles edit in place, so a backup of a link is a link at the backup's name.
+    for (const edit of ["perl -0777pi -e 1 hk", "perl -0pi -e 1 hk", "perl -l0pi -e 1 hk", "perl -0777pi.bak -e 1 hk", "perl -0777pi'sub/*' -e 1 hk"]) {
+      if (verdict(`${edit}; echo x > sub/n.txt`) === undefined) wrong.push(`allowed: ${edit}`);
+      if (verdict(`${edit.replace("hk", "x.py")}; echo x > sub/n.txt`) !== undefined) wrong.push(`refused: ${edit.replace("hk", "x.py")}`);
+    }
+    // Item 3: sed's quoted short suffix is read as written; the #672 line is refused.
+    for (const line of ["sed -i'sub/*' s/a/a/ hk; cp x.py sub/hk", "sed -i'*.bak' s/a/a/ hk; echo x > hk.bak", "sed -i.bak -f /dev/null hk; echo x > hk.bak"]) if (verdict(line) === undefined) wrong.push(`allowed: ${line}`);
+    // Item 4: a backup of a plain file moves no link: these run, as on main.
+    for (const line of ['sed -i.bak \'s/a/b/\' x.py; npm test > "$TMPDIR/t.log"', 'perl -i.bak -pe \'s/a/b/\' x.py; npm test > "$TMPDIR/t.log"', 'sed -i.orig \'s/a/b/\' a.ts && diff a.ts a.ts.orig > "$TMPDIR/d.txt"'])
+      if (verdict(line) !== undefined) wrong.push(`refused: ${line} -> ${verdict(line)}`);
+    // Item 5: `~` past a word's start is a letter.
+    for (const line of ["echo x > a.ts~", "cp a.ts a.ts~", "rm -f a.ts~", "echo x | tee notes~", "echo x > src/~tmp"]) if (verdict(line) !== undefined) wrong.push(`refused: ${line} -> ${verdict(line)}`);
+    expect(wrong).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")("closes the hook's P4: a quoted ~ under a link the agent made is that link's folder (unsandboxed)", () => {
+    const { root, place } = setup();
+    symlinkSync(path.join(root, ".git", "hooks"), path.join(place, "sub", "~"));
+    const hook = (command: string) => shellAuthorityProblem(command, { kind: "worker", root, worktree: place, cwd: place, sandboxed: false });
+    for (const line of ['cd sub && echo x > "~/pre-commit"', "cd sub && echo x > \\~/pre-commit", 'cd sub && cp x.py "~/pre-commit"']) expect(hook(line), line).toBeDefined();
+    expect(hook('cd sub && echo x > "notes.md"')).toBeUndefined();
   });
 
   it.skipIf(process.platform === "win32")("a refusal never rejects its own advice", () => {
@@ -178,23 +229,14 @@ describe("one write-target reader (#634)", () => {
       ["rm", (t) => `rm -f ${t}`],
     ];
     /**
-     * Refusals whose advice is no write place, deliberately out of the ADVICE table: ln's where it can't
-     * tell what a link replaces (use cp, mv or the Edit tool), and tee's over a file it can't name (use
-     * `tee -a` or the Edit tool). Neither names a place to write, so there is no form to write it as. And
-     * line-disk.ts's own refusal of a command beside a link maker: run the link maker on a line of its own.
-     * The hook's hard-link refusal (after eval, source, alias or enable, cp and ln may be anything: copy the
-     * content instead), git-line's unreadable line, destructive.ts's runAlone and its delete advice: none
-     * is a write place, and each is as on main.
+     * Refusals whose advice is no write place: ln's where it can't tell what a link replaces, tee's over a
+     * file it can't name, line-disk.ts's refusal beside a link maker, the hook's hard-link refusal,
+     * git-line's unreadable line, destructive.ts's runAlone and its delete advice. Each is as on main.
      */
     const noPlace = [/`ln` may write over or delete files/, /`tee .*` may write over a file\. Use the Edit tool, or `tee -a`/, /Run the command that makes the link on a line of its own first\./, /List the files, then name them/, /Delete the folder instead/, /Put that part in a script file, or write it as plain commands/, /runs after a command that moves files, so Orchid can't tell what it loses\. Run it as its own command\./, /hard-links .*; a hard link would let them\. Copy its content instead\./];
     const names = ["u.txt", "my file.md", "deep/er/n.md"];
-    /**
-     * Lines refused because Orchid can't tell, or won't allow, where they write: what comes before the
-     * writer, its target, what comes after, and the command an advice may move or drop (`cause`). The
-     * advised form keeps the rest of the line (ADVICE[k].write), so a refusal that advises what the line
-     * already does fails: its form is the refused line itself.
-     */
-    type Seed = { prefix?: string; target: string; suffix?: string; cause?: string };
+    /** Lines refused because Orchid can't tell, or won't allow, where they write: what comes before the writer, its target, what comes after. */
+    type Seed = { prefix?: string; target: string; suffix?: string };
     const tmp = (name: string) => `"$TMPDIR/${name}"`;
     const seeds: [string, (name: string) => Seed][] = [
       ["a variable it can't know", () => ({ prefix: "read f < a.ts; ", target: '"$f"' })],
@@ -219,8 +261,13 @@ describe("one write-target reader (#634)", () => {
       ]),
       ["export TMPDIR", (n) => ({ prefix: "export TMPDIR=/var/x; ", target: tmp(n) })],
       ["declare TMPDIR", (n) => ({ prefix: "declare TMPDIR=/var/x; ", target: tmp(n) })],
-      ["a PATH prefix", (n) => ({ prefix: "PATH=/x:$PATH ", target: tmp(n), cause: "PATH=/x:$PATH " })],
-      ["a TMPDIR prefix", (n) => ({ prefix: "TMPDIR=/var/x ", target: tmp(n), cause: "TMPDIR=/var/x " })],
+      ["a PATH prefix", (n) => ({ prefix: "PATH=/x:$PATH ", target: tmp(n) })],
+      ["a TMPDIR prefix", (n) => ({ prefix: "TMPDIR=/var/x ", target: tmp(n) })],
+      // Cut review 2: two causes on one line, and the controller's everyday lines.
+      ["two causes", (n) => ({ prefix: "ln -s a.ts sub/l; PATH=./bin:$PATH ", target: tmp(n) })],
+      ["source then a command", (n) => ({ prefix: "source .venv/bin/activate && ", target: tmp(n) })],
+      ["hash -r", (n) => ({ prefix: "hash -r; ", target: tmp(n) })],
+      ["a cd into a name under $TMPDIR", (n) => ({ prefix: 'cd "$TMPDIR/$f" && ', target: `"${n}"` })],
       ["export PATH beside a cd", (n) => ({ prefix: "export PATH=/x:$PATH; cd sub; ", target: `"${n}"` })],
       // A3: a bare assignment is no command the walk visits; the writer after it isn't blamed.
       ["A3: a bare TMPDIR", (n) => ({ prefix: "TMPDIR=X; ", target: tmp(n) })],
@@ -231,51 +278,44 @@ describe("one write-target reader (#634)", () => {
       ["..", (n) => ({ target: `"$TMPDIR/a/../${n}"` })],
       ["a link out of the temp folder", (n) => ({ target: `"$TMPDIR/out/${n}"` })],
     ];
-    const keys = Object.keys(ADVICE) as (keyof typeof ADVICE)[];
     const wrong: string[] = [];
-    const used = new Set<string>();
     let refusals = 0;
+    let shown = 0;
+    const checkForms = (where: string, refused: string, refusal: string, judge: (l: string) => string | undefined) => {
+      const forms = shownForms(refusal);
+      shown += forms.length;
+      for (const form of forms) {
+        if (form === refused) wrong.push(`advises the refused line itself (${where}): ${refused}`);
+        else if (judge(form) !== undefined) wrong.push(`${where}: ${form} -> ${judge(form)}`);
+      }
+      return forms.length;
+    };
     for (const [seed, make] of seeds)
       for (const [writer, how] of writers)
         for (const name of names) {
           const s = make(name);
-          const l = { prefix: s.prefix ?? "", target: s.target, suffix: s.suffix ?? "", ...(s.cause !== undefined ? { cause: s.cause } : {}) };
-          const refused = l.prefix + how(l.target) + l.suffix;
+          const refused = (s.prefix ?? "") + how(s.target) + (s.suffix ?? "");
           const refusal = verdict(refused);
           if (refusal === undefined) continue;
           refusals++;
-          const advised = keys.filter((k) => refusal.includes(ADVICE[k].say));
-          if (!advised.length && !noPlace.some((r) => r.test(refusal))) wrong.push(`no advice (${seed}, ${writer}): ${refusal}`);
-          for (const k of advised) {
-            used.add(k);
-            const form = ADVICE[k].write(how, name, l);
-            const v = verdict(form);
-            if (form === refused) wrong.push(`refused on advice it already follows, ${k} (${seed}, ${writer}): ${refused} -> ${refusal}`);
-            else if (v !== undefined) wrong.push(`${k} (${seed}, ${writer}, ${name}): ${form} -> ${v}`);
-          }
+          // A refusal of a write gives a line that runs, or says what in the line Orchid can't place, or is one of the noPlace kinds.
+          if (!checkForms(`${seed}, ${writer}, ${name}`, refused, refusal, verdict) && !/Orchid can't place it: /.test(refusal) && !noPlace.some((r) => r.test(refusal))) wrong.push(`no advice (${seed}, ${writer}): ${refusal}`);
         }
-    // Restricted mode's strict grammar gives its own advice: written as it says, that runs there too.
+    // Restricted mode checks its advice in restricted mode.
     for (const [writer, how] of writers.slice(0, 2))
       for (const name of names.filter((n) => !n.includes(" "))) {
-        const refusal = restricted(`cd sub; ${how(name)}`);
+        const refused = `cd sub; ${how(name)}`;
+        const refusal = restricted(refused);
         if (refusal === undefined) continue;
         refusals++;
-        const advised = keys.filter((k) => refusal.includes(ADVICE[k].say));
-        if (!advised.length) wrong.push(`no advice (restricted, ${writer}): ${refusal}`);
-        for (const k of advised) {
-          used.add(k);
-          const form = ADVICE[k].write(how, name, { prefix: "cd sub; ", target: name, suffix: "" });
-          const v = restricted(form);
-          if (v !== undefined) wrong.push(`${k} (restricted, ${writer}, ${name}): ${form} -> ${v}`);
-        }
+        checkForms(`restricted, ${writer}`, refused, refusal, restricted);
       }
     expect(wrong).toEqual([]);
     expect(refusals).toBeGreaterThan(20);
-    // Every advised form is one some refusal gives, so none is tested only in theory.
-    expect([...used].sort()).toEqual([...keys].sort());
+    expect(shown).toBeGreaterThan(20);
   }, budget(30_000, "judges a few hundred distinct generated lines through the hook and the supervisor (each parses and walks the line, the supervisor several times); about 2 s on an idle machine"));
 
-  it("lists every advice text outside ADVICE with the reason it isn't a write place to test", () => {
+  it("lists every advice text outside advice.ts with the reason it isn't a write place to test", () => {
     // [file, the advice's words, why the property test above doesn't write it as a form]
     const outside: [string, string, string][] = [
       ["src/shell/glob.ts", "Put -- before ${word}.", "a word that may become an option: `--` or `./` answers exactly that check, and names no place to write"],
@@ -284,7 +324,7 @@ describe("one write-target reader (#634)", () => {
       ["src/authority/destructive.ts", "Delete the folder instead: \\`rm -rf ${folder}\\`.", "a delete, not a write place"],
       ["src/authority/destructive.ts", "with the folder last, not with -t", "cp's own form, not a place; everyday-lines.test.ts runs the advised `cp a.ts out/`"],
       ["src/authority/git-line.ts", "run that in a separate command", "git-line's own rule for a line that runs git (#649)"],
-      ["src/supervisor/permissions.ts", "`cd` works only on its own, as in `cd <dir> && <command>`.", "restricted mode's grammar for cd; its write advice (ADVICE.joinCd, worktreeName) is tested in restricted mode above"],
+      ["src/supervisor/permissions.ts", "`cd` works only on its own, as in `cd <dir> && <command>`.", "restricted mode's grammar for cd; its write advice is checked in restricted mode above"],
     ];
     for (const [file, words] of outside) expect(readFileSync(path.join(import.meta.dirname, "..", "..", file), "utf8"), `${file}: ${words}`).toContain(words);
   });

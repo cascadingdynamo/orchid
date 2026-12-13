@@ -22,7 +22,8 @@ import { gitSubcommand, parseGitArgs } from "../authority/git-args.js";
 import { localPathWords, rsyncRemote, tarRemote } from "../authority/remote.js";
 import { commandName } from "../shell/command-name.js";
 import { parseShell } from "../shell/shell.js";
-import { ADVICE, writesIntoTmp, writeTarget } from "../shell/write-target.js";
+import { checkedAdvice } from "../shell/advice.js";
+import { writeTarget } from "../shell/write-target.js";
 import { appMenuDirs, orchidStateDirs } from "../setup/user-paths.js";
 import { spawnModelRefusal } from "../models/pick.js";
 /** Tools that read or plan and never need asking. */
@@ -84,7 +85,7 @@ function namedInside(worktree, file) {
     const rel = path.relative(path.resolve(worktree), path.resolve(file));
     return !!rel && !rel.startsWith("..") && !path.isAbsolute(rel) && rel.split(path.sep)[0] !== ".git";
 }
-function redirectProblem(r, scope, cwd, disk) {
+function redirectProblem(command, r, scope, cwd, disk) {
     const target = r.target.text;
     if (!WRITES.has(r.op) || DEVICES.has(target))
         return undefined;
@@ -97,7 +98,7 @@ function redirectProblem(r, scope, cwd, disk) {
     if (scope.worktree && line?.linked)
         return `\`${r.op} ${target}\` may write through a link another command on this line makes, which Orchid can't follow before it is there. Run the command that makes the link on a line of its own first.`;
     return scope.worktree
-        ? `\`${r.op} ${target}\` writes ${file ? "outside your worktree" : `where Orchid cannot tell: name it ${ADVICE.worktreeAlone.say}, or ${ADVICE.joinCd.say}`}. Write files inside ${scope.worktree}, or drop the redirect and read the output.`
+        ? `\`${r.op} ${target}\` writes ${file ? "outside your worktree" : "where Orchid cannot tell"}.${checkedAdvice({ command, target: r.target, dirKnown: cwd !== undefined }, scope.check, file ? [] : undefined)} Write files inside ${scope.worktree}, or drop the redirect and read the output.`
         : `\`${r.op} ${target}\` writes a file. Drop the redirect and read the output, or write the file with the Write tool.`;
 }
 /** Why a command may not run; `program` is set only when the program itself isn't allowed (#495). */
@@ -203,7 +204,7 @@ export function judgeBash(command, scope, worker = true) {
             const problem = commandProblem(words(c), k > 0, scope, c.words.map((w) => w.source));
             if (problem)
                 say(problem.problem, problem.program);
-            const redirect = c.redirects.map((r) => redirectProblem(r, scope, cwd, disk)).find(Boolean);
+            const redirect = c.redirects.map((r) => redirectProblem(command, r, scope, cwd, disk)).find(Boolean);
             if (redirect)
                 say(redirect);
         }
@@ -222,7 +223,7 @@ const OWNERS = new Set([...INSTEAD[0][0], "sudo", "doas", "su", "pkexec"]);
  * a program named in plain text, not the owner's; and no write written outside the worktree.
  */
 function sandboxedLine(command, scope, say) {
-    // `words`: the program that writes, where it isn't a redirect: the temp folder is advised only where it may write there (writesIntoTmp).
+    // `words`: the program that writes, where it isn't a redirect (a move becomes a copy in the advice).
     const stray = (what, word, dir, words) => {
         const text = word.text;
         const file = resolveTarget(word, dir === UNKNOWN ? undefined : dir);
@@ -231,7 +232,7 @@ function sandboxedLine(command, scope, say) {
             return;
         if (scope.writable?.some((w) => within(tryReal(file) ?? file, tryReal(w) ?? w)))
             return;
-        say(`\`${what}\` writes outside your worktree (${scope.worktree}). Write it inside, ${ADVICE.worktreeName.say}${!words || writesIntoTmp(words) ? `, or ${ADVICE.tmpName.say}` : ""}.`);
+        say(`\`${what}\` writes outside your worktree (${scope.worktree}).${checkedAdvice({ command, target: word, ...(words ? { writer: words } : {}) }, scope.check, [])}`);
     };
     const unsure = walkCommands(command, scope.cwd ?? UNKNOWN, (words, at, _depth, dynamic, _patterns, sources) => {
         const name = commandName(words[0]);
@@ -264,6 +265,8 @@ function sandboxedLine(command, scope, say) {
 export function bashAllowed(command, prefixes, scope = {}) {
     return judgeBash(command, { ...scope, prefixes }).ok;
 }
+/** The same decision in the same mode, for each line a refusal would advise (advice.ts): only a line it allows is shown. */
+const adviceCheck = (context, config) => context.advising ? undefined : (line) => decidePermission("Bash", { command: line }, { ...context, advising: true }, config).allow;
 /** The variables a private folder is named through (`$APPDATA/orchid/env`, `${XDG_CONFIG_HOME}/orchid`). */
 const DIR_VARS = new Set(["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"]);
 /**
@@ -1229,7 +1232,7 @@ function beyondPolicy(command, worker, context, config) {
         }
         : { allow: false, reason: `Orchid denied this command: ${readable(archive.sentence)}` };
     if (context.root && context.state) {
-        const d = destructiveCommand(command, { root: context.root, worktree: worker ? context.worktree : undefined, cwd, base: baseOf(config), state: context.state, unlisted: context.sandboxed && worker ? (p) => !config.workerBash.includes(p) : undefined, ownTmp: worker ? context.tmp : undefined });
+        const d = destructiveCommand(command, { root: context.root, worktree: worker ? context.worktree : undefined, cwd, base: baseOf(config), state: context.state, unlisted: context.sandboxed && worker ? (p) => !config.workerBash.includes(p) : undefined, ownTmp: worker ? context.tmp : undefined, check: adviceCheck(context, config) });
         if (d?.class === "never")
             return { allow: false, reason: `Orchid denied this command: ${d.problem}` };
         if (d?.class === "archive") {
@@ -1318,7 +1321,7 @@ function bashDecision(command, context, config) {
     // Only a worker writes with redirects, and only in its own worktree; the orchestrator writes through the hook-guarded tools.
     const anyProgram = Boolean(context.sandboxed && worker && context.worktree);
     const writable = context.root ? [agentCacheDir(context.root), ...workerTmpRoots(), ...(config.agentSandbox?.extraWrite ?? []).map((p) => expandHome(p))] : [];
-    const verdict = judgeBash(command, { prefixes, worktree: worker ? context.worktree : undefined, cwd: context.cwd, root: context.root, base: baseOf(config), remote: remoteOf(config), sandboxed: context.sandboxed, anyProgram, writable }, worker);
+    const verdict = judgeBash(command, { prefixes, worktree: worker ? context.worktree : undefined, cwd: context.cwd, root: context.root, base: baseOf(config), remote: remoteOf(config), sandboxed: context.sandboxed, anyProgram, writable, check: adviceCheck(context, config) }, worker);
     // A credential path the line names is the reason shown, ahead of the policy's (a write's landing, an alternate data
     // stream). One a word only holds or may reach (a drive root, a path Orchid can't resolve) keeps the policy's reason.
     if (!verdict.ok) {

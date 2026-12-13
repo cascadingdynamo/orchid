@@ -741,7 +741,8 @@ function writtenProblem(word: Arg, dir: string, scope: ShellScope, asTree = fals
     if (expandPath(dir, text) === UNKNOWN && !scope.unseen) return refuse("is written from a folder Orchid can't place (a cd to a glob, a variable or braces before it)");
     return writeProblem(text, dir, scope, asTree);
   };
-  if (!mayExpand(word.source)) return plain(word.text);
+  // A quoted or escaped leading `~` is a folder named `~` here, not the home folder (expandPath reads text, cut review 2 P4).
+  if (!mayExpand(word.source)) return plain(word.text.startsWith("~") ? `./${word.text}` : word.text);
   const alts = braceWords(word.source);
   if (alts === undefined) return refuse("makes too many names once bash expands its braces");
   for (const alt of alts) {
@@ -750,7 +751,7 @@ function writtenProblem(word: Arg, dir: string, scope: ShellScope, asTree = fals
     const parts = alt.split("/");
     const k = parts.findIndex((p, i) => (i === 0 ? mayExpandPastTilde(p) : mayExpand(p)));
     if (k < 0) {
-      const problem = plain(globUnescape(alt));
+      const problem = plain(alt.startsWith(`${LIT}~`) ? `./${globUnescape(alt)}` : globUnescape(alt));
       if (problem) return problem;
       continue;
     }
@@ -814,7 +815,7 @@ const ARCHIVERS = new Set(["tar", "gtar", "bsdtar", "zip"]);
 /** Whether a word names a folder now, links followed (round 14, the disk rule): undefined when bash may rewrite it or Orchid can't place it. */
 function folderNow(word: Arg, dir: string, scope: ShellScope): boolean | undefined {
   if (word.made || mayExpand(word.source)) return undefined;
-  const p = expandPath(dir, word.text);
+  const p = expandPath(dir, word.text.startsWith("~") ? `./${word.text}` : word.text);
   if (p === UNKNOWN) return undefined;
   // Another command on the line may make it a folder, or take one away, before this runs (round 15).
   if (disk(scope).at(p).disturbed) return undefined;

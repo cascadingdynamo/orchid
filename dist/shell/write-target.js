@@ -1,6 +1,7 @@
+import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { tryReal } from "../authority/real-path.js";
+import { tryReal, within } from "../authority/real-path.js";
 import { argsOf } from "../authority/line-disk.js";
 import { onlyNoLinkOptions, programWrites } from "../authority/writes.js";
 import { commandName } from "./command-name.js";
@@ -24,14 +25,46 @@ function headVariable(source) {
     const text = globUnescape(rest);
     return text.split("/").includes("..") ? undefined : { name: (m[1] ?? m[2]), rest: text };
 }
-/** A glob source with each unquoted `$TMPDIR` put as a path (`/t`), where that is its only expansion: what a program sees, never an option. */
-function tmpdirFilled(source) {
-    const filled = source.replace(/(^|[^\u0001])\$(?:\{TMPDIR\}|TMPDIR(?![A-Za-z0-9_]))/g, "$1/t");
+/** A glob source with each unquoted `$TMPDIR` put as a path (the worker's own temp folder, or `/t`), where that is its only expansion: what a program sees, never an option. */
+function tmpdirFilled(source, tmp = "/t") {
+    const filled = source.replace(/(^|[^\u0001])\$(?:\{TMPDIR\}|TMPDIR(?![A-Za-z0-9_]))/g, (_, pre) => pre + globEscape(tmp));
     return filled === source || mayExpand(filled) ? undefined : { text: globUnescape(filled), source: filled };
 }
+/**
+ * Whether a word names a path that is no link now (missing, or not a symbolic link): an in-place edit
+ * of it keeps no link at its backup's name. A command before it that makes or moves a link there makes
+ * `$TMPDIR` unknown on its own (mayLink), and a plain copy makes no link.
+ */
+/** Whether `p` is at or under the temp folder `tmp`, as written or with links followed (its folder may not be there yet). */
+function inTmp(tmp, p) {
+    return within(p, tmp) || within(path.join(tryReal(path.dirname(p)) ?? path.dirname(p), path.basename(p)), tryReal(tmp) ?? tmp);
+}
+function noLinkNow(word, dir, tmp) {
+    const t = word.made ? undefined : writeTarget(word, dir);
+    // `/t` stands for `$TMPDIR` where the caller doesn't know the worker's temp folder: no disk to look at.
+    if (t?.paths.length !== 1 || (tmp === undefined && inTmp("/t", t.paths[0])))
+        return false;
+    try {
+        return !lstatSync(t.paths[0]).isSymbolicLink();
+    }
+    catch {
+        return true;
+    }
+}
 /** Why a program with these words may change links on the way to the temp folder, or undefined (writes.ts: ln makes one, a move may move one, a copy with only no-link options none). */
-function mayLink(name, args) {
+function mayLink(name, args, dir = UNKNOWN, tmp) {
     const w = programWrites(name, args);
+    // An in-place edit's backups move a link only where a file edited is one now or one Orchid can't place, the
+    // backup's own place can't be read, or it may land in the temp folder from outside it (cut review 2, item 4).
+    // A plain file renamed within the temp folder Orchid knows (`sed -i.bak "$TMPDIR/p.py"`) makes no link: main runs it.
+    const marked = typeof w === "string" ? [] : w.filter((x) => x.link);
+    const placed = (x, from) => {
+        const t = writeTarget(x, dir);
+        const within = () => tmp !== undefined && from.every((f) => writeTarget(f, dir)?.paths.every((q) => inTmp(tmp, q)));
+        return t !== undefined && t.paths.length > 0 && t.paths.every((p) => !inTmp(tmp ?? "/t", p) || within());
+    };
+    if (marked.length && marked.every((x) => x.link.backup && placed(x, x.link.ifMoved) && x.link.ifMoved.every((f) => noLinkNow(f, dir, tmp))))
+        return undefined;
     if (typeof w === "string")
         return "may write files Orchid can't name";
     // A word Orchid doesn't read (`cp a.ts "$D/"`) may be, or hold, a link: the honest cause is that word, not the program.
@@ -41,14 +74,6 @@ function mayLink(name, args) {
     return w.some((x) => x.link !== undefined && (x.link.how === "link" || x.link.ifMoved !== undefined || !onlyNoLinkOptions(name, args))) ? "may make or move a link" : undefined;
 }
 /**
- * Whether this command, its target named `"$TMPDIR/<name>"`, keeps the temp folder known: a refusal
- * advises the temp folder to a command only then (mv, `cp -r` and ln may move or make a link there,
- * which makes `$TMPDIR` unknown to Orchid on main's rule).
- */
-export function writesIntoTmp(words) {
-    return !mayLink(commandName(words[0] ?? ""), words.slice(1).map((text) => (text.includes("$") ? { text: "/t/x", source: "/t/x" } : { text, source: globEscape(text) })));
-}
-/**
  * The line read once for what its write targets may use (#617, #634), from the parsed line, never its
  * raw text: whether `$TMPDIR` is the session's own folder here (and if not, which command stops it),
  * and which variables the line sets exactly once to the temp folder or a mktemp folder there.
@@ -56,19 +81,18 @@ export function writesIntoTmp(words) {
 export function lineTargets(command, start, ownTmp) {
     const counts = new Map();
     const values = new Map();
-    let distrust;
-    let seq = 0;
-    const distrusts = (shown, why, more = {}) => void (distrust ??= { command: shown.slice(0, 60), why, seq: more.seq ?? seq, drop: more.drop ?? false, ...(more.redefines ? { redefines: true } : {}) });
+    const found = [];
+    const bare = new Map();
+    const distrusts = (shown, why) => void (found.some((d) => d.command === shown && d.why === why) || found.push({ command: shown, why }));
     let redefines = /\bfunction\b|\(\s*\)|\$'/.test(command) || (command.match(/mktemp/g) ?? []).length !== (command.match(/\$\(mktemp(?: -d)?\)/g) ?? []).length;
-    const note = (name, shown, value, bare = false) => {
+    const note = (name, shown, value) => {
         counts.set(name, (counts.get(name) ?? 0) + 1);
         if (value !== undefined)
             values.set(name, value);
-        const at = bare ? { seq: -1 } : {};
         if (name === "TMPDIR" || name === "PATH")
-            distrusts(shown, `sets ${name}`, { ...at, drop: name === "TMPDIR" });
+            distrusts(shown, `sets ${name}`);
         if (name === ANY_VARIABLE)
-            distrusts(shown, "sets a variable whose name Orchid can't read", at);
+            distrusts(shown, "sets a variable whose name Orchid can't read");
     };
     // A wrapper's or shell's words the walk can't follow run in a child process, which sets nothing here; a line it can't read may.
     const unsure = walkCommands(command, start, (words, at, _depth, dynamic, _patterns, sources) => {
@@ -76,32 +100,34 @@ export function lineTargets(command, start, ownTmp) {
         const shown = words.join(" ");
         if (["alias", "hash", "enable", "source", ".", "eval"].includes(name)) {
             redefines = true;
-            distrusts(shown, "may change what a command runs or where the shell is", { drop: true, redefines: true });
+            distrusts(shown, "may change what a command runs or where the shell is");
         }
         // A link made on the line (`ln -s "$PWD" "$TMPDIR/w"`) isn't there to resolve before it runs. The
         // table's answer (writes.ts): ln makes one, a move may move one, a copy with only no-link options none.
         // A word whose only expansion is $TMPDIR is a path in the temp folder, never an option (a sed script with it is read as written, #634).
-        const links = mayLink(name, argsOf(words, dynamic, sources).map((a, k) => tmpdirFilled(sources[k + 1] ?? a.source) ?? a));
+        const links = mayLink(name, argsOf(words, dynamic, sources).map((a, k) => tmpdirFilled(sources[k + 1] ?? a.source, ownTmp) ?? a), at.dir, ownTmp);
         if (links)
             distrusts(shown, links);
         for (const n of assignedVariables(words, dynamic))
             note(n, shown);
         // A prefix (`PATH=./bin mktemp`) sets these for that command, or bare ones before it (noted, and blamed, where they were set).
+        // A value set bare before (`TMPDIR=src; cmd`) is in the walk's env too: blamed where it was set.
         for (const n of ["TMPDIR", "PATH"])
-            if (n in at.env)
-                distrusts(`${n}=${at.env[n]}`, `sets ${n} for \`${shown}\``, { drop: true });
+            if (n in at.env && bare.get(n) !== at.env[n])
+                distrusts(`${n}=${at.env[n]}`, `sets ${n} for \`${shown}\``);
         if ("TMPDIR" in at.env || "PATH" in at.env)
-            note("PATH", shown);
-        seq++;
+            counts.set("PATH", (counts.get("PATH") ?? 0) + 1);
         return undefined;
     }, (why) => why !== "unknown", 0, undefined, (names, at) => {
-        for (const n of names)
-            note(n, `${n}=${at.env[n] ?? ""}`, at.env[n], true);
+        for (const n of names) {
+            bare.set(n, at.env[n]);
+            note(n, `${n}=${at.env[n] ?? ""}`, at.env[n]);
+        }
         return undefined;
     });
     if (unsure)
-        distrusts("", "Orchid can't read every part of this line", { redefines: true });
-    const tmpdirKnown = distrust === undefined;
+        distrusts("", "Orchid can't read every part of this line");
+    const tmpdirKnown = found.length === 0;
     const tmpVars = new Set();
     if (tmpdirKnown)
         for (const [name, value] of values) {
@@ -111,7 +137,7 @@ export function lineTargets(command, start, ownTmp) {
             if ((m && m[1] !== "" && !m[1].split("/").includes("..")) || (!redefines && MKTEMP.test(value)))
                 tmpVars.add(name);
         }
-    return { tmpdirKnown, tmpVars, ...(ownTmp ? { ownTmp } : {}), ...(distrust ? { distrust } : {}) };
+    return { tmpdirKnown, tmpVars, ...(ownTmp ? { ownTmp } : {}), distrusts: found };
 }
 /**
  * A word's glob source; given its text only (a word Orchid made, or a caller that kept no source), the
@@ -119,6 +145,20 @@ export function lineTargets(command, start, ownTmp) {
  * (#648 review: `rm -f "n^A.md"` was judged as `n.md`).
  */
 export const sourceOf = (word) => word.source ?? textSource(word.text);
+/** A glob source with every `~` but a leading one marked literal: bash expands `~` only at a word's start (cut review 2: `a.ts~`). */
+function innerTildesLiteral(source) {
+    let out = "";
+    for (let i = 0; i < source.length; i++) {
+        const c = source[i];
+        if (c === LIT)
+            out += c + (source[++i] ?? "");
+        else
+            out += c === "~" && i > 0 && !/[=:]/.test(source[i - 1]) ? LIT + c : c;
+    }
+    return out;
+}
+/** Whether a word names a path by `$TMPDIR` at its head (advice.ts reads this). */
+export const namesTmpdir = (word) => /^\$(?:\{TMPDIR\}|TMPDIR(?!\w))/.test(sourceOf(word));
 /** A literal word (no `$` left in it, `~` already read) placed from `dir`: absolute, `..` kept, or undefined where Orchid can't tell. */
 function placeText(text, dir) {
     if (/[*?[\]{}$`]/.test(text) || driveRelative(text))
@@ -133,7 +173,7 @@ function placeText(text, dir) {
  * `dir`, or undefined where Orchid can't tell before it runs. Without `line`, no variable is read.
  */
 export function writeTarget(word, dir, line) {
-    const source = sourceOf(word);
+    const source = innerTildesLiteral(sourceOf(word));
     const head = line?.tmpdirKnown ? headVariable(source) : undefined;
     if (line && head?.name === "TMPDIR" && head.rest !== "" && head.rest !== "/")
         return { paths: line.ownTmp ? [path.join(line.ownTmp, head.rest)] : [], tmp: "own" };
@@ -177,95 +217,4 @@ export function holdsNoWork(word, line) {
 export function tmpdirPlace(word, line) {
     const head = line.tmpdirKnown && line.ownTmp ? headVariable(sourceOf(word)) : undefined;
     return head?.name === "TMPDIR" ? path.join(line.ownTmp, head.rest) : undefined;
-}
-/** Whether a word names a path by `$TMPDIR` (the refusals that advise it read this). */
-export const namesTmpdir = (word) => headVariable(sourceOf(word))?.name === "TMPDIR";
-/** The line before the write without the command the advice moves or drops. */
-const without = (l) => (l.cause !== undefined ? l.prefix.replace(l.cause, "") : l.prefix.replace(/^[^;\n]*(?:;|\n)\s*/, ""));
-/**
- * The write places a refusal may advise, each as its words and as the line it means (#634): a refusal
- * never rejects its own advice (test/authority/refusal-advice.test.ts writes each line the way the
- * advice says, the rest of the refused line kept, and runs it through every checker of that mode).
- */
-export const ADVICE = {
-    /** `"$TMPDIR/<name>"`: the session's own temp folder. */
-    tmpName: { say: 'as `"$TMPDIR/<name>"`', write: (how, name, l) => l.prefix + how(`"$TMPDIR/${name}"`) + l.suffix },
-    /** A name relative to the worktree. */
-    worktreeName: { say: "from your worktree (`sub/<name>`)", write: (how, name, l) => l.prefix + how(`"sub/${name}"`) + l.suffix },
-    /** The write joined to the cd before it with &&. */
-    joinCd: { say: "join it to that `cd` with &&", write: (how, name, l) => l.prefix.replace(/\s*(?:;|\n)\s*$/, " && ") + how(`"${name}"`) + l.suffix },
-    /** A cd whose folder bash works out, its folder written out instead and the write joined to it with &&. */
-    cdOut: { say: "write its folder out and join the write to it with && (`cd sub && …`)", write: (how, name, l) => l.prefix.replace(/\bcd (?:"[^"]*\$[^"]*"|[^\s;&|]*\$[^\s;&|]*)/, "cd sub").replace(/\s*(?:;|\n)\s*$/, " && ") + how(`"${name}"`) + l.suffix },
-    /** The write alone, its name from the worktree: what else the line did there can't be placed. */
-    worktreeAlone: { say: "as a command of its own, from your worktree's top (`sub/<name>`)", write: (how, name) => how(`"sub/${name}"`) },
-    /** The command that makes `$TMPDIR` unknown, run as a command of its own: the write is then left as written. */
-    ownCommand: { say: "as its own command; this line's write then runs as written", write: (how, _name, l) => without(l) + how(l.target) + l.suffix },
-    /** That command dropped, and the writer (which may itself move or make a link in the temp folder) named from the worktree. */
-    dropToWorktree: { say: "from this line, and write to `sub/<name>` instead", write: (how, name, l) => without(l) + how(`"sub/${name}"`) + l.suffix },
-    /** The command that makes `$TMPDIR` unknown, dropped from the line: the write is then left as written. */
-    dropCommand: { say: "from this line; its write then runs as written", write: (how, _name, l) => without(l) + how(l.target) + l.suffix },
-};
-/** The first thing in a glob source bash works out when the line runs (a variable, a substitution, a glob), as written. */
-export function firstExpansion(source) {
-    const m = /(?:^|[^\u0001])(\$\{[^}]*\}|\$\([^)]*\)?|\$\w+|\$.|`[^`]*`?|[*?[{])/.exec(source);
-    return m?.[1] ?? source;
-}
-/**
- * Why Orchid can't place a write's target, and what runs instead (#634: a refusal names the real cause
- * and advises only what runs when followed). `writer`: the target is the writing program's own word (cp,
- * mv, rm), and `tmpOk`, that program can write into the temp folder (writesIntoTmp); `self`: the command
- * that makes `$TMPDIR` unknown is the writer. `dirKnown`: the folder the shell is in is known; `cd`: the
- * last cd before the write. The text starts with a space.
- */
-export function unknownTarget(word, line, o) {
-    const source = sourceOf(word);
-    const m = VARIABLE.exec(source);
-    const tmpdir = m !== null && (m[1] ?? m[2]) === "TMPDIR";
-    // A command after the write is its cause only for a word naming `$TMPDIR` (main's rule reads the whole line); otherwise only for the temp-folder advice.
-    const d = line.distrust && (tmpdir || line.distrust.seq <= o.seq) ? line.distrust : undefined;
-    const noTmp = line.distrust !== undefined;
-    const shown = `\`${word.text}\``;
-    const cause = d && (d.command ? `\`${d.command}\` ${d.why}` : d.why);
-    const tmpOk = o.tmpOk ?? true;
-    // Where nothing after a command is placed, only dropping it helps.
-    if (d?.redefines)
-        return d.command ? ` On this line ${cause}, so Orchid can't place what it writes. Drop \`${d.command}\` ${tmpdir && !tmpOk ? ADVICE.dropToWorktree.say : ADVICE.dropCommand.say}.` : ` ${cause}, so Orchid can't place what it writes. Write each part out plainly.`;
-    // The temp folder is advised where nothing stops Orchid trusting it, or where only this writer's own word does.
-    const tmp = tmpOk && (!noTmp || (o.self && Boolean(o.writer)));
-    // After a cd Orchid can't place, a writer's other words (its sources) are as unplaced as its target: only a redirect is advised the temp folder there.
-    const tmpAfterCd = tmp && !o.writer;
-    const orTmp = tmpAfterCd ? `, or name it ${ADVICE.tmpName.say}` : "";
-    if (tmpdir) {
-        if (d) {
-            // The writer itself may make or move a link in the temp folder (mv, cp -r, ln): only a name from the worktree runs.
-            const fix = !tmpOk ? `Name the file ${ADVICE.worktreeName.say}.` : d.drop && d.command ? `Drop \`${d.command}\` ${ADVICE.dropCommand.say}.` : o.self || !d.command ? (o.writer ? `Name the file ${ADVICE.tmpName.say}, or ` : "Name the file ") + `${ADVICE.worktreeName.say}.` : `Run \`${d.command}\` ${ADVICE.ownCommand.say}, or name the file ${ADVICE.worktreeName.say}.`;
-            return ` On this line Orchid can't trust \`$TMPDIR\`: ${cause}. ${fix}`;
-        }
-        const rest = source.slice(m[0].length);
-        if (mayExpand(rest))
-            return ` \`${firstExpansion(rest)}\` in ${shown} is known only when the line runs. Write the name out, ${ADVICE.tmpName.say.replace(/^as /, "as ")}.`;
-        if (globUnescape(rest).split("/").includes(".."))
-            return ` \`..\` in ${shown} leaves your temp folder. Write the name out without it, ${ADVICE.tmpName.say}.`;
-        if (globUnescape(rest) === "" || globUnescape(rest) === "/")
-            return ` ${shown} is your temp folder itself. Name a file in it, ${ADVICE.tmpName.say}.`;
-        if (!tmpOk)
-            return ` ${shown} is in your temp folder, where this command may move or make a link. Name it ${ADVICE.worktreeName.say}.`;
-        return ` ${shown} leads out of your temp folder through a link (or Orchid can't find that folder). Name a file no link leads out of, ${ADVICE.tmpName.say}.`;
-    }
-    if (!o.dirKnown && o.cd?.viaTmp && line.distrust) {
-        const fix = line.distrust.drop ? `Drop \`${line.distrust.command}\` ${ADVICE.dropCommand.say}.` : o.self || !line.distrust.command ? `Name it ${ADVICE.worktreeAlone.say}.` : `Run \`${line.distrust.command}\` ${ADVICE.ownCommand.say}, or name it ${ADVICE.worktreeAlone.say}.`;
-        return ` On this line Orchid can't trust \`$TMPDIR\`: ${line.distrust.command ? `\`${line.distrust.command}\` ${line.distrust.why}` : line.distrust.why}, so it can't tell where \`${o.cd.shown}\` goes. ${fix}`;
-    }
-    if (mayExpand(source)) {
-        const places = [...(o.dirKnown ? [ADVICE.worktreeName.say] : []), ...(tmp ? [ADVICE.tmpName.say] : [])];
-        return ` \`${firstExpansion(source)}\` in ${shown} is known only when the line runs. ${places.length ? `Write the name out: ${places.join(", or ")}.` : `Name it ${ADVICE.worktreeAlone.say}.`}`;
-    }
-    if (!o.dirKnown) {
-        if (o.cd?.expands)
-            return ` Orchid can't tell where \`${o.cd.shown}\` goes: \`${o.cd.expands}\` is known only when the line runs. To run it, ${ADVICE.cdOut.say}${orTmp}.`;
-        if (o.cd)
-            return ` A \`cd\` before it (\`${o.cd.shown}\`) may fail, and the shell then stays where it was. To run it, ${ADVICE.joinCd.say}${orTmp}.`;
-        return ` Orchid can't tell which folder the shell is in here. Name it ${tmpAfterCd ? `${ADVICE.tmpName.say}, or ` : ""}${ADVICE.worktreeAlone.say}.`;
-    }
-    return ` Name it ${ADVICE.worktreeName.say}${orTmp}.`;
 }

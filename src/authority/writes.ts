@@ -1,6 +1,6 @@
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
-import { braceWords, extglobAt, globEscape, globUnescape, mayExpand, mayStartWith, unmarked } from "../shell/glob.js";
+import { braceWords, extglobAt, globEscape, globUnescape, LIT, mayExpand, mayStartWith, unmarked } from "../shell/glob.js";
 import { mayHave, readings, settingValues, surelyHas, type ReadOption } from "../shell/options.js";
 import { flagOnlyWord, readOnlyProblem, sedOnlyPrints } from "../supervisor/readonly.js";
 import { remotePath, remoteWords } from "./remote.js";
@@ -96,6 +96,8 @@ export interface LinkMade {
   relocates?: true;
   /** A mv whose options are all on NO_LINK_OPTIONS: a link here only by moving one of these sources. */
   ifMoved?: Arg[];
+  /** An in-place edit's backup (backups): a link only where the file edited is one when the edit runs. */
+  backup?: true;
 }
 
 /** A file or folder a command hard-links (round 20): a hard link to a protected file is that file. */
@@ -907,21 +909,77 @@ export function sedReads(args: Arg[]): string[] | string {
  * each `*`; with a `/` the backup goes to that folder, read from here and from the file's.
  */
 function backups(file: Arg, suffix: Arg): Written[] {
-  const link: LinkMade = { how: "copy", relocates: true, ifMoved: [file] };
+  const link: LinkMade = { how: "copy", relocates: true, ifMoved: [file], backup: true };
   if (!suffix.text.includes("*")) return [{ text: file.text + suffix.text, source: file.source + suffix.source, link }];
   const named = suffix.text.split("*").join(path.posix.basename(file.text));
   return [named, path.posix.join(path.posix.dirname(file.text), named)].map((text) => ({ text, source: mayExpand(file.source) ? `${globEscape(path.posix.dirname(text))}/*` : globEscape(text), link }));
 }
 
+/** Perl's switches that take the rest of their word, or the next word when nothing follows (perlrun). */
+const PERL_REST = new Set(["e", "E", "I", "M", "m", "x", "C", "F", "d", "D", "V"]);
+/** Perl's switches that take nothing. */
+const PERL_FLAGS = new Set([..."acnpsStTuUvwWXh"]);
+
+/**
+ * perl's switches read as perl reads them (perlrun, cut review 2: `-0777pi` is in place): a bundle of
+ * flags, `-0` and `-l` with their digits, `-i` with the rest of its word as the suffix, and the switches
+ * that take a value. `inPlace`: the suffix source ("" for none), or a string where Orchid can't tell;
+ * `files`: the words after the switches and the script.
+ */
+function perlSwitches(args: Arg[]): { inPlace?: Arg | string; files: Arg[] } {
+  let inPlace: Arg | string | undefined;
+  let script = false;
+  let k = 0;
+  for (; k < args.length; k++) {
+    const a = args[k]!;
+    // A word bash works out before any script may itself be a switch, -i among them.
+    if (a.made) {
+      if (!script) inPlace = `\`${a.text}\` is known only when the line runs, and may be perl's -i, so Orchid can't tell whether perl edits files in place.`;
+      break;
+    }
+    if (a.text === "--") {
+      k++;
+      break;
+    }
+    if (!a.text.startsWith("-") || a.text === "-") break;
+    const t = a.text;
+    for (let j = 1; j < t.length; j++) {
+      const c = t[j]!;
+      if (c === "0") j += /^(?:x[0-9a-fA-F]*|[0-7]*)/.exec(t.slice(j + 1))![0].length;
+      else if (c === "l") j += /^[0-7]*/.exec(t.slice(j + 1))![0].length;
+      else if (c === "i") {
+        // The suffix's glob source: past the source characters of `-...i`, each a letter or a marked one.
+        let at = 0;
+        for (let n = 0; n <= j; n++) at += a.source[at] === LIT ? 2 : 1;
+        const source = a.source.slice(at);
+        inPlace = mayExpand(source) ? `\`${t}\` holds perl's backup suffix, and bash may rewrite it, so Orchid can't tell where perl writes the backup. Write the suffix out in quotes.` : { text: t.slice(j + 1), source };
+        break;
+      } else if (PERL_REST.has(c)) {
+        if (c === "e" || c === "E") script = true;
+        if (j === t.length - 1 && !["x", "C", "d", "D", "V"].includes(c)) k++;
+        break;
+      } else if (!PERL_FLAGS.has(c)) {
+        // A switch Orchid doesn't know: what follows it in the word may be anything, an `i` included.
+        if (t.slice(j + 1).includes("i")) inPlace = `Orchid can't read perl's switches \`${t}\`, so it can't tell whether perl edits files in place. Write each switch as its own word.`;
+        break;
+      }
+    }
+  }
+  return { ...(inPlace !== undefined ? { inPlace } : {}), files: args.slice(script ? k : k + 1) };
+}
+
 /** perl -i[SUFFIX]: the files it edits in place, and the backup each keeps (backups). */
 function perlInPlace(args: Arg[]): Writes {
-  const i = args.find((x) => /^-[a-zA-Z]*i/.test(x.text));
-  if (!i) return [];
-  const suffix = i.text.slice(i.text.indexOf("i") + 1);
-  const sourceSuffix = i.source.slice(i.source.indexOf("i") + 1);
-  if (mayExpand(sourceSuffix)) return `\`${i.text}\` holds perl's backup suffix, and bash may rewrite it, so Orchid can't tell where perl writes the backup. Write the suffix out in quotes.`;
-  const files = plainOperands(args);
-  return suffix === "" ? files : files.flatMap((f) => [f, ...backups(f, { text: suffix, source: sourceSuffix })]);
+  const { inPlace, files } = perlSwitches(args);
+  if (inPlace === undefined) return [];
+  if (typeof inPlace === "string") return inPlace;
+  return inPlace.text === "" ? files : files.flatMap((f) => [f, ...backups(f, inPlace)]);
+}
+
+/** Whether a command edits files in place (sed -i, perl -i): its backups may move a link (line-disk.ts). */
+export function inPlaceEdit(name: string, args: Arg[]): boolean {
+  if (name === "perl") return perlSwitches(args).inPlace !== undefined;
+  return name === "sed" && readings("sed", args).some((r) => given(r.options, ["-i", "-I", "--in-place"]).length > 0);
 }
 
 function sedWrites(args: Arg[]): Writes {

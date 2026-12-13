@@ -375,6 +375,7 @@ class Parser {
             w.pattern = true;
         if (w.expands && !bareExpansion && !w.braces && !w.pattern && !/\$(?:[@]|\{[^}]*@)/.test(w.text))
             w.single = true;
+        w.at = [start, this.pos];
         return w;
     }
     /** Double-quoted text up to the closing quote; with `toEnd`, a heredoc body to its end. */

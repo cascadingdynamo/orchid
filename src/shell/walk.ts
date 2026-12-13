@@ -8,7 +8,7 @@ import { braceWords, globEscape, globMatches, globUnescape, hasGlob, LIT, mayExp
 import { commandName, isOrchid } from "./command-name.js";
 import { programName, readings } from "./options.js";
 import { parseShell, type Case, type Command, type List, type Pipeline, type Word } from "./shell.js";
-import { firstExpansion, namesTmpdir, tmpdirPlace, type CdBefore, type LineTargets } from "./write-target.js";
+import { tmpdirPlace, type LineTargets } from "./write-target.js";
 
 /**
  * Walks every simple command a shell command runs, for guards that look for one kind of command
@@ -41,8 +41,8 @@ export interface Where {
   cdpath?: boolean;
   /** What the line makes known about its variables (write-target.ts lineTargets, #617, #634): `cd "$TMPDIR/x"` lands where the reader says. */
   targets?: LineTargets;
-  /** The last cd, pushd or popd before here, as written, and the first part of its folder bash works out (a refusal names it, #634). */
-  lastCd?: CdBefore;
+  /** The last cd, pushd or popd before here, as written (a refusal names it, advice.ts). */
+  lastCd?: string;
 }
 
 /** One word as the visitor sees it: its text, and whether it holds an expansion (its value is unknown). */
@@ -536,9 +536,7 @@ const a0 = (args: Arg[]) => cdOperands(args)?.[0];
 /** A `cd`, `pushd` or `popd`: moves `at`; true when it was one. */
 function moveDir(name: string, args: Arg[], at: Where): boolean {
   if (["cd", "pushd", "popd"].includes(name)) {
-    const dyn = args.find((a) => a.dynamic && !(at.targets && tmpdirPlace(a, at.targets)));
-    const viaTmp = args.some((a) => namesTmpdir(a)) || (Boolean(at.lastCd?.viaTmp) && args.length > 0 && args.every((a) => !/^[/~]/.test(a.text) && a.text !== "-"));
-    at.lastCd = { shown: [name, ...args.map((a) => a.text)].join(" ").slice(0, 60), ...(dyn ? { expands: firstExpansion(dyn.source ?? textSource(dyn.text)) } : {}), ...(viaTmp ? { viaTmp } : {}) };
+    at.lastCd = [name, ...args.map((a) => a.text)].join(" ").slice(0, 60);
   }
   const tmp = a0(args) && at.targets ? tmpdirPlace(a0(args)!, at.targets) : undefined;
   const named = (a: Arg | undefined) =>

@@ -591,7 +591,7 @@ function readBy(table, rawArgs, stop) {
                 }
                 if ((table.optional ?? []).includes(o)) {
                     const rest = a.slice(j);
-                    options.push({ could: [`-${o}`], ...(rest !== "" ? { value: rest } : {}), sure: !doubt });
+                    options.push({ could: [`-${o}`], ...(rest !== "" ? { value: rest, valueSource: sourceFrom(word.source, j) } : {}), sure: !doubt });
                     break;
                 }
                 if ((table.list ?? []).includes(o)) {

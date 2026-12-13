@@ -502,11 +502,12 @@ What happens depends on the files:
 Every check reads a word holding a variable, where a write lands, through one reader
 (`src/shell/write-target.ts`), with quotes mixed as bash mixes them; a literal name the hook and the
 line's disk view still read with every name a glob may match. A refusal names what in the target is
-unknown (a variable, `..`, a link out of the temp folder, a `cd` that may fail). Where something on the
-line stops Orchid trusting `$TMPDIR` (`export PATH=...`, a move that may put a link there, an in-place
-edit's backup), a refusal of a write to `"$TMPDIR/..."` names that command, and advises running it on
-its own, or dropping it where it sets TMPDIR or may change what commands run. A refusal's advice,
-followed as written with the rest of the line kept, runs (`test/authority/refusal-advice.test.ts`).
+unknown (a variable, `..`, a link out of the temp folder, a `cd` that may fail), and every command on
+the line that stops Orchid trusting `$TMPDIR` (`export PATH=...`, a move that may put a link there, an
+in-place edit's backup of a link). It shows only the rewritten lines the same check lets run ("This
+runs: ..."): the target in the temp folder or the worktree, a `cd` joined with `&&`, the distrusting
+command dropped, a move as a copy and a delete; or, where none runs, a script under `$TMPDIR` run with
+`bash "$TMPDIR/run.sh"` (`src/shell/advice.ts`, `test/authority/refusal-advice.test.ts`).
 
 A `.env` under `node_modules` or `.git` isn't looked for. Orchid can't see what a script or an
 interpreter (`node`, `python`) deletes or writes; snapshots are what covers that.

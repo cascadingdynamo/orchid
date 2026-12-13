@@ -6,7 +6,7 @@ import { lineTargets, sourceOf, writeTarget } from "../shell/write-target.js";
 import { expandPath, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { readOnlyProblem } from "../supervisor/readonly.js";
 import { linkText, pathKey, real, spellings, UnresolvablePath } from "./real-path.js";
-import { programWrites, SCRIPTED, WRITERS } from "./writes.js";
+import { inPlaceEdit, programWrites, SCRIPTED, WRITERS } from "./writes.js";
 const CALM = { spellings: [], disturbed: false, relinked: false, linked: false, through: [] };
 /**
  * What the other commands of the line may do, for judging one command. THE one entry point for every
@@ -120,14 +120,22 @@ export function diskEffect(words, dir, dynamic = [], sources = words) {
         written = args.filter((a) => a.made || mayExpand(a.source) || !a.text.startsWith("-"));
     else if (Object.hasOwn(WRITERS, name) && !NAMES_UNKNOWN.has(name)) {
         const w = programWrites(name, args);
+        // An in-place edit whose writes Orchid can't read may move a link to a backup name it can't read either (cut review 2: `sed -i'sub/*'`, `-f`).
         if (typeof w === "string")
-            return ANYWHERE;
+            return inPlaceEdit(name, args) ? { ...ANYWHERE, linksAnywhere: true } : ANYWHERE;
         written = w;
     }
     else {
-        // A program the table reads only in part (perl -i.bak) still says where it moves a file: a backup may be a link moved there.
+        // A program the table reads only in part (perl -i.bak): its script may write anywhere; a backup moves a link only where the file edited is one.
         const w = Object.hasOwn(WRITERS, name) ? programWrites(name, args) : [];
-        return typeof w !== "string" && w.some((x) => x.link) ? { ...ANYWHERE, linksAnywhere: true } : ANYWHERE;
+        if (typeof w === "string")
+            return inPlaceEdit(name, args) ? { ...ANYWHERE, linksAnywhere: true } : ANYWHERE;
+        const marked = w.filter((x) => x.link);
+        if (!marked.length)
+            return ANYWHERE;
+        const moved = [...new Set(marked.flatMap((x) => x.link.ifMoved ?? []))];
+        const plain = marked.every((x) => x.link.backup) && moved.every((src) => plainFile(src, dir));
+        return plain ? { ...ANYWHERE, linksAnywhere: true, linksIfChanged: moved.flatMap((src) => nameOf(src, dir) ?? []), backupOnly: true } : { ...ANYWHERE, linksAnywhere: true };
     }
     // Written from a folder Orchid can't place (find -execdir): any name, and a link anywhere if it makes one.
     if (written.some((w) => w.unplaced))
@@ -152,7 +160,7 @@ export function diskEffect(words, dir, dynamic = [], sources = words) {
     const moved = marked.every((w) => w.link.ifMoved) ? [...new Set(marked.flatMap((w) => w.link.ifMoved))] : [];
     const plain = moved.length > 0 && moved.every((src) => plainFile(src, dir));
     const sourceNames = plain ? moved.flatMap((src) => nameOf(src, dir) ?? []) : [];
-    return { anywhere: false, names, linksAnywhere: false, links, ...(makes ? { makes } : {}), ...(plain ? { linksIfChanged: sourceNames } : {}) };
+    return { anywhere: false, names, linksAnywhere: false, links, ...(makes ? { makes } : {}), ...(plain ? { linksIfChanged: sourceNames } : {}), ...(plain && marked.every((w) => w.link.backup) ? { backupOnly: true } : {}) };
 }
 /**
  * The links made at a name whose target the table read (ln, round 16: `ln -s dist d && ls d` reads
@@ -225,7 +233,7 @@ function linkTarget(from, source) {
     return k === parts.length ? folder : (folder.endsWith(path.sep) ? folder : folder + path.sep) + parts.slice(k).join(path.sep);
 }
 /** Whether a source word names a plain file now, no link and no folder: one bash leaves as written, placed. */
-function plainFile(word, dir) {
+export function plainFile(word, dir) {
     if (word.made || mayExpand(word.source) || dir === UNKNOWN)
         return false;
     const p = expandPath(dir, word.text);
@@ -309,13 +317,15 @@ export class LineDisk {
             e.effect = { ...e.effect, links };
         }
         // A copy of plain files makes links only where another command may change a source first.
-        for (const e of this.events) {
+        // A backup is made when its edit runs: only a command before it counts, unless the line may run commands again (a loop, a function).
+        const repeats = /\b(?:for|while|until|select|function)\b|\(\s*\)/.test(command);
+        for (const [k, e] of this.events.entries()) {
             const sources = e.effect.linksIfChanged;
             if (!sources)
                 continue;
-            const changed = this.events.some((o) => o.group !== e.group && (o.effect.anywhere || o.effect.names.some((m) => sources.some((n) => related(n, m, true)))));
+            const changed = this.events.some((o, j) => o.group !== e.group && (!e.effect.backupOnly || repeats || j < k) && (o.effect.anywhere || o.effect.names.some((m) => sources.some((n) => related(n, m, true)))));
             if (!changed)
-                e.effect = { ...e.effect, links: [] };
+                e.effect = { ...e.effect, links: [], linksAnywhere: false };
         }
     }
     /** Whether any command on the line may change the disk. */
