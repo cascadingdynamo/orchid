@@ -93,9 +93,12 @@ const nameThemOn = (shown, scope, here, writer, word, tee = false) => {
     const globOnly = /^rm\b/.test(shown) && here?.dirKnown && !/`[$`~]/.test(causes);
     if (causes && !globOnly)
         return refuse(`${head}${causes}`);
+    if (tee)
+        return teeOver(shown);
     return refuse(`${head} ${folder && !/^\.+$/.test(folder) ? `Delete the folder instead: \`rm -rf ${folder}\`.` : "List the files, then name them: `rm a.log b.log`."}`);
 };
 const refuse = (problem) => ({ class: "never", kind: "delete", problem });
+const teeOver = (shown) => refuse(`\`${shown}\` may write over a file. Use the Edit tool, or \`tee -a\` to add to it.`);
 const runAlone = (shown) => refuse(`\`${shown.slice(0, 80)}\` runs after a command that moves files, so Orchid can't tell what it loses. Run it as its own command.`);
 /** Programs that overwrite or delete files in ways nothing here reads: a worker runs them only where the owner listed them. */
 const BLIND = new Set(["busybox", "dd", "install", "patch", "shred", "truncate", "unzip"]);
@@ -214,7 +217,7 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
             if (secrets.length)
                 out.push(secretsAsk(`${name} ${w}`, secrets));
             else if (unlisted && name === "tee" && !args.includes("-a") && !/^\/dev\//.test(w) && !free(w) && (file === undefined || (file !== LOOP && existsSync(file) && within(place(scope.worktree ?? scope.root) ?? "", file))))
-                out.push(file === undefined ? nameThem(`tee ${w}`, w, true) : refuse(`\`tee ${w}\` may write over a file. Use the Edit tool, or \`tee -a\` to add to it.`));
+                out.push(file === undefined ? nameThem(`tee ${w}`, w, true) : teeOver(`tee ${w}`));
             else if (scope.unlisted && file === undefined && /\.env/.test(w))
                 out.push(nameThem(`${name} ${w}`, w));
         }

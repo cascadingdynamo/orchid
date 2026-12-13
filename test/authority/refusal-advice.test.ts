@@ -456,6 +456,8 @@ describe("one write-target reader (#634)", () => {
       if (!refusal.includes(`\`${part}\` is a plain name here`)) wrong.push(`quoted $ not named by its part: ${line} -> ${refusal}`);
       if (part !== "$TMPDIR" && refusal.includes(INSTRUCTIONS.quotedDollar.say)) wrong.push(`quotedDollar for a later part: ${line}`);
     }
+    // A tee whose target has no cause to name keeps tee's own text, never rm's ("List the files").
+    for (const state of [clean, dirty]) if (!verdict('tee "\\`" < x.py', state)?.includes("may write over a file")) wrong.push(`tee with no cause -> ${verdict('tee "\\`" < x.py', state)}`);
     // A cd into the temp folder is never joined to (#675): the joined line would write through its link.
     if ((verdict('cd "$TMPDIR/ol"; echo x > a.ts') ?? "").includes(INSTRUCTIONS.joinCd.say)) wrong.push("offers joinCd after a cd into $TMPDIR");
     expect(wrong).toEqual([]);
