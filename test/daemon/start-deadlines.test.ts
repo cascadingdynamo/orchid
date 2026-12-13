@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runCli as runOrchid } from "../../src/cli/app.js";
@@ -58,9 +58,10 @@ class SilentDiscord extends FakeChatClient {
 
 /**
  * A GitHub project whose `gh` is the given script, with the start's and the passes' deadlines short.
- * Issue sync in dry-run unless `sync`, so only the start's gh call runs.
+ * Issue sync in dry-run unless `sync`, so only the start's gh call runs. A gh that answers gets
+ * `ms` room, so a loaded machine's slow process start is not taken for a hang.
  */
-function githubProject(script: (head: string) => string, sync = false) {
+function githubProject(script: (head: string) => string, sync = false, ms = SHORT) {
   const repo = tempRepo();
   git(repo, "remote", "add", "origin", "https://github.com/example/demo.git");
   writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ github: { repo: "example/demo", dryRun: !sync } }));
@@ -70,7 +71,7 @@ function githubProject(script: (head: string) => string, sync = false) {
   chmodSync(path.join(bin, "gh"), 0o755);
   const was = process.env.PATH;
   process.env.PATH = `${bin}${path.delimiter}${was}`;
-  const backs = [setStartDeadline(SHORT), setPassDeadline(SHORT), setTerminalForTests(false)];
+  const backs = [setStartDeadline(ms), setPassDeadline(ms), setTerminalForTests(false)];
   restore = () => {
     process.env.PATH = was;
     backs.forEach((b) => b());
@@ -218,7 +219,7 @@ describe("every call the start waits on outside the process has a deadline (#526
     }, budget(20_000, "starts a daemon on a temp repo"));
 
     it("says nothing of a deadline when gh answers", async () => {
-      const repo = githubProject((head) => `#!/bin/sh\necho '{"object":{"sha":"${head}","type":"commit"}}'\n`);
+      const repo = githubProject((head) => `#!/bin/sh\necho '{"object":{"sha":"${head}","type":"commit"}}'\n`, false, 10_000);
       const lines: string[] = [];
       const daemon = await startDaemon({ projects: [{ name: "app", root: repo }], runner: new FakeSessionRunner(), ...quiet, log: (l) => lines.push(l) });
       try {
@@ -232,7 +233,7 @@ describe("every call the start waits on outside the process has a deadline (#526
     it("timedRunner stops a gh that never answers and names it; an answering gh's output comes back", async () => {
       githubProject(() => `#!/bin/sh\ncase "$1" in slow) trap "" TERM; exec sleep 600;; esac\necho hello\n`);
       await expect(timedRunner(SHORT)("gh", ["slow"])).rejects.toThrow(`gh slow did not answer within ${SHORT / 1000}s; Orchid stopped it`);
-      await expect(timedRunner(SHORT)("gh", ["fast"])).resolves.toBe("hello\n");
+      await expect(timedRunner(10_000)("gh", ["fast"])).resolves.toBe("hello\n");
     });
 
     it("timedRunner stops what a wrapper gh started too: its sleeping child is gone after the deadline", async () => {
@@ -290,6 +291,16 @@ describe.skipIf(process.platform === "win32")("a background pass whose gh never 
     await work();
     return Date.now() - started;
   };
+  /** One issue sync of the test's own, awaited to its end: the start's (started with `void`) may still run, and a sync while one runs returns at once. */
+  const ownSync = async (daemon: { projects: { syncIssues?: () => Promise<void> }[] }, calls: string) => {
+    for (let i = 0; i < 100; i++) {
+      const before = existsSync(calls) ? count(calls) : 0;
+      await daemon.projects[0]!.syncIssues!();
+      if (existsSync(calls) && count(calls) > before) return;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error("the issue sync never ran");
+  };
   const until = async (ok: () => boolean) => {
     for (let i = 0; i < 100 && !ok(); i++) await new Promise((r) => setTimeout(r, 50));
   };
@@ -334,7 +345,7 @@ describe.skipIf(process.platform === "win32")("a background pass whose gh never 
 
   it("the land pass reads main and goes on when gh answers", async () => {
     const calls = path.join(tempDir(), "calls");
-    const repo = githubProject(answering(calls));
+    const repo = githubProject(answering(calls), false, 10_000);
     const lines: string[] = [];
     const daemon = await startDaemon({ projects: [{ name: "app", root: repo, supervise: false }], runner: new FakeSessionRunner(), ...quiet, log: (l) => lines.push(l) });
     try {
@@ -369,11 +380,11 @@ describe.skipIf(process.platform === "win32")("a background pass whose gh never 
 
   it("the issue sync runs with nothing about a deadline when gh answers", async () => {
     const calls = path.join(tempDir(), "calls");
-    const repo = githubProject(answering(calls), true);
+    const repo = githubProject(answering(calls), true, 10_000);
     const lines: string[] = [];
     const daemon = await startDaemon({ projects: [{ name: "app", root: repo, supervise: false }], runner: new FakeSessionRunner(), ...quiet, log: (l) => lines.push(l) });
     try {
-      await daemon.projects[0]!.syncIssues!();
+      await ownSync(daemon, calls);
       expect(readFileSync(calls, "utf8")).toContain("repos/example/demo/issues");
       expect(lines.join("\n")).not.toMatch(/did not answer|GitHub sync failed/);
     } finally {
