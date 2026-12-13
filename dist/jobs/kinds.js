@@ -68,7 +68,12 @@ export function unwrappedKind(command, config) {
 export function wrappedRun(hookCommand, kind = "<kind>", task = "<id>", command = "<command>") {
     return `${hookCommand} run ${kind}${task ? ` --task ${task}` : ""} -- ${command}`;
 }
-export function wrapAdvice(command, kind, hookCommand, taskId) {
+/**
+ * The advice for a bare test or build. `task`: the caller's task; null for an agent with no task (a
+ * blind reviewer: its brief says no --task, and it has no id to put there); undefined when the caller
+ * is not known, which keeps the `--task <id>` placeholder.
+ */
+export function wrapAdvice(command, kind, hookCommand, task) {
     return `Orchid: tests and builds go through the machine-wide queue so they count as evidence. Run it as: ` +
-        `\`${wrappedRun(hookCommand, kind, taskId ?? "<id>", command.trim())}\` (start it in the background).`;
+        `\`${wrappedRun(hookCommand, kind, task === undefined ? "<id>" : task, command.trim())}\` (start it in the background).`;
 }

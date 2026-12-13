@@ -9,10 +9,12 @@ export function warningId(w) {
 /**
  * Where a reason given on one task also covers the stream's later tasks (#636): keyed by the
  * stream, rule, file and spot (the text the finding is about, not its line number, which shifts
- * when lines above change). A task outside any stream has none, so its reasons stay its own.
+ * when lines above change). Only a finding in a file has one: a warning with no file (a move
+ * gate's "uncommitted changes", a bare test run) is about that task's own move or run, so each task
+ * is told again. A task outside any stream has none either, so its reasons stay its own.
  */
 function acceptedKey(ledger, w) {
-    const stream = w.task ? ledger.getTask(w.task)?.stream_id : undefined;
+    const stream = w.file && w.task ? ledger.getTask(w.task)?.stream_id : undefined;
     return stream ? `warning.accepted:${stream}:${createHash("sha1").update([w.rule, w.file ?? "-", spotHash(w)].join("\0")).digest("hex")}` : undefined;
 }
 export function getWarning(ledger, id) {
@@ -35,14 +37,18 @@ export function formatWarning(w, hookCommand = "orchid") {
 /**
  * Record a warning and say what to show. `show` is the full warning the first time; after a
  * reason was given it is a one-line note with that reason, shown once per agent; otherwise nothing.
+ * When a reason accepted on another task of the stream covers it, nothing is stored (see `covered`).
  */
 export function raiseWarning(ledger, w, options = {}) {
     const id = warningId(w);
     const known = getWarning(ledger, id);
-    // A reason accepted earlier in this stream for the same rule, file and text: not a new event.
+    // A reason accepted earlier in this stream for the same rule, file and text: not a new event,
+    // so nothing is stored under `id`; `covered` is the warning whose reason covers it.
     const accepted = known ? undefined : acceptedKey(ledger, w);
-    if (accepted && ledger.getSetting(accepted))
-        return { id };
+    const source = accepted ? ledger.getSetting(accepted) : undefined;
+    const covered = source ? getWarning(ledger, source) : undefined;
+    if (covered)
+        return { id, covered };
     // A resolved finding that is back is a new warning: its old reason was about code that changed since.
     if (!known || known.resolvedAt) {
         const stored = { ...w, id, at: new Date().toISOString() };
