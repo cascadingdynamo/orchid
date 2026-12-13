@@ -8,7 +8,7 @@ import { renderStateMarkdown } from "../ledger/state.js";
 import { roadmapRefs } from "../ledger/context.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { landsLocally } from "../streams/merge.js";
-import { HOURS, idleState, idleStatus, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
+import { HOURS, idleLiftText, idleState, idleStatus, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
 import { listGoals } from "../direction/goals.js";
 import { awaitedIntents, getIntent, intentTag, openSections, type IntentKind } from "../direction/intent.js";
 import { ownerAnswered, supervision } from "../authority/index.js";
@@ -297,7 +297,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
       "",
       `${idle.by === HOURS ? `Since ${idle.since}, until working hours start${until ? ` at ${until}` : ""}, or the owner resumes.` : `Turned on by ${idle.by} at ${idle.since}.`} Answer the owner as usual; start no development. Orchid refuses new`,
       "streams, workers and task starts, and holds landing, releases, sweeps and scheduled development jobs; running work",
-      `finishes. Once the owner's intent to act is clear, file what they ask for with \`${cmd} task add --serves request:<link>\` (it goes to the inbox) and say it waits for resume.`,
+      `finishes. Once the owner's intent to act is clear, file what they ask for with \`${cmd} task add --serves request:<link>\` (it goes to the inbox) and say it waits until ${idleLiftText(options.discord, cmd)}.`,
     );
   }
 

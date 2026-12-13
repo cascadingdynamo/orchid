@@ -2,7 +2,7 @@ import type { Command } from "commander";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { callerOf, requireOwner, UNCONFIRMED_VAR } from "../authority/index.js";
-import { ACTORS, actorHeld, enterIdle, idleStatus, isPaused, ownerLeaveIdle, ownerSpendFreely, ownerSpendPaced, setPaused, spendFreelyText, switchKey } from "../actors/index.js";
+import { ACTORS, actorHeld, enterIdle, idleStatus, idleStatusText, isPaused, ownerLeaveIdle, ownerSpendFreely, ownerSpendPaced, setPaused, spendFreelyText, switchKey } from "../actors/index.js";
 import { usageBudget } from "../streams/usage.js";
 import { modeLine, usageLines } from "../streams/usage-hold.js";
 import { Account, defaultAccountDbPath } from "../streams/account.js";
@@ -32,10 +32,7 @@ export function registerActorCommands(program: Command, ctx: Ctx): void {
       const s = (state ?? "on").toLowerCase();
       if (s === "status") {
         // The reason and the next change come from the one formatter every status display uses (#415).
-        const st = idleStatus(p.ledger, loadConfig(p.paths.root));
-        if (st.state === "maintenance") deps.out(`Maintenance since ${st.idle!.since}: the roadmap is done. Orchid fixes reproduced bugs and security issues, and starts no new features. \`orchid idle off\` starts development again.`);
-        else deps.out(st.line ?? (st.idle ? `Idle since ${st.idle.since}, turned on by ${st.idle.by}.` : "Not idle."));
-        return;
+        return deps.out(idleStatusText(idleStatus(p.ledger, loadConfig(p.paths.root))));
       }
       if (s !== "on" && s !== "off") throw new Error("Use `orchid idle`, `orchid idle off` or `orchid idle status`.");
       ownerOnly();
@@ -63,9 +60,13 @@ export function registerActorCommands(program: Command, ctx: Ctx): void {
           setPaused(p.ledger, true);
           deps.out(deps.ownerGrant ? "Paused." : "Paused: the orchestrator does not start until `orchid resume`.");
         } else {
-          if (!isPaused(p.ledger)) return deps.out("Not paused.");
+          // "Resume" covers every state that holds work (#538). Idle is its own owner decision (an
+          // authority-watch revert asks the owner to redo the change first), so it is named, not lifted.
+          const st = idleStatus(p.ledger, loadConfig(p.paths.root));
+          const idle = st.state === "working" ? [] : [idleStatusText(st)];
+          if (!isPaused(p.ledger)) return deps.out(["Not paused.", ...idle].join(" "));
           setPaused(p.ledger, false);
-          deps.out(deps.ownerGrant ? "Resumed." : "Pause lifted: the orchestrator starts when `orchid supervise` runs.");
+          deps.out([deps.ownerGrant ? "Resumed." : "Pause lifted: the orchestrator starts when `orchid supervise` runs.", ...idle].join(" "));
         }
       });
   }

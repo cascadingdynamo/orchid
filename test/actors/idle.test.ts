@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { OWNER as OWNER_ACTOR } from "../../src/authority/index.js";
-import { enterIdle, isIdle } from "../../src/actors/index.js";
+import { enterIdle, HOURS, idleLiftText, idleStatusText, isIdle, ROADMAP_DONE } from "../../src/actors/index.js";
+import { forgedAlert, hoursStuckText } from "../../src/daemon.js";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { ControlBot } from "../../src/discord/control.js";
@@ -39,7 +40,7 @@ describe("Idle from the CLI", () => {
     const repo = tempRepo();
     expect((await orchid(repo, AGENT, "idle")).err).toMatch(/Only the owner/);
     expect((await orchid(repo, {}, "idle")).out).toMatch(/^Idle: no new development/);
-    expect((await orchid(repo, AGENT, "idle", "status")).out).toMatch(/^Idle since .*turned on by owner\.$/);
+    expect((await orchid(repo, AGENT, "idle", "status")).out).toMatch(/^Idle since .*, turned on by you: no new development starts\. `orchid idle off` turns it off\.$/);
     expect((await orchid(repo, AGENT, "idle", "off")).err).toMatch(/Only the owner/);
     expect((await orchid(repo, {}, "idle", "off")).out).toBe("Idle is off; development continues.");
     expect((await orchid(repo, {}, "idle", "status")).out).toBe("Not idle.");
@@ -264,4 +265,40 @@ describe("hooks are safety rules", () => {
     expect(await run()).toMatch(/archived, never deleted/);
     expect((await orchid(repo, {}, "actors")).out.split("\n").find((l) => l.startsWith("hooks"))).toMatch(/always on \(safety\)/);
   });
+});
+
+// Guard for #538's class: every owner-facing line that says how to get out of Idle names the command
+// that lifts it on the owner's surface. `orchid resume` lifts only a pause, so it is never the answer
+// for Idle in the terminal; Discord's /orchid resume does lift it.
+describe("every instruction to leave Idle names the command that lifts it (#538)", () => {
+  const since = "2026-12-10T00:00:00.000Z";
+  const repo = tempRepo();
+  const project = testProject(repo);
+  enterIdle(project.ledger, "owner");
+  const terminal: [string, string][] = [
+    ["orchid idle status, plain Idle", idleStatusText({ state: "idle", idle: { since, by: "owner" } })],
+    ["orchid idle status, working hours", idleStatusText({ state: "idle", idle: { since, by: HOURS }, line: "Idle outside working hours; work starts again 09:00." })],
+    ["orchid idle status, Maintenance", idleStatusText({ state: "maintenance", idle: { since, by: ROADMAP_DONE } })],
+    ["the orchestrator's prompt", buildOrchestratorPrompt(project, DEFAULT_CONFIG, { discord: false })],
+    ["what the orchestrator passes on", idleLiftText(false)],
+    ["the working-hours trigger stuck idle", hoursStuckText(true, "Idle was still on", false)],
+    ["the authority watch's revert", forgedAlert([{ what: "setting idle", plain: "Idle", at: since }], [], false)],
+  ];
+  for (const [where, text] of terminal) {
+    it(`terminal: ${where} names \`orchid idle off\``, () => {
+      expect(text).toContain("`orchid idle off`");
+      expect(text).not.toMatch(/waits for resume|\/orchid resume/);
+    });
+  }
+  const discord: [string, string][] = [
+    ["the orchestrator's prompt", buildOrchestratorPrompt(project, DEFAULT_CONFIG, { discord: true })],
+    ["what the orchestrator passes on", idleLiftText(true)],
+    ["the working-hours trigger stuck idle", hoursStuckText(true, "Idle was still on", true)],
+  ];
+  for (const [where, text] of discord) {
+    it(`Discord: ${where} names /orchid resume`, () => {
+      expect(text).toContain("/orchid resume");
+      expect(text).not.toMatch(/waits for resume/);
+    });
+  }
 });

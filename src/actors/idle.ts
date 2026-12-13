@@ -325,6 +325,21 @@ export interface IdleStatus {
   line?: string;
 }
 
+/** How the owner lifts Idle on their surface, for the orchestrator to pass on (#538): `orchid resume` does not. */
+export function idleLiftText(discord: boolean, cmd = "orchid"): string {
+  return discord ? "the owner sends /orchid resume" : `the owner lifts Idle with \`${cmd} idle off\``;
+}
+
+/**
+ * The terminal's words for the state: `orchid idle status`, and `orchid resume` when Idle holds work
+ * (#538). Every Idle variant ends with the command that lifts it, since `orchid resume` does not.
+ */
+export function idleStatusText(st: IdleStatus): string {
+  if (st.state === "maintenance") return `Maintenance since ${st.idle!.since}: the roadmap is done. Orchid fixes reproduced bugs and security issues, and starts no new features. \`orchid idle off\` starts development again.`;
+  if (st.state === "idle") return `${st.line ?? `Idle since ${st.idle!.since}, turned on by ${whoText(st.idle!.by)}: no new development starts.`} \`orchid idle off\` ${st.line ? "starts work now" : "turns it off"}.`;
+  return st.line ?? "Not idle.";
+}
+
 /** The one formatter behind `orchid idle status`, Discord's status line and /orchid status, the dashboard's state button and the orchestrator's notices. */
 export function idleStatus(ledger: Ledger, config: HoursSource = {}, now = Date.now()): IdleStatus {
   const idle = idleState(ledger);

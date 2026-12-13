@@ -80,7 +80,7 @@ describe("each display shows the reason and the next change", () => {
     writeFileSync(path.join(repo, F), JSON.stringify(raw));
     const p = testProject(repo);
     enterIdle(p.ledger, HOURS);
-    expect((await orchid(repo, "idle", "status")).out).toMatch(new RegExp(`^Idle outside working hours; work starts again ${NEXT.source}\\.$`));
+    expect((await orchid(repo, "idle", "status")).out).toMatch(new RegExp(`^Idle outside working hours; work starts again ${NEXT.source}\\. \`orchid idle off\` starts work now\\.$`));
     p.ledger.setSetting("idle", undefined);
     enterIdle(p.ledger, ROADMAP_DONE);
     expect((await orchid(repo, "idle", "status")).out).toMatch(/^Maintenance since .*: the roadmap is done\. Orchid fixes reproduced bugs and security issues, and starts no new features\. `orchid idle off` starts development again\.$/);

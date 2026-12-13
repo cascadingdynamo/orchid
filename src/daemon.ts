@@ -837,9 +837,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           hoursFailed.add(r.entry.name);
           // Said by direction, so the owner knows which way it stuck and what to send.
           const inside = !cfg.idle.hours || hoursAt(cfg.idle.hours, now.getTime(), cfg.timeZone).inside;
-          const text = inside
-            ? `Orchid stayed idle when working hours started: ${(err as Error).message}. It tries again every minute without another alert. To work now, send /orchid resume.`
-            : `Orchid did not go idle when working hours ended: ${(err as Error).message}. It tries again every minute without another alert. To stop new work now, send /orchid idle.`;
+          const text = hoursStuckText(inside, (err as Error).message, !!options.chat);
           log(`[${r.entry.name}] ${text}`);
           void r.bot?.alert(text);
         }
@@ -1254,6 +1252,15 @@ function forgedSubject(found: Forgery[]): { text: string; one: boolean } {
   const names = plainNames(found);
   if (names.length === 1) return { text: `${names[0]!.charAt(0).toUpperCase()}${names[0]!.slice(1)} was`, one: true };
   return { text: `${names.length} owner decisions (${names.join(", ")}) were`, one: false };
+}
+
+/** The working-hours trigger failed: which way it stuck, and the command for the owner's surface (#538). */
+export function hoursStuckText(inside: boolean, why: string, chat: boolean): string {
+  // Without Discord the owner's terminal writes the ledger only while Orchid is stopped (docs/guide/authority.md).
+  const act = (discord: string, terminal: string) => (chat ? `send ${discord}` : `stop Orchid, run \`${terminal}\`, and start it again`);
+  return inside
+    ? `Orchid stayed idle when working hours started: ${why}. It tries again every minute without another alert. To work now, ${act("/orchid resume", "orchid idle off")}.`
+    : `Orchid did not go idle when working hours ended: ${why}. It tries again every minute without another alert. To stop new work now, ${act("/orchid idle", "orchid idle")}.`;
 }
 
 /** Who turned Idle on after a forgery, as `orchid idle status` shows it: "Orchid, after your answer about the purpose was written outside Orchid's own process". */
