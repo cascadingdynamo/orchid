@@ -2321,10 +2321,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (report.updated.length) deps.out(`Updated: ${report.updated.join(", ")}`);
       if (report.unchanged.length) deps.out(`Left as is: ${report.unchanged.join(", ")}`);
       for (const n of [...report.base, ...report.notes]) deps.out(n);
-      deps.out("Orchid is set up. Start Claude Code in this folder; the orchestrator gets its state on startup and after every /clear.");
-      // init leaves the first commit to the owner (docs/decisions/2026-12-10-init-leaves-the-first-commit-to-the-owner.md): said here, once (#489).
+      // init leaves the first commit to the owner (docs/decisions/2026-12-10-init-leaves-the-first-commit-to-the-owner.md): said here, once (#489),
+      // and "set up" only when nothing is left (#556).
       const first = firstRunProblem(root);
-      if (first) deps.out(first);
+      deps.out(first ? `Orchid's config, hooks and ledger are in place, but it can't start yet. ${first}` : "Orchid is set up. Start Claude Code in this folder; the orchestrator gets its state on startup and after every /clear.");
       // The same intent questions setup and adopt ask, unless already open or answered: the first plan starts from the owner (#97, #495).
       const asked = askOwnerIntent(root, deps, { name: path.basename(root) });
       if (asked) deps.out(asked);

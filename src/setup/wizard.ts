@@ -54,16 +54,57 @@ export function detectTemplate(root: string): TemplateName {
 const yesNo = (answer: string, dflt: boolean) => (answer.trim() ? /^y(es)?$/i.test(answer.trim()) : dflt);
 const SNOWFLAKE = /^\d{17,20}$/;
 
+/**
+ * The promise a step before the wizard makes (initRepository): what to run is said at the end. Only
+ * this module says it, because runWizard's ending runs on every exit path and keeps it (#556).
+ */
+export const SAID_AT_THE_END = "Setup says what to run when it ends.";
+
+/** Machine checks only Claude Code fails: setup still does every step that doesn't need it (#556). */
+const CLAUDE_CHECKS = new Set(["Claude Code", "Claude login"]);
+
+interface WizardState {
+  /** What is still missing, each with the command that fixes it; said once, in the ending. */
+  todo: string[];
+  /** The project step ran, so its checks are worth showing. */
+  project: boolean;
+  /** The plugin install was left for a run with Claude Code ready. */
+  pluginLater: boolean;
+  start: string;
+}
+
 export async function runWizard(o: WizardOptions): Promise<number> {
+  const s: WizardState = { todo: [], project: false, pluginLater: false, start: "orchid supervise --no-discord" };
+  let code = 1;
+  try {
+    code = await wizardSteps(o, s);
+    return code;
+  } finally {
+    // Every exit, early ones included, ends with what is still missing (#556): the git name and email,
+    // the login, a skipped step. Nothing promised earlier is left unsaid.
+    const first = firstRunProblem(o.root);
+    if (s.project) o.out("\n" + formatChecks(projectChecks({ root: o.root, env: o.env, shell: o.shell, home: o.home, orchidPlugin: o.orchidPlugin }).filter((c) => !first || c.name !== "Commits"), !s.todo.length));
+    if (s.todo.length) {
+      o.out(`\nStill to do before Orchid can start:\n${[...s.todo, ...(first ? [first] : []), `Then run \`orchid setup\` again${s.pluginLater ? "; it installs Orchid's Claude Code plugin, which needs Claude Code" : ""}.`].map((t) => `  - ${t}`).join("\n")}\nCheck everything again any time with: orchid doctor`);
+    } else if (code === 0) {
+      o.out(first ? `\nNot ready to start yet. ${first}\nThen start it here with: ${s.start}\nCheck everything again any time with: orchid doctor` : `\nDone. Start it here with: ${s.start}\nCheck everything again any time with: orchid doctor`);
+    } else if (first) {
+      o.out(`\nAlso before Orchid can start: ${first}`);
+    }
+  }
+}
+
+async function wizardSteps(o: WizardOptions, s: WizardState): Promise<number> {
   const ask: Ask = o.yes ? async (_q, opts) => opts?.default ?? "" : o.ask;
   o.out("Orchid setup. Checking this machine first.\n");
   const machine = machineChecks({ env: o.env, shell: o.shell, root: o.root });
   o.out(formatChecks(machine.filter((c) => c.name !== "Discord")));
   const blocking = machine.filter((c) => c.level === "fail" && c.blocking);
-  if (blocking.length) {
-    o.out("\nFix the items marked ✗, then run `orchid setup` again.");
-    return 1;
-  }
+  s.todo.push(...blocking.map((c) => `${c.name}: ${c.fix ?? c.detail}`));
+  // Node, git or the config: the project step needs them. Claude Code alone blocks only the plugin install.
+  if (blocking.some((c) => !CLAUDE_CHECKS.has(c.name))) return 1;
+  const claudeReady = !blocking.length;
+  if (!claudeReady) o.out("\nClaude Code is not ready (marked ✗ above). Setup does the steps that don't need it now, and says what is left at the end.");
 
   // The project.
   o.out(`\nProject: ${o.root}`);
@@ -80,7 +121,8 @@ export async function runWizard(o: WizardOptions): Promise<number> {
     o.out(names.map((n) => `  ${n}: ${TEMPLATES[n].description}`).join("\n"));
     const answer = (await ask(`Preset [${detected}]: `, { default: detected })).trim() || detected;
     if (!names.includes(answer as TemplateName)) {
-      o.out(`No preset "${answer}". Choose one of: ${names.join(", ")}.`);
+      s.todo.push(`Choose a preset that exists: ${names.join(", ")}.`);
+      o.out(`No preset "${answer}".`);
       return 1;
     }
     template = answer as TemplateName;
@@ -97,6 +139,7 @@ export async function runWizard(o: WizardOptions): Promise<number> {
     api = /^a(pi)?$/i.test((await ask("Pay for Claude with your Claude subscription, or with an API account billed per token? [S/a, S recommended] ", { default: "s" })).trim());
   }
   const report = initProject({ root: o.root, template, attribution });
+  s.project = true;
   await apiBudgetStep(o, ask, api);
   if (report.created.length) o.out(`Created: ${report.created.join(", ")}`);
   if (report.updated.length) o.out(`Updated: ${report.updated.join(", ")}`);
@@ -108,7 +151,8 @@ export async function runWizard(o: WizardOptions): Promise<number> {
 
   // Orchid's Claude Code plugin: skills and role subagents in every session.
   const claude = machine.find((c) => c.name === "Claude Code")?.detail.split(" at ").at(-1);
-  const install = o.installPlugin ?? yesNo(await ask("Install Orchid's Claude Code plugin (skills and role subagents) for this project? [Y/n] ", { default: "y" }), true);
+  s.pluginLater = !claudeReady && o.installPlugin !== false;
+  const install = claudeReady && (o.installPlugin ?? yesNo(await ask("Install Orchid's Claude Code plugin (skills and role subagents) for this project? [Y/n] ", { default: "y" }), true));
   if (install && claude) {
     const steps = pluginInstallSteps(ORCHID_PLUGIN);
     const failed = steps.findIndex((step) => {
@@ -128,19 +172,12 @@ export async function runWizard(o: WizardOptions): Promise<number> {
   const configured = ["DISCORD_TOKEN", "DISCORD_OWNER_ID", "DISCORD_GUILD_ID"].every((k) => o.env[k] || saved[k]);
   const wantDiscord = o.discord ?? (configured ? false : yesNo(await ask("Steer Orchid from Discord? You can skip this and use the terminal. [y/N] ", { default: "n" }), false));
   if (configured && o.discord === undefined) o.out(`Discord is already set up (${o.env.DISCORD_TOKEN ? "from the environment" : file}).`);
+  s.start = `orchid supervise${wantDiscord || configured ? "" : " --no-discord"}`;
   if (wantDiscord) {
     const code = await discordSteps(o, ask, file);
     if (code) return code;
   }
-
-  // A repository with no commits, or no git name and email, is said once, as the last thing setup
-  // says, with what to run before supervise can start (#489); doctor's Commits line says the same,
-  // so it is left out of the list here.
-  const first = firstRunProblem(o.root);
-  o.out("\n" + formatChecks(projectChecks({ root: o.root, env: o.env, shell: o.shell, home: o.home, orchidPlugin: o.orchidPlugin }).filter((c) => !first || c.name !== "Commits")));
-  const start = `orchid supervise${wantDiscord || configured ? "" : " --no-discord"}`;
-  o.out(first ? `\nNot ready to start yet. ${first}\nThen start it here with: ${start}\nCheck everything again any time with: orchid doctor` : `\nDone. Start it here with: ${start}\nCheck everything again any time with: orchid doctor`);
-  return 0;
+  return s.todo.length ? 1 : 0;
 }
 
 /**

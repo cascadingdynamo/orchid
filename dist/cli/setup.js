@@ -6,7 +6,7 @@ import { Writable } from "node:stream";
 import { formatChecks, GIT_INSTALL, runDoctor } from "../setup/doctor.js";
 import { lastLoaded } from "../skills/last-loaded.js";
 import { orchidEnvFile, readEnvFile, withOrchidEnv, writeEnvFile } from "../setup/env.js";
-import { runWizard } from "../setup/wizard.js";
+import { runWizard, SAID_AT_THE_END } from "../setup/wizard.js";
 import { orchidRoot, realShell, shellGit } from "../update/update.js";
 import { kindOfHost, makeForge } from "../forge/forge.js";
 import { applyAdopt, surveyProject, writeAdoptDrafts } from "../setup/adopt.js";
@@ -96,14 +96,14 @@ export function initRepository(shell, dir) {
         return !r.ok && r.kind === "no-identity";
     });
     // What to set and run next is said once, by setup's project step (firstRunProblem), not here too.
-    const later = `Made ${dir} a git repository (branch ${branch}), with no first commit yet: git has no name and email to commit with. Setup says what to run when it ends.`;
+    const later = `Made ${dir} a git repository (branch ${branch}), with no first commit yet: git has no name and email to commit with. ${SAID_AT_THE_END}`;
     if (noIdentity)
         return { message: later };
     const commit = git("commit", "-q", "--allow-empty", "-m", "chore: start the repository");
     if (!commit.ok) {
         if (commit.kind === "no-identity")
             return { message: later };
-        return { message: `Made ${dir} a git repository (branch ${branch}), with no first commit yet: ${commit.why}. Setup says what to run when it ends.` };
+        return { message: `Made ${dir} a git repository (branch ${branch}), with no first commit yet: ${commit.why}. ${SAID_AT_THE_END}` };
     }
     return { message: `Made ${dir} a git repository (branch ${branch}) with a first commit of what was here.` };
 }
