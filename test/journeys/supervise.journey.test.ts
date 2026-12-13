@@ -79,7 +79,7 @@ describe.each(SIZES)("supervise --no-discord at $cols x $rows", (size) => {
     expect(after.split("\n")[0]).toBe("State: Idle: no work is in progress and nothing needs you.");
     expect((await again.stop())?.exitCode, again.transcript()).toBe(0);
     await again.captureTranscript();
-  }, budget(90_000, "inits a project, starts supervise twice from source with the questions answered between"));
+  }, budget(60_000, "inits a project, starts supervise twice from source with the questions answered between"));
 
   it(expectedFailTitle("droppedInput", "a line typed while Orchid runs gets an immediate acknowledgement"), async () => {
     // Typed while the orchestrator is working through its steps: busy is when an owner most wants an answer.

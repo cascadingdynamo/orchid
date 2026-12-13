@@ -288,7 +288,7 @@ describe("every surface prints the one owner state (#539)", () => {
     } finally {
       await daemon.stop();
     }
-  }, budget(30_000, "waits twice for git's stamps to age past two seconds, and starts a daemon"));
+  });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("keeps no answer from a git read that failed: the next read asks git again, and the line names the merge while git can't tell", async () => {
     const f = FIXTURES.full!();
