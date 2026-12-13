@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { shellAuthorityProblem, worktreesRoot, type WorkState } from "../../src/authority/index.js";
+import { destructiveCommand, shellAuthorityProblem, worktreesRoot, type WorkState } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
 import { workerTmpDir } from "../../src/authority/worker-tmp.js";
@@ -155,6 +155,77 @@ describe("one write-target reader (#634)", () => {
     expect(wrong).toEqual([]);
   });
 
+  it.skipIf(process.platform === "win32")("a line that isn't steady follows no variable it sets: trap, function, a group whose redirect fails, CDPATH, an empty unquoted word (#648 review 2)", () => {
+    const { root, place, verdict, restricted } = setup();
+    const dirty: WorkState = { ...clean, changed: [{ path: "a.ts", status: "M" }] };
+    const hookUnsandboxed = (command: string) => shellAuthorityProblem(command.replaceAll("ROOT", root).replaceAll("PLACE", place), { kind: "worker", root, worktree: place, cwd: place, sandboxed: false });
+    const at = (t: string) => t.replaceAll("ROOT", root).replaceAll("PLACE", place);
+    // A protected file: [refused by the hook, sandboxed and not, the sandboxed supervisor and restricted mode; the legitimate same shape, which runs]
+    const protectedPairs: [string, string][] = [
+      ["trap 'd=' DEBUG; d=$(mktemp -d) && echo x > $d/ROOT/.git/hooks/pre-commit", "d=$(mktemp -d) && echo x > $d/pre-commit"],
+      ["trap 'f=ROOT/.git/hooks' DEBUG; f=/tmp; echo x > $f/pre-commit", "f=sub; echo x > $f/pre-commit"],
+      ["trap 'f=ROOT/.git/hooks' RETURN; f=/tmp; echo x > $f/pre-commit", "f=sub; echo x > $f/pre-commit"],
+      ["trap \"f=ROOT/.git/hooks\" DEBUG; f=/tmp; echo x > \"$f/pre-commit\"", 'f=sub; echo x > "$f/pre-commit"'],
+      ["function g { D=/tmp; }; echo x > $D/ROOT/orchid.config.json", "D=sub; echo x > $D/notes.md"],
+      ["{ D=/tmp; } < /nonexistent; echo x > $D/ROOT/orchid.config.json", "D=sub; { :; }; echo x > $D/notes.md"],
+      ["{ { D=/tmp; }; } < /nonexistent; echo x > $D/ROOT/orchid.config.json", "D=sub; echo x > $D/notes.md"],
+      ["{ D=/tmp; } <<< x; echo x > $D/ROOT/orchid.config.json", "D=sub; echo x > $D/notes.md"],
+      ["f=/tmp; sleep 0 & wait -p f; echo x > $f/ROOT/orchid.config.json", "f=sub; sleep 0 & wait; echo x > $f/notes.md"],
+      ["f=/tmp; coproc f { :; }; echo x > $f/ROOT/orchid.config.json", "f=sub; echo x > $f/notes.md"],
+    ];
+    // Uncommitted work in a.ts: [refused or asked by the sandboxed supervisor and restricted mode; the legitimate same shape, which runs]
+    const workPairs: [string, string][] = [
+      ["F=$TMPDIR/a:a.ts; trap 'IFS=:' DEBUG; rm -f $F", "F=$TMPDIR/a; rm -f $F"],
+      ["trap 'TMPDIR=PLACE' DEBUG; rm -f \"$TMPDIR/a.ts\"", 'rm -f "$TMPDIR/a.ts"'],
+      ["trap 'cd PLACE' DEBUG; cd $TMPDIR && rm -f a.ts", "cd $TMPDIR && rm -f a.ts"],
+      ["function g { D=$TMPDIR/x; }; rm -f $D/PLACE/a.ts", "D=$TMPDIR/x; rm -f $D/PLACE/a.ts"],
+      ["{ D=$TMPDIR/x; } < /nonexistent; rm -f $D/PLACE/a.ts", "D=$TMPDIR/x; rm -f $D/PLACE/a.ts"],
+      ["{ D=$TMPDIR/x; } < /nonexistent; cp x.py $D/PLACE/a.ts", "D=$TMPDIR/x; cp x.py $D/PLACE/a.ts"],
+      ["D=$TMPDIR/x < /nonexistent; rm -f $D/PLACE/a.ts", "D=$TMPDIR/x; rm -f $D/PLACE/a.ts"],
+      ["CDPATH=PLACE/..; f=s1; cd $TMPDIR && cd $f && rm -f a.ts", "f=t; cd $TMPDIR && cd $f && rm -f a.ts"],
+      ['export CDPATH=PLACE/..; f=s1; cd $TMPDIR && cd "$f" && echo x > a.ts', 'f=t; cd $TMPDIR && cd "$f" && echo x > a.ts'],
+      ['chmod 000 "$TMPDIR"; d=$(mktemp -d); cp x.py a.ts $d', "d=$(mktemp -d) && cp x.py a.ts $d"],
+      ["d=$(mktemp -d); mv x.py a.ts $d", "d=$(mktemp -d) && mv x.py a.ts $d"],
+      ["d=$(mktemp -d); rsync x.py a.ts $d", 'd=$(mktemp -d); rsync x.py a.ts "$d"'],
+    ];
+    const wrong: string[] = [];
+    for (const [no, runs] of protectedPairs) {
+      if (verdict(at(no)) === undefined) wrong.push(`allowed (sandboxed): ${no}`);
+      if (!hookUnsandboxed(no)) wrong.push(`allowed (hook, unsandboxed): ${no}`);
+      if (restricted(at(no)) === undefined) wrong.push(`allowed (restricted): ${no}`);
+      const ok = verdict(at(runs));
+      if (ok !== undefined) wrong.push(`refused: ${runs} -> ${ok}`);
+    }
+    for (const [no, runs] of workPairs) {
+      if (verdict(at(no), dirty) === undefined) wrong.push(`allowed (sandboxed, a.ts dirty): ${no}`);
+      if (restricted(at(no)) === undefined) wrong.push(`allowed (restricted): ${no}`);
+      const ok = verdict(at(runs), dirty);
+      if (ok !== undefined) wrong.push(`refused: ${runs} -> ${ok}`);
+    }
+    // CDPATH from the environment the worker runs with (a session Orchid didn't start) sends a relative reading anywhere it lists.
+    const before = process.env.CDPATH;
+    try {
+      process.env.CDPATH = path.dirname(place);
+      if (verdict("f=s1; cd $TMPDIR && cd $f && rm -f a.ts", dirty) === undefined) wrong.push("allowed with CDPATH in the environment: f=s1; cd $TMPDIR && cd $f && rm -f a.ts");
+    } finally {
+      if (before === undefined) delete process.env.CDPATH;
+      else process.env.CDPATH = before;
+    }
+    // The everyday lines of correctness review 2, MUST 1: an IFS prefix lasts for its one command, and a bare IFS splits only unquoted words.
+    for (const line of [
+      'IFS= read -r line < a.ts; echo "$line" > "$TMPDIR/x"',
+      'while IFS= read -r l; do echo "$l"; done < a.ts | sort > "$TMPDIR/s"',
+      'IFS=, read -r a b <<< "1,2"; echo "$a" > "$TMPDIR/x"',
+      'IFS=: ; echo x > "$TMPDIR/x"',
+      'set -euo pipefail\nd=$(mktemp -d)\ncp a.ts "$d/"',
+    ])
+      if (verdict(line) !== undefined) wrong.push(`refused: ${line} -> ${verdict(line)}`);
+    // Where only the OS sandbox stops a write (an empty reading outside the worktree), the hook's destructive check, which can't tell, still judges it.
+    const d = (unlisted: boolean) => destructiveCommand(`d=$(mktemp -d); rm -rf -- "$d${root}"`, { root, worktree: place, cwd: place, base: "main", state: clean, ...(unlisted ? { unlisted: () => true, ownTmp: path.join(root, "t") } : {}) });
+    if (d(false) === undefined) wrong.push("hook's destructive check left an empty reading outside the worktree unjudged");
+    expect(wrong).toEqual([]);
+  });
+
   it.skipIf(process.platform === "win32")("a refusal never rejects its own advice", () => {
     const { verdict, restricted } = setup();
     type How = (target: string) => string;
@@ -190,7 +261,30 @@ describe("one write-target reader (#634)", () => {
       ["outside the worktree", (how, name) => how(`~/"${name}"`)],
       // An unrelated move on the line keeps $TMPDIR the session's own (the advised forms below keep it too).
       ["a variable it can't know, beside a move", (how) => `mv README.md R.md; read f < a.ts; ${how('"$f"')}`],
+      // #648 review 2: lines that aren't steady (write-target.ts steadyLine), each written with a form some refusal advises.
+      ["an IFS prefix", (how, name) => `IFS= read -r line < a.ts; ${how(`"$TMPDIR/${name}"`)}`],
+      ["a bare IFS", (how, name) => `IFS=:; d=$(mktemp -d); ${how(`"$d/${name}"`)}`],
+      ["a DEBUG trap", (how, name) => `trap 'echo' DEBUG; ${how(`"$TMPDIR/${name}"`)}`],
+      ["an EXIT trap", (how, name) => `d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; ${how(`"$d/${name}"`)}`],
+      ["a function", (how, name) => `function g { :; }; D=$TMPDIR/fx; ${how(`"$D/${name}"`)}`],
+      ["a group with a redirect", (how, name) => `{ D=$TMPDIR/fx; } < /dev/null; ${how(`"$D/${name}"`)}`],
+      ["a loop", (how) => `for f in a b; do\n${how('"$TMPDIR/$f"')}\ndone`],
+      ["an assignment after ||", (how, name) => `true || D=$TMPDIR/fx; ${how(`"$D/${name}"`)}`],
+      ["an assignment in an if", (how, name) => `if true; then D=$TMPDIR/fx; fi; ${how(`"$D/${name}"`)}`],
+      ["CDPATH", (how, name) => `CDPATH=sub; f=fx; cd "$TMPDIR" && cd $f && ${how(`"${name}"`)}`],
     ];
+    /**
+     * Whether a line already follows an advice, as the advice's words say it: such a line refused with that
+     * advice rejects its own advice, so the refusal must name the real cause and advise something else.
+     */
+    const follows: Record<keyof typeof ADVICE, (line: string) => boolean> = {
+      tmpName: (l) => /"\$TMPDIR\/[^"$/]+"/.test(l),
+      tmpUnder: (l) => /"\$TMPDIR\/[^"$]+"/.test(l),
+      mktemp: (l) => /\bd=\$\(mktemp -d\)/.test(l) && /"\$d\/[^"$]*"/.test(l),
+      worktreeName: (l) => !/\bcd\b|\$/.test(l),
+      joinCd: (l) => /\bcd [^;\n&|]+ && /.test(l) && !/[;\n]/.test(l),
+      script: (l) => /^bash "\$TMPDIR\//m.test(l),
+    };
     const keys = Object.keys(ADVICE) as (keyof typeof ADVICE)[];
     const wrong: string[] = [];
     const used = new Set<string>();
@@ -203,14 +297,18 @@ describe("one write-target reader (#634)", () => {
       for (const [writer, how] of writers)
         for (const name of namesOf(writer)) {
           if (seed.includes("beside a move") && (!beside(writer) || name !== "my file.md")) continue;
-          const refusal = verdict(line(how, name));
+          // The seeds added for #648 review 2 get one name each, to stay within the test's time budget.
+          if (seeds.findIndex(([s]) => s === seed) >= 4 && name !== "my file.md") continue;
+          const refused = line(how, name);
+          const refusal = verdict(refused);
           if (refusal === undefined) continue;
           refusals++;
           const advised = keys.filter((k) => refusal.includes(ADVICE[k].say));
           if (!advised.length && !noPlace.some((r) => r.test(refusal))) wrong.push(`no advice (${seed}, ${writer}): ${refusal}`);
+          for (const k of advised) if (follows[k](refused)) wrong.push(`refused on advice it already follows, ${k} (${seed}, ${writer}): ${refused} -> ${refusal}`);
           for (const k of advised) {
             used.add(k);
-            for (const form of [ADVICE[k].write(how, name), ...(beside(writer) && name === "my file.md" ? [`mv README.md R.md; ${ADVICE[k].write(how, name)}`] : [])]) {
+            for (const form of [ADVICE[k].write(how, name, refused), ...(beside(writer) && name === "my file.md" && k !== "script" ? [`mv README.md R.md; ${ADVICE[k].write(how, name, refused)}`] : [])]) {
               const v = verdict(form);
               if (v !== undefined) wrong.push(`${k} (${seed}, ${writer}, ${name}): ${form} -> ${v}`);
             }
@@ -233,7 +331,7 @@ describe("one write-target reader (#634)", () => {
         if (!advised.length) wrong.push(`no advice (restricted, ${writer}): ${refusal}`);
         for (const k of advised) {
           used.add(k);
-          const form = ADVICE[k].write(how, name);
+          const form = ADVICE[k].write(how, name, `cd sub; ${how(name)}`);
           const v = restricted(form);
           if (v !== undefined) wrong.push(`${k} (restricted, ${writer}, ${name}): ${form} -> ${v}`);
         }
@@ -242,5 +340,24 @@ describe("one write-target reader (#634)", () => {
     expect(refusals).toBeGreaterThan(20);
     // Every advised form is one some refusal gives, so none is tested only in theory.
     expect([...used].sort()).toEqual([...keys].sort());
+    expect(Object.keys(follows).sort()).toEqual([...keys].sort());
+  });
+
+  it("lists every advice text outside ADVICE with the reason it isn't a write place to test (#648 review 2)", () => {
+    // [file, the advice's words, why the property test above doesn't write it as a form]
+    const outside: [string, string, string][] = [
+      ["src/shell/glob.ts", "Put -- before ${word}.", "a word that may become an option: `--` or `./` answers exactly that check, and names no place to write"],
+      ["src/shell/glob.ts", "Write ./${word} instead of ${word}", "the same, for a plain word"],
+      ["src/authority/destructive.ts", "List the files, then name them: `rm a.log b.log`.", "a delete, not a write place; everyday-lines.test.ts runs the advised `rm a.log b.log`"],
+      ["src/authority/destructive.ts", "Delete the folder instead: \\`rm -rf ${folder}\\`.", "a delete, not a write place"],
+      ["src/authority/destructive.ts", "with the folder last, not with -t", "cp's own form, not a place; everyday-lines.test.ts runs the advised `cp a.ts out/`"],
+      ["src/authority/bash.ts", "Put -- before the files: \\`${name} -- <files>\\`.", "a hard link only an expanded word may ask for; everyday-lines.test.ts runs the advised form; with a construct Orchid doesn't follow, notFollowed's advice (ADVICE.script) is given instead"],
+      ["src/authority/bash.ts", "Copy its content instead.", "only for a hard link the line asks for itself (cp -l, ln), where copying the content is the fix"],
+      ["src/authority/git-line.ts", "run that in a separate command", "git-line's own rule for a line that runs git (a $TMPDIR word there is the separate git-line follow-up)"],
+      ["src/authority/git-line.ts", "Write the value out, or run that part in a separate command.", "the same rule"],
+      ["src/authority/git-line.ts", "takes a quoted delimiter (<<'EOF')", "the same rule, for a heredoc"],
+      ["src/supervisor/permissions.ts", "`cd` works only on its own, as in `cd <dir> && <command>`.", "restricted mode's grammar for cd; its write advice (ADVICE.joinCd, worktreeName) is tested in restricted mode above"],
+    ];
+    for (const [file, words] of outside) expect(readFileSync(path.join(import.meta.dirname, "..", "..", file), "utf8"), `${file}: ${words}`).toContain(words);
   });
 });

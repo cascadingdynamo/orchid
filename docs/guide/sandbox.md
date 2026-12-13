@@ -502,8 +502,12 @@ What happens depends on the files:
 Every check reads a write's target the same way (`src/shell/write-target.ts`): quotes mixed as bash
 mixes them, a variable the line sets exactly once to a plain path read as that path, and after a `cd`
 that may have failed (`cd "$TMPDIR" && cd t`, then a write on the next line) the write is judged in
-every folder the shell may be in. Any other variable stays unknown. A refusal's advice, followed as
-written, always runs (`test/authority/refusal-advice.test.ts`).
+every folder the shell may be in. Any other variable stays unknown. Variables are followed only on a
+line made of plain commands joined by `&&`, `||`, `;`, newlines and `|`, with no trap, function, alias,
+eval, source, `set` (beyond `-euxv` and `-o pipefail`), lasting IFS or CDPATH, and no assignment inside
+a loop, if, group or pipeline; on any other line every variable it sets is unknown, and the refusal
+says which construct it was. A refusal's advice, followed as written, always runs
+(`test/authority/refusal-advice.test.ts`).
 
 A `.env` under `node_modules` or `.git` isn't looked for. Orchid can't see what a script or an
 interpreter (`node`, `python`) deletes or writes; snapshots are what covers that.

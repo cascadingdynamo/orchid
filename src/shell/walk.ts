@@ -8,7 +8,7 @@ import { braceWords, globEscape, globMatches, globUnescape, hasGlob, LIT, mayExp
 import { commandName, isOrchid } from "./command-name.js";
 import { programName, readings } from "./options.js";
 import { parseShell, type Case, type Command, type List, type Pipeline, type Word } from "./shell.js";
-import { writeTarget, type LineTargets } from "./write-target.js";
+import { readsRelative, writeTarget, type LineTargets } from "./write-target.js";
 
 /**
  * Walks every simple command a shell command runs, for guards that look for one kind of command
@@ -640,7 +640,8 @@ function moveDir(name: string, args: Arg[], at: Where): boolean {
   // goes home unquoted (`cd $d` is `cd`).
   const named = (a: Arg | undefined, dir: string): string[] => {
     if (a === undefined) return [homedir()];
-    const t = at.targets && a.dynamic ? writeTarget(a, { ...at, dir, maybe: undefined }, at.targets) : undefined;
+    // CDPATH set on the line or in the environment (a session Orchid didn't start) may send a relative reading (`f=s1; cd $f`) anywhere it lists (#648 review 2).
+    const t = at.targets && a.dynamic && !((at.cdpath || process.env.CDPATH) && readsRelative(a, at, at.targets)) ? writeTarget(a, { ...at, dir, maybe: undefined }, at.targets) : undefined;
     if (t && (t.paths.length || t.vanishes)) return [...t.paths, ...(t.vanishes ? [a.single ? dir : homedir()] : [])];
     if (a.dynamic && !/^(~|\$HOME|\$\{HOME\})/.test(a.text)) return [UNKNOWN];
     if (at.cdpath && searchesCdpath(a.text)) return [UNKNOWN];

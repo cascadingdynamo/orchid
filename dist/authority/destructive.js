@@ -6,7 +6,7 @@ import path from "node:path";
 import { commandName } from "../shell/command-name.js";
 import { mayExpand, mayStartWith } from "../shell/glob.js";
 import { UNKNOWN, walkCommands } from "../shell/walk.js";
-import { ADVICE, inOwnTmp, lineTargets, writeTarget } from "../shell/write-target.js";
+import { ADVICE, inOwnTmp, lineTargets, notFollowed, writeTarget } from "../shell/write-target.js";
 import { gitSubcommand, parseGitArgs } from "./git-args.js";
 import { tryReal } from "./real-path.js";
 import { LINE_BREAK } from "../text/lines.js";
@@ -84,8 +84,12 @@ function secretsAt(file, scope) {
 }
 const secretsAsk = (how, secrets) => ({ class: "ask", kind: "delete", what: `${how}: ${secrets.join(", ")} may hold keys, and no snapshot keeps an ignored file`, lost: secrets, ownWork: false });
 /** A worker can write the names out, so a delete Orchid can't place is refused with that advice; the owner isn't asked. */
-const nameThem = (shown) => {
+const nameThem = (shown, line) => {
     const folder = /^rm\b.* ([\w.-][\w./-]*)\/\*$/.exec(shown)?.[1];
+    // Where the cause is a construct Orchid doesn't follow, it is named, and its advice replaces advice the line may already follow.
+    const cause = notFollowed(shown, line);
+    if (cause)
+        return refuse(`Orchid can't tell which files \`${shown.slice(0, 80)}\` deletes or writes over. ${cause.say}`);
     return refuse(`Orchid can't tell which files \`${shown.slice(0, 80)}\` deletes or writes over. ${folder && !/^\.+$/.test(folder) ? `Delete the folder instead: \`rm -rf ${folder}\`.` : /^(cp|mv)\b/.test(shown) ? `Name each file ${ADVICE.worktreeName.say}, with no \`cd\` before it that may fail, or as ${ADVICE.tmpName.say}.` : "List the files, then name them: `rm a.log b.log`."}${shown.includes("$") ? ` A file in your temp folder: name it as ${ADVICE.tmpName.say}.` : ""}`);
 };
 const refuse = (problem) => ({ class: "never", kind: "delete", problem });
@@ -174,7 +178,8 @@ function commandVerdicts(words, at, scope, sources = []) {
     // outside only receives, so the copy lands outside too (`cp a "$d/"` with d empty is `cp a /`).
     const readings = (w, receives = false) => {
         const t = w === "<stdin>" || sourceOf(w) === undefined ? undefined : writeTarget({ text: w, source: sourceOf(w) }, at, scope.targets);
-        if (!t?.emptied || boundary === undefined)
+        // Only where the OS sandbox is known to stop it (a sandboxed worker: `unlisted` is set); the hook, which can't tell, judges every reading.
+        if (!t?.emptied || boundary === undefined || !scope.unlisted)
             return t;
         const outside = (p) => {
             const f = tryReal(p);
@@ -201,7 +206,7 @@ function commandVerdicts(words, at, scope, sources = []) {
     if (hidden >= 0 && !copies) {
         const word = args[hidden];
         if (unlisted)
-            return [nameThem(words.join(" "))];
+            return [nameThem(words.join(" "), scope.targets)];
         return [{ class: "ask", kind: "delete", what: `${name} ${word}: \`${word}\` may become an option once bash expands it, so Orchid can't tell what ${name} deletes`, lost: [`whatever \`${words.join(" ").slice(0, 80)}\` deletes`], ownWork: false }];
     }
     // A word on another host (`rsync --delete src/ host:x`) deletes there, not here (#317).
@@ -217,7 +222,7 @@ function commandVerdicts(words, at, scope, sources = []) {
         const files = reals(t);
         // A glob alone still asks where the owner listed the program, as everywhere else.
         if (files === undefined && (unlisted || (scope.unlisted && /[$`]|^<stdin>$/.test(w)))) {
-            out.push(nameThem(w === "<stdin>" ? `${how} (names piped in)` : name === "rm" ? words.join(" ") : `${how} ${w}`));
+            out.push(nameThem(w === "<stdin>" ? `${how} (names piped in)` : name === "rm" ? words.join(" ") : `${how} ${w}`, scope.targets));
             return;
         }
         for (const file of files ?? [undefined]) {
@@ -239,7 +244,7 @@ function commandVerdicts(words, at, scope, sources = []) {
                 else if (unlisted && name === "tee" && !args.includes("-a") && !/^\/dev\//.test(w) && !free(w) && (file === undefined || (file !== LOOP && existsSync(file) && within(place(scope.worktree ?? scope.root) ?? "", file))))
                     out.push(refuse(`\`tee ${w}\` may write over a file. Use the Edit tool, or \`tee -a\` to add to it.`));
                 else if (scope.unlisted && file === undefined && /\.env/.test(w))
-                    out.push(nameThem(`${name} ${w}`));
+                    out.push(nameThem(`${name} ${w}`, scope.targets));
                 if (out.length > before)
                     break;
             }
@@ -253,7 +258,7 @@ function commandVerdicts(words, at, scope, sources = []) {
         for (const w of args.slice(0, Math.max(1, args.findIndex((a) => a.startsWith("-")))).filter((a) => !a.startsWith("-"))) {
             // `find . -name '*.orig' -delete` takes files of that name, not the folder.
             if (unlisted && (args.includes("-name") || args.includes("-iname")) && local(w) && single(w) === place(scope.worktree ?? scope.root))
-                out.push(nameThem(words.join(" ")));
+                out.push(nameThem(words.join(" "), scope.targets));
             else
                 del(w, "find -delete in");
         }
@@ -277,7 +282,7 @@ function commandVerdicts(words, at, scope, sources = []) {
             const over = file === undefined && free(target, true) ? undefined : deleteVerdict(file, target, scope, "cp over");
             // A source Orchid can't place (each place it may be, after a cd that may have failed, is placed).
             if (unlisted && p.slice(0, -1).some((w) => reals(readings(w)) === undefined && !free(w)) && over)
-                return [nameThem(words.join(" "))];
+                return [nameThem(words.join(" "), scope.targets)];
             if (file === undefined && free(target, true)) {
                 // Into the session's own temp folder: nothing there is work.
             }
@@ -475,8 +480,9 @@ export function destructiveCommand(command, scope) {
         // The session's own temp folder holds no work.
         const temp = t?.tmp !== undefined && inOwnTmp(t, scope.ownTmp);
         const files = reals(t);
+        const cause = files === undefined && scope.unlisted && !temp ? notFollowed(r.target.text, targets) : undefined;
         if (files === undefined && scope.unlisted && !temp)
-            found.push(refuse(`Orchid can't tell which file \`> ${r.target.text}\` empties. Name it ${ADVICE.worktreeName.say} with no \`cd\` before it that may fail, ${ADVICE.joinCd.say}, or write ${ADVICE.tmpUnder.say} or ${ADVICE.mktemp.say}.`));
+            found.push(refuse(`Orchid can't tell which file \`> ${r.target.text}\` empties. ${cause ? cause.say : `Name it ${ADVICE.worktreeName.say} with no \`cd\` before it that may fail, ${ADVICE.joinCd.say}, or write ${ADVICE.tmpUnder.say} or ${ADVICE.mktemp.say}.`}`));
         const boundary = place(scope.worktree ?? scope.root);
         // Each folder the shell may be in (a cd before it that may have failed): judged from all.
         for (const file of files ?? [])

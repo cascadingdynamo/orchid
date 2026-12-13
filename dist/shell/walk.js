@@ -8,7 +8,7 @@ import { braceWords, globEscape, globMatches, globUnescape, hasGlob, LIT, mayExp
 import { commandName, isOrchid } from "./command-name.js";
 import { programName, readings } from "./options.js";
 import { parseShell } from "./shell.js";
-import { writeTarget } from "./write-target.js";
+import { readsRelative, writeTarget } from "./write-target.js";
 /**
  * Walks every simple command a shell command runs, for guards that look for one kind of command
  * (git calls that land on main, deletes, `orchid stream merge`). It follows where each runs:
@@ -572,7 +572,8 @@ function moveDir(name, args, at) {
     const named = (a, dir) => {
         if (a === undefined)
             return [homedir()];
-        const t = at.targets && a.dynamic ? writeTarget(a, { ...at, dir, maybe: undefined }, at.targets) : undefined;
+        // CDPATH set on the line or in the environment (a session Orchid didn't start) may send a relative reading (`f=s1; cd $f`) anywhere it lists (#648 review 2).
+        const t = at.targets && a.dynamic && !((at.cdpath || process.env.CDPATH) && readsRelative(a, at, at.targets)) ? writeTarget(a, { ...at, dir, maybe: undefined }, at.targets) : undefined;
         if (t && (t.paths.length || t.vanishes))
             return [...t.paths, ...(t.vanishes ? [a.single ? dir : homedir()] : [])];
         if (a.dynamic && !/^(~|\$HOME|\$\{HOME\})/.test(a.text))

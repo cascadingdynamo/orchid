@@ -6,7 +6,8 @@ import { argsOf } from "../authority/line-disk.js";
 import { onlyNoLinkOptions, programWrites } from "../authority/writes.js";
 import { commandName } from "./command-name.js";
 import { globEscape, globUnescape, LIT, mayExpand, mayExpandPastTilde } from "./glob.js";
-import { ANY_VARIABLE, assignedVariables, driveRelative, UNKNOWN, walkCommands, windowsPath, type Where } from "./walk.js";
+import { parseShell, type List, type Word } from "./shell.js";
+import { ANY_VARIABLE, assignedVariables, assignmentWord, driveRelative, UNKNOWN, walkCommands, windowsPath, type Where } from "./walk.js";
 
 /**
  * THE one reader of where a write lands (#634): a redirect's target, the target of cp or mv, a word
@@ -23,7 +24,8 @@ import { ANY_VARIABLE, assignedVariables, driveRelative, UNKNOWN, walkCommands, 
  *   `$(mktemp -d)`, or to a plain literal path.
  * Any other variable, or one set later on the line, more than once, by `read`/`declare`/a loop, on
  * some paths only (`false && D=x`, an if or loop body), a bash special (`_`, `RANDOM`, `PWD`...), or on
- * a line that sets IFS, stays unknown: the checks fail closed on it.
+ * a line that isn't steady (steadyLine: a trap, a function, a lasting IFS...), stays unknown: the checks
+ * fail closed on it, and the refusal names the cause (notFollowed).
  *
  * A word has one READING per value it may have, and every check judges all of them (Target.paths):
  * - a value from a command substitution may be empty (`D=$(mktemp -d)` where mktemp fails), so it also
@@ -44,6 +46,14 @@ export interface LineTargets {
   ownTmp?: string;
   /** Where a link, copy or move on the line may make a link at or above a path in the temp folder (real paths): a reading at or under one is unknown. */
   links?: readonly LinkMade[];
+  /** Why the line isn't steady (steadyLine): then no variable it sets is followed. */
+  unsteady?: Unsteady;
+  /** Variables used as a whole unquoted word (steadyLine): one that may read empty is never followed. */
+  bare?: ReadonlySet<string>;
+  /** Every variable the line sets, by any means. */
+  setHere?: ReadonlySet<string>;
+  /** Why a variable the line sets isn't followed, where it isn't (for the refusal: notFollowed). */
+  why?: ReadonlyMap<string, string>;
 }
 
 /**
@@ -118,6 +128,156 @@ function under(inner: string, outer: string, self: boolean): boolean {
   return rel === "" ? self : !rel.startsWith("..") && !path.isAbsolute(rel);
 }
 
+/** Why a line isn't steady (steadyLine): `cause` names the construct for the refusal; `code`: it runs code Orchid doesn't see, so no variable or `cd` is followed past it. */
+export type Unsteady = { cause: string; code: boolean };
+
+/** Commands that run code Orchid doesn't see, or change what a later word does. */
+const RUNS_UNSEEN: Record<string, string> = { trap: "a trap (`trap`)", alias: "an alias", unalias: "`unalias`", enable: "`enable`", hash: "`hash`", source: "`source`", ".": "`source` (`.`)", eval: "`eval`", coproc: "`coproc`", function: "a function" };
+/** Commands that change how bash reads later words, or what a variable holds, where Orchid doesn't follow it. */
+const CHANGES_READING: Record<string, string> = { set: "`set`", shopt: "`shopt`" };
+/**
+ * `set` options that change no variable, no word and no assignment, only when the shell stops or what it
+ * prints (`set -euo pipefail`): kept steady, so the everyday script header doesn't lose following.
+ * Others (`-k` makes any `NAME=x` word an assignment, `-o posix` keeps prefix assignments, `--` sets
+ * the positional words, `-T` passes the DEBUG trap on) make the line unsteady.
+ */
+const SAFE_SET = /^[-+](?:[euxv]+o?|o)$/;
+const SAFE_SET_O = /^(pipefail|errexit|nounset|xtrace|verbose)$/;
+/** POSIX special builtins: in POSIX mode an assignment before one lasts (`IFS=: export X`). */
+const SPECIAL_BUILTINS = new Set([":", "break", "continue", ".", "eval", "exec", "exit", "export", "readonly", "return", "set", "shift", "times", "trap", "unset", "source"]);
+/** Reserved words that open a compound command written flat (shell.ts reads `if`, `while`... as words), and those that close one. */
+const OPENS = new Set(["if", "while", "until", "for", "select"]);
+const CLOSES = new Set(["fi", "done", "}"]);
+const RESERVED = new Set(["if", "then", "elif", "else", "while", "until", "for", "select", "do", "!", "time", "{"]);
+/** A word that is only unquoted variables (`$d`, `${a}$b`): it may read empty and drop out of the command's words. */
+const ONLY_VARIABLES = /^(?:\$\{[A-Za-z_]\w*\}|\$[A-Za-z_]\w*)+$/;
+
+/**
+ * THE steady-line allowlist (#648 review 2), the one place it is written (guarded by
+ * test/shell/write-target.test.ts): the reader follows a variable the line sets (and a `cd` to one)
+ * only on a line made of constructs whose effect on variables it knows. Patching the constructs that
+ * break following one by one (trap, function bodies, a group whose redirect fails, CDPATH...) kept
+ * missing some, so this lists what is allowed instead:
+ * - simple commands, with words, redirects and assignments, joined by `&&`, `||`, `;`, newlines and `|`;
+ * - a bare `NAME=value` only as a top-level command of its own with no redirect: not in a loop, if,
+ *   `{ }`, `( )`, case, `$(...)`, pipeline of several commands or background job (and then counted
+ *   only where certain to have run, walk.ts PlaceRule);
+ * - compound commands (if, while, until, for, case, `{ }`, `( )`) only with no bare assignment inside
+ *   and no redirect on them; `[[ ]]` is a simple command here;
+ * - an assignment before a command (`IFS= read -r l`) lasts only for that command, so it is allowed,
+ *   except before a special builtin, where POSIX mode keeps it.
+ * Anything else makes the line unsteady, and every variable it sets unknown, as before #634: a
+ * function, trap, alias, unalias, enable, hash, source, eval, coproc, `set`, `shopt`, `wait -p`,
+ * `exec` with a redirect, a lasting IFS (bare, or set by `read`, `declare`, `export`...), or CDPATH
+ * named anywhere. `bare`: the variables used as a whole unquoted word (`cp a b $d`), outside a cd:
+ * one that may read empty drops out and shifts the words after it, so it is never followed there.
+ */
+export function steadyLine(command: string): Steadiness {
+  // Depends on the text only, and one decision reads the same line several times (the hook, the supervisor's checks).
+  const known = STEADINESS.get(command);
+  if (known) return known;
+  const found = readSteadiness(command);
+  if (STEADINESS.size >= 16) STEADINESS.delete(STEADINESS.keys().next().value!);
+  STEADINESS.set(command, found);
+  return found;
+}
+
+const STEADINESS = new Map<string, Steadiness>();
+
+function readSteadiness(command: string): Steadiness {
+  const bare = new Set<string>();
+  const unquoted = new Set<string>();
+  let unsteady: Unsteady | undefined;
+  let lastingIfs = false;
+  let unseen = false;
+  const flag = (cause: string, code = false) => {
+    if (!unsteady || (code && !unsteady.code)) unsteady = { cause, code };
+  };
+  if (/CDPATH/.test(command)) flag("CDPATH named on it");
+  const parsed = parseShell(command);
+  if (!parsed.ok) return { unsteady: { cause: "shell Orchid can't read", code: true }, bare, unquoted, lastingIfs: true, unseen: true };
+  const words = (ws: Word[]) => {
+    for (const w of ws) {
+      if (w.expands && !w.single) for (const m of w.source.matchAll(/\$\{?([A-Za-z_]\w*)/g)) unquoted.add(m[1]!);
+      for (const sub of w.substitutions) list(sub, true);
+    }
+  };
+  const list = (l: List, nested: boolean): void => {
+    let depth = 0;
+    for (const pl of l.pipelines) {
+      const shared = nested || pl.items.length > 1 || pl.background;
+      for (const item of pl.items) {
+        for (const r of item.redirects) words([r.target]);
+        if (item.kind !== "command") {
+          if (item.redirects.length) flag(`a redirect on a \`${item.kind === "case" ? "case" : item.kind === "brace" ? "{ }" : "( )"}\` group`);
+          if (item.kind === "case") {
+            words([item.subject, ...item.patterns]);
+            for (const arm of item.arms) list(arm, true);
+          } else list(item.body, true);
+          continue;
+        }
+        let ws = item.words;
+        const lead = ws[0]?.text ?? "";
+        if (CLOSES.has(lead)) {
+          depth = Math.max(0, depth - 1);
+          if (item.redirects.length) flag(`a redirect on a \`${lead}\` that ends a loop or if`);
+        }
+        let inside = shared || depth > 0;
+        let loop: Word | undefined;
+        while (ws.length && (RESERVED.has(ws[0]!.text) || CLOSES.has(ws[0]!.text))) {
+          if (OPENS.has(ws[0]!.text)) depth++;
+          inside = true;
+          loop = ws[0]!.text === "for" || ws[0]!.text === "select" ? ws[0] : undefined;
+          ws = ws.slice(1);
+        }
+        words(item.words);
+        const assigns = ws.findIndex((w) => assignmentWord(w.text) === undefined);
+        const prefix = assigns < 0 ? ws : ws.slice(0, assigns);
+        const rest = assigns < 0 ? [] : ws.slice(assigns);
+        if (!rest.length) {
+          if (!prefix.length) continue;
+          if (inside) flag("an assignment inside a loop, if, group, pipeline or background job");
+          if (item.redirects.length) flag("an assignment with a redirect");
+          if (prefix.some((w) => assignmentWord(w.text)!.includes("IFS"))) (lastingIfs = true), flag("IFS set for the rest of the line");
+          continue;
+        }
+        let at = 0;
+        while (rest[at]?.text === "command" || rest[at]?.text === "builtin") at++;
+        const name = commandName(rest[at]?.text ?? "");
+        const args = rest.slice(at + 1).map((w) => w.text);
+        // A command name or an option bash works out when it runs (`tr?p`, `wait -?`) may be any of those below.
+        if (mayExpand(rest[at]?.source ?? "")) flag("a command name bash works out when it runs", true);
+        const unread = rest.slice(at + 1).some((w) => mayExpand(w.source));
+        if (prefix.length && SPECIAL_BUILTINS.has(name)) flag(`an assignment before \`${name}\``);
+        if (RUNS_UNSEEN[name] !== undefined) flag(RUNS_UNSEEN[name]!, true);
+        // What may change $TMPDIR unseen: a trap that runs before a later command (an EXIT trap runs after the last), an alias, eval or source.
+        if (UNSEEN_TMPDIR.has(name) || (name === "trap" && !exitOnly(rest.slice(at + 1)))) unseen = true;
+        if (/\(\)$/.test(rest[at]?.text ?? "")) flag("a function", true);
+        if (CHANGES_READING[name] !== undefined && !(name === "set" && args.length && args.every((a, i) => SAFE_SET.test(a) || (/^[-+][euxv]*o$/.test(args[i - 1] ?? "") && SAFE_SET_O.test(a))))) flag(CHANGES_READING[name]!);
+        if (name === "wait" && (unread || args.some((a) => /^-[a-zA-Z]*p/.test(a)))) flag("`wait -p`");
+        if (name === "exec" && (unread || item.redirects.length || args.some((a) => /^\{\w+\}$/.test(a)))) flag("`exec` with a redirect");
+        if (assignedVariables([...(loop ? [loop] : []), ...rest.slice(at)].map((w) => w.text)).includes("IFS")) (lastingIfs = true), flag("IFS set for the rest of the line");
+        if (name !== "cd" && name !== "pushd") for (const w of rest.slice(at + 1)) if (!w.single && ONLY_VARIABLES.test(w.source)) for (const m of w.source.matchAll(/[A-Za-z_]\w*/g)) bare.add(m[0]);
+      }
+    }
+  };
+  list(parsed.script.list, false);
+  return { ...(unsteady ? { unsteady } : {}), bare, unquoted, lastingIfs, unseen };
+}
+
+/** What steadyLine says of a line. `unquoted`: variables used in a word not wholly double-quoted (IFS splits those); `lastingIfs`: IFS is set for the rest of it; `unseen`: something on it may run code Orchid doesn't see before a later command. */
+export type Steadiness = { unsteady?: Unsteady; bare: Set<string>; unquoted: Set<string>; lastingIfs: boolean; unseen: boolean };
+
+/** Commands after which a later word may run code Orchid didn't see, `$TMPDIR` changed included. */
+const UNSEEN_TMPDIR = new Set(["alias", "unalias", "enable", "hash", "source", ".", "eval"]);
+
+/** Whether a trap's words set only an EXIT trap (`trap 'rm -rf "$d"' EXIT`), which runs after the shell's last command. */
+function exitOnly(args: Word[]): boolean {
+  const ops = args.filter((w, i) => !(i === 0 && w.text === "--"));
+  // The command string is set as written; a signal bash works out when it runs may be any.
+  return ops.length >= 2 && !mayExpand(ops[0]!.source) && !ops[0]!.text.startsWith("-") && ops.slice(1).every((w) => !mayExpand(w.source) && /^(EXIT|SIGEXIT|0)$/i.test(w.text));
+}
+
 /**
  * The line read once for the variables its words may use (#617, #634), from the parsed line, never its
  * raw text: whether `$TMPDIR` is the session's own folder here, and which variables are set exactly
@@ -126,22 +286,23 @@ function under(inner: string, outer: string, self: boolean): boolean {
 export function lineTargets(command: string, start: string, ownTmp?: string): LineTargets {
   const counts = new Map<string, number>();
   const assignments = new Map<string, string>();
-  let evals = false;
+  const shape = steadyLine(command);
   let makesLinks = false;
   const links: LinkMade[] = [];
   const own = ownTmp === undefined ? undefined : (tryReal(ownTmp) ?? ownTmp);
   let redefinesMktemp = (command.match(/mktemp/g) ?? []).length !== (command.match(/\$\(mktemp(?: -d)?\)/g) ?? []).length;
   const relied = new Set<string>();
   const note = (name: string) => counts.set(name, (counts.get(name) ?? 0) + 1);
+  const why = new Map<string, string>();
   // While reading, every variable is taken at the value the line gave it before; the end checks that held.
-  const assumed: LineTargets = { tmpdirKnown: true, vars: assignments, ...(ownTmp ? { ownTmp } : {}) };
+  // On an unsteady line no line-set variable is followed, so none is assumed.
+  const assumed: LineTargets = { tmpdirKnown: true, vars: shape.unsteady ? new Map() : assignments, ...(ownTmp ? { ownTmp } : {}) };
   // A wrapper's or shell's words the walk can't follow run in a child process, which sets nothing here; a line it can't read may.
   const unsure = walkCommands<boolean>(
     command,
     start,
     (words, at, _depth, dynamic, _patterns, sources) => {
       const name = commandName(words[0] ?? "");
-      if (["alias", "hash", "enable", "source", ".", "eval"].includes(name)) evals = true;
       if (name === "function" || /\(\)$/.test(words[0] ?? "")) redefinesMktemp = true;
       // A link made on the line (`ln -s "$PWD" "$TMPDIR/w"`) isn't there to resolve before it runs. The
       // table's answer (writes.ts): ln makes one, a move may move one, a copy with only no-link options none.
@@ -156,10 +317,12 @@ export function lineTargets(command: string, start: string, ownTmp?: string): Li
       const w = programWrites(name, args);
       if (typeof w === "string") makesLinks = true;
       else for (const x of w) if (x.link !== undefined && (x.link.how === "link" || x.link.ifMoved !== undefined || !onlyNoLinkOptions(name, args))) linkAt(x, x.link.how === "link" ? [] : x.lands ? [x.lands.source] : (x.link.ifMoved ?? w.flatMap((y) => (y.lands ? [y.lands.source] : []))), at);
-      for (const n of assignedVariables(words, dynamic)) note(n);
+      for (const n of assignedVariables(words, dynamic)) {
+        note(n);
+        if (!why.has(n)) why.set(n, name === "for" || name === "select" ? `a loop (\`${name}\`) sets it` : `\`${name}\` sets it`);
+      }
       // A prefix (`PATH=./bin mktemp`) sets these for that command, or bare ones before it.
       if ("TMPDIR" in at.env || "PATH" in at.env) note("PATH");
-      if ("IFS" in at.env) note("IFS");
       return undefined;
     },
     (why) => why !== "unknown",
@@ -177,9 +340,10 @@ export function lineTargets(command: string, start: string, ownTmp?: string): Li
     { targets: assumed },
   );
   const sets = (n: string) => counts.has(n) || counts.has(ANY_VARIABLE);
-  // A line that sets IFS splits an unquoted word where Orchid doesn't read it (`IFS=:; rm $F`).
-  const steady = !unsure && !evals && !counts.has(ANY_VARIABLE) && !counts.has("IFS");
-  const tmpdirKnown = steady && !makesLinks && !sets("TMPDIR") && !sets("PATH");
+  // The allowlist (steadyLine) decides whether line-set variables are followed at all. $TMPDIR, which the
+  // line doesn't set, needs less: nothing unseen before a later command, and no lasting IFS to split it where it is unquoted (`IFS=/; rm $TMPDIR/x`).
+  const steady = !unsure && !shape.unsteady && !counts.has(ANY_VARIABLE);
+  const tmpdirKnown = !unsure && !shape.unseen && !(shape.lastingIfs && shape.unquoted.has("TMPDIR")) && !counts.has(ANY_VARIABLE) && !makesLinks && !sets("TMPDIR") && !sets("PATH");
   const vars = new Map<string, string>();
   for (const [name, assignment] of assignments) {
     const v = valueOf(assignment);
@@ -188,11 +352,17 @@ export function lineTargets(command: string, start: string, ownTmp?: string): Li
   }
   // Read as a path above, so no option: only right if it is one of the variables the line made known.
   const held = [...relied].every((n) => n === "TMPDIR" || vars.has(n));
+  for (const [name, assignment] of assignments)
+    if (!vars.has(name)) why.set(name, shape.unsteady ? `the line has ${shape.unsteady.cause}` : (counts.get(name) ?? 0) > 1 ? "the line sets it more than once" : valueOf(assignment)?.kind !== "literal" && valueOf(assignment) && !tmpdirKnown ? "Orchid can't tell what `$TMPDIR` is on this line" : valueOf(assignment) ? "the line may not have set it by then" : "Orchid follows only a variable set to a path under `$TMPDIR`, to `$(mktemp)` or to a plain path");
   return {
     tmpdirKnown: tmpdirKnown && held,
     vars: held ? vars : new Map([...vars].filter(([n]) => valueOf(vars.get(n)!)?.kind === "literal")),
     ...(ownTmp ? { ownTmp } : {}),
     ...(links.length ? { links } : {}),
+    ...(shape.unsteady ? { unsteady: shape.unsteady } : {}),
+    ...(shape.bare.size ? { bare: shape.bare } : {}),
+    setHere: new Set(counts.keys()),
+    why,
   };
 
   /**
@@ -238,7 +408,9 @@ function variableValues(name: string, at: Pick<Where, "assigned" | "filled">, li
   if (v.kind === "tmp") return line.tmpdirKnown && line.ownTmp ? [{ text: path.join(line.ownTmp, v.rest) }] : undefined;
   // A mktemp folder; and, unless only `&&` after the assignment reaches here, the empty value of a mktemp that failed.
   const set: Value = line.ownTmp ? { text: freshFolder(line.ownTmp, name) } : { text: "", fresh: true };
-  return at.filled?.includes(name) ? [set] : [set, { text: "", empty: true }];
+  if (at.filled?.includes(name)) return [set];
+  // Empty and unquoted as a whole word, it drops out and shifts the words after it (`cp x a.ts $d` is `cp x a.ts`).
+  return line.bare?.has(name) ? undefined : [set, { text: "", empty: true }];
 }
 
 /** Every reading of a glob source, each unquoted variable the line makes known put in (marked literal); undefined where one isn't known or there are too many. */
@@ -317,14 +489,23 @@ export function writeTarget(word: { text: string; source?: string }, at: Pick<Wh
   return { paths, ...(fresh ? { tmp: fresh } : {}), ...(emptied.length ? { emptied } : {}), ...(vanishes ? { vanishes: true as const } : {}) };
 }
 
+/** Whether a reading of the word is a relative name, which CDPATH may send elsewhere for a cd (`./` and `../` it leaves alone). */
+export function readsRelative(word: { text: string; source?: string }, at: Pick<Where, "assigned" | "filled">, line: LineTargets): boolean {
+  return (knownSource(word.source ?? word.text, at, line) ?? []).some((r) => {
+    const t = globUnescape(r.text);
+    return t !== "" && !path.isAbsolute(windowsPath(t)) && !/^\.\.?([\\/]|$)/.test(t);
+  });
+}
+
 /** Whether `$name` at the head of a word puts it in the session's own temp folder: under $TMPDIR, or under a folder mktemp made. */
-function inTmpByName(name: string, at: Pick<Where, "assigned">, line: LineTargets): "own" | "fresh" | undefined {
+function inTmpByName(name: string, at: Pick<Where, "assigned" | "filled">, line: LineTargets): "own" | "fresh" | undefined {
   if (!line.tmpdirKnown) return undefined;
   if (name === "TMPDIR") return "own";
   const assignment = line.vars.get(name);
   if (assignment === undefined || at.assigned?.[name] !== assignment) return undefined;
   const v = valueOf(assignment);
-  return v?.kind === "tmp" ? "own" : v?.kind === "fresh" ? "fresh" : undefined;
+  // A mktemp folder that may be empty, used as a whole unquoted word, may name nothing at all (variableValues).
+  return v?.kind === "tmp" ? "own" : v?.kind === "fresh" && !(line.bare?.has(name) && !at.filled?.includes(name)) ? "fresh" : undefined;
 }
 
 /** Whether `p` may lead through link `l` the line makes: at it (`self`), or under it where what lands there may hold a link on the way. */
@@ -382,7 +563,10 @@ export function inOwnTmp(target: Target, ownTmp: string | undefined, self = fals
  * line the way the advice says and runs it through every checker). `write` makes the advised line
  * from the command that writes (`how`, given the target word) and the file's name.
  */
-export const ADVICE = {
+/** One write place a refusal may advise: its words, and the advised line for a writer (`how`), a file name and the refused line. */
+export type Advice = { readonly say: string; readonly write: (how: (target: string) => string, name: string, line?: string) => string };
+
+export const ADVICE: { readonly [K in "tmpName" | "tmpUnder" | "mktemp" | "worktreeName" | "joinCd" | "script"]: Advice } = {
   /** `"$TMPDIR/<name>"`: the session's own temp folder. */
   tmpName: { say: '`"$TMPDIR/<name>"`', write: (how: (target: string) => string, name: string) => how(`"$TMPDIR/${name}"`) },
   /** A folder under it, any depth. */
@@ -393,6 +577,26 @@ export const ADVICE = {
   worktreeName: { say: "from your worktree (`<folder>/<name>`)", write: (how: (target: string) => string, name: string) => how(`"sub/${name}"`) },
   /** The write joined to its cd with &&. */
   joinCd: { say: "join it to its `cd` with &&", write: (how: (target: string) => string, name: string) => `cd sub && ${how(`"${name}"`)}` },
-} as const;
+  /** The refused line itself, run as a script file in the temp folder (#617: Orchid runs that as `bash ./run.sh`, under the OS sandbox). */
+  script: { say: 'a script: put the line in `"$TMPDIR/run.sh"` and run `bash "$TMPDIR/run.sh"`', write: (_how: (target: string) => string, _name: string, line = "") => `cat > "$TMPDIR/run.sh" <<'SCRIPT'\n${line}\nSCRIPT\nbash "$TMPDIR/run.sh"` },
+};
+
+/**
+ * The real cause of a refusal over `text` (a command or a word), where it is a construct Orchid
+ * doesn't follow (#648 review 2), with advice that works there: the refusal says it instead of its
+ * usual advice, which the line may already follow (`d=$(mktemp -d); trap ... EXIT; cp a "$d/"`).
+ * Undefined where the cause is elsewhere (a variable the line doesn't set, a glob).
+ */
+export function notFollowed(text: string, line: LineTargets | undefined): { say: string } | undefined {
+  if (!line) return undefined;
+  const names = [...text.matchAll(/\$\{?([A-Za-z_]\w*)/g)].map((m) => m[1]!);
+  const unfollowed = names.find((n) => line.setHere?.has(n) && !line.vars.has(n));
+  const u = line.unsteady;
+  // Code Orchid doesn't see may run before any later command, a cd included: the cause wherever the word holds nothing else unknown.
+  if (u?.code && (unfollowed !== undefined || (names.every((n) => n === "TMPDIR") && !/[*?[]/.test(text))))
+    return { say: `Orchid doesn't follow a variable or a \`cd\` on a line with ${u.cause}, which may run commands it doesn't see. Run the line without it, or as ${ADVICE.script.say}.` };
+  if (unfollowed === undefined) return undefined;
+  return { say: `Orchid doesn't follow \`$${unfollowed}\`: ${line.why?.get(unfollowed) ?? "the line may not have set it by then"}. Write the path out${line.tmpdirKnown ? `, as ${ADVICE.tmpName.say},` : ""} or run the line as ${ADVICE.script.say}.` };
+}
 
 export type AdviceKey = keyof typeof ADVICE;

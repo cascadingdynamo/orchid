@@ -9,7 +9,7 @@ import { AGENT_MARKERS, OWNER_LABEL_VAR, SESSION_KEY_VAR } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { execOption, GIT_COMMANDS, gitSubcommand, lfsKind, parseGitArgs } from "./git-args.js";
 import { gitLineProblems, isGit, mayRunGit, sandboxedMayRunGit, shellOfTmpScript, UNREADABLE } from "./git-line.js";
-import { inSessionTmp, lineTargets, writeTarget } from "../shell/write-target.js";
+import { inSessionTmp, lineTargets, notFollowed, writeTarget } from "../shell/write-target.js";
 import { discoveredRepoProblem, namedRepoProblem, ownGitPlaces, PLANTED_ADVICE } from "./git-repo.js";
 import { protectedNames, protectedTopFiles, SETTINGS_NAME, shellWriteProblem } from "./paths.js";
 import { ownerDirection } from "./owner-files.js";
@@ -998,6 +998,9 @@ function commandProblem(words, at, scope, dynamic, sources) {
     const hardLinks = programHardLinks(name, argWords);
     if (typeof hardLinks === "string")
         return hardLinks;
+    // A hard link only a word bash expands may ask for (`cp a.ts "$d/"`, where `$d/` may become -l): the refusal names that word, not a link the line doesn't ask for (#648 review 2).
+    const asked = programHardLinks(name, argWords.map((a) => (mayExpand(a.source) ? { text: "x", source: "x" } : a)));
+    const maybe = argWords.find((a) => mayExpand(a.source) && mayStartWith(a.source, "-"));
     for (const { source: { text: source }, folder, unplaced } of hardLinks) {
         if (scope.unseen && /[$`]|^<stdin>$/.test(source))
             continue;
@@ -1005,6 +1008,10 @@ function commandProblem(words, at, scope, dynamic, sources) {
             return `\`${name}\` hard-links ${source} from the folder of each file find finds, which Orchid can't place. Use -exec from a known folder, or absolute paths.`;
         if (underOrchid(source, at.dir, scope.root) || writeProblem(source, at.dir, scope, true) || holdsProtected(source, at.dir, scope)) {
             // rsync's --link-dest hard-links what the folder it names holds into the target.
+            if (!folder && typeof asked !== "string" && !asked.some((h) => h.source.text === source) && maybe) {
+                const cause = notFollowed(maybe.text, scope.targets);
+                return `\`${maybe.text}\` may become an option of ${name} once bash expands it (-l, a hard link), and ${source} is a file Orchid can't place or agents may not write; a hard link would let them. ${cause ? cause.say : `Put -- before the files: \`${name} -- <files>\`.`}`;
+            }
             return folder
                 ? `\`rsync --link-dest=${source}\` hard-links the files in ${source}, which agents may not write; a hard link would let them. Copy without --link-dest.`
                 : `\`${name}\` hard-links ${source}, a file agents may not write; a hard link would let them. Copy its content instead.`;

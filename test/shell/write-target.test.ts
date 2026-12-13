@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { UNKNOWN, walkCommands } from "../../src/shell/walk.js";
-import { lineTargets, writeTarget, type Target } from "../../src/shell/write-target.js";
+import { lineTargets, steadyLine, writeTarget, type Target } from "../../src/shell/write-target.js";
 
 /**
  * The one write-target reader (#634). Several checks used to read a redirect's, cp's or mv's target
@@ -62,7 +62,8 @@ describe("one write-target reader (#634)", () => {
       ['for i in; do D=$TMPDIR/x; done; printf x > "$D/a"', 'D=$TMPDIR/x; for i in; do :; done; printf x > "$D/a"'],
       ['while false; do D=$TMPDIR/x; done; printf x > "$D/a"', 'D=$TMPDIR/x; while false; do :; done; printf x > "$D/a"'],
       ['cd sub && D=$TMPDIR/x; printf x > "$D/a"', 'cd sub && D=$TMPDIR/x && printf x > "$D/a"'],
-      ['{ false && D=$TMPDIR/x; }; printf x > "$D/a"', '{ D=$TMPDIR/x; }; printf x > "$D/a"'],
+      // An assignment inside a group isn't steady (steadyLine): the group's redirect may fail and skip it.
+      ['{ D=$TMPDIR/x; }; printf x > "$D/a"', 'D=$TMPDIR/x; { :; }; printf x > "$D/a"'],
       ['false && f=sub; printf x > "$f/a"', 'f=sub; printf x > "$f/a"'],
     ];
     for (const [unsure, sure] of pairs) {
@@ -117,6 +118,82 @@ describe("one write-target reader (#634)", () => {
     // Without the worker's folder from Orchid's records, a $TMPDIR path is the temp folder's, with no name to check.
     expect(targets('printf x > "$TMPDIR/a"', "")).toEqual([{ paths: [], tmp: "own" }]);
     expect(writeTarget({ text: "a.md" }, { dir: UNKNOWN })).toBeUndefined();
+  });
+});
+
+describe("the steady-line allowlist (#648 review 2)", () => {
+  it("follows line-set variables only on a line made of the constructs it lists", () => {
+    const steady = [
+      "D=$TMPDIR/x; cp a.ts \"$D/\"",
+      "d=$(mktemp -d) && cd \"$d\" | cat || true",
+      "IFS= read -r l < a; printf x > \"$TMPDIR/x\"",
+      "while IFS= read -r l; do echo \"$l\"; done | sort",
+      "if [ -f a ]; then echo; fi; D=$TMPDIR/x; [[ -n $D ]] && cp a \"$D/\"",
+      "for f in a b; do echo \"$f\"; done; D=$TMPDIR/x",
+      "set -euo pipefail; set -x; D=$TMPDIR/x",
+    ];
+    const unsteady = [
+      "trap 'd=' DEBUG; d=$(mktemp -d)",
+      "function g { D=/tmp; }; echo $D",
+      "g() { :; }",
+      "{ D=/tmp; } < /nonexistent",
+      "( D=/tmp ) > x",
+      "if true; then D=x; fi",
+      "for i in a; do D=x; done",
+      "D=x | true",
+      "D=x &",
+      "time D=x",
+      "D=x 2>/dev/null",
+      "while read l; do :; done < a",
+      "IFS=:; F=x",
+      "IFS=: F=x",
+      "export IFS=:",
+      "read IFS < a",
+      "for IFS in a; do :; done",
+      "IFS=: export X",
+      "CDPATH=x; cd y",
+      "export CDPATH",
+      "alias cd=ls",
+      "unalias cd",
+      "eval x",
+      "source x",
+      ". x",
+      "hash -p /bin/ls cd",
+      "enable -n cd",
+      "coproc f { :; }",
+      "wait -p f",
+      "exec {f}>x",
+      "exec 3>x",
+      "set -k",
+      "set -o posix",
+      "shopt -s expand_aliases",
+      "x=$(D=1; echo)",
+      // Any trap, an EXIT one too, for now: following past one safely is its own change.
+      "trap 'rm -f x' EXIT",
+    ];
+    for (const line of steady) expect(steadyLine(line).unsteady, line).toBeUndefined();
+    for (const line of unsteady) expect(steadyLine(line).unsteady, line).toBeDefined();
+    // Every variable the line sets is then unknown, as before #634; $TMPDIR stays the session's own unless something unseen may change it.
+    expect(paths('set -k; D=$TMPDIR/x; printf x > "$D/a"')).toEqual([undefined]);
+    expect(paths('set -k; printf x > "$TMPDIR/a"')).toEqual([[`${OWN}/a`]]);
+    expect(targets('trap \'x\' DEBUG; printf x > "$TMPDIR/a"')[0]?.tmp).toBeUndefined();
+    // An EXIT trap runs after the line's last command: it can't change $TMPDIR for any of them.
+    expect(paths('trap \'x\' EXIT; printf x > "$TMPDIR/a"')).toEqual([[`${OWN}/a`]]);
+    expect(targets('IFS=/; printf x > $TMPDIR/a')[0]?.tmp).toBeUndefined();
+    expect(paths('IFS=/; printf x > "$TMPDIR/a"')).toEqual([[`${OWN}/a`]]);
+    // An empty unquoted word drops out and shifts the words after it: a mktemp folder used so is never followed, unless surely filled.
+    expect(steadyLine("cp x a.ts $d").bare).toEqual(new Set(["d"]));
+    expect(steadyLine('cp x a.ts "$d"; cd $e').bare).toEqual(new Set());
+  });
+
+  it("is written in one place: only lineTargets asks steadyLine", () => {
+    const root = path.join(import.meta.dirname, "..", "..");
+    const callers = readdirSync(path.join(root, "src"), { recursive: true })
+      .map(String)
+      .filter((f) => f.endsWith(".ts"))
+      .flatMap((f) => (readFileSync(path.join(root, "src", f), "utf8").match(/\bsteadyLine\(/g) ?? []).map(() => f.split(path.sep).join("/")));
+    // Its definition and its one call, in lineTargets: every check reads steadiness through LineTargets.
+    expect(callers).toEqual(["shell/write-target.ts", "shell/write-target.ts"]);
   });
 });
 

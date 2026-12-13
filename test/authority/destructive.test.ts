@@ -56,7 +56,7 @@ describe("destructive commands: permanent deletion", () => {
       expect(judge(command), command).toMatchObject({ class: "never" });
     // A file mktemp made on the line is the temp folder's (#617); a variable set any other way is not known.
     expect(judge('tmp=$(mktemp); npm test > "$tmp"')).toBeUndefined();
-    expect(judge('tmp=$(mktemp); tmp=x; npm test > "$tmp"')).toMatchObject({ class: "never", problem: expect.stringContaining('`"$TMPDIR/"`') });
+    expect(judge('tmp=$(mktemp); tmp=x; npm test > "$tmp"')).toMatchObject({ class: "never", problem: expect.stringContaining('Orchid doesn\'t follow `$tmp`: the line sets it more than once. Write the path out, as `"$TMPDIR/<name>"`') });
     expect(judge('npm test > "$TMPDIR/out.txt"')).toBeUndefined();
     expect(judge("mv sub other && rm -rf other")).toMatchObject({ problem: expect.stringContaining("Run it as its own command") });
     expect(judge("rm -rf out/*")).toMatchObject({ problem: expect.stringContaining("`rm -rf out`") });

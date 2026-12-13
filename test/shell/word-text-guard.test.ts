@@ -137,6 +137,13 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   { file: "shell/write-target.ts", holds: 'return (rel === "" ? self : !rel.startsWith("..")', why: "a resolved relative path" },
   { file: "shell/write-target.ts", holds: 'return rel === "" ? self : !rel.startsWith("..")', why: "a resolved relative path" },
   { file: "shell/write-target.ts", holds: "const special = (name: string) => SPECIAL.has(name) || /^(BASH|COMP_|READLINE_|HIST)/.test(name);", why: "a variable's name, never a word bash expands" },
+  // The steady-line allowlist (#648 review 2): an option word bash works out when it runs makes the line unsteady first (`unread`, and SAFE_SET fails on one).
+  { file: "shell/write-target.ts", holds: "args.every((a, i) => SAFE_SET.test(a)", why: "set's words: one bash rewrites (`-?`) matches no safe option, so the line is unsteady" },
+  { file: "shell/write-target.ts", holds: 'if (name === "wait" && (unread ||', why: "wait's words: one bash rewrites makes the line unsteady (`unread`)" },
+  { file: "shell/write-target.ts", holds: 'if (name === "exec" && (unread ||', why: "exec's words: one bash rewrites makes the line unsteady (`unread`)" },
+  { file: "shell/write-target.ts", holds: 'const ops = args.filter((w, i) => !(i === 0 && w.text === "--"));', why: "a trap's words: exitOnly then refuses any that mayExpand" },
+  { file: "shell/write-target.ts", holds: 'return t !== "" && !path.isAbsolute(windowsPath(t))', why: "a reading's text with the line's known variables put in, never a word bash still expands" },
+  { file: "shell/write-target.ts", holds: '!/[*?[]/.test(text))))', why: "a refusal's shown text, to tell whether a glob may be its cause: only the wording of the refusal depends on it" },
   { file: "supervisor/permissions.ts", holds: 'const absolute = (w: string) => w.startsWith("~")', why: "a glob source: an unmarked leading ~ is the home folder" },
   {
     file: "supervisor/permissions.ts",

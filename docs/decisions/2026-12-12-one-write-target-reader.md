@@ -1,6 +1,6 @@
 ---
-description: Every check reads a write's target through one reader that follows variables the line sets once and judges a write after a cd that may have failed from every folder it may land in; a refusal never rejects its own advice (#634).
-topic: refusal write target redirect cp mv variable TMPDIR mktemp literal path cd may fail advice resolver
+description: Every check reads a write's target through one reader that follows variables the line sets once, on a steady line only (an allowlist), and judges a write after a cd that may have failed from every folder it may land in; a refusal never rejects its own advice (#634).
+topic: refusal write target redirect cp mv variable TMPDIR mktemp literal path cd may fail advice resolver steady line allowlist trap function IFS CDPATH
 status: active
 areas: src/shell, src/authority, src/supervisor
 ---
@@ -19,6 +19,42 @@ the same line, and two refused a line written exactly as their own advice said.
   the line's disk view (line-disk.ts) and the walk's `cd` all ask it.
 - It reads a word from its glob source, so mixed quoting reads as bash reads it. The parser now marks
   a quoted letter right after `$NAME` (`"$TMPDIR"'b'`), so the name ends where bash ends it.
+- **Steady lines only** (#648 review 2): two security rounds found holes with one root cause: the
+  reader assumed a variable holds the value the line set it to, and bash breaks that in many ways
+  (a trap that runs code between commands, a function body read as if it ran, a `{ }` group whose
+  redirect fails and skips its body, CDPATH, an empty unquoted word that drops out of the command,
+  `coproc`, `wait -p`, `exec {fd}>`). Patching constructs one by one is a denylist and kept missing
+  some, so the reader now follows a line-set variable (and a `cd` to one) only on a STEADY line, an
+  allowlist written once, in `steadyLine` (write-target.ts):
+  - simple commands (words, assignments, redirects) joined by `&&`, `||`, `;`, newlines and `|`;
+  - a bare `NAME=value` only as a top-level command of its own with no redirect: not in a loop, if,
+    `{ }`, `( )`, case, `$(...)`, a pipeline of several commands or a background job;
+  - compound commands only with no bare assignment inside and no redirect on them (`[[ ]]` is a
+    simple command);
+  - an assignment before a command (`IFS= read -r l`, `while IFS= read -r l`) lasts for that command
+    only and is allowed, except before a POSIX special builtin, where POSIX mode keeps it;
+  - `set` only with options that change no word, variable or assignment (`-e`, `-u`, `-x`, `-v`,
+    `-o pipefail|errexit|nounset|xtrace|verbose`): the everyday `set -euo pipefail` header. This is the
+    one widening of the review's starting list, made so round 1's `set -e` lines keep running.
+  Anything else makes the line unsteady, and then every variable it sets is unknown, as before #634: a
+  function (any form), trap (any, EXIT included, for now), alias, unalias, enable, hash, source, eval,
+  coproc, other `set` options, `shopt`, `wait -p`, `exec` with a redirect or `{var}`, a lasting IFS
+  (bare, or set by read, declare, export, for...), CDPATH named anywhere, or a command name bash works
+  out when it runs. `$TMPDIR`, which the line doesn't set, needs less: nothing unseen may run before a
+  later command (a trap other than EXIT, alias, eval, source...), and no lasting IFS where it is used
+  unquoted. A `cd` to a relative reading is unknown wherever CDPATH may apply, named on the line or set
+  in the environment the check runs in.
+- **An empty unquoted word** (#648 review 2): a mktemp folder that may be empty, used as a whole
+  unquoted word outside a cd (`cp x.py a.ts $d`), drops out and shifts the words after it, so it is
+  never followed there (unless surely filled, `d=$(mktemp -d) && ...`). Quoted, `"$d"` stays a word.
+- **Honest refusals** (#648 review 2): where a refusal's real cause is a construct Orchid doesn't
+  follow, it names it (`notFollowed`): "Orchid doesn't follow `$f`: a loop (`for`) sets it", or "on a
+  line with a trap", and advises what passes there: the path written out, or the line run as a
+  script in the temp folder (`ADVICE.script`). It never repeats advice the line already follows. A
+  hard link that only an expanded word may ask for (`cp a.ts "$d/"`, `$d/` may become -l) names that
+  word and advises `--`, instead of "Copy its content instead".
+- The hook's destructive check (handlers.ts), which can't tell whether an OS sandbox runs, judges an
+  empty reading outside the worktree; only a sandboxed worker's check leaves it to the sandbox.
 - It follows `$TMPDIR` and a variable the line sets exactly once, by a bare `NAME=value` certain to
   have run before the word, to `$TMPDIR/...`, `$(mktemp)`/`$(mktemp -d)`, or a plain literal path. A
   literal path is judged as if written out, so protected paths and writes outside the worktree stay
@@ -59,6 +95,14 @@ the same line, and two refused a line written exactly as their own advice said.
   restricted-mode refusal no longer advises `"$TMPDIR/<name>"`, which restricted mode refuses.
 
 ## Guards
+
+- #648 review 2: every security repro of both reviews is a must-refuse line beside its legitimate
+  counterpart (refusal-advice.test.ts), through the hook (sandboxed and not), the sandboxed supervisor
+  and restricted mode; the steady-line table and "only lineTargets asks steadyLine"
+  (write-target.test.ts); "a refusal never rejects its own advice" with seeds for an IFS prefix, a
+  bare IFS, DEBUG and EXIT traps, a function, a group with a redirect, a loop, `||` and if
+  assignments and CDPATH, plus a check that no refused line already follows the advice it is given;
+  the advice texts outside ADVICE are listed there, each with its reason.
 
 - `test/authority/refusal-advice.test.ts`: the run-2 lines and each #634 case beside the same shape
   that must still be refused; "a refusal never rejects its own advice", a generated table over
