@@ -52,6 +52,11 @@ async function world(worker: Script, config: OrchidConfig = DEFAULT_CONFIG) {
     if (m.includes("start a new one with `orchid next`")) return startNext();
     // The owner asks for work in #orchestrator: the orchestrator starts it and says so.
     if (m.includes("Start the parser.")) return startNext().then(() => s.emit({ type: "text", text: "Started the parser: w1 is on it." }));
+    // An answer about something else, a crash right after the start, and a slow turn of Orchid's own that starts one (#635 review 2).
+    if (m.includes("How is it going?")) return startNext().then(() => s.emit({ type: "text", text: "Nothing new on the parser." }));
+    if (m.includes("Start and crash.")) return startNext().then(() => s.crash());
+    if (m.includes("Orchid: slow turn")) return slowTurn.then(() => startNext());
+    if (m.includes("Hello.")) return void s.emit({ type: "text", text: "Hi." });
   });
   const supervisor = testSupervisor({ project, config, runner, idleCheckMs: 10, pluginDir: path.resolve("plugin") });
   // The supervisor the orchestrator's `orchid next` reaches: the one running now, after a restart too.
@@ -80,6 +85,8 @@ async function world(worker: Script, config: OrchidConfig = DEFAULT_CONFIG) {
 }
 
 const forever = () => new Promise<void>(() => {});
+let endSlowTurn!: () => void;
+let slowTurn = new Promise<void>((r) => (endSlowTurn = r));
 
 describe("a worker that stops to wait for the owner (#615)", () => {
   it("asks, ends, the owner answers in Discord, and another worker finishes the task with no other message from the owner", async () => {
@@ -284,18 +291,63 @@ describe("one notice for a worker's start (#635)", () => {
     expect(notices(t).slice(before)).toEqual([`Started **Parse it** (T1) in Parser. ${link} shows what its worker is doing.`]);
     const status = (await t.client.command("status", OWNER))[0]!;
     expect(status).toContain(`${link} shows each stream and what its worker is doing:\n- \`w1\` (T1): working, starting, since <t:`);
+    // Workers last: a reply cut at 2000 characters keeps the questions line.
+    expect(status.indexOf("open questions")).toBeLessThan(status.indexOf(link));
   });
 
-  it("guard: a start made while the orchestrator answers the owner has one notice, the answer", async () => {
+  const started = `Started **Parse it** (T1) in Parser.`;
+  const startLines = (t: Awaited<ReturnType<typeof world>>, before: number) => notices(t).slice(before).filter((c) => c.startsWith(started));
+  /** Past the feed's read of the start, so a second line would have shown. */
+  const settle = async (t: Awaited<ReturnType<typeof world>>) => {
+    await t.bot.sync();
+    await t.bot.sync();
+  };
+
+  it("guard: a start made while the orchestrator answers the owner has the answer and exactly one Started line", async () => {
     const t = await world(forever);
     await t.board();
     const before = notices(t).length;
     await t.client.deliver({ authorId: OWNER, channelId: "c-orch", content: "Start the parser." });
     await waitFor(() => notices(t).includes("Started the parser: w1 is on it."), "the answer");
-    await t.bot.sync();
-    await t.bot.sync();
+    await settle(t);
     expect(t.ledger.getTask("T1")!.status).toBe("running");
-    expect(notices(t).slice(before)).toEqual(["Started the parser: w1 is on it."]);
+    expect(notices(t).slice(before)).toContain("Started the parser: w1 is on it.");
+    expect(startLines(t, before)).toHaveLength(1);
+  });
+
+  it("guard: a start in an owner's turn whose answer is about something else has exactly one Started line", async () => {
+    const t = await world(forever);
+    await t.board();
+    const before = notices(t).length;
+    await t.client.deliver({ authorId: OWNER, channelId: "c-orch", content: "How is it going?" });
+    await waitFor(() => notices(t).includes("Nothing new on the parser."), "the answer");
+    await settle(t);
+    expect(startLines(t, before)).toHaveLength(1);
+  });
+
+  it("guard: a start in an owner's turn where the orchestrator then crashes has exactly one Started line", async () => {
+    const t = await world(forever);
+    await t.board();
+    const before = notices(t).length;
+    await t.client.deliver({ authorId: OWNER, channelId: "c-orch", content: "Start and crash." });
+    await waitFor(() => t.ledger.getTask("T1")!.status === "running", "the start");
+    await waitFor(() => notices(t).some((c) => c.startsWith("Orchestrator crashed")), "the crash notice");
+    await settle(t);
+    expect(startLines(t, before)).toHaveLength(1);
+  });
+
+  it("guard: a start in the turn an owner's message waits behind has exactly one Started line", async () => {
+    const t = await world(forever);
+    await t.board();
+    const before = notices(t).length;
+    t.supervisor.sendFromHuman("Orchid: slow turn");
+    await waitFor(() => t.supervisor.status().turnActive, "the slow turn");
+    await t.client.deliver({ authorId: OWNER, channelId: "c-orch", content: "Hello." });
+    endSlowTurn();
+    await waitFor(() => notices(t).includes("Hi."), "the answer");
+    await settle(t);
+    expect(t.ledger.getTask("T1")!.status).toBe("running");
+    expect(startLines(t, before)).toHaveLength(1);
   });
 });
 

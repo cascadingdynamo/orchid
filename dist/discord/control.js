@@ -630,12 +630,6 @@ export class ControlBot {
     /** Tickets of relayed messages still in this process; the rest of a relay's state is in the ledger. */
     tickets = new Map();
     /**
-     * The events each answered owner message spans, from its arrival to its turn's end: a task started
-     * in one has that answer as its notice (#635). Kept by event id, not by an open ticket, because
-     * the feed may read the start only after the turn has ended.
-     */
-    exchanges = [];
-    /**
      * A relayed owner message, kept in the ledger (`relay:<message id>`, with `reply:<id>` for the
      * answer and `relay.latest:<channel>`), so an edit after a restart is still followed.
      */
@@ -670,12 +664,8 @@ export class ControlBot {
             return;
         const seq = this.queue.add({ id: m.id, channelId: m.channelId, text, original, mode });
         this.tickets.set(m.id, { ...ticket, edit: (t) => ticket.edit(linked(t)) });
-        // shortcut: a message queued behind another turn spans that turn too, so a start in that turn gets no line of its own; move `from` to the turn's start if that shows up.
-        const exchange = { from: since };
-        this.exchanges.push(exchange);
         void this.acks.follow(m, ticket, mode === "new" && !restored ? this.queuedLine() : undefined, (reply) => this.postAnswer(m, reply, mode, since));
         void ticket.done.then((result) => {
-            exchange.to = this.ledger.lastEventId();
             if (this.tickets.get(m.id)?.done === ticket.done)
                 this.tickets.delete(m.id);
             // Orchid stopped before the turn finished: the entry stays, and the next start sends it again.
@@ -979,7 +969,7 @@ export class ControlBot {
                 break;
             }
             case "task.updated":
-                await this.onTaskUpdated(String(p.id), (p.to ?? {}), e.id);
+                await this.onTaskUpdated(String(p.id), (p.to ?? {}));
                 break;
             case "image.posted":
                 await this.postImage(p);
@@ -1172,12 +1162,11 @@ export class ControlBot {
     }
     /**
      * One short line in #orchestrator per event that matters to the owner, written by Orchid from
-     * the ledger, never by the model: a task started, finished, got blocked or paused. A start
-     * while the orchestrator answers an owner message has no line: that answer is its notice (#635:
-     * one start was posted three times). Any other start (a promoted card, the orchestrator's own
-     * pick) gets one line, pointing at the board for what the worker is doing.
+     * the ledger, never by the model: a task started, finished, got blocked or paused. Each start
+     * gets exactly this one line, pointing at the board for what the worker is doing, also while
+     * the orchestrator answers an owner message: that answer is about the owner's message (#635).
      */
-    async feedLine(task, status, at) {
+    async feedLine(task, status) {
         // A task blocked with its own open question has one notice: that question's card (#285 F6).
         if ((status === "blocked" && this.escalated(task.id)) || taskWaitsFor(this.ledger, task).length)
             return;
@@ -1193,7 +1182,7 @@ export class ControlBot {
         // A stream named as its task is said once.
         const where = stream && stream !== task.id && stream !== task.title ? ` in ${stream}` : "";
         const line = {
-            running: this.exchanges.some((x) => at > x.from && (x.to === undefined || at <= x.to)) ? undefined : `Started ${this.taskName(task)}${where}. ${this.boardLink("The board")} shows what its worker is doing.`,
+            running: `Started ${this.taskName(task)}${where}. ${this.boardLink("The board")} shows what its worker is doing.`,
             done: spike ? `Explored: ${this.taskName(task)}${where}. It is a spike: nothing lands, and its finding is in the stream notes.` : `Built: ${this.taskName(task)}${where}, not landed yet.`,
             // Nothing is posted to #alerts for a blocked task, so the line does not point there (#500).
             blocked: `Blocked: ${this.taskName(task)}${where}.`,
@@ -2056,10 +2045,10 @@ export class ControlBot {
             console.error("creating task post failed:", err.message);
         }
     }
-    async onTaskUpdated(id, to, at) {
+    async onTaskUpdated(id, to) {
         const streamTask = this.ledger.getTask(id);
         if (streamTask && to.status)
-            await this.feedLine(streamTask, to.status, at);
+            await this.feedLine(streamTask, to.status);
         if (streamTask?.stream_id) {
             // A task that had its own post before it joined a stream: point to the stream's thread and
             // archive the post, so the forum keeps one live thread per piece of work (round 4).
@@ -2607,9 +2596,6 @@ export class ControlBot {
         const agents = this.ledger.listAgents();
         const count = (s) => agents.filter((a) => a.status === s).length;
         lines.push(`Agents: ${count("running")} running, ${count("queued")} queued, ${count("blocked")} blocked, ${count("stalled")} stalled.`);
-        // What each worker does, here and on the board, which the owner's chat pushes out of sight (#635).
-        const workers = workerStatuses(this.ledger);
-        lines.push(`${this.boardLink("The board")} shows each stream and what its worker is doing${workers.length ? ":" : "; no worker is running."}`, ...workers.map((w) => `- ${this.workerText(w)}.`));
         const tasks = this.ledger.listTasks();
         const open = tasks.filter((t) => t.status !== "done" && t.status !== "dropped");
         lines.push(`Tasks: ${open.length} open of ${tasks.length}.`);
@@ -2618,6 +2604,9 @@ export class ControlBot {
         const cp = this.ledger.latestCheckpoint();
         if (cp)
             lines.push(`Last checkpoint ${cp.ts}: ${cp.note.split(LINE_BREAK)[0].slice(0, 200)}`);
+        // What each worker does, here and on the board, which the owner's chat pushes out of sight (#635); last, so a long list cut at 2000 characters loses only workers.
+        const workers = workerStatuses(this.ledger);
+        lines.push(`${this.boardLink("The board")} shows each stream and what its worker is doing${workers.length ? ":" : "; no worker is running."}`, ...workers.map((w) => `- ${this.workerText(w)}.`));
         return lines.join("\n");
     }
     /** Whether a channel is one of this project's. */

@@ -1,5 +1,5 @@
 ---
-description: Read before adding or changing a line Orchid posts in #orchestrator for a task event. A worker start has one notice: Orchid's "Started" line with a board link, or, while the orchestrator answers an owner message, that answer; a stream's last built task has none (its merge post is the notice); a working worker's time reads "since"; a repeated verification or blind finding is recorded once.
+description: Read before adding or changing a line Orchid posts in #orchestrator for a task event. A worker start has one notice: Orchid's "Started" line with a board link, posted for every start, also while the orchestrator answers an owner message; a stream's last built task has none (its merge post is the notice); a working worker's time reads "since"; a repeated verification or blind finding is recorded once.
 topic: discord feed orchestrator started why this why now built notice duplicate board activity line since status verified blind finding repeat relevance
 areas: src/discord/control.ts, src/streams/worker-status.ts, src/streams/verify.ts, src/streams/blind-review.ts, src/cli/honesty.ts
 status: active
@@ -15,13 +15,14 @@ one blind finding twice.
 
 - **A start has one notice.** Orchid posts "Started **X** (x)." in #orchestrator, with a jump link
   to the board ("The board shows what its worker is doing."), and no why line: that stays at the
-  top of the stream's forum thread. The one exception is a start made while the orchestrator
-  answers a message the owner typed there: its answer is the notice. The orchestrator's text
-  reaches #orchestrator only as such an answer, so every other start (a promoted fix card, the
-  orchestrator's own pick after a merge or a restart, a hand-run task) needs Orchid's line.
-  "While it answers" is kept by event id, from the owner's message to the end of its turn, not by
-  an open ticket: the feed reads events up to 2 s late, after the ticket is gone, and then a ticket
-  check posts the line beside the answer (the guard shows it).
+  top of the stream's forum thread. Every start gets this line, also one made while the
+  orchestrator answers a message the owner typed in #orchestrator. That answer answers the owner's
+  message, a different event: it may be about something else, a crash or a turn with no text posts
+  none, and a start in the turn the owner's message waited behind is not the owner's turn at all.
+  An earlier version skipped the line during such an exchange, judged by timing, and review 2 of
+  PR #684 showed four ways a start then reached the owner with no notice. The orchestrator's text
+  reaches #orchestrator only as such an answer, so the other starts (a promoted fix card, the
+  orchestrator's own pick after a merge or a restart, a hand-run task) need Orchid's line too.
 - **The activity line is findable.** The board says per worker what it is doing and since when
   (`working, running npm test, since <time>`), edited in place at most every 15 s. The time is
   when the current tool call began (the heartbeat is written before each call), so a long call

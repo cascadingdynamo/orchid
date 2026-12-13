@@ -122,6 +122,23 @@ describe("review findings go through admission (#623)", () => {
     ledger.close();
   });
 
+  it("a repeat that turns a finding into a correction in round 3 is in the owner's round notice at once (#635)", () => {
+    const ledger = new Ledger(":memory:");
+    linkChecker(ledger, "lc", "running");
+    const told = () => ledger.listEvents({ kind: "stream.premerge_rounds" });
+    for (const [round, head] of ["a", "b"].entries()) {
+      requestPreMergeReview(ledger, "lc", { head: head.repeat(40), areas: ["authority"] });
+      if (round === 0) recordFinding(ledger, "lc", { ...json, relevance: "improvement" }, "rev-1", undefined, at);
+      finishBlindReview(ledger, "lc", `rev-${round + 1}`);
+    }
+    requestPreMergeReview(ledger, "lc", { head: "c".repeat(40), areas: ["authority"] });
+    expect(told()).toHaveLength(0);
+    const a = recordFinding(ledger, "lc", json, "rev-3", undefined, at);
+    expect(told()).toHaveLength(1);
+    expect(String(told()[0]!.payload.text)).toContain(`round 3 for lc still has ${a.id}`);
+    ledger.close();
+  });
+
   it("the follow-up cap applies to findings: the parent pauses and the owner is asked", () => {
     const ledger = new Ledger(":memory:");
     linkChecker(ledger, "lc", "running");

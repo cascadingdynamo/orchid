@@ -430,6 +430,8 @@ export function recordFinding(ledger: Ledger, stream: string, f: FindingInput, a
       if (pre && e.when === "before-merge" && isCorrectionRelevance(relevance) && fixesInStream(ledger, stream)) intoStream(ledger, same.id, stream);
     });
     save(ledger, { ...r, findings: [...new Set([...r.findings, same.id])] });
+    // A repeat that made it a correction counts in the owner's round notice now (it tells once per change).
+    if (again && pre && relevance !== e.relevance) roundNotice(ledger, at.root, stream, r.round ?? 1, savedPr(ledger, stream)?.number);
     if (again) return ledger.getTask(same.id)!;
     ledger.logEvent("stream.blind_finding", { stream, task: same.id, title: f.title, same_cause: true, ...(pre ? { before_merge: true } : {}), ...(by?.byOwner ? { by_owner: true } : {}) }, actor);
     if (pre) roundNotice(ledger, at.root, stream, r.round ?? 1, savedPr(ledger, stream)?.number);
