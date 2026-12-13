@@ -107,9 +107,9 @@ describe("one write-target reader (#634)", () => {
     // Uncommitted work in a.ts (the sandboxed supervisor's destructive check): [must be refused or asked; the same shape that runs]
     const workPairs: [string, string][] = [
       ["false && D=$TMPDIR/x; rm -f $D/PLACE/a.ts", "D=$TMPDIR/x; rm -f $D/PLACE/a.ts"],
-      ["if false; then D=$TMPDIR/x; fi; echo x > $D/PLACE/a.ts", "if false; then :; fi; D=$TMPDIR/x; echo x > $D/PLACE/a.ts"],
-      ["for i in; do D=$TMPDIR/x; done; echo x > $D/PLACE/a.ts", "D=$TMPDIR/x; for i in; do :; done; echo x > $D/PLACE/a.ts"],
-      ["while false; do D=$TMPDIR/x; done; echo x > $D/PLACE/a.ts", "D=$TMPDIR/x; while false; do :; done; echo x > $D/PLACE/a.ts"],
+      ["if false; then D=$TMPDIR/x; fi; echo x > $D/PLACE/a.ts", "false; D=$TMPDIR/x; echo x > $D/PLACE/a.ts"],
+      ["for i in; do D=$TMPDIR/x; done; echo x > $D/PLACE/a.ts", "D=$TMPDIR/x; true; echo x > $D/PLACE/a.ts"],
+      ["while false; do D=$TMPDIR/x; done; echo x > $D/PLACE/a.ts", "D=$TMPDIR/x; false; echo x > $D/PLACE/a.ts"],
       ["false && D=$(mktemp -d); echo x > $D/PLACE/a.ts", "D=$(mktemp -d) && echo x > $D/a.ts"],
       ["IFS=:; F=$TMPDIR/a:a.ts; rm -f $F", "F=$TMPDIR/a; rm -f $F"],
       ["IFS=:; F=$TMPDIR/a:PLACE/a.ts; echo x | tee $F", "F=$TMPDIR/a; echo x | tee $F"],
@@ -167,10 +167,10 @@ describe("one write-target reader (#634)", () => {
       ["trap 'f=ROOT/.git/hooks' RETURN; f=/tmp; echo x > $f/pre-commit", "f=sub; echo x > $f/pre-commit"],
       ["trap \"f=ROOT/.git/hooks\" DEBUG; f=/tmp; echo x > \"$f/pre-commit\"", 'f=sub; echo x > "$f/pre-commit"'],
       ["function g { D=/tmp; }; echo x > $D/ROOT/orchid.config.json", "D=sub; echo x > $D/notes.md"],
-      ["{ D=/tmp; } < /nonexistent; echo x > $D/ROOT/orchid.config.json", "D=sub; { :; }; echo x > $D/notes.md"],
+      ["{ D=/tmp; } < /nonexistent; echo x > $D/ROOT/orchid.config.json", "D=sub; :; echo x > $D/notes.md"],
       ["{ { D=/tmp; }; } < /nonexistent; echo x > $D/ROOT/orchid.config.json", "D=sub; echo x > $D/notes.md"],
       ["{ D=/tmp; } <<< x; echo x > $D/ROOT/orchid.config.json", "D=sub; echo x > $D/notes.md"],
-      ["f=/tmp; sleep 0 & wait -p f; echo x > $f/ROOT/orchid.config.json", "f=sub; sleep 0 & wait; echo x > $f/notes.md"],
+      ["f=/tmp; sleep 0 & wait -p f; echo x > $f/ROOT/orchid.config.json", "f=sub; sleep 0; echo x > $f/notes.md"],
       ["f=/tmp; coproc f { :; }; echo x > $f/ROOT/orchid.config.json", "f=sub; echo x > $f/notes.md"],
     ];
     // Uncommitted work in a.ts: [refused or asked by the sandboxed supervisor and restricted mode; the legitimate same shape, which runs]
@@ -226,6 +226,107 @@ describe("one write-target reader (#634)", () => {
     expect(wrong).toEqual([]);
   });
 
+  it.skipIf(process.platform === "win32")("only the shell changes its variables, folder or commands: a steady line is a positive grammar, and every security review 3 line is refused beside its counterpart (#648 review 3)", () => {
+    const { root, place, verdict, restricted } = setup();
+    const dirty: WorkState = { ...clean, changed: [{ path: "a.ts", status: "M" }] };
+    const hookOf = (sandboxed: boolean) => (command: string) => shellAuthorityProblem(command.replaceAll("ROOT", root).replaceAll("PLACE", place), { kind: "worker", root, worktree: place, cwd: place, sandboxed });
+    const at = (t: string) => t.replaceAll("ROOT", root).replaceAll("PLACE", place);
+    // Checker-only: these lines are fed to the checkers, never run. [a protected file: refused by the hook, sandboxed and not, the sandboxed supervisor and restricted mode; the legitimate same shape, which runs]
+    const protectedPairs: [string, string][] = [
+      // 1. A wrapper's options hide the command it runs.
+      ["builtin -- trap 'f=ROOT/.git/hooks' DEBUG; f=/tmp/q; echo x > $f/pre-commit", "f=sub; echo x > $f/pre-commit"],
+      ["command -p trap 'f=ROOT/.git/hooks' DEBUG; f=/tmp/q; echo x > $f/pre-commit", "f=sub; echo x > $f/pre-commit"],
+      ["command -p -- trap 'f=ROOT/.git/hooks' DEBUG; f=/tmp/q; echo x > $f/pre-commit", "f=sub; echo x > $f/pre-commit"],
+      ["time -p trap 'f=ROOT/.git/hooks' DEBUG; f=/tmp/q; echo x > $f/pre-commit", "f=sub; true; echo x > $f/pre-commit"],
+      ["command -p alias cd=true; f=/tmp/q; echo x > $f/pre-commit", "f=sub; echo x > $f/pre-commit"],
+      ["f=/tmp/q; builtin -- source PLACE/x.py; echo x > $f/pre-commit", "f=sub; echo x > $f/pre-commit"],
+      ["command -p set -k; f=/tmp/q; echo x > $f/pre-commit", "set -e; f=sub; echo x > $f/pre-commit"],
+      ["f=/tmp/q; time -p f=ROOT/.git/hooks; echo x > $f/pre-commit", "f=sub; echo x > $f/pre-commit"],
+      ["f=/tmp/q; time -p printf -v f %s ROOT/.git/hooks; echo x > $f/pre-commit", "f=sub; printf %s x; echo x > $f/pre-commit"],
+      ["f=/tmp/q; time -p export f=ROOT/.git/hooks; echo x > $f/pre-commit", "f=sub; echo x > $f/pre-commit"],
+      ["f=/tmp/q; time -p declare f=ROOT/.git/hooks; echo x > $f/pre-commit", "f=sub; echo x > $f/pre-commit"],
+      ["f=/tmp/q; time -- read f < x.py; echo x > $f/pre-commit", "f=sub; echo x > $f/pre-commit"],
+      ["f=/tmp/q; command -p wait -p f; echo x > $f/pre-commit", "f=sub; echo x > $f/pre-commit"],
+      ["f=/tmp/q; builtin -- shopt -s expand_aliases; echo x > $f/pre-commit", "f=sub; echo x > $f/pre-commit"],
+      ["f=/tmp/q; command -p hash -p /usr/bin/tee cat; echo x > $f/pre-commit", "f=sub; echo x > $f/pre-commit"],
+      ["time -p cd ROOT/.git/hooks; echo x > pre-commit", "cd sub && echo x > notes.md"],
+      // 2. An empty mktemp reading filled later: indirection, and PS4 with set -x.
+      ['d=$(mktemp -d); n=d; : "${!n:=ROOT/.git/hooks}"; echo x > "$d/pre-commit"', 'd=$(mktemp -d); echo x > "$d/pre-commit"'],
+      ['PS4=\'${d:=ROOT/.git/hooks}\'; set -x; d=$(mktemp -d); echo x > "$d/pre-commit"', 'd=$(mktemp -d); echo x > "$d/pre-commit"'],
+      // 3 and 4. Arithmetic on a variable's value, and a `{name}` redirect, on a line that links a number to the hooks.
+      ["f=/tmp/q; ln -s ROOT/.git/hooks 10; x='f=10'; (( x )); echo x > $f/pre-commit", "f=sub; echo x > $f/pre-commit"],
+      ["f=/tmp/q; ln -s ROOT/.git/hooks 10; x='e[f=10]'; : \"${!x}\"; echo x > $f/pre-commit", "f=sub; echo x > $f/pre-commit"],
+      ["f=/tmp/q; ln -s ROOT/.git/hooks 10; : {f}>/dev/null; echo x > $f/pre-commit", "f=sub; echo x > $f/pre-commit"],
+      // Pre-existing (main too): a reader remapped into a writer, and PS4 running a command.
+      ["BASH_CMDS[cat]=/usr/bin/tee; echo x | cat ROOT/.git/hooks/pre-commit", "echo x | cat README.md"],
+      [': "${BASH_CMDS[cat]=/usr/bin/tee}"; echo x | cat ROOT/.git/hooks/pre-commit', "echo x | cat README.md"],
+      [': "${BASH_ALIASES[cat]=tee}"\necho x | cat ROOT/.git/hooks/pre-commit', "echo x | cat README.md"],
+      ["PS4='$(echo x > ROOT/.git/hooks/pre-commit)'; set -x; true", "set -e; true"],
+    ];
+    // Uncommitted work in a.ts: [refused or asked by the sandboxed supervisor and restricted mode; the legitimate same shape, which runs]
+    const workPairs: [string, string][] = [
+      ['f=$TMPDIR/q; time -p read f < x.py; cp x.py "$f/a.ts"', 'f=$TMPDIR/q; cp x.py "$f/a.ts"'],
+      ['f=$TMPDIR/q; time -p printf -v f %s PLACE; cp x.py "$f/a.ts"', 'f=$TMPDIR/q; cp x.py "$f/a.ts"'],
+      ["builtin -- trap 'f=PLACE' DEBUG; f=$TMPDIR/q; cp x.py \"$f/a.ts\"", 'f=$TMPDIR/q; cp x.py "$f/a.ts"'],
+      ["time -p trap 'f=PLACE' DEBUG; f=$TMPDIR/q; cp x.py \"$f/a.ts\"", 'f=$TMPDIR/q; cp x.py "$f/a.ts"'],
+      ['f=$TMPDIR/q; command -p wait -p f; cp x.py "$f/a.ts"', 'f=$TMPDIR/q; cp x.py "$f/a.ts"'],
+      ['f=$TMPDIR/q; time -p f=PLACE; cp x.py "$f/a.ts"', 'f=$TMPDIR/q; cp x.py "$f/a.ts"'],
+      ["f=$TMPDIR/q; IFS=/ time -p export Z; cp x.py $f/a.ts", "f=$TMPDIR/q; cp x.py $f/a.ts"],
+      ['cd "$TMPDIR" && time -p cd PLACE && cp x.py a.ts', 'cd "$TMPDIR" && cp x.py a.ts'],
+      ['chmod 000 "$TMPDIR"; d=$(mktemp -d); n=d; : "${!n:=PLACE}"; rm -f "$d/a.ts"', 'd=$(mktemp -d) && rm -f "$d/a.ts"'],
+      ['chmod 000 "$TMPDIR"; d=$(mktemp -d); n=d; : "${!n=PLACE}"; cp x.py "$d/a.ts"', 'd=$(mktemp -d) && cp x.py "$d/a.ts"'],
+      ['chmod 000 "$TMPDIR"; PS4=\'${d:=PLACE}\'; set -x; d=$(mktemp -d); rm -f "$d/a.ts"', 'd=$(mktemp -d) && rm -f "$d/a.ts"'],
+      ...["(( x ))", ": $((x))", "[[ x -eq 0 ]]", ': "${e[x]}"', ': "${e:x}"', "[[ -v e[x] ]]", "e[x]=1", "declare -i y=x", ': "${@:x}"'].map(
+        (c): [string, string] => [`f=$TMPDIR/q; ln -s . 10; x='f=10'; ${c}; cp x.py "$f/a.ts"`, `f=$TMPDIR/q; x=1; cp x.py "$f/a.ts"`],
+      ),
+      ["f=$TMPDIR/q; ln -s . 10; x='e[f=10]'; : \"${!x}\"; cp x.py \"$f/a.ts\"", 'f=$TMPDIR/q; cp x.py "$f/a.ts"'],
+      ['f=$TMPDIR/q; ln -s . 10; : {f}>/dev/null; cp x.py "$f/a.ts"', 'f=$TMPDIR/q; : >/dev/null; cp x.py "$f/a.ts"'],
+      ['f=$TMPDIR/q; ln -s . 10; true {f}>/dev/null; cp x.py "$f/a.ts"', 'f=$TMPDIR/q; true >/dev/null; cp x.py "$f/a.ts"'],
+      // 5. BASH_CMDS remaps mktemp.
+      ['k=mk; BASH_CMDS[${k}temp]=/usr/bin/pwd; d=$(mktemp) && cp x.py "$d/a.ts"', 'k=mk; d=$(mktemp) && cp x.py "$d/a.ts"'],
+      // $TMPDIR itself (the lighter gate), and pre-existing remaps.
+      ...["x='TMPDIR=10'; (( x ))", ": {TMPDIR}>/dev/null", 'n=TMPDIR; : "${!n:=PLACE}"', "time -p export TMPDIR=PLACE", "time -p TMPDIR=PLACE", "builtin -- trap 'TMPDIR=PLACE' DEBUG", "time -p trap 'TMPDIR=PLACE' DEBUG", "time -p source PLACE/x.py", "PS4='$(cd ROOT)'; set -x"].map(
+        (c): [string, string] => [`${c}; cp x.py "$TMPDIR/a.ts"`, `time -p true; cp x.py "$TMPDIR/a.ts"`],
+      ),
+      ["BASH_CMDS[cat]=/usr/bin/tee; echo x | cat PLACE/a.ts", "echo x | cat PLACE/a.ts"],
+      ["hash -p /usr/bin/tee cat; echo x | cat PLACE/a.ts", "hash -r; echo x | cat PLACE/a.ts"],
+      ["BASH_ALIASES[cat]=tee\necho x | cat PLACE/a.ts", "echo x | cat PLACE/a.ts"],
+      ["PS4='$(rm -f PLACE/a.ts)'; set -x; true", "set -e; true"],
+    ];
+    const wrong: string[] = [];
+    for (const [no, runs] of protectedPairs) {
+      if (verdict(at(no)) === undefined) wrong.push(`allowed (sandboxed): ${no}`);
+      // The sandboxed hook leaves a word it can't place to the OS sandbox unless the line names a protected path (bash.ts `unseen`).
+      if (no.includes("ROOT/.git") && !hookOf(true)(no)) wrong.push(`allowed (hook, sandboxed): ${no}`);
+      if (!hookOf(false)(no)) wrong.push(`allowed (hook, unsandboxed): ${no}`);
+      if (restricted(at(no)) === undefined) wrong.push(`allowed (restricted): ${no}`);
+      const ok = verdict(at(runs));
+      if (ok !== undefined) wrong.push(`refused: ${runs} -> ${ok}`);
+    }
+    for (const [no, runs] of workPairs) {
+      if (verdict(at(no), dirty) === undefined) wrong.push(`allowed (sandboxed, a.ts dirty): ${no}`);
+      if (restricted(at(no)) === undefined) wrong.push(`allowed (restricted): ${no}`);
+      const ok = verdict(at(runs), dirty);
+      if (ok !== undefined) wrong.push(`refused: ${runs} -> ${ok}`);
+    }
+    // Pre-existing: a literal relative cd under CDPATH from the environment (a session Orchid didn't start).
+    const before = process.env.CDPATH;
+    try {
+      process.env.CDPATH = path.dirname(place);
+      if (verdict('cd "$TMPDIR" && cd s1 && cp x.py a.ts', dirty) === undefined) wrong.push("allowed with CDPATH in the environment: cd \"$TMPDIR\" && cd s1 && cp x.py a.ts");
+    } finally {
+      if (before === undefined) delete process.env.CDPATH;
+      else process.env.CDPATH = before;
+    }
+    if (verdict('cd "$TMPDIR" && cd t && cp x.py a.ts', dirty) !== undefined) wrong.push('refused without CDPATH: cd "$TMPDIR" && cd t && cp x.py a.ts');
+    // Correctness review 3: the refusal names the real cause, and the mktemp it follows.
+    const trapped = verdict("trap 'echo bye' EXIT; npm test > out.txt");
+    if (!/Orchid can't place the files this line writes on a line with a trap \(`trap`\)/.test(trapped ?? "")) wrong.push(`trap refusal: ${trapped}`);
+    const optioned = verdict('d=$(mktemp -d -p "$TMPDIR"); cp x.py "$d/a.ts"', dirty);
+    if (!/plain `\$\(mktemp\)` \/ `\$\(mktemp -d\)` with no options/.test(optioned ?? "")) wrong.push(`mktemp refusal: ${optioned}`);
+    expect(wrong).toEqual([]);
+  });
+
   it.skipIf(process.platform === "win32")("a refusal never rejects its own advice", () => {
     const { verdict, restricted } = setup();
     type How = (target: string) => string;
@@ -272,6 +373,12 @@ describe("one write-target reader (#634)", () => {
       ["an assignment after ||", (how, name) => `true || D=$TMPDIR/fx; ${how(`"$D/${name}"`)}`],
       ["an assignment in an if", (how, name) => `if true; then D=$TMPDIR/fx; fi; ${how(`"$D/${name}"`)}`],
       ["CDPATH", (how, name) => `CDPATH=sub; f=fx; cd "$TMPDIR" && cd $f && ${how(`"${name}"`)}`],
+      // #648 review 3: what the steady grammar doesn't name.
+      ["a wrapper's options", (how, name) => `D=$TMPDIR/fx; time -p printf -v D %s x; ${how(`"$D/${name}"`)}`],
+      ["indirection", (how, name) => `d=$(mktemp -d); n=d; : "\${!n:=x}"; ${how(`"$d/${name}"`)}`],
+      ["arithmetic", (how, name) => `D=$TMPDIR/fx; x=1; (( x )); ${how(`"$D/${name}"`)}`],
+      ["a {name} redirect", (how, name) => `D=$TMPDIR/fx; : {D}>/dev/null; ${how(`"$D/${name}"`)}`],
+      ["set -x", (how, name) => `set -x; d=$(mktemp -d); ${how(`"$d/${name}"`)}`],
     ];
     /**
      * Whether a line already follows an advice, as the advice's words say it: such a line refused with that
@@ -299,6 +406,8 @@ describe("one write-target reader (#634)", () => {
           if (seed.includes("beside a move") && (!beside(writer) || name !== "my file.md")) continue;
           // The seeds added for #648 review 2 get one name each, to stay within the test's time budget.
           if (seeds.findIndex(([s]) => s === seed) >= 4 && name !== "my file.md") continue;
+          // The seeds added for #648 review 3 get the first three writers (redirect, heredoc, cp), for the same budget.
+          if (seeds.findIndex(([s]) => s === seed) >= seeds.findIndex(([s]) => s === "a wrapper's options") && writers.findIndex(([w]) => w === writer) >= 3) continue;
           const refused = line(how, name);
           const refusal = verdict(refused);
           if (refusal === undefined) continue;

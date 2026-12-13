@@ -1,6 +1,6 @@
 ---
-description: Every check reads a write's target through one reader that follows variables the line sets once, on a steady line only (an allowlist), and judges a write after a cd that may have failed from every folder it may land in; a refusal never rejects its own advice (#634).
-topic: refusal write target redirect cp mv variable TMPDIR mktemp literal path cd may fail advice resolver steady line allowlist trap function IFS CDPATH
+description: Every check reads a write's target through one reader that follows variables the line sets once, on a steady line only (a positive grammar over what the shell itself does), and judges a write after a cd that may have failed from every folder it may land in; a refusal never rejects its own advice (#634).
+topic: refusal write target redirect cp mv variable TMPDIR mktemp literal path cd may fail advice resolver steady line allowlist positive grammar builtin trap function IFS CDPATH arithmetic BASH_CMDS PS4
 status: active
 areas: src/shell, src/authority, src/supervisor
 ---
@@ -44,6 +44,68 @@ the same line, and two refused a line written exactly as their own advice said.
   later command (a trap other than EXIT, alias, eval, source...), and no lasting IFS where it is used
   unquoted. A `cd` to a relative reading is unknown wherever CDPATH may apply, named on the line or set
   in the environment the check runs in.
+- **A positive grammar** (#648 review 3). Round 2's allowlist still let any simple command take any
+  arguments and any word expansion, and the third security review found five more ways a line changes
+  a variable unseen: a wrapper's options (`time -p`, `command -p`, `builtin --`) hiding the command;
+  `${!n:=...}` indirection; PS4 run by `set -x`; arithmetic evaluating a variable's VALUE (`(( x ))`
+  with x='f=10', `[[ x -eq 0 ]]`, `${e[x]}`, `${e:x}`); a `{var}>` redirect on any command;
+  BASH_CMDS/BASH_ALIASES remapping a name. The principle that closes these as a class: **only the
+  shell itself can change shell variables, the current folder, or what a command name runs; an
+  external program can't.** So the steady line (still `steadyLine`, replacing the round-2 allowlist
+  above) names what the shell does, and `BASH_COMMANDS` classifies every bash 5 builtin and reserved
+  word once (guarded against `compgen -b`/`compgen -k`):
+  - command names: a literal word that is a program (any name not in BASH_COMMANDS), or one of a small
+    steady set with argument rules: `cd`, `echo`, `printf`, `true`, `false`, `:`, `pwd`, `exit`
+    (nothing after it runs), `test`/`[` without `-v` (bash's test compares integers, it doesn't
+    evaluate arithmetic: checked in bash 5.3 with a harmless value, as are printf, shift, exit and
+    `read -t`; only `[[ ]]` evaluates), `[[ ]]` without `-eq`...`-ge` or `-v`, `set` with only `-e`, `-u`,
+    `-o pipefail|errexit|nounset`, and the builtins that assign only the plain names they are given
+    (read, export, declare, local, readonly, unset, getopts, `printf -v`): never a subscript, `-i`,
+    `-n`, `-a`, or a name bash reads itself; the walk counts each such name, so it is never followed
+    after. `-x`/xtrace left the list: PS4 runs code before every traced command. Every other builtin
+    or keyword (`time`, `command`, `builtin`, `let`, `wait`, `mapfile`, a trap...) makes the line unsteady;
+  - words: literal text, `$NAME`, `${NAME}`, special parameters (`$?`, `$1`), and `$(...)` whose line
+    is itself steady and assigns nothing. Every expansion the parser meets is checked, heredoc bodies
+    included (shell.ts now keeps each expansion's whole text). No `${...}` operator, `$((...))`,
+    `$[...]`, subscript or `{name}` word;
+  - a bare `NAME=word` as before (top level, no redirect, certain to have run), never to a name bash
+    reads itself (its specials, PATH, HOME, IFS, PS1-4, ENV, POSIXLY_CORRECT...): PATH changes what a
+    name runs, so a PATH assignment makes the line unsteady; an assignment before a command lasts for
+    it only (not before a POSIX special builtin);
+  - joiners as before, `!` allowed; compound commands (if, while, until, for with a plain loop name,
+    case, `{ }`, `( )`) only with no bare assignment inside and no redirect on them, so every command
+    inside is judged by the same grammar and none changes a variable; not `(( ))`, `select`, `time`.
+  Deviation from the controller's brief, which listed `read`, `export` and compound commands as
+  unsteady: main already followed a variable set to `$TMPDIR/...` or `$(mktemp -d)` on such lines
+  (`export FOO=1; d=$(mktemp -d); printf x > "$d/a"`, `D=$TMPDIR/a; if [ -d src ]; then printf x >
+  "$D/f"; fi`, `IFS= read -r l < a.ts; d=$(mktemp -d); ...`), so refusing them would refuse everyday
+  lines main runs. Under the principle they are safe: a command inside a compound is held to the
+  same grammar, and a builtin that assigns only literal plain names changes only names the walk
+  counts. Following a variable assigned inside a loop is still #654.
+  `$TMPDIR` keeps its lighter gate, also positive: every command on the line, inside loops and
+  substitutions too, is one that can't assign TMPDIR, change what a name runs or run unseen code
+  (BASH_COMMANDS `tmpdir`): programs, the steady set plus `set -x`/`-v`, builtins that assign only the
+  plain names they are given (read, export, declare, local, unset, getopts, `printf -v`: never TMPDIR,
+  PATH or a subscript; no `-i`, `-n`, `-a`), an EXIT trap, pushd/popd and harmless ones (wait without
+  `-p`, kill, jobs); `time`, `command` and `builtin` are read through to the command after their
+  options; `for` with a plain loop name; and no word that may assign TMPDIR (`${TMPDIR:=}`), read a
+  name indirectly (`${!x}`), evaluate arithmetic on a name (`$((x))`, `(( x ))`, `${a[x]}`, `${x:n}`)
+  or be a `{TMPDIR}` redirect. This shape keeps every everyday `$TMPDIR` line of the correctness
+  harnesses running (loops, `IFS= read`, `export`, `time`, `set -euxo pipefail`), which a steady-only
+  rule would refuse, while each security-review-3 line fails it.
+  The walk (walk.ts) now reads past `time -p`/`time --` and `command`'s or `builtin`'s options, so it
+  sees `time -p cd x` move the shell and `time -p trap ...` redefine later commands. What changes what a
+  name runs where the walk can't follow is refused as unreadable (`Unsure` "remaps"): `hash -p`,
+  `alias x=...`, `enable` with words, and BASH_CMDS, BASH_ALIASES or PS4 named anywhere on the line.
+  CDPATH set in the environment the check runs in now applies to every relative cd, literal ones too.
+  Found on the way: on a line that isn't steady, lineTargets still read a word holding a line-set
+  variable as a path and then, since that variable isn't followed, dropped `$TMPDIR` too; it now
+  relies only on what it follows (write-target.test.ts guards it).
+  The one everyday line this refuses that round 2 followed is `set -euxo pipefail; d=$(mktemp -d);
+  cd "$d"; printf x > a` (`set -x`); main refused it too. A line-set variable on a line with `wait`,
+  `time` or `command` is no longer followed either. The refusal names the construct and advises the path written out or the line as
+  a script. A refusal on a line with a trap and no variable says so: "Orchid can't place the files this
+  line writes on a line with a trap (`trap`)".
 - **An empty unquoted word** (#648 review 2): a mktemp folder that may be empty, used as a whole
   unquoted word outside a cd (`cp x.py a.ts $d`), drops out and shifts the words after it, so it is
   never followed there (unless surely filled, `d=$(mktemp -d) && ...`). Quoted, `"$d"` stays a word.
@@ -95,6 +157,15 @@ the same line, and two refused a line written exactly as their own advice said.
   restricted-mode refusal no longer advises `"$TMPDIR/<name>"`, which restricted mode refuses.
 
 ## Guards
+
+- #648 review 3: every security-review-3 line (the five classes and the pre-existing ones) is a
+  must-refuse line beside its legitimate counterpart (refusal-advice.test.ts, "only the shell changes its
+  variables..."), through the hook (sandboxed where the line names the protected path, and unsandboxed),
+  the sandboxed supervisor and restricted mode, checked by feeding the text to the checkers, never
+  running it; "a refusal never rejects its own advice" has seeds for a wrapper's options, indirection,
+  arithmetic, a `{name}` redirect and `set -x`; write-target.test.ts checks the grammar table, the
+  `$TMPDIR` gate both ways, and that BASH_COMMANDS classifies exactly bash 5's builtins and reserved
+  words, with the steady set the grammar names.
 
 - #648 review 2: every security repro of both reviews is a must-refuse line beside its legitimate
   counterpart (refusal-advice.test.ts), through the hook (sandboxed and not), the sandboxed supervisor

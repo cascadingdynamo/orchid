@@ -96,7 +96,7 @@ export interface List {
 
 export interface Script {
   list: List;
-  /** Each expansion met, in order, as a short excerpt ("a backtick" for backticks). */
+  /** Each expansion met, in order, as written (heredoc bodies and substitutions included; "a backtick" for backticks): write-target.ts steadyLine reads every one. */
   expansions: string[];
   /** Each `(`, `<(` or `>(` met. */
   subshells: string[];
@@ -466,7 +466,7 @@ class Parser {
   private expansion(w: Word, start: number, detail?: string): void {
     bare(w, this.s.slice(start, this.pos));
     w.expands = true;
-    this.info.expansions.push(detail ?? this.s.slice(start, Math.min(this.pos, start + 16)));
+    this.info.expansions.push(detail ?? this.s.slice(start, this.pos));
   }
 
   private readBacktick(w: Word): void {

@@ -1011,6 +1011,7 @@ const UNSURE: Record<Unsure, string> = {
   unreadable: "a substitution in it",
   deep: "commands nested too deep",
   unknown: "a script or command whose words are only known when it runs",
+  remaps: "a change to what a command name runs: `hash -p`, `alias`, `enable`, BASH_CMDS, BASH_ALIASES, or PS4, which runs before every traced command",
 };
 
 /**

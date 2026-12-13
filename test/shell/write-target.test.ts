@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { UNKNOWN, walkCommands } from "../../src/shell/walk.js";
-import { lineTargets, steadyLine, writeTarget, type Target } from "../../src/shell/write-target.js";
+import { BASH_COMMANDS, lineTargets, steadyLine, writeTarget, type Target } from "../../src/shell/write-target.js";
 
 /**
  * The one write-target reader (#634). Several checks used to read a redirect's, cp's or mv's target
@@ -58,12 +58,13 @@ describe("one write-target reader (#634)", () => {
     const pairs: [string, string][] = [
       ['false && D=$TMPDIR/x; printf x > "$D/a"', 'false; D=$TMPDIR/x; printf x > "$D/a"'],
       ['true || D=$TMPDIR/x; printf x > "$D/a"', 'D=$TMPDIR/x || true; printf x > "$D/a"'],
-      ['if false; then D=$TMPDIR/x; fi; printf x > "$D/a"', 'if false; then :; fi; D=$TMPDIR/x; printf x > "$D/a"'],
-      ['for i in; do D=$TMPDIR/x; done; printf x > "$D/a"', 'D=$TMPDIR/x; for i in; do :; done; printf x > "$D/a"'],
-      ['while false; do D=$TMPDIR/x; done; printf x > "$D/a"', 'D=$TMPDIR/x; while false; do :; done; printf x > "$D/a"'],
+      // A compound command isn't steady at all (#648 review 3), so these are unknown whatever they assign.
+      ['if false; then D=$TMPDIR/x; fi; printf x > "$D/a"', 'false; D=$TMPDIR/x; printf x > "$D/a"'],
+      ['for i in; do D=$TMPDIR/x; done; printf x > "$D/a"', 'D=$TMPDIR/x; printf x > "$D/a"'],
+      ['while false; do D=$TMPDIR/x; done; printf x > "$D/a"', 'D=$TMPDIR/x; true; printf x > "$D/a"'],
       ['cd sub && D=$TMPDIR/x; printf x > "$D/a"', 'cd sub && D=$TMPDIR/x && printf x > "$D/a"'],
       // An assignment inside a group isn't steady (steadyLine): the group's redirect may fail and skip it.
-      ['{ D=$TMPDIR/x; }; printf x > "$D/a"', 'D=$TMPDIR/x; { :; }; printf x > "$D/a"'],
+      ['{ D=$TMPDIR/x; }; printf x > "$D/a"', 'D=$TMPDIR/x; : ; printf x > "$D/a"'],
       ['false && f=sub; printf x > "$f/a"', 'f=sub; printf x > "$f/a"'],
     ];
     for (const [unsure, sure] of pairs) {
@@ -121,38 +122,69 @@ describe("one write-target reader (#634)", () => {
   });
 });
 
-describe("the steady-line allowlist (#648 review 2)", () => {
-  it("follows line-set variables only on a line made of the constructs it lists", () => {
+describe("the steady-line grammar (#648 review 3)", () => {
+  it("follows line-set variables only on a line made of what the grammar names", () => {
     const steady = [
       "D=$TMPDIR/x; cp a.ts \"$D/\"",
       "d=$(mktemp -d) && cd \"$d\" | cat || true",
+      "set -euo pipefail; D=$TMPDIR/x; [[ -n $D ]] && cp a \"$D/\"",
+      "set -e; set +u; set -o nounset; d=$(mktemp -d); test -d \"$d\" && [ -n \"$d\" ] && echo \"$d\" > \"$d/x\"",
+      "x=$(mktemp) || exit 1; printf '%s' \"$x\" > \"$x\"; pwd; true; false; :",
+      "f=$(git rev-parse HEAD); ts=$(date +%s); out=\"$TMPDIR/$ts\"; ! grep -q x a.ts",
+      "FOO=bar npm test > \"$TMPDIR/log\"; echo \"$? $1 $@ ${#}\"",
+      "cat <<E > \"$TMPDIR/x\"\n$HOME ${PWD} $(pwd)\nE",
+      // Builtins that assign only the plain names they are given (the walk counts each), and compound commands with no assignment inside.
       "IFS= read -r l < a; printf x > \"$TMPDIR/x\"",
-      "while IFS= read -r l; do echo \"$l\"; done | sort",
-      "if [ -f a ]; then echo; fi; D=$TMPDIR/x; [[ -n $D ]] && cp a \"$D/\"",
+      "export FOO=1; d=$(mktemp -d); printf x > \"$d/a\"",
+      "printf -v f %s x; declare -r g=1; local h; unset k; getopts ab o",
+      "if [ -f a ]; then echo; fi; D=$TMPDIR/x",
       "for f in a b; do echo \"$f\"; done; D=$TMPDIR/x",
-      "set -euo pipefail; set -x; D=$TMPDIR/x",
+      "while IFS= read -r l; do echo \"$l\"; done | sort",
+      "D=$TMPDIR/x && { [ -d \"$D\" ] || mkdir -p \"$D\"; } && printf x > \"$D/a\"",
+      "case x in x) :;; esac; ( cd sub && ls )",
     ];
     const unsteady = [
+      // An assignment inside a compound command or a redirect on one (it may skip the body), arithmetic, select.
+      "if true; then D=x; fi",
+      "for i in a; do D=x; done",
+      "while read l; do :; done < a",
+      "{ D=/tmp; } < /nonexistent",
+      "( D=/tmp ) > x",
+      "{ :; } > x",
+      "(( 1 ))",
+      "select x in a; do :; done",
+      // A bare assignment where it may not count, or to a name bash reads itself.
+      "D=x | true",
+      "D=x &",
+      "D=x 2>/dev/null",
+      "x=$(D=1; echo)",
+      "IFS=:; F=x",
+      "IFS=: F=x",
+      "PATH=./bin:$PATH; d=$(mktemp -d)",
+      "HOME=/tmp; D=x",
+      "PS4=x; D=x",
+      "POSIXLY_CORRECT=1; D=x",
+      "e[x]=1",
+      "BASH_CMDS[cat]=/bin/tee",
+      // Builtins outside the steady set, behind a wrapper's options too (security review 3, class 1).
+      "read IFS < a",
+      "read 'e[x]' < a",
+      "export HOME=/x",
+      "declare -n x=y",
+      "for IFS in a; do :; done",
+      "time D=x",
+      "time -p printf -v f x",
+      "command -p trap 'f=x' DEBUG",
+      "builtin -- trap 'f=x' DEBUG",
+      "command -p wait -p f",
+      "let f=1",
+      "declare -i y=x",
+      "printf -v 'e[x]' %s x",
+      "IFS=: export X",
+      "trap 'rm -f x' EXIT",
       "trap 'd=' DEBUG; d=$(mktemp -d)",
       "function g { D=/tmp; }; echo $D",
       "g() { :; }",
-      "{ D=/tmp; } < /nonexistent",
-      "( D=/tmp ) > x",
-      "if true; then D=x; fi",
-      "for i in a; do D=x; done",
-      "D=x | true",
-      "D=x &",
-      "time D=x",
-      "D=x 2>/dev/null",
-      "while read l; do :; done < a",
-      "IFS=:; F=x",
-      "IFS=: F=x",
-      "export IFS=:",
-      "read IFS < a",
-      "for IFS in a; do :; done",
-      "IFS=: export X",
-      "CDPATH=x; cd y",
-      "export CDPATH",
       "alias cd=ls",
       "unalias cd",
       "eval x",
@@ -161,22 +193,87 @@ describe("the steady-line allowlist (#648 review 2)", () => {
       "hash -p /bin/ls cd",
       "enable -n cd",
       "coproc f { :; }",
-      "wait -p f",
-      "exec {f}>x",
       "exec 3>x",
       "set -k",
+      "set -x",
+      "set -o xtrace",
       "set -o posix",
       "shopt -s expand_aliases",
-      "x=$(D=1; echo)",
-      // Any trap, an EXIT one too, for now: following past one safely is its own change.
-      "trap 'rm -f x' EXIT",
+      "CDPATH=x; cd y",
+      "export CDPATH",
+      "f=x; echo $f; ${f}x",
+      // Words: operators, arithmetic, subscripts, indirection, `{name}` redirects (classes 2 to 4).
+      ": \"${!n:=x}\"",
+      ": \"${d:=x}\"",
+      ": $((x))",
+      ": $[x]",
+      ": \"${e[x]}\"",
+      ": \"${e:x}\"",
+      ": \"${@:x}\"",
+      "echo \"${PIPESTATUS[0]}\"",
+      "[[ x -eq 0 ]]",
+      "[[ -v e[x] ]]",
+      "test -v x",
+      "[ -v x ]",
+      ": {f}>/dev/null",
+      "true {f}>/dev/null",
+      "cat <<E\n${f:=x}\nE",
+      "echo $(trap 'x' DEBUG)",
     ];
     for (const line of steady) expect(steadyLine(line).unsteady, line).toBeUndefined();
     for (const line of unsteady) expect(steadyLine(line).unsteady, line).toBeDefined();
     // Every variable the line sets is then unknown, as before #634; $TMPDIR stays the session's own unless something unseen may change it.
     expect(paths('set -k; D=$TMPDIR/x; printf x > "$D/a"')).toEqual([undefined]);
-    expect(paths('set -k; printf x > "$TMPDIR/a"')).toEqual([[`${OWN}/a`]]);
-    expect(targets('trap \'x\' DEBUG; printf x > "$TMPDIR/a"')[0]?.tmp).toBeUndefined();
+    // An unsteady line relies on no variable it sets: `$TMPDIR` stays followed (a mktemp folder read as a path on it once made $TMPDIR unknown).
+    expect(paths('time true; f=$(mktemp); ls "$f"; printf x > "$TMPDIR/a"')).toEqual([[`${OWN}/a`]]);
+    // The $TMPDIR gate: every command on the line one that can't assign TMPDIR or change what a name runs, a loop's included.
+    for (const head of [
+      "IFS= read -r l < a",
+      "export FOO=1",
+      'while IFS= read -r l; do echo "$l"; done < a',
+      "for f in a b; do echo; done",
+      "time npm test",
+      "time -p npm test",
+      "command -v jq",
+      "set -euxo pipefail",
+      'echo "${PIPESTATUS[0]} ${x:-y} ${#x} ${x%.ts} ${y:=z}"',
+      "trap 'x' EXIT",
+      "pushd sub; popd",
+      ": $((1 + 2))",
+      "declare -r X=1; local y; unset z; getopts ab o",
+      "[[ $x == *.ts ]] && test -f a",
+      "printf '%s\\n' *.ts",
+    ])
+      expect(paths(`${head}; printf x > "$TMPDIR/a"`), head).toEqual([[`${OWN}/a`]]);
+    for (const head of [
+      "set -k",
+      "trap 'x' DEBUG",
+      "x='TMPDIR=1'; (( x ))",
+      ": $((x))",
+      ": {TMPDIR}>/dev/null",
+      'n=TMPDIR; : "${!n:=/}"',
+      'time -p export TMPDIR=/',
+      'command -p export TMPDIR=/',
+      "builtin -- trap 'x' DEBUG",
+      "time -p trap 'x' DEBUG",
+      "time -p source x",
+      "read TMPDIR < a",
+      "read -ra TMPDIR < a",
+      "unset TMPDIR",
+      "printf -v TMPDIR x",
+      "for TMPDIR in a; do :; done",
+      ': "${TMPDIR:=/}"',
+      ': "${x:-${TMPDIR:=/}}"',
+      "declare -n x=TMPDIR",
+      "[[ x -eq 0 ]]",
+      ': "${e[x]}"',
+      "let x=1",
+      "x='e[TMPDIR=1]'; read \"$x\" < a",
+      "cat <<E\n${TMPDIR:=/}\nE",
+      "BASH_CMDS[mktemp]=/bin/pwd",
+      "PS4='$(cd /)'; set -x",
+    ])
+      expect(targets(`${head}; printf x > "$TMPDIR/a"`)[0]?.tmp, head).toBeUndefined();
     // An EXIT trap runs after the line's last command: it can't change $TMPDIR for any of them.
     expect(paths('trap \'x\' EXIT; printf x > "$TMPDIR/a"')).toEqual([[`${OWN}/a`]]);
     expect(targets('IFS=/; printf x > $TMPDIR/a')[0]?.tmp).toBeUndefined();
@@ -184,6 +281,19 @@ describe("the steady-line allowlist (#648 review 2)", () => {
     // An empty unquoted word drops out and shifts the words after it: a mktemp folder used so is never followed, unless surely filled.
     expect(steadyLine("cp x a.ts $d").bare).toEqual(new Set(["d"]));
     expect(steadyLine('cp x a.ts "$d"; cd $e').bare).toEqual(new Set());
+  });
+
+  it("classifies every bash builtin and reserved word, in one table (BASH_COMMANDS)", () => {
+    // bash 5.3: `compgen -b` and `compgen -k`. A name in neither is a program, which can't change this shell.
+    const builtins = ". : [ alias bg bind break builtin caller cd command compgen complete compopt continue declare dirs disown echo enable eval exec exit export false fc fg getopts hash help history jobs kill let local logout mapfile popd printf pushd pwd read readarray readonly return set shift shopt source suspend test times trap true type typeset ulimit umask unalias unset wait";
+    const keywords = "if then else elif fi case esac for select while until do done in function time { } ! [[ ]] coproc";
+    expect([...BASH_COMMANDS.keys()].sort()).toEqual([...builtins.split(" "), ...keywords.split(" ")].sort());
+    // What a steady line may run, the $TMPDIR gate allows too.
+    for (const [name, c] of BASH_COMMANDS) if (c.steady !== false) expect(c.tmpdir, name).not.toBe(false);
+    // The steady set is the tiny one the grammar names.
+    expect([...BASH_COMMANDS].filter(([, c]) => c.steady !== false).map(([n]) => n).sort()).toEqual(
+      ["!", ":", "[", "[[", "cd", "echo", "exit", "false", "printf", "pwd", "set", "test", "true", "declare", "export", "getopts", "local", "read", "readonly", "typeset", "unset", "case", "do", "done", "elif", "else", "esac", "fi", "for", "if", "in", "then", "until", "while", "{", "}"].sort(),
+    );
   });
 
   it("is written in one place: only lineTargets asks steadyLine", () => {
