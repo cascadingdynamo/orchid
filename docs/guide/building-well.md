@@ -172,10 +172,11 @@ Warn mode is there to make an agent think twice. Every warning:
 
 A warning shows once per task, rule and spot, and comes back when that code changes. A fresh
 agent on the same task sees the earlier reason instead. Once a reason is accepted for a finding
-in a file (a comment, a modularity finding), the stream's later tasks are not warned again for
-the same rule, file and text; a changed line, another file, rule or stream is warned as new. A
-warning with no file (a move gate's, a bare test run) is about that task alone, so each task is
-warned. `orchid warn report` shows which
+at a file and line (a comment, a modularity finding), the stream's later tasks are not warned
+again for the same rule, file and text while that reason stands; a changed line, another file,
+rule or stream is warned as new, and so is the finding once it was fixed or came back without
+its reason. A move gate's warning, a bare test run, a whole-file doc read and a check that could
+not read the branch are about that task alone, so each task is warned. `orchid warn report` shows which
 rules get overridden most.
 
 Warnings follow the code. Each time a check runs again (the done move on a new head commit,

@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { JobQueue } from "../../src/jobs/queue.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { acknowledge, listWarnings, openWarnings, overrideReport, raiseWarning } from "../../src/ledger/warnings.js";
-import { git, runPassed, tempDir, tempRepo, testEnv } from "../helpers.js";
+import { acknowledge, listWarnings, openWarnings, overrideReport, raiseWarning, settleWarnings } from "../../src/ledger/warnings.js";
+import { git, onCleanup, runPassed, tempDir, tempRepo, testEnv } from "../helpers.js";
 
 const W = { rule: "comments", task: "T1", file: "src/a.ts", line: 3, message: "says what changed, not why.", fix: "say why, or delete it.", spot: "// updated to fix the bug" };
 
@@ -44,6 +44,35 @@ describe("the warn-mode standard", () => {
     expect(raiseWarning(l, { ...W, task: "T2", file: "src/b.ts" }, { agent: "a2" }).show).toMatch(/^Orchid warning/);
     expect(raiseWarning(l, { ...W, task: "T2", rule: "docs" }, { agent: "a2" }).show).toMatch(/^Orchid warning/);
     expect(raiseWarning(l, { ...W, task: "T9" }, { agent: "a9" }).show).toMatch(/^Orchid warning/);
+    // Not at a file and line, so each task is told: a whole-file doc read (no line), and a check
+    // that could not read the branch ("(branch)", line 0).
+    const doc = { rule: "doc_read", task: "T1", file: "docs/guide/x.md", message: "is 500 lines, read whole.", fix: "read a section.", spot: "docs/guide/x.md:500" };
+    const branch = { rule: "comments", task: "T1", file: "(branch)", line: 0, message: "Orchid can't check this branch's comments: bad object.", fix: "fix the checkout.", spot: "bad object" };
+    for (const w of [doc, branch]) {
+      acknowledge(l, raiseWarning(l, w).id, "going ahead for this task only", "a1");
+      expect(raiseWarning(l, { ...w, task: "T2" }, { agent: "a2" }).show, w.rule).toMatch(/^Orchid warning/);
+    }
+    l.close();
+  });
+
+  it("guard: a stream's accepted reason covers later tasks only while it stands: not once the finding is fixed, nor once it is back without a reason (#636)", () => {
+    const l = new Ledger(path.join(tempDir(), "orchid.db"));
+    l.addStream({ id: "s1", lane: "fix" });
+    for (const id of ["T1", "T2", "T3"]) l.addTask({ id, title: id, stream_id: "s1" });
+    // Fixed: T1's check runs again with the line gone, so the warning resolves. The line coming back on T2 is a change.
+    const fixed = raiseWarning(l, W);
+    acknowledge(l, fixed.id, "the bug number is the why here", "a1");
+    settleWarnings(l, "T1", () => true, []);
+    expect(raiseWarning(l, { ...W, task: "T2" }, { agent: "a2" }).show).toMatch(/^Orchid warning/);
+    // Back without its reason: the finding returns on T1 (T1 is warned again), so it covers nothing for T3.
+    const other = { ...W, spot: "// previously this was slower" };
+    acknowledge(l, raiseWarning(l, other).id, "the bug number is the why here", "a1");
+    settleWarnings(l, "T1", () => true, []);
+    expect(raiseWarning(l, other, { agent: "a1" }).show).toMatch(/^Orchid warning/);
+    expect(raiseWarning(l, { ...other, task: "T3" }, { agent: "a3" }).show).toMatch(/^Orchid warning/);
+    // While the reason stands, the next task is covered.
+    acknowledge(l, raiseWarning(l, other).id, "the bug number is the why here", "a1");
+    expect(raiseWarning(l, { ...other, task: "T2" }, { agent: "a2" }).show).toBeUndefined();
     l.close();
   });
 
@@ -54,6 +83,8 @@ describe("the warn-mode standard", () => {
       setUp(repo);
       const err: string[] = [];
       const jobs = new JobQueue(path.join(tempDir(), "jobs.db"));
+      // Closed even when an assertion fails, so the open-database check never hides the real failure.
+      onCleanup(() => jobs.close());
       const cli = async (env: NodeJS.ProcessEnv, argv: string[], stdin?: unknown) => {
         const out: string[] = [];
         const at = err.length;
@@ -71,7 +102,7 @@ describe("the warn-mode standard", () => {
         l.close();
         return ws;
       };
-      return { repo, cli, warnings, done: () => jobs.close() };
+      return { repo, cli, warnings };
     };
     const worker = { ORCHID_ROLE: "worker" };
 
@@ -91,7 +122,6 @@ describe("the warn-mode standard", () => {
     const bareId = gate.warnings("T3").find((w) => w.rule === "unwrapped_run")!.id;
     expect((await gate.cli(worker, ["warn", "ack", bareId, "a quick look before wiring the queue"])).code).toBe(0);
     expect(await bare("sub-T4")).toMatch(/^Orchid warning W\w{6} \[unwrapped_run\]/);
-    gate.done();
 
     // A finding in a file: the branch adds a TODO with no link, and every task's done gate sees it.
     const file = await world((repo) => {
@@ -107,7 +137,6 @@ describe("the warn-mode standard", () => {
     // T4's done gate runs the same check on the same line: covered by T3's reason, so no second warning.
     expect((await file.cli(worker, ["task", "done", "T4"])).err).not.toMatch(/\[comments\]|Cannot read/);
     expect(file.warnings("T4").filter((w) => w.rule === "comments")).toEqual([]);
-    file.done();
   });
 
   it("holds an agent's move at a warning until it gives a reason; the owner goes ahead with a note", async () => {
