@@ -22,10 +22,10 @@ import { testSupervisor } from "../test-supervisor.js";
  */
 let traceFile = "";
 
-function useTrace(): void {
+function useTrace(config = ""): void {
   const home = tempDir("orchid-gitcost-home-");
   traceFile = path.join(home, "trace.json");
-  writeFileSync(path.join(home, ".gitconfig"), `[trace2]\n\teventTarget = ${traceFile.replace(/\\/g, "/")}\n`);
+  writeFileSync(path.join(home, ".gitconfig"), `[trace2]\n\teventTarget = ${traceFile.replace(/\\/g, "/")}\n${config}`);
   const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
   process.env.HOME = home;
   if (process.platform === "win32") process.env.USERPROFILE = home;
@@ -184,5 +184,24 @@ describe("git processes per session launch and per judged command (#284, #193)",
     rewrite();
     const changed = await gitsOf(() => expect(snapshotWorktree(rootLedger(repo), repo, wt)!.stored).toBe(true));
     expect(changed.filter((c) => / write-tree\b/.test(c))).toHaveLength(1);
+  });
+
+  // The same class through the owner's global config: feature.manyFiles turns on index.skipHash, which
+  // leaves git's checksum at the index's end all zeros, and an index with no checksum is never cached.
+  it("a snapshot index settles when the owner's global git config sets feature.manyFiles (index.skipHash) (#667)", async () => {
+    forceJail(null);
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w668");
+    useTrace("[feature]\n\tmanyFiles = true\n[core]\n\tsplitIndex = true\n");
+    writeFileSync(path.join(wt, "a.txt"), "a\n");
+    snapshotWorktree(rootLedger(repo), repo, wt);
+    snapshotWorktree(rootLedger(repo), repo, wt);
+    const index = readFileSync(path.join(backupDir(repo), "orchid-index", "w668"));
+    expect(index.subarray(-20).some((b) => b !== 0)).toBe(true);
+    const run = await gitsOf(() => snapshotWorktree(rootLedger(repo), repo, wt));
+    expect(run.filter((c) => /ls-files -z --stage| write-tree\b/.test(c)), run.join("\n")).toEqual([]);
+    // A change is still stored.
+    writeFileSync(path.join(wt, "a.txt"), "b\n");
+    expect(snapshotWorktree(rootLedger(repo), repo, wt)!.stored).toBe(true);
   });
 });

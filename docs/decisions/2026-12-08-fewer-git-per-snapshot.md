@@ -43,16 +43,24 @@ every branch tip. Counted with git's own trace (test/supervisor/git-cost.test.ts
     about in its common folder. Both are resolved from a `.git` file (`gitdir:`) and `commondir`, so
     a separate git dir, a submodule or a linked worktree as the root is stamped where its refs are.
     Git writes a ref by renaming a lock file over it, so a ref write changes the stamp.
-  - the tree `write-tree` gave for a snapshot index, against the index file (size, mtime, inode and
-    the checksum git writes at its end; with `index.skipHash` there is no checksum and nothing is
-    cached).
+  - the tree `write-tree` gave for a snapshot index, against the index file's content: its size and
+    the checksum git writes at its end (amended 2026-12-13, #667: it was keyed on size, mtime, inode
+    and the checksum, but Apple Git 2.54's write-tree renames a byte-identical copy over the index on
+    every run, so the key moved each time and the index never settled on a Mac). A content hash has
+    no timestamp tick, so the two-second rule does not apply to it. Orchid's git on snapshot indexes
+    pins `index.skipHash=false` (the owner's `feature.manyFiles` would leave no checksum, and nothing
+    would be cached) and `core.splitIndex=false` (a split index keeps half of itself in a second file
+    the scratch copy does not take). The same Apple git trusts a cached tree whose object is gone, so
+    the root tree write-tree names is checked to be in backup.git (a stat while loose, a `cat-file`
+    once packed), and the trees are built again from the entries (`--ignore-cache-tree`) when it is not.
 
 **What is never cached.** The head the destructive-command checks judge against
 (`worktreeHead` in `before()`) is read fresh for every command, and the checks' own lazy git
 (`gitWorkState`) is untouched. The caches feed what backup.git keeps and the branch tips an undo point
 records (`currentTips` in src/authority/undo.ts, which `orchid undo` compares against to put moved
-branches back). A stale answer there would need a ref or index write that changes no size, mtime or
-inode and lands more than two seconds after the last one. Protected paths,
+branches back). A stale answer there would need a ref write that changes no size, mtime or
+inode and lands more than two seconds after the last one, or an index whose bytes change while its
+size and git's checksum stay the same. Protected paths,
 branch checks and the planted-repository rule run no code changed here.
 
 **A bug found on the way.** `pruneBackups` lets git delete what no ref names, but the persistent

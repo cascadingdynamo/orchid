@@ -22,6 +22,10 @@ import { inodeText } from "./identity.js";
  * - A stamp whose newest mtime or ctime is within two seconds of now is not trusted: on a filesystem
  *   with coarse timestamps (FAT and exFAT keep two seconds, SMB may keep one) a second write in the
  *   same tick could change nothing the stamp sees.
+ * - One stamp is of content, not stat data: a git index (stampIndexFile), by its size and the
+ *   checksum git writes at its end. A git may rewrite an index without changing a byte (Apple Git
+ *   2.54's write-tree does on every run, #667), and a hash has no tick, so the two-second rule
+ *   does not apply to it.
  * - What removes the thing an answer describes clears it (`forget`), and every cache is listed
  *   here, so `forgetStampCaches` clears them all.
  *

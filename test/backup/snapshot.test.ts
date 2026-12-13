@@ -479,6 +479,41 @@ exec "${realGit}" "$@"
     expect(latestSnapshot(repo, "w14")!.commit).toBe(again.commit);
   });
 
+  // Guard for the class "a snapshot that trusts a tree git only says it has" (#667): Apple Git 2.54's
+  // write-tree prints a cached tree's id and exits 0 when that tree's object is gone. Upstream git
+  // checks the object itself, so a `git` on PATH that answers the way Apple's does makes this fail
+  // on any git when Orchid stops checking.
+  it.skipIf(process.platform === "win32")("stores a place again when write-tree prints a tree backup.git no longer holds, as Apple Git 2.54 does", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w18");
+    writeFileSync(path.join(wt, "keep.txt"), "kept\n");
+    const first = snapshotWorktree(rootLedger(repo), repo, wt)!;
+    const bd = backupDir(repo);
+    const blob = git(repo, "--git-dir", bd, "rev-parse", `${first.commit}:keep.txt`);
+    for (const o of [blob, first.tree]) rmSync(path.join(bd, "objects", o.slice(0, 2), o.slice(2)));
+    forgetGitCaches();
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    const bin = tempDir();
+    writeFileSync(
+      path.join(bin, "git"),
+      `#!/bin/sh
+case " $* " in *" --ignore-cache-tree"*) ;; *" write-tree"*) echo ${first.tree}; exit 0;; esac
+exec "${realGit}" "$@"
+`,
+      { mode: 0o755 },
+    );
+    const saved = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${saved}`;
+    try {
+      expect(snapshotWorktree(rootLedger(repo), repo, wt)!.tree).toBe(first.tree);
+    } finally {
+      process.env.PATH = saved;
+    }
+    // The lost objects are written again: the latest snapshot can be restored.
+    expect(git(repo, "--git-dir", bd, "cat-file", "-t", first.tree)).toBe("tree");
+    expect(git(repo, "--git-dir", bd, "cat-file", "-t", blob)).toBe("blob");
+  });
+
   it("refuses an empty tree for a place that has files", () => {
     const repo = tempRepo();
     const wt = addWorktree(repo, "w15");

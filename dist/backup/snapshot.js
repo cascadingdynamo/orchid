@@ -56,7 +56,9 @@ function bgit(root, args, extra = {}, input, run = execGit) {
     for (const [k, v] of Object.entries(process.env))
         if (!k.startsWith("GIT_"))
             env[k] = v;
-    return run(args, {
+    // Every snapshot index gets git's checksum (its cache key, stampIndexFile) and stays one file (the
+    // scratch copy takes only it), whatever the owner's global config says (feature.manyFiles, index.skipHash, core.splitIndex).
+    return run(["-c", "index.skipHash=false", "-c", "core.splitIndex=false", ...args], {
         cwd: root,
         encoding: "utf8",
         stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
@@ -430,12 +432,33 @@ function missingObject(err) {
 }
 /**
  * The tree of a snapshot index: write-tree, or its last answer while the index file is unchanged (see indexTrees).
- * Built from the entries, never from the index's cached trees: Apple Git 2.54 trusts a cached tree
- * whose object is gone and prints its id (#667), so a lost snapshot would never be stored again.
- * Built once per change of the index (the cached answer covers the rest), and every tree it names is then in backup.git.
+ * Apple Git 2.54 trusts the index's cached trees without checking their objects are there: with the
+ * root tree gone it prints its id and exits 0 (#667), so a lost snapshot would never be stored
+ * again. The root tree is checked (a file stat while it is loose, as a tree just written is; one
+ * `cat-file` once it is packed), and when it is missing the trees are built again from the entries:
+ * `--ignore-cache-tree`, hidden in git ("only useful for debugging") and kept here on purpose. Not
+ * on every run: on a 50,000-file place with loose objects it took 320 ms against 28 ms.
+ * shortcut: a cached subtree whose object alone is gone (its root still there) is not caught on
+ * Apple's git; gc never leaves that (a root keeps its subtrees), only damage by hand does.
  */
 function indexTree(root, index) {
-    return indexTrees.get(index, () => stampIndexFile(index), () => bgit(root, ["write-tree", "--ignore-cache-tree"], { GIT_INDEX_FILE: index }));
+    return indexTrees.get(index, () => stampIndexFile(index), () => {
+        const env = { GIT_INDEX_FILE: index };
+        const tree = bgit(root, ["write-tree"], env);
+        return treeStored(root, tree) ? tree : bgit(root, ["write-tree", "--ignore-cache-tree"], env);
+    });
+}
+/** Whether backup.git holds the tree `tree`: its loose file, else asked of git (packed). */
+function treeStored(root, tree) {
+    if (existsSync(path.join(backupDir(root), "objects", tree.slice(0, 2), tree.slice(2))))
+        return true;
+    try {
+        bgit(root, ["cat-file", "-e", `${tree}^{tree}`]);
+        return true;
+    }
+    catch {
+        return false;
+    }
 }
 /**
  * A scratch git folder for one snapshot's reads of a place (#537 re-review): a bare repository
