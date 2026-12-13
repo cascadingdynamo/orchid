@@ -1,5 +1,5 @@
 import { commandName } from "../shell/command-name.js";
-import { globEscape, mayExpand, mayStartWith } from "../shell/glob.js";
+import { globEscape, mayExpand, mayStartWith, textSource } from "../shell/glob.js";
 import { readings, type OptionWord } from "../shell/options.js";
 
 /**
@@ -83,6 +83,6 @@ export function remotePath(word: string): string {
  * paths goes through it (test/authority/remote-word-sites.test.ts).
  */
 export function localPathWords(words: readonly string[], sources: readonly (string | undefined)[] = []): (word: string) => boolean {
-  const remote = remoteWords(words[0] ?? "", words.slice(1).map((text, k) => ({ text, source: sources[k + 1] ?? text })));
+  const remote = remoteWords(words[0] ?? "", words.slice(1).map((text, k) => ({ text, source: sources[k + 1] ?? textSource(text) })));
   return (word) => !remote.has(word);
 }

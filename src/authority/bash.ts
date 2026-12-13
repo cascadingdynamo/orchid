@@ -1,7 +1,7 @@
 import { existsSync, statSync, lstatSync } from "node:fs";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
-import { asFileAdvice, braceWords, globEscape, globUnescape, hasGlob, LIT, mayExpand, mayExpandPastTilde, mayStartWith, meetName, unmarked } from "../shell/glob.js";
+import { asFileAdvice, braceWords, globEscape, globUnescape, hasGlob, LIT, mayExpand, mayExpandPastTilde, mayStartWith, meetName, textSource, unmarked } from "../shell/glob.js";
 import { parseShell } from "../shell/shell.js";
 import { UNRESOLVED_BASE } from "../git/base-branch.js";
 import { ANY_VARIABLE, assignedVariables, driveRelativeWord, expandPath, expandWord, UNKNOWN, walkCommands, type Unsure, type Where } from "../shell/walk.js";
@@ -9,7 +9,7 @@ import { AGENT_MARKERS, OWNER_LABEL_VAR, SESSION_KEY_VAR } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { execOption, GIT_COMMANDS, gitSubcommand, lfsKind, parseGitArgs, type GitArgs } from "./git-args.js";
 import { gitLineProblems, isGit, mayRunGit, sandboxedMayRunGit, shellOfTmpScript, UNREADABLE } from "./git-line.js";
-import { inSessionTmp, lineTargets } from "../shell/write-target.js";
+import { inSessionTmp, lineTargets, sourceOf, writeTarget, type LineTargets } from "../shell/write-target.js";
 import { discoveredRepoProblem, namedRepoProblem, ownGitPlaces, PLANTED_ADVICE } from "./git-repo.js";
 import { protectedNames, protectedTopFiles, SETTINGS_NAME, shellWriteProblem } from "./paths.js";
 import { ownerDirection } from "./owner-files.js";
@@ -54,6 +54,8 @@ export interface ShellScope {
   linkFree?: boolean;
   /** What the other commands of the line may do to the disk (line-disk.ts); set per command by shellAuthorityProblem. */
   disk?: DiskView;
+  /** What the line makes known about its variables (write-target.ts lineTargets); set by shellDecision. */
+  targets?: LineTargets;
 }
 
 /**
@@ -904,7 +906,7 @@ function commandProblem(words: string[], at: Where, scope: ShellScope, dynamic?:
   const args = words.slice(1);
   // A word Orchid made (xargs' input) may be any name: a glob that is never matched on disk.
   const argWords: Arg[] = args.map((text, k) => {
-    const source = sources?.[k + 1] ?? text;
+    const source = sources?.[k + 1] ?? textSource(text);
     return dynamic?.[k + 1] && !mayExpand(source) ? { text, source: "*", made: true } : { text, source };
   });
   const hidden = optionMayHide(name, argWords);
@@ -958,8 +960,9 @@ function commandProblem(words: string[], at: Where, scope: ShellScope, dynamic?:
   // A word that names another host (`host:file`) is no file here, on any host: the callback refuses it (round 20, remote.ts).
   // A write on another host (`rsync src/ host:x`) is the callback's to refuse; a remote source lands here as its remote path's name (writes.ts).
   const local = localPathWords(words, [words[0] ?? "", ...argWords.map((a) => a.source)]);
-  for (const written of writes) {
-    if (scope.unseen && written.text === "<stdin>") continue;
+  for (const each of writes) {
+    if (scope.unseen && each.text === "<stdin>") continue;
+    const written = each.lands || each.contents || !scope.targets ? each : readOut(each, at.dir, scope.targets);
     if (!local(written.text) || (written.lands && !local(written.lands.target.text))) continue;
     // A move is written whole where what it moves may be a folder (writes.ts treeIf).
     const file = written.treeIf?.some((s) => folderNow(s, at.dir, scope) !== false) ? { ...written, tree: true } : written;
@@ -1030,13 +1033,25 @@ function namesLink(command: string, dir: string): boolean {
   return command.split(/[\s;&|()<>'"]+/).some((w) => /^(ln|rsync)$/.test(w) || (dir !== UNKNOWN && w !== "" && lstatSync(path.resolve(dir, w), { throwIfNoEntry: false })?.isSymbolicLink()));
 }
 
+/**
+ * A word a command writes, its variables read by the one write-target reader (#634): where the reader
+ * says one path, judged as that path written out; otherwise as written (a word holding a variable
+ * names a file Orchid can't see).
+ */
+function readOut<T extends { text: string; source: string }>(word: T, dir: string, line: LineTargets): T {
+  const t = mayExpand(word.source) ? writeTarget(word, dir, line) : undefined;
+  return t?.paths.length === 1 ? { ...word, text: t.paths[0]!, source: globEscape(t.paths[0]!) } : word;
+}
+
 function shellDecision(command: string, given: ShellScope): string[] {
   const out: string[] = [];
   const start = given.cwd ?? (given.kind === "worker" ? (given.worktree ?? UNKNOWN) : given.root);
   const unseen = given.sandboxed && given.kind === "worker" && !namesProtected(command, given);
   const scope: ShellScope = { ...given, unseen, linkFree: unseen && !namesLink(command, start) };
   const parsed = parseShell(command);
-  const tmp = given.sandboxed && given.kind === "worker" ? lineTargets(command, start) : undefined;
+  const targets = lineTargets(command, start);
+  scope.targets = targets;
+  const tmp = given.sandboxed && given.kind === "worker" ? targets : undefined;
   const git = tmp ? sandboxedMayRunGit(command, parsed, start, (w) => inSessionTmp(w, tmp)) : mayRunGit(command, parsed, start);
   if (git) out.push(...gitLineProblems(parsed, git, scope.sandboxed));
   if (!parsed.ok) return out.length ? out : [unreadableLine(parsed.error)];
@@ -1061,7 +1076,7 @@ function shellDecision(command: string, given: ShellScope): string[] {
       const view = line.redirect();
       if (!WRITE_OPS.has(r.op) || /^\/dev\/(null|stdout|stderr)$/.test(r.target.text)) return undefined;
       // bash writes a redirect to the one name its glob matches (`> R*` with only ROADMAP.md there): judged as every name it may be.
-      const target = { text: r.target.text, source: r.target.source ?? r.target.text };
+      const target = readOut({ text: r.target.text, source: sourceOf(r.target) }, at.dir, targets);
       const problem = writtenProblem(target, at.dir, { ...scope, disk: view });
       const said = problem ? `\`${r.op} ${r.target.text}\` writes a protected file: ${problem}` : undefined;
       if (said) out.push(view !== STEADY ? becauseOfLine(said, view, `${r.op} ${r.target.text}`, writtenProblem(target, at.dir, { ...scope, disk: STEADY })) : said);

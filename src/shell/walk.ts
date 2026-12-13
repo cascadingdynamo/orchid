@@ -4,11 +4,11 @@ import path from "node:path";
 import { LINE_BREAK } from "../text/lines.js";
 import { globStart, tryReal } from "../authority/real-path.js";
 import { parseGitArgs } from "../authority/git-args.js";
-import { braceWords, globEscape, globMatches, globUnescape, hasGlob, LIT, mayExpand, unmarked } from "./glob.js";
+import { braceWords, globEscape, globMatches, globUnescape, hasGlob, LIT, mayExpand, textSource, unmarked } from "./glob.js";
 import { commandName, isOrchid } from "./command-name.js";
 import { programName, readings } from "./options.js";
 import { parseShell, type Case, type Command, type List, type Pipeline, type Word } from "./shell.js";
-import { tmpdirPlace, type LineTargets } from "./write-target.js";
+import { firstExpansion, namesTmpdir, tmpdirPlace, type CdBefore, type LineTargets } from "./write-target.js";
 
 /**
  * Walks every simple command a shell command runs, for guards that look for one kind of command
@@ -41,6 +41,8 @@ export interface Where {
   cdpath?: boolean;
   /** What the line makes known about its variables (write-target.ts lineTargets, #617, #634): `cd "$TMPDIR/x"` lands where the reader says. */
   targets?: LineTargets;
+  /** The last cd, pushd or popd before here, as written, and the first part of its folder bash works out (a refusal names it, #634). */
+  lastCd?: CdBefore;
 }
 
 /** One word as the visitor sees it: its text, and whether it holds an expansion (its value is unknown). */
@@ -284,8 +286,8 @@ const FROM_STDIN: Arg = { text: "<stdin>", dynamic: true };
 const arg = (w: Word): Arg => ({ text: w.text, dynamic: w.expands || w.braces, pattern: w.pattern, source: w.source });
 
 /** A word's glob source; a word Orchid made (xargs' input) is read as written, its globs live. */
-const sourceOf = (a: Arg) => a.source ?? a.text;
-const clone = (at: Where): Where => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}), ...(at.targets ? { targets: at.targets } : {}) });
+const sourceOf = (a: Arg) => a.source ?? textSource(a.text);
+const clone = (at: Where): Where => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}), ...(at.targets ? { targets: at.targets } : {}), ...(at.lastCd ? { lastCd: at.lastCd } : {}) });
 
 /**
  * `patterns`: per word, whether bash expands a glob or `~` in it (unquoted); a word from a script
@@ -533,6 +535,11 @@ const a0 = (args: Arg[]) => cdOperands(args)?.[0];
 
 /** A `cd`, `pushd` or `popd`: moves `at`; true when it was one. */
 function moveDir(name: string, args: Arg[], at: Where): boolean {
+  if (["cd", "pushd", "popd"].includes(name)) {
+    const dyn = args.find((a) => a.dynamic && !(at.targets && tmpdirPlace(a, at.targets)));
+    const viaTmp = args.some((a) => namesTmpdir(a)) || (Boolean(at.lastCd?.viaTmp) && args.length > 0 && args.every((a) => !/^[/~]/.test(a.text) && a.text !== "-"));
+    at.lastCd = { shown: [name, ...args.map((a) => a.text)].join(" ").slice(0, 60), ...(dyn ? { expands: firstExpansion(dyn.source ?? textSource(dyn.text)) } : {}), ...(viaTmp ? { viaTmp } : {}) };
+  }
   const tmp = a0(args) && at.targets ? tmpdirPlace(a0(args)!, at.targets) : undefined;
   const named = (a: Arg | undefined) =>
     a === undefined

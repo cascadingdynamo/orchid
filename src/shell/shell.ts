@@ -123,10 +123,10 @@ function literal(w: Word, text: string): void {
   w.source += (ends ? LIT : "") + globEscape(text);
 }
 
-/** Appends unquoted text to a word, which bash may expand: as it is in both. */
+/** Appends unquoted text to a word, which bash may expand: as it is in both, a literal U+0001 (the glob mark) marked as literal itself (#648 review). */
 function bare(w: Word, text: string): void {
   w.text += text;
-  w.source += text;
+  w.source += text.replaceAll(LIT, LIT + LIT);
 }
 
 interface Heredoc {

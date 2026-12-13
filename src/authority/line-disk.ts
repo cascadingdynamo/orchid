@@ -1,7 +1,8 @@
 import { lstatSync } from "node:fs";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
-import { braceWords, globUnescape, mayExpand, unmarked } from "../shell/glob.js";
+import { braceWords, globEscape, globUnescape, mayExpand, unmarked } from "../shell/glob.js";
+import { lineTargets, sourceOf, writeTarget, type LineTargets } from "../shell/write-target.js";
 import { expandPath, UNKNOWN, walkCommands, type Where } from "../shell/walk.js";
 import { readOnlyProblem } from "../supervisor/readonly.js";
 import { linkText, pathKey, real, spellings, UnresolvablePath } from "./real-path.js";
@@ -223,7 +224,7 @@ function nameOf(word: Arg, dir: string, spelled = true): Name[] | undefined {
 /** The words of a command as the table reads them: a word Orchid made (xargs' input) may be any name. */
 export function argsOf(words: string[], dynamic: boolean[], sources: string[]): Arg[] {
   return words.slice(1).map((text, k) => {
-    const source = sources[k + 1] ?? text;
+    const source = sources[k + 1] ?? sourceOf({ text });
     return dynamic[k + 1] && !mayExpand(source) ? { text, source: "*", made: true } : { text, source };
   });
 }
@@ -244,7 +245,11 @@ export function diskEffect(words: string[], dir: string, dynamic: boolean[] = []
     const w = programWrites(name, args);
     if (typeof w === "string") return ANYWHERE;
     written = w;
-  } else return ANYWHERE;
+  } else {
+    // A program the table reads only in part (perl -i.bak) still says where it moves a file: a backup may be a link moved there.
+    const w = Object.hasOwn(WRITERS, name) ? programWrites(name, args) : [];
+    return typeof w !== "string" && w.some((x) => x.link) ? { ...ANYWHERE, linksAnywhere: true } : ANYWHERE;
+  }
   // Written from a folder Orchid can't place (find -execdir): any name, and a link anywhere if it makes one.
   if (written.some((w) => w.unplaced)) return { ...ANYWHERE, linksAnywhere: written.some((w) => w.link !== undefined) };
   const names: Name[] = [];
@@ -345,10 +350,15 @@ function plainFile(word: Arg, dir: string): boolean {
   }
 }
 
-/** A redirect's effect: the file it writes (never a link: bash writes through one that is there). */
-function redirectEffect(op: string, target: { text: string; source?: string }, dir: string): Effect {
+/**
+ * A redirect's effect: the file it writes (never a link: bash writes through one that is there). A word
+ * holding a variable is read by the one write-target reader (#634): where it says one path, that path.
+ */
+function redirectEffect(op: string, target: { text: string; source?: string }, dir: string, line: LineTargets): Effect {
   if (!WRITE_OPS.has(op) || DEVICES.test(target.text)) return NONE;
-  const n = nameOf({ text: target.text, source: target.source ?? target.text }, dir);
+  const source = sourceOf(target);
+  const t = mayExpand(source) ? writeTarget(target, dir, line) : undefined;
+  const n = nameOf(t?.paths.length === 1 ? { text: t.paths[0]!, source: globEscape(t.paths[0]!) } : { text: target.text, source }, dir);
   return n === undefined ? ANYWHERE : { ...NONE, names: n };
 }
 
@@ -385,6 +395,7 @@ export class LineDisk {
       this.events.push({ group, effect, text });
     };
     try {
+      const line = lineTargets(command, cwd);
       walkCommands<true>(
         command,
         cwd,
@@ -395,7 +406,7 @@ export class LineDisk {
         () => undefined as unknown as true,
         0,
         (r, at) => {
-          add(redirectEffect(r.op, { text: r.target.text, source: r.target.source }, at.dir), undefined, `${r.op} ${r.target.text}`);
+          add(redirectEffect(r.op, { text: r.target.text, source: r.target.source }, at.dir, line), undefined, `${r.op} ${r.target.text}`);
           return undefined;
         },
         undefined,
