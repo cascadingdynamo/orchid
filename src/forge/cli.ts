@@ -6,6 +6,7 @@ import { LINE_BREAK } from "../text/lines.js";
 import { urlAccepted } from "../git/remote-url.js";
 import { parseGitArgs } from "../authority/git-args.js";
 import { programPath } from "../fs/program.js";
+import { noAnswer } from "../process/deadline.js";
 
 /**
  * The one way Orchid reaches its forge (issue #80): every gh, glab and tea Orchid runs goes through
@@ -48,6 +49,24 @@ const exec = promisify(execFile);
 
 // By its absolute path (src/fs/program.ts): never a gh found in the folder it runs in (#237).
 export const execRunner: CliRunner = async (bin, args) => (await exec(programPath(bin), args, { maxBuffer: 20 * 1024 * 1024, env: forgeEnv(bin) })).stdout;
+
+/**
+ * execRunner with a deadline (#526): a CLI that has not answered in `ms` is stopped with SIGKILL
+ * (a stuck one may ignore SIGTERM) and the call fails with plain words naming it. The start path's
+ * forge calls run through this, so a stalled network or a stuck gh never holds the start.
+ */
+export const timedRunner =
+  (ms: number): CliRunner =>
+  async (bin, args) => {
+    try {
+      return (await exec(programPath(bin), args, { maxBuffer: 20 * 1024 * 1024, env: forgeEnv(bin), timeout: ms, killSignal: "SIGKILL" })).stdout;
+    } catch (err) {
+      // Stopped at the deadline: killed, with no exit code (too much output has a string code instead).
+      const e = err as { killed?: boolean; code?: unknown };
+      if (e.killed && typeof e.code !== "string") throw new Error(`${noAnswer(`${path.basename(bin)} ${args.join(" ")}`, ms)}; Orchid stopped it`);
+      throw err;
+    }
+  };
 
 /** A synchronous runner, as `orchid doctor`'s Shell (src/update/update.ts) is. */
 export interface SyncRunner {

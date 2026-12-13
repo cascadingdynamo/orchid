@@ -58,6 +58,7 @@ const ALLOWED: Record<string, string> = {
   "backup/snapshot.ts leased": `${OWN_STATE}: the roots whose backup.git lease this process holds now, added and dropped in the same call (withBackupLease); bgit refuses a write outside it`,
   "git/gate-read.ts settings": "the gate-read timeout, a setting tests shorten (setGateReadTimeout), not a remembered answer",
   "git/process.ts budgets": "the git and helper time budgets, settings tests shorten, not a remembered answer",
+  "process/deadline.ts startDeadline": "the start path's deadline (#526), a setting tests shorten, not a remembered answer",
   "git/process.ts gitsRun": `${OWN_STATE}: a count of the gits this process started`,
   "git/gate-read.ts shared": `${ONE_CALL}: the reads of one sharedReads call (one gate judgment, #662), dropped when it returns and as soon as any other git starts`,
   "git/process.ts watcher": "a hook tests set to count the gits Orchid starts; unset in Orchid itself",

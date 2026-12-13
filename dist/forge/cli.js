@@ -6,6 +6,7 @@ import { LINE_BREAK } from "../text/lines.js";
 import { urlAccepted } from "../git/remote-url.js";
 import { parseGitArgs } from "../authority/git-args.js";
 import { programPath } from "../fs/program.js";
+import { noAnswer } from "../process/deadline.js";
 // The supervisor removes every GitHub login variable from agent sessions (SECRET_VARS); a gh given
 // Orchid's token drops the others too, so it cannot fall back on a wider login.
 export { GITHUB_LOGIN_VARS, GITHUB_TOKEN_VAR };
@@ -29,6 +30,23 @@ export function forgeEnv(bin, env = process.env) {
 const exec = promisify(execFile);
 // By its absolute path (src/fs/program.ts): never a gh found in the folder it runs in (#237).
 export const execRunner = async (bin, args) => (await exec(programPath(bin), args, { maxBuffer: 20 * 1024 * 1024, env: forgeEnv(bin) })).stdout;
+/**
+ * execRunner with a deadline (#526): a CLI that has not answered in `ms` is stopped with SIGKILL
+ * (a stuck one may ignore SIGTERM) and the call fails with plain words naming it. The start path's
+ * forge calls run through this, so a stalled network or a stuck gh never holds the start.
+ */
+export const timedRunner = (ms) => async (bin, args) => {
+    try {
+        return (await exec(programPath(bin), args, { maxBuffer: 20 * 1024 * 1024, env: forgeEnv(bin), timeout: ms, killSignal: "SIGKILL" })).stdout;
+    }
+    catch (err) {
+        // Stopped at the deadline: killed, with no exit code (too much output has a string code instead).
+        const e = err;
+        if (e.killed && typeof e.code !== "string")
+            throw new Error(`${noAnswer(`${path.basename(bin)} ${args.join(" ")}`, ms)}; Orchid stopped it`);
+        throw err;
+    }
+};
 /** Run a forge CLI through a synchronous runner, with the same environment as execRunner. */
 export function runForgeSync(shell, bin, args, cwd, env = process.env) {
     return shell.run(bin, args, cwd, forgeEnv(bin, env));

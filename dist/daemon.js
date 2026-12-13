@@ -1,7 +1,9 @@
 import { billingKind } from "./supervisor/auth.js";
 import { SetupProblem } from "./setup/setup-problem.js";
 import { forgeProblem, projectForge, requireForge } from "./forge/forge.js";
+import { timedRunner } from "./forge/cli.js";
 import { verifiedBase } from "./authority/real-base.js";
+import { DeadlineError, startDeadlineMs, within } from "./process/deadline.js";
 import { baseOf, landsLocally, releaseGates, remoteOf } from "./streams/merge.js";
 import { retryUnclosed } from "./streams/verify.js";
 import { awaitingMerge } from "./streams/next.js";
@@ -393,6 +395,22 @@ export async function startDaemon(options) {
             keepBase(entry.root, base);
             holdBase(entry.root, base.branch);
         }
+        // Discord first, with a deadline (#526): a login or ready event that never comes starts Orchid
+        // without Discord, as --no-discord would, and says why, never a hang. Any other failure stops
+        // the start as before. The client is idempotent, so each bot's connect below finds it done.
+        if (options.chat) {
+            const chat = options.chat;
+            try {
+                await within(chat.client.connect(), startDeadlineMs(), "Discord (login and ready)");
+            }
+            catch (err) {
+                if (!(err instanceof DeadlineError))
+                    throw err;
+                log(`Starting without Discord: ${err.message}. Alerts and questions come to this terminal; restart Orchid to try Discord again.`);
+                void chat.client.disconnect().catch(() => undefined);
+                options = { ...options, chat: undefined };
+            }
+        }
         for (const [i, entry] of options.projects.entries()) {
             if (skipped.has(entry.root))
                 continue;
@@ -553,9 +571,11 @@ export async function startDaemon(options) {
                 // Main's head from the forge, verified before the orchestrator's place is made from it (#89).
                 if (config.github?.repo || config.forge) {
                     try {
-                        const forge = options.forge ? options.forge(entry.root) : projectForge(entry.root, config);
-                        if (forge)
-                            await verifiedBase(entry.root, config, forge.pulls(), project.ledger);
+                        // With a deadline (#526): a forge that does not answer leaves main unverified, and the start goes on.
+                        const forge = options.forge ? options.forge(entry.root) : projectForge(entry.root, config, timedRunner(startDeadlineMs()));
+                        const base = forge ? await verifiedBase(entry.root, config, forge.pulls(), project.ledger) : undefined;
+                        if (base && "problem" in base)
+                            log(`[${entry.name}] ${base.problem}`);
                     }
                     catch (err) {
                         log(`[${entry.name}] could not verify main with the forge: ${err.message}`);
