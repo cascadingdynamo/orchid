@@ -56,7 +56,9 @@ function bgit(root, args, extra = {}, input, run = execGit) {
     for (const [k, v] of Object.entries(process.env))
         if (!k.startsWith("GIT_"))
             env[k] = v;
-    return run(args, {
+    // Every snapshot index gets git's checksum (its cache key, stampIndexFile) and stays one file (the
+    // scratch copy takes only it), whatever the owner's global config says (feature.manyFiles, index.skipHash, core.splitIndex).
+    return run(["-c", "index.skipHash=false", "-c", "core.splitIndex=false", ...args], {
         cwd: root,
         encoding: "utf8",
         stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
@@ -340,7 +342,8 @@ function snapshotLocked(root, worktree, options) {
         }
     };
     // The index is only a cache of file stats: it is made again from the files when it names objects a
-    // failed snapshot left behind (would fail every snapshot from now on), and when write-tree failed
+    // failed snapshot left behind (would fail every snapshot from now on), when git cannot read it at
+    // all (unreadableIndex, whichever read fails first), and when write-tree failed
     // WRITE_TREE_RETRIES times running for any other reason (a damaged index would not mend by itself
     // before the daily prune). Any other failure would come back the same, and rehashing every file
     // each time would not mend it.
@@ -357,7 +360,7 @@ function snapshotLocked(root, worktree, options) {
         rmSync(failsFile, { force: true });
     }
     catch (err) {
-        if (missingObject(err)) {
+        if (missingObject(err) || unreadableIndex(err)) {
             ({ tree, skipped } = remake());
         }
         else if (err?.[AT_WRITE_TREE]) {
@@ -423,14 +426,50 @@ export function failureCategory(err) {
         return "index-write";
     return "other";
 }
+/**
+ * Whether a git failure says the snapshot index itself cannot be read (corrupt, a format this git
+ * does not know, a split index whose shared half is gone, #667 review). Any read of it can be the
+ * first to fail (the gitlink check is), and it would fail the same way every time: it is made again.
+ */
+function unreadableIndex(err) {
+    const e = err;
+    return /index file open failed|index file corrupt|bad signature 0x|bad index file sha1 signature|bad index version|index file smaller than expected|index uses \S+ extension, which we do not understand/.test(`${e?.message ?? ""}\n${e?.stderr ?? ""}`);
+}
 /** Whether a git failure says an object is missing (an index naming one: `invalid object <mode> <id> for <path>`). */
 function missingObject(err) {
     const e = err;
     return /\binvalid object [0-7]+ [0-9a-f]{40,64}\b|\bunable to read [0-9a-f]{40,64}\b|\bmissing (?:blob|tree) [0-9a-f]{40,64}\b/.test(`${e?.message ?? ""}\n${e?.stderr ?? ""}`);
 }
-/** The tree of a snapshot index: write-tree, or its last answer while the index file is unchanged (see indexTrees). */
+/**
+ * The tree of a snapshot index: write-tree, or its last answer while the index file is unchanged (see indexTrees).
+ * Apple Git 2.54 trusts the index's cached trees without checking their objects are there: with the
+ * root tree gone it prints its id and exits 0 (#667), so a lost snapshot would never be stored
+ * again. The root tree is checked (a file stat while it is loose, as a tree just written is; one
+ * `cat-file` once it is packed), and when it is missing the trees are built again from the entries:
+ * `--ignore-cache-tree`, hidden in git ("only useful for debugging") and kept here on purpose. Not
+ * on every run: on a 50,000-file place with loose objects it took 320 ms against 28 ms.
+ * shortcut: on Apple's git a cached subtree or blob whose object alone is gone (its root still
+ * there) is not caught; gc never leaves that (a root keeps all it names), only damage by hand or an
+ * unclean shutdown (git syncs no loose object by default) could. Upgrade if one is ever seen.
+ */
 function indexTree(root, index) {
-    return indexTrees.get(index, () => stampIndexFile(index), () => bgit(root, ["write-tree"], { GIT_INDEX_FILE: index }));
+    return indexTrees.get(index, () => stampIndexFile(index), () => {
+        const env = { GIT_INDEX_FILE: index };
+        const tree = bgit(root, ["write-tree"], env);
+        return treeStored(root, tree) ? tree : bgit(root, ["write-tree", "--ignore-cache-tree"], env);
+    });
+}
+/** Whether backup.git holds the tree `tree`: its loose file, else asked of git (packed). */
+function treeStored(root, tree) {
+    if (existsSync(path.join(backupDir(root), "objects", tree.slice(0, 2), tree.slice(2))))
+        return true;
+    try {
+        bgit(root, ["cat-file", "-e", `${tree}^{tree}`]);
+        return true;
+    }
+    catch {
+        return false;
+    }
 }
 /**
  * A scratch git folder for one snapshot's reads of a place (#537 re-review): a bare repository
@@ -808,9 +847,10 @@ export function currentTips(root) {
  *   feeds saveTips and currentTips: what backup.git keeps, and the tips an undo point records
  *   (src/authority/undo.ts). Never a permission check: the head the destructive-command checks use
  *   is read fresh for each command (src/supervisor/sandboxing.ts).
- * - `indexTrees`: the tree `write-tree` gave for a snapshot index, against the index file (size,
- *   mtime, inode and git's own checksum at its end). `add -A` runs whenever ls-files sees a change
- *   and rewrites the index then, so an unchanged stamp means the same tree. Dropped, with the
+ * - `indexTrees`: the tree `write-tree` gave for a snapshot index, against the index file's content
+ *   (its size and git's own checksum at its end; not its stat data, which a git that rewrites the
+ *   same bytes changes on every run, #667). `add -A` runs whenever ls-files sees a change and
+ *   rewrites the index then, so an unchanged stamp means the same tree. Dropped, with the
  *   indexes themselves, when pruneBackups lets git delete objects.
  * - `gitlinkFree`: a snapshot index found to hold no gitlink and nothing of `.orchid/` (dropUnkept), against the same stamp.
  *   Only a write changes what an index holds, and every write changes the stamp; one that dropped
