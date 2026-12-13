@@ -1,5 +1,6 @@
 import { actionLabel } from "../ledger/owner-actions.js";
 import { SETTING_HELD_POST, SETTING_MERGE_POST, SETTING_REMINDED } from "../owner/waiting.js";
+import { LAND_APPROVED_PREFIX } from "../streams/local-land.js";
 import { blockedReason } from "../streams/worker-status.js";
 import { LINE_BREAK } from "../text/lines.js";
 export { SETTING_HELD_POST, SETTING_MERGE_POST, SETTING_REMINDED };
@@ -46,7 +47,8 @@ export function waitingItems(entries, ledger, links, inboxId, orchestratorId, al
             const unblocks = "its slot, and streams that wait for it";
             if (e.stream.held) {
                 const alert = ledger.getSetting(SETTING_HELD_POST(e.stream.id));
-                return [{ key: e.key, action: `**${e.stream.name}** is not merged yet: ${short(e.stream.held)}`, where: alert ? links.message("its alert", alertsId, alert) : "#alerts", unblocks, overdue: false, since: e.since }];
+                // Its #alerts post (a ✅'d merge held on the owner), else Discord's post saying it can't merge yet.
+                return [{ key: e.key, action: `**${e.stream.name}** is not merged yet: ${e.stream.held}`, where: alert ? links.message("its alert", alertsId, alert) : post ? links.message("its post", orchestratorId, post) : ledger.getSetting(`${LAND_APPROVED_PREFIX}${e.stream.id}`) ? "#alerts" : "#orchestrator", unblocks, overdue: false, since: e.since }];
             }
             // Only a post with a ✅ shortcut is one to react to.
             if (post && ledger.getSetting(`react:${post}`))

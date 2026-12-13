@@ -167,14 +167,14 @@ export function landLocally(env, stream, sha) {
     if (!busy.ok)
         return unread(busy);
     if (busy.out)
-        return held("owner", `You are in the middle of a Git ${busy.out}. Finish or abort it; Orchid then merges on its own.`);
+        return held("owner", `You are in the middle of a Git ${busy.out}. Finish or abort it; Orchid retries the merge on its next landing check while it runs.`);
     // Its checks ran on an older main: main goes in and they run again before it lands (#622).
     const behind = mainFirst(ledger, root, stream, sha, before);
     if (behind)
         return held(behind.queued ? "orchid" : "stream", behind.text);
     const review = preMergeHold(ledger, root, config, stream, { headSha: sha, baseSha: before });
     if (review)
-        return held(review.kind === "findings" ? "stream" : "orchid", review.text);
+        return held(review.kind === "findings" ? "stream" : review.kind === "owner" ? "owner" : "orchid", review.text);
     const guarded = protectedHold(ledger, root, config, stream, { headSha: sha, baseSha: before });
     // Its question is the owner's one notice.
     if (guarded.hold)
