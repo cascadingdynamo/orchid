@@ -441,7 +441,7 @@ describe("the rest of the first-run path (#489)", () => {
     // No line is said twice (the ✗ line above and the list), and doctor is named at most once.
     const lines = text.split("\n").filter((l) => l.trim());
     expect(lines.filter((l, i) => lines.indexOf(l) !== i)).toEqual([]);
-    for (const [, said] of text.matchAll(/^(?:✗ [^:]+: |    fix: )(.+)$/gm)) expect(text.split(said).length).toBe(2);
+    for (const [, said] of text.matchAll(/^(?:✗ [^:]+: |    fix: )(.+)$/gm)) expect(text.split(said!).length).toBe(2);
     expect(text.split("orchid doctor").length).toBeLessThanOrEqual(2);
     plainOnly(text);
   });
