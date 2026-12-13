@@ -278,12 +278,12 @@ describe("everyday lines through both checks, sandboxed (#598, #599)", () => {
     };
     // The refused line, words its advice says, and the line that advice gives.
     const cases: [string, string, string][] = [
-      ['f=a.ts; printf x > "$f"', 'write under `"$TMPDIR/"`', 'printf x > "$TMPDIR/m/a.ts"'],
-      ["mkdir -p sub/d && cd sub/d && cat > a.md <<'E'\nx\nE\ncat > b.md <<'E'\ny\nE", "Name it from your worktree (`sub/<name>`)", "mkdir -p sub/d && cat > sub/d/b.md <<'E'\ny\nE"],
-      ['cd "$TMPDIR"; printf x > u.txt', "join it to its `cd` with &&", 'cd "$TMPDIR" && printf x > u.txt'],
-      ['cd "$(echo sub)" && cp a.ts b.ts', 'or as `"$TMPDIR/<name>"`', 'cp a.ts "$TMPDIR/b.ts"'],
+      ['f=a.ts; printf x > "$f"', '`$f` in `$f` is known only when the line runs. Write the name out: from your worktree (`sub/<name>`), or as `"$TMPDIR/<name>"`', 'f=a.ts; printf x > "$TMPDIR/a.ts"'],
+      ["mkdir -p sub/d && cd sub/d && cat > a.md <<'E'\nx\nE\ncat > b.md <<'E'\ny\nE", "A `cd` before it (`cd sub/d`) may fail, and the shell then stays where it was. To run it, join it to that `cd` with &&", "mkdir -p sub/d && cd sub/d && cat > b.md <<'E'\ny\nE"],
+      ['cd "$TMPDIR"; printf x > u.txt', "join it to that `cd` with &&", 'cd "$TMPDIR" && printf x > u.txt'],
+      ['cd "$(echo sub)" && cp a.ts b.ts', "write its folder out and join the write to it with &&", "cd sub && cp a.ts b.ts"],
       // The mktemp folder form is no longer advised (#648 scope cut): a write into it is followed on a redirect only.
-      ['export PATH="$PWD/bin:$PATH"; printf x > "$TMPDIR/a"', "as its own command, then write to", 'printf x > "$TMPDIR/a"'],
+      ['export PATH="$PWD/bin:$PATH"; printf x > "$TMPDIR/a"', "as its own command; this line's write then runs as written", 'printf x > "$TMPDIR/a"'],
       ["rm -f *.log", "name them: `rm a.log b.log`", "rm a.log b.log"],
       ["cp -t out a.ts", "with the folder last", "cp a.ts out/"],
       ["echo x | tee a.ts", "`tee -a`", "echo x | tee -a a.ts"],

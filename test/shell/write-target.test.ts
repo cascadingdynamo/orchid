@@ -43,14 +43,22 @@ describe("one write-target reader (#634)", () => {
     expect(lineTargets(`sed -n 's|a|'"$TMPDIR"'|p' -- x.py > "$TMPDIR/t"`, START).tmpdirKnown).toBe(true);
     expect(lineTargets(`sed -n 's|a|'"$X"'|p' -- x.py > "$TMPDIR/t"`, START).tmpdirKnown).toBe(false);
     expect(writeTarget({ text: "~/a", source: "~/a" }, START)).toEqual({ paths: [path.join(homedir(), "a")] });
+    // `~+` is $PWD, which the line may set: not read. A U+0001 in a text-only word is a letter, not the glob mark (cut review 1).
+    expect(writeTarget({ text: "~+/a", source: "~+/a" }, START)).toBeUndefined();
+    expect(writeTarget({ text: "n\u0001.md" }, START)).toEqual({ paths: [`${START}${path.sep}n\u0001.md`] });
+    // Text only, a glob may be bash's: never read as one name (cut review 1, `bash $TMPDIR/*`).
+    expect(inSessionTmp("$TMPDIR/*", lineTargets("bash $TMPDIR/*", START, "/t/own"))).toBe(false);
   });
 
   it("names the command that stops Orchid trusting $TMPDIR, in walk order", () => {
     const cases: [string, string, number][] = [
       ['export PATH="$PWD/bin:$PATH"; printf x > "$TMPDIR/a"', "sets PATH", 0],
-      ['TMPDIR=src; printf x > "$TMPDIR/a"', "sets TMPDIR", 0],
+      // A bare assignment is no command the walk visits (-1): the next command is not blamed for it (cut review 1, A3).
+      ['TMPDIR=src; printf x > "$TMPDIR/a"', "sets TMPDIR", -1],
       ['printf x > R.md; mv README.md R.md; printf x > "$TMPDIR/a"', "may make or move a link", 1],
-      ['source x.sh; printf x > "$TMPDIR/a"', "may change what a command runs", 0],
+      ['source x.sh; printf x > "$TMPDIR/a"', "may change what a command runs or where the shell is", 0],
+      // A prefix is blamed as itself, not as the program it is set for.
+      ['PATH=/x printf x > "$TMPDIR/a"', "sets PATH for `printf x`", 0],
     ];
     for (const [line, why, seq] of cases) {
       const d = lineTargets(line, START).distrust;
@@ -93,18 +101,16 @@ describe("no other module reads a write target on its own (#634)", () => {
   it("every module that judges where a redirect lands reads it through writeTarget", () => {
     // A check of a write redirect (`WRITE_OPS.has(r.op)`, `WRITES.has(...)`, `r.op.includes(">")`, `r.op !== ">"`).
     const judges = /WRITE_OPS\.has\(|WRITES\.has\(|r\.op\.includes\(">"\)|r\.op !== ">"/;
-    /**
-     * [file, why it doesn't]: these two read a redirect's literal name glob-aware (every name a glob may match),
-     * which writeTarget doesn't, and follow no variable (the guard above holds them to that). Following one
-     * there is #665, which would route them here.
-     */
-    const globAware: [string, string][] = [
-      ["src/authority/bash.ts", "the hook's protected-path check (writtenProblem) judges every name a glob may match"],
-      ["src/authority/line-disk.ts", "the line's disk view (nameOf) records every name a glob may match"],
-    ];
     const files = sources.filter((f) => judges.test(readFileSync(path.join(root, f), "utf8")));
     expect(files.length).toBeGreaterThanOrEqual(5);
-    for (const f of files.filter((f) => !globAware.some(([g]) => g === f))) expect(readFileSync(path.join(root, f), "utf8"), f).toMatch(/\bwriteTarget\(/);
-    for (const [f] of globAware) expect(files, f).toContain(f);
+    // No exemption (#648 controller decision): once #665 widens following, a check outside the reader would silently not follow.
+    for (const f of files) expect(readFileSync(path.join(root, f), "utf8"), f).toMatch(/\bwriteTarget\(/);
+  });
+
+  it("every fallback from a word's text to its glob source keeps a U+0001 in it a letter (textSource)", () => {
+    // `x.source ?? x.text`, `sources[k] ?? text`: a text read as a glob source as it is, where globUnescape then drops a U+0001 (cut review 1).
+    const fallback = /(?:source|sources\??\.?\[[^\]]*\])\s*\?\?\s*(?!textSource\(|sourceOf\(|globEscape\()[\w.]*\b(?:text|a|w|x|word)\b(?!\s*\(|\.source)/;
+    const found = sources.flatMap((f) => lines(f).filter(({ l }) => fallback.test(l)).map(({ at, l }) => `${at}: ${l.trim()}`));
+    expect(found).toEqual([]);
   });
 });
