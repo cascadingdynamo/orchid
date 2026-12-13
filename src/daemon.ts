@@ -25,7 +25,7 @@ import type { PushNotifier } from "./discord/notify.js";
 import { mainRepoRoot } from "./git/worktrees.js";
 import { Project, projectPaths } from "./ledger/project.js";
 import { PidSessionProbe } from "./ledger/reconcile.js";
-import { clearSupervisorLock, ensureSupervisorLock, forgetAllSessions, OWNER, OWNER_LABEL_VAR, SESSION_KEY_VAR, writeSupervisorLock } from "./authority/index.js";
+import { clearSupervisorLock, ensureSupervisorLock, forgetAllSessions, OWNER, OWNER_LABEL_VAR, SESSION_KEY_VAR, supervision, writeSupervisorLock } from "./authority/index.js";
 import { ownerInteraction } from "./authority/applied.js";
 import { agentSocketPath, serveAgents, SOCKET_VAR, type AgentServer } from "./daemon/rpc.js";
 import { agentCliHandler } from "./daemon/agent-call.js";
@@ -447,9 +447,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       mkdirSync(path.join(entry.root, ".orchid"), { recursive: true });
       const dbFile = projectPaths(entry.root).db;
       const claimLedger = new Ledger(dbFile, { root: entry.root, actor: "supervisor" });
-      let claim: ReturnType<typeof claimDaemon>;
+      // A daemon from before the claim row names itself only in supervisor.json: beside one, refuse too.
+      const lock = supervision(path.join(entry.root, ".orchid"));
+      let claim: ReturnType<typeof claimDaemon> | { other: { pid: number } };
       try {
-        claim = claimDaemon(claimLedger);
+        claim = lock.running && lock.pid > 0 && lock.pid !== process.pid ? { other: lock } : claimDaemon(claimLedger);
       } finally {
         claimLedger.close();
       }

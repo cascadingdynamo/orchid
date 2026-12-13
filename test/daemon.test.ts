@@ -13,6 +13,8 @@ import { spawn } from "node:child_process";
 import { DAEMON_CLAIM } from "../src/authority/daemon-claim.js";
 import { processStart } from "../src/fs/process-holder.js";
 import os from "node:os";
+import { writeSupervisorLock } from "../src/authority/index.js";
+import { osProcessProbe } from "../src/jobs/queue.js";
 
 const OWNER = "owner-1";
 
@@ -228,7 +230,7 @@ describe("daemon", () => {
       claim.setSetting(DAEMON_CLAIM, JSON.stringify({ pid: other.pid!, host: os.hostname(), start: processStart(other.pid!) ?? "", token: "ab12" }));
       claim.close();
       await expect(startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} })).rejects.toThrow(
-        `Another Orchid daemon (pid ${other.pid}) already supervises this project; a second one would end the agents it runs. To stop it, press Ctrl+C in the terminal running it (pid ${other.pid}).`,
+        `Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, press Ctrl+C in the terminal running it (pid ${other.pid}).`,
       );
       const look = testLedger(db);
       expect(look.getAgent("old")!.status).toBe("running");
@@ -252,6 +254,30 @@ describe("daemon", () => {
     const after = testLedger(db);
     expect(after.getSetting(DAEMON_CLAIM)).toBeUndefined();
     after.close();
+  });
+
+  it("refuses beside a live daemon from before the claim row, named only in supervisor.json; a stale supervisor.json does not block (#274)", async () => {
+    const a = tempRepo();
+    const runner = new FakeSessionRunner();
+    await (await startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} })).stop();
+    const orchidDir = path.join(a, ".orchid");
+    const other = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+    const exited = new Promise((r) => other.once("exit", r));
+    try {
+      writeSupervisorLock(orchidDir, { pid: other.pid!, token: osProcessProbe.startToken(other.pid!) ?? null, discord: false, at: new Date().toISOString() });
+      await expect(startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} })).rejects.toThrow(
+        `Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, press Ctrl+C in the terminal running it (pid ${other.pid}).`,
+      );
+      const look = testLedger(path.join(orchidDir, "orchid.db"));
+      expect(look.getSetting(DAEMON_CLAIM)).toBeUndefined();
+      look.close();
+    } finally {
+      other.kill();
+      await exited;
+    }
+    // The counterpart: the same lock, its process gone, is stale and this start goes ahead.
+    const daemon = await startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} });
+    await daemon.stop();
   });
 
   // Guard for the class "one event announced by two writers" (#541): a paused start says the resume steps once.

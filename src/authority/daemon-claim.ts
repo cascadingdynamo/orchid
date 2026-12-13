@@ -27,11 +27,15 @@ export function claimHolder(ledger: Ledger): Holder | undefined {
   return liveOther(read(ledger));
 }
 
-/** Claim the project for this process: the row written (`mine`, for releaseDaemonClaim), or the live daemon that holds it. */
-export function claimDaemon(ledger: Ledger): { mine: string } | { other: Holder } {
+/**
+ * Claim the project for this process: the row written (`mine`, for releaseDaemonClaim), or the live daemon that holds it.
+ * `afterRead` is a test hook, run between the read and the write, so a test can hold racing claimers there.
+ */
+export function claimDaemon(ledger: Ledger, afterRead?: () => void): { mine: string } | { other: Holder } {
   return ledger.db
     .transaction((): { mine: string } | { other: Holder } => {
       const other = liveOther(read(ledger));
+      afterRead?.();
       if (other) return { other };
       const mine = JSON.stringify(ownHolder());
       ledger.db.prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(DAEMON_CLAIM, mine);
@@ -51,8 +55,8 @@ export function releaseDaemonClaim(dbFile: string, mine: string): void {
 }
 
 /** What to tell the owner when `other` holds the project, with how to stop it. */
-export function otherDaemonProblem(other: Holder, view: ProcessView = osProcessView): string {
+export function otherDaemonProblem(other: Pick<Holder, "pid">, view: ProcessView = osProcessView): string {
   const cgroup = view.linux ? view.cgroup(other.pid) : undefined;
   const stop = isServiceCgroup(cgroup) ? `run \`systemctl --user stop ${cgroup.split("/").pop()}\`` : `press Ctrl+C in the terminal running it (pid ${other.pid})`;
-  return `Another Orchid daemon (pid ${other.pid}) already supervises this project; a second one would end the agents it runs. To stop it, ${stop}.`;
+  return `Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, ${stop}.`;
 }

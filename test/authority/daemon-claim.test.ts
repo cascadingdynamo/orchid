@@ -17,18 +17,22 @@ const view = (cgroup: string): ProcessView => ({ linux: true, self: () => 1, par
 
 /**
  * A child that, once `go` exists, claims the project on the ledger at `file`, prints won or lost,
- * and stays alive until `done` exists (a winner must be live while the others check).
+ * and stays alive until `done` exists (a winner must be live while the others check). Between its
+ * read and its write it marks `read-<n>` in the folder of `go` and waits up to 300 ms for all `of`
+ * claimers to have read: claims that are not one transaction then all read before any writes, every run.
  */
-function claimer(file: string, go: string, done: string): { ready: Promise<void>; out: Promise<string>; exited: Promise<number> } {
+function claimer(file: string, go: string, done: string, n: number, of: number): { ready: Promise<void>; out: Promise<string>; exited: Promise<number> } {
   const script = path.join(tempDir(), "claim.ts");
   const wait = `const until = (f: string) => { while (!existsSync(f)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); };`;
   writeFileSync(
     script,
-    `import { existsSync } from "node:fs";\nimport { Ledger } from ${JSON.stringify(LEDGER_MODULE)};\nimport { claimDaemon } from ${JSON.stringify(CLAIM_MODULE)};\n${wait}\n` +
-      `const [file, go, done] = process.argv.slice(2) as [string, string, string];\nconst ledger = new Ledger(file);\nconsole.log("ready");\nuntil(go);\n` +
-      `console.log("other" in claimDaemon(ledger) ? "lost" : "won");\nuntil(done);\nledger.close();\n`,
+    `import { existsSync, writeFileSync } from "node:fs";\nimport path from "node:path";\nimport { Ledger } from ${JSON.stringify(LEDGER_MODULE)};\nimport { claimDaemon } from ${JSON.stringify(CLAIM_MODULE)};\n${wait}\n` +
+      `const [file, go, done, n, of] = process.argv.slice(2) as [string, string, string, string, string];\nconst dir = path.dirname(go);\nconst ledger = new Ledger(file);\nconsole.log("ready");\nuntil(go);\n` +
+      `const allRead = () => Array.from({ length: Number(of) }, (_, i) => path.join(dir, "read-" + i)).every((f) => existsSync(f));\n` +
+      `const hook = () => { writeFileSync(path.join(dir, "read-" + n), ""); const end = Date.now() + 300; while (!allRead() && Date.now() < end) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); };\n` +
+      `console.log("other" in claimDaemon(ledger, hook) ? "lost" : "won");\nuntil(done);\nledger.close();\n`,
   );
-  const child = spawn(process.execPath, [TSX, script, file, go, done], { stdio: ["ignore", "pipe", "ignore"] });
+  const child = spawn(process.execPath, [TSX, script, file, go, done, String(n), String(of)], { stdio: ["ignore", "pipe", "ignore"] });
   let text = "";
   let readyNow = () => {};
   const ready = new Promise<void>((resolve) => (readyNow = resolve));
@@ -55,7 +59,7 @@ describe("one daemon claims a project, in one ledger write transaction (#274)", 
       seed.close();
       const go = path.join(dir, "go");
       const done = path.join(dir, "done");
-      const kids = Array.from({ length: 4 }, () => claimer(file, go, done));
+      const kids = Array.from({ length: 4 }, (_, n) => claimer(file, go, done, n, 4));
       // Every child is ready before any claims, so the claims race.
       await Promise.all(kids.map((k) => k.ready));
       writeFileSync(go, "");
@@ -92,8 +96,10 @@ describe("one daemon claims a project, in one ledger write transaction (#274)", 
   it("says how to stop the other daemon: systemctl for a service, Ctrl+C for a terminal", () => {
     const h = { pid: 4242, host: os.hostname(), start: "", token: "ab" };
     expect(otherDaemonProblem(h, view("/user.slice/user-1000.slice/user@1000.service/app.slice/orchid.service"))).toBe(
-      "Another Orchid daemon (pid 4242) already supervises this project; a second one would end the agents it runs. To stop it, run `systemctl --user stop orchid.service`.",
+      "Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, run `systemctl --user stop orchid.service`.",
     );
-    expect(otherDaemonProblem(h, view("/user.slice/user-1000.slice/session-3.scope"))).toMatch(/To stop it, press Ctrl\+C in the terminal running it \(pid 4242\)\.$/);
+    expect(otherDaemonProblem(h, view("/user.slice/user-1000.slice/session-3.scope"))).toBe(
+      "Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, press Ctrl+C in the terminal running it (pid 4242).",
+    );
   });
 });

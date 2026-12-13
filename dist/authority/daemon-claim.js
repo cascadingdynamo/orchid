@@ -21,11 +21,15 @@ const read = (ledger) => ledger.db.prepare("SELECT value FROM kv WHERE key = ?")
 export function claimHolder(ledger) {
     return liveOther(read(ledger));
 }
-/** Claim the project for this process: the row written (`mine`, for releaseDaemonClaim), or the live daemon that holds it. */
-export function claimDaemon(ledger) {
+/**
+ * Claim the project for this process: the row written (`mine`, for releaseDaemonClaim), or the live daemon that holds it.
+ * `afterRead` is a test hook, run between the read and the write, so a test can hold racing claimers there.
+ */
+export function claimDaemon(ledger, afterRead) {
     return ledger.db
         .transaction(() => {
         const other = liveOther(read(ledger));
+        afterRead?.();
         if (other)
             return { other };
         const mine = JSON.stringify(ownHolder());
@@ -48,5 +52,5 @@ export function releaseDaemonClaim(dbFile, mine) {
 export function otherDaemonProblem(other, view = osProcessView) {
     const cgroup = view.linux ? view.cgroup(other.pid) : undefined;
     const stop = isServiceCgroup(cgroup) ? `run \`systemctl --user stop ${cgroup.split("/").pop()}\`` : `press Ctrl+C in the terminal running it (pid ${other.pid})`;
-    return `Another Orchid daemon (pid ${other.pid}) already supervises this project; a second one would end the agents it runs. To stop it, ${stop}.`;
+    return `Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, ${stop}.`;
 }
