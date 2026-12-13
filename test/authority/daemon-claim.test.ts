@@ -93,10 +93,14 @@ describe("one daemon claims a project, in one ledger write transaction (#274)", 
     ledger.close();
   });
 
-  it("says how to stop the other daemon: systemctl for a service, Ctrl+C for a terminal", () => {
+  it("says how to stop the other daemon: systemctl --user for a user unit, sudo systemctl for a system unit, Ctrl+C for a terminal", () => {
     const h = { pid: 4242, host: os.hostname(), start: "", token: "ab" };
     expect(otherDaemonProblem(h, view("/user.slice/user-1000.slice/user@1000.service/app.slice/orchid.service"))).toBe(
       "Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, run `systemctl --user stop orchid.service`.",
+    );
+    // A system unit (as on a CI runner, where every process is in the runner's service) is not stopped with --user.
+    expect(otherDaemonProblem(h, view("/system.slice/orchid.service"))).toBe(
+      "Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, run `sudo systemctl stop orchid.service`.",
     );
     expect(otherDaemonProblem(h, view("/user.slice/user-1000.slice/session-3.scope"))).toBe(
       "Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, press Ctrl+C in the terminal running it (pid 4242).",

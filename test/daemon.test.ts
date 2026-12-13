@@ -10,7 +10,7 @@ import { Account, accountFromEnv } from "../src/streams/account.js";
 import { usageReadings, type SavedReading } from "../src/streams/usage.js";
 import { tempDir, tempRepo, testLedger } from "./helpers.js";
 import { spawn } from "node:child_process";
-import { DAEMON_CLAIM } from "../src/authority/daemon-claim.js";
+import { DAEMON_CLAIM, otherDaemonProblem } from "../src/authority/daemon-claim.js";
 import { processStart } from "../src/fs/process-holder.js";
 import os from "node:os";
 import { writeSupervisorLock } from "../src/authority/index.js";
@@ -230,7 +230,8 @@ describe("daemon", () => {
       claim.setSetting(DAEMON_CLAIM, JSON.stringify({ pid: other.pid!, host: os.hostname(), start: processStart(other.pid!) ?? "", token: "ab12" }));
       claim.close();
       await expect(startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} })).rejects.toThrow(
-        `Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, press Ctrl+C in the terminal running it (pid ${other.pid}).`,
+        // How to stop it depends on where the test runs (a CI runner's processes are in its service); its wording is tested in test/authority/daemon-claim.test.ts.
+        otherDaemonProblem({ pid: other.pid! }),
       );
       const look = testLedger(db);
       expect(look.getAgent("old")!.status).toBe("running");
@@ -266,7 +267,8 @@ describe("daemon", () => {
     try {
       writeSupervisorLock(orchidDir, { pid: other.pid!, token: osProcessProbe.startToken(other.pid!) ?? null, discord: false, at: new Date().toISOString() });
       await expect(startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} })).rejects.toThrow(
-        `Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, press Ctrl+C in the terminal running it (pid ${other.pid}).`,
+        // How to stop it depends on where the test runs (a CI runner's processes are in its service); its wording is tested in test/authority/daemon-claim.test.ts.
+        otherDaemonProblem({ pid: other.pid! }),
       );
       const look = testLedger(path.join(orchidDir, "orchid.db"));
       expect(look.getSetting(DAEMON_CLAIM)).toBeUndefined();

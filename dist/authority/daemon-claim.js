@@ -51,6 +51,9 @@ export function releaseDaemonClaim(dbFile, mine) {
 /** What to tell the owner when `other` holds the project, with how to stop it. */
 export function otherDaemonProblem(other, view = osProcessView) {
     const cgroup = view.linux ? view.cgroup(other.pid) : undefined;
-    const stop = isServiceCgroup(cgroup) ? `run \`systemctl --user stop ${cgroup.split("/").pop()}\`` : `press Ctrl+C in the terminal running it (pid ${other.pid})`;
+    const unit = isServiceCgroup(cgroup) ? cgroup : undefined;
+    // A unit under the owner's own systemd (user@<uid>.service) is a user unit; any other service is a system one.
+    const systemctl = unit && /\/user@\d+\.service\//.test(unit) ? "systemctl --user" : "sudo systemctl";
+    const stop = unit ? `run \`${systemctl} stop ${unit.split("/").pop()}\`` : `press Ctrl+C in the terminal running it (pid ${other.pid})`;
     return `Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, ${stop}.`;
 }
