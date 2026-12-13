@@ -12,9 +12,9 @@ import { recordLanding } from "../../src/streams/work-state.js";
 import { recordVerification } from "../../src/streams/verify.js";
 import { dropObject, git, tempDir, tempRepo, testEnv, runPassed } from "../helpers.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { doneWhenLines, doneWhenSection, fixDoneWhen, isPromiseDoc, parseSelfCheck, selfCheckGate, selfCheckProblems, taskDoneWhen, unreadDoneWhen } from "../../src/ledger/selfcheck.js";
-import { DONE_WHEN_GUIDE, PLAN_TEMPLATE } from "../../src/ledger/gates.js";
-import { draftPlanText } from "../../src/ledger/plans.js";
+import { doneWhenLines, doneWhenSection, fixDoneWhen, isPromiseDoc, parseSelfCheck, selfCheckGate, selfCheckProblems, selfCheckProblemsAt, taskDoneWhen, unreadDoneWhen, unreadPlanDoneWhen } from "../../src/ledger/selfcheck.js";
+import { checkMove, DONE_WHEN_GUIDE, PLAN_TEMPLATE } from "../../src/ledger/gates.js";
+import { draftPlanText, templateComments } from "../../src/ledger/plans.js";
 
 const ISSUE = `From the first self-run review.
 
@@ -491,39 +491,71 @@ describe("Done when parsing: a lead-in sentence is never an item, and a section 
     expect(doneWhenLines("Done when:\n- `Intro <!-- start` hides nothing after it\n- `end -->` alone is text\n")).toEqual(["`Intro <!-- start` hides nothing after it", "`end -->` alone is text"]);
   });
 
-  it("the gate names an unread Done when section and its fix; following the fix passes; a plan with no section is unchanged", () => {
-    const root = tempDir();
-    const plan = path.join(root, "T1.md");
+  it("task ready refuses a plan whose Done when section Orchid can't read, naming the plan file; the advised bullet form passes", () => {
+    const dir = tempDir();
+    mkdirSync(path.join(dir, "plans"), { recursive: true });
+    const file = path.join(dir, "plans", "T1.md");
     const ledger = new Ledger(":memory:");
-    const t = ledger.addTask({ id: "T1", title: "count", plan_path: plan });
-    const check = parseSelfCheck("## Done when\n- the CLI exits 0 and prints the count => test/cli.test.ts \"count\"\n## Failure modes\n- none credible: tiny\n");
-    const advice = 'the plan has a Done when section, but Orchid read no items from it: write each item as a bullet under "## Done when" in the plan';
-    writeFileSync(plan, "# T1\n\n## Scope\nx\n\n## Done when\nThe CLI exits 0 and prints the count.\n\n## Files\n- x\n");
-    expect(unreadDoneWhen(ledger, t)).toBe(advice);
-    expect(fixDoneWhen(ledger, t, true)).toBe(`Note: T1: ${advice}.`);
-    expect(selfCheckProblems(check, taskDoneWhen(ledger, t), [])).toEqual([]);
-    // The advised form: the same item as a bullet under "## Done when".
-    writeFileSync(plan, "# T1\n\n## Scope\nx\n\n## Done when\n- the CLI exits 0 and prints the count\n\n## Files\n- x\n");
-    expect(unreadDoneWhen(ledger, t)).toBeUndefined();
-    expect(taskDoneWhen(ledger, t)).toEqual(["the CLI exits 0 and prints the count"]);
-    expect(selfCheckProblems(check, taskDoneWhen(ledger, t), [])).toEqual([]);
-    // No Done when section at all: no new problem, as before.
-    writeFileSync(plan, "# T1\n\n## Scope\nx\n\n## Files\n- x\n");
-    expect(unreadDoneWhen(ledger, t)).toBeUndefined();
-    // An issue's unread section is named too, and the plan's bullets satisfy it.
-    const u = ledger.addTask({ id: "T2", title: "count", issue: 9, plan_path: path.join(root, "none.md") });
-    ledger.setSetting("github.body:9", "## Done when\nThe CLI exits 0.\n");
-    expect(unreadDoneWhen(ledger, u)).toMatch(/^issue #9 has a Done when section, but Orchid read no items from it/);
+    const t = ledger.addTask({ id: "T1", title: "count", status: "planned" });
+    const plan = (doneWhen: string) => `# T1\n\n## Scope\nx\n\n## Done when\n${doneWhen}\n\n## Risk\nlow\n\n## Test plan\nx\n\n## Files\n- x\n`;
+    writeFileSync(file, plan("The CLI exits 0 and prints the count."));
+    const refused = checkMove({ ledger, orchidDir: dir, root: dir }, t, "ready");
+    expect(refused).toMatchObject({ ok: false, gate: "plan" });
+    expect(refused.reason).toContain(`Write each item as a bullet under "## Done when" in ${file}`);
+    // The advised form: the same item as a bullet.
+    writeFileSync(file, plan("- the CLI exits 0 and prints the count"));
+    expect(checkMove({ ledger, orchidDir: dir, root: dir }, t, "ready").ok).toBe(true);
+    // No Done when section at all: ready as before.
+    writeFileSync(file, plan("").replace("## Done when\n", ""));
+    expect(checkMove({ ledger, orchidDir: dir, root: dir }, t, "ready").ok).toBe(true);
   });
 
-  it("selfCheckGate refuses with the unread-section problem", () => {
+  it("at done the worker only gets a note for an unread plan section, never a refusal; its self-check maps the Scope", () => {
     const repo = tempRepo();
     mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
     const plan = path.join(repo, ".orchid", "plans", "T1.md");
-    writeFileSync(plan, "# T1\n\n## Done when\nThe CLI exits 0.\n");
+    // Edited after ready, so the task is running with an unread plan section.
+    writeFileSync(plan, "# T1\n\n## Scope\nx\n\n## Done when\nThe CLI exits 0.\n");
     const l = new Ledger(":memory:");
     const t = l.addTask({ id: "T1", title: "count", plan_path: plan });
-    expect(selfCheckGate(l, t, repo, "main")?.reason).toContain("the plan has a Done when section, but Orchid read no items from it");
+    const check = parseSelfCheck("## Done when\n- x => test/x.test.ts \"x\"\n## Failure modes\n- none credible: tiny\n");
+    expect(unreadDoneWhen(l, t)).toBe(`Note: T1: the plan ${plan} has a Done when section, but Orchid read no items from it, so the self-check maps the plan's Scope instead.`);
+    expect(fixDoneWhen(l, t, true)).toBe(unreadDoneWhen(l, t));
+    expect(selfCheckProblemsAt(check, taskDoneWhen(l, t), { docs: [] })).toEqual([]);
+    l.setSetting(`task.selfcheck:T1`, JSON.stringify(check));
+    expect(selfCheckGate(l, t, repo, "main")).toBeUndefined();
+    // Its counterpart: a plan with a readable item still refuses an unmapped line.
+    writeFileSync(plan, "# T1\n\n## Scope\nx\n\n## Done when\n- the CLI exits 0\n");
+    expect(unreadDoneWhen(l, t)).toBeUndefined();
+    expect(selfCheckGate(l, t, repo, "main")?.reason).toContain('these "Done when" lines have no test or command: "the CLI exits 0"');
+  });
+
+  it("an issue's unread Done when section is a note everywhere, never a refusal; an issue with bullets is required", () => {
+    const dir = tempDir();
+    mkdirSync(path.join(dir, "plans"), { recursive: true });
+    const file = path.join(dir, "plans", "T2.md");
+    writeFileSync(file, "# T2\n\n## Scope\nx\n\n## Risk\nlow\n\n## Test plan\nx\n\n## Files\n- x\n");
+    const ledger = new Ledger(":memory:");
+    const u = ledger.addTask({ id: "T2", title: "count", status: "planned", issue: 9, plan_path: file });
+    ledger.setSetting("github.body:9", "## Done when\nThe CLI exits 0.\n");
+    expect(unreadDoneWhen(ledger, u)).toBe("Note: T2: issue #9 has a Done when section, but Orchid read no items from it, so the self-check maps the plan's Scope instead.");
+    expect(unreadPlanDoneWhen("T2", file, readFileSync(file, "utf8"))).toBeUndefined();
+    const check = parseSelfCheck("## Done when\n- x => t\n## Failure modes\n- none credible: tiny\n");
+    expect(selfCheckProblemsAt(check, taskDoneWhen(ledger, u), { docs: [] })).toEqual([]);
+    // Its counterpart: the issue's bullet is read and must be mapped.
+    ledger.setSetting("github.body:9", "## Done when\n- the CLI exits 0\n");
+    expect(unreadDoneWhen(ledger, u)).toBeUndefined();
+    expect(selfCheckProblemsAt(check, taskDoneWhen(ledger, u), { docs: [] })[0]).toContain('"the CLI exits 0"');
+  });
+
+  it("a multi-line comment in the section is not text; a bullet ending in ':' is an item with its continuation", () => {
+    expect(doneWhenSection("## Done when\n<!--\nguide\n-->\n\n## Files\n- x\n")).toEqual({ lines: [], unread: false });
+    expect(doneWhenSection("## Done when\n<!-- guide\nmore -->\n- a works\n")).toEqual({ lines: ["a works"], unread: false });
+    // Beside it: real text after the comment is still unread.
+    expect(doneWhenSection("## Done when\n<!--\nguide\n-->\nThe CLI exits 0.\n")).toEqual({ lines: [], unread: true });
+    expect(doneWhenLines("## Done when\n- Done when the CLI prints:\n\n      orchid ok\n- b works\n")).toEqual(["Done when the CLI prints: orchid ok", "b works"]);
+    // A non-bullet line ending in ':' is still a lead-in, not an item.
+    expect(doneWhenLines("Done when the CLI prints:\n- a works\n")).toEqual(["a works"]);
   });
 
   it("the plan template and a drafted plan both carry the one Done when section guide, with no item to map", () => {
@@ -532,5 +564,7 @@ describe("Done when parsing: a lead-in sentence is never an item, and a section 
     expect(draft).toContain(`## Done when\n${DONE_WHEN_GUIDE}\n`);
     expect(doneWhenSection(PLAN_TEMPLATE)).toEqual({ lines: [], unread: false });
     expect(doneWhenSection(draft)).toEqual({ lines: [], unread: false });
+    // The guide is the template's own comment, so it never counts in the high-risk approval digest.
+    expect(templateComments()).toContain(DONE_WHEN_GUIDE);
   });
 });

@@ -21,12 +21,12 @@ const DRAFT_LINE = `${DRAFT_MARKER} Orchid wrote this from the roadmap. Check ea
 const highRiskComment = () => `<!-- ${HIGH_RISK_MEANS} -->`;
 
 /**
- * The template's own comments, exactly as Orchid writes them: the draft line and the high-risk
- * definition. The plan digest leaves out only these (#286 D3); any other comment is plan text.
+ * The template's own comments, exactly as Orchid writes them: the draft line, the high-risk
+ * definition and the Done when guide. The plan digest leaves out only these (#286 D3); any other comment is plan text.
  * A function, not a constant: gates.ts and spec.ts import each other's modules.
  */
 export function templateComments(): string[] {
-  return [DRAFT_LINE, highRiskComment()];
+  return [DRAFT_LINE, highRiskComment(), DONE_WHEN_GUIDE];
 }
 
 export function isDraft(text: string): boolean {

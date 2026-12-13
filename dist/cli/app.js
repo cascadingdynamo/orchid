@@ -74,7 +74,7 @@ import { afterMerged, baseOf, branchOffBase, currentPr, landedProblem, landsLoca
 import { gitWorkProbe, landedRef, noteRunBase, streamStart } from "../streams/landed.js";
 import { clearLanding, landingProof, progressLine, statusLabel } from "../streams/work-state.js";
 import { landedOutcomes, refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
-import { fixDoneWhen, formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
+import { fixDoneWhen, formatSelfCheck, selfCheck, selfcheckTag, unreadDoneWhen } from "../ledger/selfcheck.js";
 import { noteFoundationChange } from "../streams/foundations.js";
 import { askOwnerOverride } from "../ledger/override.js";
 import { workerLine, workerStatuses } from "../streams/worker-status.js";
@@ -660,6 +660,12 @@ export async function runCli(argv, deps) {
         const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root, config, git };
         const strict = effectiveMode(p.ledger, config, "review", task) === "strict";
         let result = checkMove(ctx, task, to, { promoted: opts.promoted, strict });
+        // The worker can't edit the plan or the issue, so an unread Done when section is a note at done, never a refusal (#650).
+        if (to === "done") {
+            const note = unreadDoneWhen(p.ledger, task);
+            if (note)
+                deps.err(note);
+        }
         // A high-risk plan asks the owner once, with its spec written, so one answer approves both;
         // what it said is kept, so landing asks again only if the work departs from it (#286 D3).
         if (!result.ok && to === "ready" && result.gate === "approval" && result.patch?.risk === "high" && /is high risk and needs/.test(result.reason ?? "") && !askedOwner(p.ledger, approvalTag(id))) {

@@ -88,7 +88,9 @@ export function registerHonestyCommands(program: Command, task: Command, ctx: Ct
       if (opts.template || !opts.file) return deps.out(selfCheckTemplate(doneWhen, changed.docs));
       const check = { ...parseSelfCheck(await fileText(p, opts.file)), commit: gitState(cwd).commit ?? undefined };
       recordSelfCheck(p.ledger, id, check, actorOf(deps));
-      const problems = selfCheckProblemsAt(check, doneWhen, changed, unreadDoneWhen(p.ledger, t));
+      const problems = selfCheckProblemsAt(check, doneWhen, changed);
+      const note = unreadDoneWhen(p.ledger, t);
+      if (note) deps.err(note);
       ctx.refresh();
       deps.out(problems.length ? `${id}: self-check recorded, still incomplete: ${problems.join("; ")}.` : `${id}: self-check recorded, complete.`);
       if (problems.length) ctx.fail();

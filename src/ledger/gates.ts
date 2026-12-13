@@ -3,7 +3,7 @@ import type { GateName } from "./gate-names.js";
 import { identityGate } from "../identity/identity.js";
 import { acceptanceGate, approvalTag, planApproval, specGate } from "./spec.js";
 import { reviewGates } from "./review.js";
-import { selfCheckGate, selfcheckTag } from "./selfcheck.js";
+import { selfCheckGate, selfcheckTag, unreadPlanDoneWhen } from "./selfcheck.js";
 import { ownerOverride } from "./override.js";
 import { needsReproduction } from "../streams/verify.js";
 import { hasFinding, isSpikeTask } from "../streams/spike.js";
@@ -197,6 +197,8 @@ export function checkMove(ctx: GateContext, task: Task, to: TaskStatus, options:
       if (!plan.ok) return { ok: false, reason: `The plan for ${task.id} is missing: ${plan.missing.join(", ")}.`, gate: "plan" };
       const patch = { plan_path: file, risk: plan.risk! };
       const text = readText(file);
+      const unread = unreadPlanDoneWhen(task.id, file, text);
+      if (unread) return { ok: false, reason: unread, patch, gate: "plan" };
       if (plan.risk === "high") {
         // Where the spec gate holds the task, its spec is written first, so the one approval the
         // owner gives covers both (#286 D3). Where it only warns, the approval is asked as before.

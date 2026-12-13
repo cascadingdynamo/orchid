@@ -71,9 +71,10 @@ fixed at ready still count. A change is a request to the orchestrator, whose re-
 planned, then ready) fixes the new lines. An unmapped Done when line always is a finding. So is a self-check with no failure mode at all
 (at least one with a test, or `none credible: <why>`), and a changed guide with neither a pinned
 promise nor `no promise changed: <why>` (#140) (decision records, plugin prompts and the changelog are not
-promise docs). When the plan or issue has a Done when section but Orchid reads no bullet in it (a paragraph or a
-table), `orchid task ready` notes it and the gate refuses until each item is a bullet under `## Done when` in the plan;
-a plan and issue with no Done when section map the plan's Scope instead. When git can't list the files the branch changes, the gate and `orchid task selfcheck`
+promise docs). When the plan has a Done when section but Orchid reads no bullet in it (a paragraph or a
+table), `orchid task ready` refuses and names the plan file: write each item as a bullet under `## Done when` there.
+The worker can't edit the plan or the issue, so at done and in `orchid task selfcheck` an unread section in either
+is only a note, and the self-check maps the plan's Scope, as for a plan and issue with no Done when section. When git can't list the files the branch changes, the gate and `orchid task selfcheck`
 both say Orchid can't tell which docs changed, never that the self-check is complete.
 `orchid task show` prints the self-check for the reviewer.
 

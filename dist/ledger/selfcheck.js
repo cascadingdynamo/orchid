@@ -59,10 +59,11 @@ export function parseSelfCheck(text) {
 const DONE_WHEN_HEADING = /^done when(?:\s*\(.*\))?$/i;
 /**
  * A line that opens a Done when section without a heading: `Done when:` alone (`**Done when:**`,
- * `_Done when:_`), or a lead-in sentence that ends in ":" (`**Done when** the fixture drafts:`).
- * The lead-in itself is not an item; the bullets under it are (#650).
+ * `_Done when:_`, also as a bullet), or a lead-in sentence that ends in ":" (`**Done when** the fixture
+ * drafts:`). The lead-in itself is not an item; the bullets under it are (#650). A bullet that ends
+ * in ":" (`- Done when the CLI prints:` over indented code) is an item, not a lead-in.
  */
-const DONE_WHEN_LEAD_IN = /^\s*(?:[-*+]\s+)?[*_]*done when\b(?:[*_]*:?[*_]*\s*$|.*:[*_]*\s*$)/i;
+const DONE_WHEN_LEAD_IN = /^\s*(?:(?:[-*+]\s+)?[*_]*done when[*_]*:?[*_]*\s*$|[*_]*done when\b.*:[*_]*\s*$)/i;
 /**
  * "Done when" lines in a plan or an issue body: the bullets under a "Done when" heading or lead-in
  * line, and sentences that start "Done when". Several "Done when" points in one sentence stay one
@@ -78,6 +79,7 @@ export function doneWhenSection(text) {
     let inSection = false;
     let found = 0;
     let content = false;
+    let comment = false;
     const close = () => {
         if (inSection && content && !found)
             unread = true;
@@ -90,9 +92,16 @@ export function doneWhenSection(text) {
             inSection = !h || DONE_WHEN_HEADING.test(h[1].replace(/[*_]/g, "").replace(/:$/, "").trim());
             found = 0;
             content = false;
+            comment = false;
             continue;
         }
         if (inSection) {
+            // A comment that starts a line is not text, over one line or several (the template's guide).
+            // Only a line that starts with `<!--` opens one, so an item quoting `<!--` in code stays whole.
+            if (comment || /^\s*<!--/.test(line)) {
+                comment = !line.slice(comment ? 0 : line.indexOf("<!--") + 4).includes("-->");
+                continue;
+            }
             const b = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.+?)\s*$/.exec(line);
             if (b) {
                 out.push(b[1]);
@@ -102,8 +111,7 @@ export function doneWhenSection(text) {
                 out[out.length - 1] += ` ${line.trim()}`;
             else if (line.trim() && found)
                 close();
-            // A whole-line comment (the template's guide) is not text; comments are not stripped, as items quote `<!--` in code.
-            else if (line.trim() && !/^\s*<!--.*-->\s*$/.test(line))
+            else if (line.trim())
                 content = true;
             if (inSection)
                 continue;
@@ -217,8 +225,7 @@ const fixedKey = (task) => `task.donewhen:${task}`;
 export function fixDoneWhen(ledger, task, replace) {
     if (replace || ledger.getSetting(fixedKey(task.id)) === undefined)
         ledger.setSetting(fixedKey(task.id), JSON.stringify(doneWhenLines(planText(task))));
-    const unread = unreadDoneWhen(ledger, task);
-    return unread && `Note: ${task.id}: ${unread}.`;
+    return unreadDoneWhen(ledger, task);
 }
 function fixedDoneWhen(ledger, task) {
     try {
@@ -234,16 +241,28 @@ export function taskDoneWhen(ledger, task) {
     return [...new Set([...fixedDoneWhen(ledger, task.id), ...doneWhenLines(planText(task)), ...doneWhenLines(issue ?? undefined)])];
 }
 /**
- * When a task has no Done when line to map although its plan or issue has a Done when section, the
- * section's text was unreadable (a paragraph, a table), and the fix; else undefined. A task whose
- * plan and issue have no Done when section at all maps the plan's Scope instead, as before (#650).
+ * Why `orchid task ready` refuses a plan: its Done when section has text but no item Orchid can read
+ * (a paragraph, a table), so nothing in it would be required. The planner who runs `task ready` can
+ * edit the plan, so the refusal is theirs; undefined when the plan has items or no section (#650).
+ */
+export function unreadPlanDoneWhen(taskId, file, text) {
+    const s = doneWhenSection(text);
+    if (s.lines.length || !s.unread)
+        return undefined;
+    return `The plan for ${taskId} has a Done when section, but Orchid read no items from it (a paragraph or a table is not read). Write each item as a bullet under "## Done when" in ${file}, then run \`orchid task ready ${taskId}\` again.`;
+}
+/**
+ * A note, never a refusal, when a task has no Done when line to map although its plan or issue has a
+ * Done when section whose text Orchid could not read. The worker who sees it at the done gate can't
+ * edit the plan or the issue, so its self-check maps the plan's Scope, as for a task with no section;
+ * `task ready` refuses the plan's case earlier (unreadPlanDoneWhen). Undefined otherwise (#650).
  */
 export function unreadDoneWhen(ledger, task) {
     if (taskDoneWhen(ledger, task).length)
         return undefined;
     const issue = task.issue ? ledger.getSetting(`github.body:${task.issue}`) : undefined;
-    const where = doneWhenSection(planText(task)).unread ? "the plan" : doneWhenSection(issue ?? undefined).unread ? `issue #${task.issue}` : undefined;
-    return where && `${where} has a Done when section, but Orchid read no items from it: write each item as a bullet under "## Done when" in the plan`;
+    const where = doneWhenSection(planText(task)).unread ? `the plan ${task.plan_path}` : doneWhenSection(issue ?? undefined).unread ? `issue #${task.issue}` : undefined;
+    return where && `Note: ${task.id}: ${where} has a Done when section, but Orchid read no items from it, so the self-check maps the plan's Scope instead.`;
 }
 /** Docs whose promises a self-check must pin: guides and hubs, not decision records or the changelog. */
 export const isPromiseDoc = (file) => /\.md$/i.test(file) && !/^(\.orchid|\.claude|docs\/decisions|plugin)\//.test(file) && !/(^|\/)CHANGELOG\.md$/i.test(file);
@@ -271,12 +290,12 @@ export function changedPromiseDocs(cwd, base) {
     return { docs: (changed.files ?? []).filter(isPromiseDoc), ...(changed.problem ? { problem: `Orchid can't tell which docs changed: ${changed.problem}` } : {}) };
 }
 /** What still keeps a self-check from complete, with the changed docs' problem first. */
-export function selfCheckProblemsAt(check, doneWhen, changed, unread) {
-    return [...(changed.problem ? [changed.problem] : []), ...(unread ? [unread] : []), ...selfCheckProblems(check, doneWhen, changed.docs)];
+export function selfCheckProblemsAt(check, doneWhen, changed) {
+    return [...(changed.problem ? [changed.problem] : []), ...selfCheckProblems(check, doneWhen, changed.docs)];
 }
 /** The done gate's self-check rule. */
 export function selfCheckGate(ledger, task, cwd, base) {
-    const problems = selfCheckProblemsAt(selfCheck(ledger, task.id), taskDoneWhen(ledger, task), changedPromiseDocs(cwd, base), unreadDoneWhen(ledger, task));
+    const problems = selfCheckProblemsAt(selfCheck(ledger, task.id), taskDoneWhen(ledger, task), changedPromiseDocs(cwd, base));
     if (!problems.length)
         return undefined;
     return { ok: false, gate: "selfcheck", reason: `${task.id}'s self-check is not complete: ${problems.join("; ")}. Write it and record it: orchid task selfcheck ${task.id} --file - (the self-check on stdin; orchid task selfcheck ${task.id} --template prints one to fill in).` };
