@@ -8,7 +8,7 @@ import { bringBackStreams } from "../../src/streams/bring-back.js";
 import { approveLanding, landApproved, landLocally, noteBuilt } from "../../src/streams/local-land.js";
 import { SYNC_DONE_WHEN, recordSelfCheck, selfCheck, syncBrief } from "../../src/ledger/selfcheck.js";
 import { taskChecklist } from "../../src/streams/verify.js";
-import { git, onCleanup, removeDir, runPassed, tempRepo, testEnv, testLedger } from "../helpers.js";
+import { git, onCleanup, removeDir, runFailed, runPassed, tempRepo, testEnv, testLedger } from "../helpers.js";
 import { budget } from "../time-budget.js";
 
 /**
@@ -282,7 +282,7 @@ describe("Orchid's own merge-main task records its own self-check (#638)", () =>
     expect(unmerged.err).toMatch(/main \([0-9a-f]{10}\) is not merged into [0-9a-f]{10} yet: merge it in and run the checks again/);
     // Merged, but its checks fail on the merged commit: held by the evidence gate.
     mergeMain(p, "b");
-    await p.cli(["run", "test", "--task", p.sync, "--", "false"]);
+    await runFailed(p.cli(["run", "test", "--task", p.sync, "--", "false"]));
     const failing = await p.finish();
     expect(failing.code).toBe(1);
     expect(failing.err).toMatch(/has no passing run on [0-9a-f]{10}/);
