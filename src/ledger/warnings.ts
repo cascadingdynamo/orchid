@@ -230,6 +230,7 @@ export const GATE_FIX: Record<string, string> = {
   comments: "say why, not what or when; delete commented-out code; link the TODO to an issue.",
   doc_read: "read only the section you need (offset and limit), or orchid docs find <topic>.",
   unwrapped_run: "run it through orchid run <kind> --task <id> -- <command>.",
+  dependency: "ask the owner once with orchid question ask --about dependency:<package>, or take the package out; never write it by hand to get around this.",
   deps: "finish the tasks it depends on first.",
   order: "move the task through each stage in order.",
 };

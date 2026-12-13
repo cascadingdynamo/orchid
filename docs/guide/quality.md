@@ -28,6 +28,14 @@ default; past them only the owner's yes to a question counts, never an agent's r
 gate runs before any mode applies, so a reason given for a warning never carries the move past a
 blocking `selfcheck` (the refusal names the warnings too).
 
+The `dependency` gate (#641) makes adding a library your call, asked once per package per project
+with `orchid question ask --about dependency:<package>`. A task whose plan lists a package under
+`## Dependencies` isn't ready until you approve it, so no worker builds around a package still
+waiting. At done, the gate compares the dependency names in each manifest the branch changes
+(package.json, requirements*.txt, pyproject.toml, Cargo.toml, go.mod; names only) with the merge
+base and refuses a new one you haven't approved, with advice to ask. Your request saying "use X"
+approves X for the task it serves. It blocks by default.
+
 The `regression` gate holds a bug's root-cause task until its branch changes a test, and a
 pre-merge finding's fix task until a test its branch changes names it
 ([Review before merge](honesty.md#review-before-merge-for-critical-areas)).

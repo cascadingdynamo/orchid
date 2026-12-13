@@ -2,7 +2,8 @@ import { isYes, latestOwnerDecision } from "./answers.js";
 import type { GateName } from "./gate-names.js";
 import { identityGate } from "../identity/identity.js";
 import { acceptanceGate, approvalTag, planApproval, specGate } from "./spec.js";
-import { reviewGates } from "./review.js";
+import { dependencyAnswer, reviewGates } from "./review.js";
+import { dependencyTag, plannedDependencies } from "../checks/dependencies.js";
 import { selfCheckGate, selfcheckTag, unreadPlanDoneWhen } from "./selfcheck.js";
 import { ownerOverride } from "./override.js";
 import { needsReproduction } from "../streams/verify.js";
@@ -228,6 +229,19 @@ function judgeMove(ctx: GateContext, task: Task, to: TaskStatus, options: { prom
         if (!q || !isYes(q)) {
           return { ok: false, reason: `${task.id}'s plan declares planned regressions, which need the owner's approval${q?.status === "open" ? ` (question #${q.id} is waiting)` : ""}.`, patch, gate: "approval" };
         }
+      }
+      // A dependency the plan adds is asked about before a worker builds around it (#641).
+      const answer = dependencyAnswer(ctx.ledger, task);
+      for (const name of plannedDependencies(text)) {
+        const said = answer(name);
+        if (said.kind === "approved") continue;
+        const why =
+          said.kind === "waiting"
+            ? `question #${said.question} is waiting`
+            : said.kind === "declined"
+              ? `the owner declined it in question #${said.question}: take it out of the plan and do without it`
+              : `ask once: \`orchid question ask "Add the dependency ${name}? <version range, licence, maintenance status, what writing it by hand would cost>" --type confirm --about ${dependencyTag(name)} --recommend <approve|reject> --why "<one line>"\``;
+        return { ok: false, reason: `${task.id}'s plan adds the dependency ${name}, which the owner hasn't approved (${why}).`, patch, gate: "dependency" };
       }
       // Features, foundations and large tasks carry a spec in the plan.
       if (ctx.config) {

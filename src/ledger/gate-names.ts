@@ -35,6 +35,7 @@ export const GATE_NAMES = [
   "modularity",
   "comments",
   "attribution",
+  "dependency",
   "pr_links",
   "ratchet",
   "ratchet_vanity",

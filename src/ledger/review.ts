@@ -11,6 +11,10 @@ import { modularityFindings } from "../maintenance/modularity.js";
 import type { Ledger, Task } from "./ledger.js";
 import { effectiveMode } from "./modes.js";
 import { raiseWarning, settleWarnings, warningId, type WarningInput } from "./warnings.js";
+import { dependencyFindings, dependencyTag, requestApproves, type DependencyAnswer } from "../checks/dependencies.js";
+import { ownerRequest } from "../direction/record.js";
+import { consumeAnswer, isYes } from "./answers.js";
+import { ownerAnswered } from "../authority/index.js";
 import { readText } from "../text/lines.js";
 
 /**
@@ -82,14 +86,33 @@ function attributionFindings(cwd: string, config: OrchidConfig): Finding[] {
   }));
 }
 
-/** Modularity, then comment hygiene, then credit lines, on what the branch in `cwd` adds; `head` is the commit judged. */
+/**
+ * The owner's answer about a package: the latest question about \`dependency:<name>\` that is open
+ * or that the owner answered. One answer covers the package for the project, whoever asked. The
+ * owner's own request the task serves saying "use X" is the answer for that task: no question.
+ */
+export function dependencyAnswer(ledger: Ledger, task: Task): (name: string) => DependencyAnswer {
+  const asked = ledger.listQuestions();
+  const request = ownerRequest(ledger, task.id)?.text;
+  return (name) => {
+    if (requestApproves(request, name)) return { kind: "approved" };
+    const tag = dependencyTag(name).toLowerCase();
+    const q = consumeAnswer(ledger, asked.filter((x) => x.subject?.toLowerCase() === tag && (x.status === "open" || ownerAnswered(x))).at(-1));
+    if (!q) return { kind: "unasked" };
+    if (q.status !== "answered") return { kind: "waiting", question: q.id };
+    return isYes(q) ? { kind: "approved" } : { kind: "declined", question: q.id };
+  };
+}
+
+/** Modularity, then comment hygiene, then credit lines, then dependencies on what the branch in `cwd` adds; `head` is the commit judged. */
 export function reviewGates(ledger: Ledger, config: OrchidConfig, task: Task, cwd: string, head?: string): GateResult {
   if (head) ledger.setSetting(REVIEWED(task.id), head);
   const mod = modularityFindings(cwd, { areas: docAreas(cwd, config.docs), window: config.modularity.window, decided: decided(ledger, cwd, config), base: baseOf(config) });
   const m = findingsGate(ledger, config, task, "modularity", mod);
   const c = findingsGate(ledger, config, task, "comments", commentFindings(cwd, config.comments.maxRatio, baseOf(config)));
   const a = findingsGate(ledger, config, task, "attribution", attributionFindings(cwd, config));
-  return m ?? c ?? a;
+  const d = findingsGate(ledger, config, task, "dependency", dependencyFindings(cwd, baseOf(config), dependencyAnswer(ledger, task), config.hookCommand));
+  return m ?? c ?? a ?? d;
 }
 
 /**
