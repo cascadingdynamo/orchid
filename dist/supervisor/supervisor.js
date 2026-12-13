@@ -63,6 +63,7 @@ export const ALERT_KINDS = {
     mainCheckoutChanged: "needs-you",
     // Information: Orchid carries on by itself.
     crashedSessions: "information",
+    workersGivenBack: "information",
     waitingForReset: "information",
     usageLimitReached: "information",
     usageWarning: "information",
@@ -596,7 +597,10 @@ export class Supervisor {
         }
         if (this.ledger.getSetting(DELIVERED_KEY) === undefined)
             this.ledger.setSetting(DELIVERED_KEY, this.ledger.getSetting("heal.lastEvent"));
-        this.giveBackLost();
+        const given = this.giveBackLost();
+        // The terminal's one line about it; told: Discord already learns nothing from these rows (the "Interrupted by" reason).
+        if (given)
+            this.alert("workersGivenBack", `Gave back ${given} task${given === 1 ? "" : "s"} whose worker the earlier daemon left running.`, { told: true });
         const stale = this.ledger.openSessions();
         for (const s of stale)
             this.endRecordedSession(s.id, "crash");
@@ -656,6 +660,7 @@ export class Supervisor {
         const { ledger } = this;
         const probe = new PidSessionProbe();
         const lost = (a) => !!a && a.role === "worker" && !!a.session_id && AGENT_STATUS_HOLDS_SESSION[a.status] && !this.workers.get(a.id) && probe.liveness(a) !== "live";
+        let given = 0;
         ledger.transaction(() => {
             for (const t of ledger.tasksWithStatus(["running"])) {
                 const owner = t.owner_agent ? ledger.getAgent(t.owner_agent) : undefined;
@@ -671,8 +676,10 @@ export class Supervisor {
                 if (row && !row.ended_at)
                     ledger.endSession(row.id, "crash");
                 ledger.logEvent("worker.ended", { agent: a.id, session: a.session_id, ok: false, error: LOST_REASON, was: a.status }, "supervisor");
+                given++;
             }
         });
+        return given;
     }
     launch(source, firstMessage) {
         const { project, config, runner } = this.options;

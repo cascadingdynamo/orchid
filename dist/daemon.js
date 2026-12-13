@@ -21,7 +21,7 @@ import { DiscordProjects } from "./discord/projects.js";
 import { mainRepoRoot } from "./git/worktrees.js";
 import { Project, projectPaths } from "./ledger/project.js";
 import { PidSessionProbe } from "./ledger/reconcile.js";
-import { clearSupervisorLock, ensureSupervisorLock, forgetAllSessions, OWNER, OWNER_LABEL_VAR, SESSION_KEY_VAR, supervision, writeSupervisorLock } from "./authority/index.js";
+import { clearSupervisorLock, ensureSupervisorLock, forgetAllSessions, OWNER, OWNER_LABEL_VAR, SESSION_KEY_VAR, writeSupervisorLock } from "./authority/index.js";
 import { ownerInteraction } from "./authority/applied.js";
 import { agentSocketPath, serveAgents, SOCKET_VAR } from "./daemon/rpc.js";
 import { agentCliHandler } from "./daemon/agent-call.js";
@@ -57,6 +57,8 @@ import { warnAhead } from "./schedule/forecast.js";
 import { weekPerSession } from "./streams/ratio.js";
 import { hoursAt } from "./actors/hours.js";
 import { actorRuns, idleAfter, trace, workingHours } from "./actors/index.js";
+import { Ledger } from "./ledger/ledger.js";
+import { claimDaemon, claimHolder, otherDaemonProblem, releaseDaemonClaim } from "./authority/daemon-claim.js";
 import { everyTick } from "./db/ticks.js";
 import { DELIVERED_KEY } from "./supervisor/owner-decisions.js";
 import { spikeBranches } from "./streams/spike.js";
@@ -282,6 +284,15 @@ export async function startDaemon(options) {
     const told = new Map();
     /** The project whose start is under way, with what of it has started: stopped with the rest when the start fails. */
     let starting;
+    /** Per project ledger file, the claim this daemon holds there (src/authority/daemon-claim.ts): dropped when it stops. */
+    const daemonClaims = new Map();
+    const releaseClaim = (dbFile) => {
+        const mine = daemonClaims.get(dbFile);
+        daemonClaims.delete(dbFile);
+        // A claim left behind names this process, so the next start takes it over once this one has exited.
+        if (mine)
+            releaseDaemonClaim(dbFile, mine);
+    };
     /**
      * Stop each project's supervisor, bot, watch and socket, clear its lock and close its ledger: the
      * daemon's stop, and a failed start's (#489: a start that failed left a socket and timers
@@ -313,6 +324,8 @@ export async function startDaemon(options) {
             releaseHeldBase(r.entry.root);
             await quietly(() => r.project.close());
         }
+        for (const dbFile of [...daemonClaims.keys()])
+            await quietly(() => releaseClaim(dbFile));
         if (multi)
             await quietly(() => options.chat?.client.disconnect());
         // A record the daemon opened itself is closed with it; one passed in belongs to the caller.
@@ -341,14 +354,26 @@ export async function startDaemon(options) {
             if (entry.supervise === false)
                 continue;
             // One daemon supervises a project: this start settles what an earlier one left (sessions, worker rows, #274).
-            const other = otherDaemon(path.join(entry.root, ".orchid"));
-            if (other && !multi)
-                throw new SetupProblem(other);
-            if (other) {
+            // Claimed in one ledger write transaction, so of two daemons started together exactly one passes (src/authority/daemon-claim.ts).
+            mkdirSync(path.join(entry.root, ".orchid"), { recursive: true });
+            const dbFile = projectPaths(entry.root).db;
+            const claimLedger = new Ledger(dbFile, { root: entry.root, actor: "supervisor" });
+            let claim;
+            try {
+                claim = claimDaemon(claimLedger);
+            }
+            finally {
+                claimLedger.close();
+            }
+            if ("other" in claim) {
+                const other = otherDaemonProblem(claim.other);
+                if (!multi)
+                    throw new SetupProblem(other);
                 log(`[${entry.name}] Not started: ${other}`);
                 skipped.add(entry.root);
                 continue;
             }
+            daemonClaims.set(dbFile, claim.mine);
             const base = projectBase(entry.root);
             const problem = baseBranchProblem(entry.root, base);
             if (problem && !multi)
@@ -356,12 +381,12 @@ export async function startDaemon(options) {
             if (problem) {
                 log(`[${entry.name}] Not started: ${problem}`);
                 skipped.add(entry.root);
+                releaseClaim(dbFile);
                 continue;
             }
             for (const line of [baseMoved(entry.root, base), baseNotice(base)])
                 if (line)
                     log(`[${entry.name}] ${line}`);
-            mkdirSync(path.join(entry.root, ".orchid"), { recursive: true });
             keepBase(entry.root, base);
             holdBase(entry.root, base.branch);
         }
@@ -372,7 +397,7 @@ export async function startDaemon(options) {
             starting = { entry, project };
             // No session of an earlier daemon runs under this one: their records name no one (src/authority/session-record.ts).
             // A watch-only project beside a live daemon forgets none of that daemon's sessions (#274).
-            const forgotten = otherDaemon(project.paths.dir) ? 0 : forgetAllSessions(project.ledger);
+            const forgotten = claimHolder(project.ledger) ? 0 : forgetAllSessions(project.ledger);
             if (forgotten)
                 log(`[${entry.name}] Forgot ${forgotten} session record(s) from an earlier start.`);
             const config = loadConfig(project.paths.root);
@@ -1294,16 +1319,6 @@ export function forgedAlert(found, running, discord) {
     return (`${text} ${OUTSIDE}, so Orchid undid ${one ? "it" : "them"}: ${list}. ` +
         `Idle is on, so no new work starts${running.length ? `; running: ${running.join(", ")}` : ""}. ` +
         `An agent may have written the ledger or the config directly. ${recovery}`);
-}
-/**
- * Another live Orchid daemon holds the project's lock (its pid and start time checked, src/authority/supervised.ts):
- * what to tell the owner, or undefined. A lock that can't be read (pid 0) names no one; this start rewrites it, as before.
- */
-function otherDaemon(orchidDir) {
-    const s = supervision(orchidDir);
-    if (!s.running || s.pid <= 0 || s.pid === process.pid)
-        return undefined;
-    return `Another Orchid daemon (pid ${s.pid}) already supervises this project. Stop it first; starting a second one would end the agents it runs.`;
 }
 /** The supervisor lock was deleted or changed: it is back; say so once, in #alerts. */
 function lockTampered(project, bot, log, what) {

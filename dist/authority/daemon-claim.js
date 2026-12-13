@@ -1,0 +1,52 @@
+import { holderGone, isOwnProcess, ownHolder, parseHolder } from "../fs/process-holder.js";
+import { openLedgerDb } from "../ledger/open.js";
+import { isServiceCgroup, osProcessView } from "./os.js";
+/**
+ * Which daemon supervises a project (#274): one row in the project's ledger naming its holder
+ * (src/fs/process-holder.ts). Claimed in one write transaction (BEGIN IMMEDIATE), as the ledger's
+ * leases are (src/ledger/lease.ts): a filesystem has no compare-and-swap, so two daemons started
+ * together, each checking supervisor.json and then writing it, could both pass. In one
+ * transaction exactly one of them writes the row; the other reads it. A row naming a holder that
+ * is provably gone (holderGone: pid and start time) is taken over. supervisor.json stays what the
+ * CLI reads for owner authority; this row only decides who may start.
+ */
+export const DAEMON_CLAIM = "supervisor:claim";
+/** The live daemon other than this process that `row` names, or undefined. */
+function liveOther(row) {
+    const h = parseHolder(row);
+    return h && !isOwnProcess(h) && !holderGone(h) ? h : undefined;
+}
+const read = (ledger) => ledger.db.prepare("SELECT value FROM kv WHERE key = ?").get(DAEMON_CLAIM)?.value;
+/** Another live daemon holding the project's claim, or undefined. */
+export function claimHolder(ledger) {
+    return liveOther(read(ledger));
+}
+/** Claim the project for this process: the row written (`mine`, for releaseDaemonClaim), or the live daemon that holds it. */
+export function claimDaemon(ledger) {
+    return ledger.db
+        .transaction(() => {
+        const other = liveOther(read(ledger));
+        if (other)
+            return { other };
+        const mine = JSON.stringify(ownHolder());
+        ledger.db.prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(DAEMON_CLAIM, mine);
+        return { mine };
+    })
+        .immediate();
+}
+/** Drop the claim, only where the row still names this claim. */
+export function releaseDaemonClaim(dbFile, mine) {
+    const db = openLedgerDb(dbFile);
+    try {
+        db.prepare("DELETE FROM kv WHERE key = ? AND value = ?").run(DAEMON_CLAIM, mine);
+    }
+    finally {
+        db.close();
+    }
+}
+/** What to tell the owner when `other` holds the project, with how to stop it. */
+export function otherDaemonProblem(other, view = osProcessView) {
+    const cgroup = view.linux ? view.cgroup(other.pid) : undefined;
+    const stop = isServiceCgroup(cgroup) ? `run \`systemctl --user stop ${cgroup.split("/").pop()}\`` : `press Ctrl+C in the terminal running it (pid ${other.pid})`;
+    return `Another Orchid daemon (pid ${other.pid}) already supervises this project; a second one would end the agents it runs. To stop it, ${stop}.`;
+}
