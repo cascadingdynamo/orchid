@@ -9,7 +9,7 @@ import { AGENT_MARKERS, OWNER_LABEL_VAR, SESSION_KEY_VAR } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { execOption, GIT_COMMANDS, gitSubcommand, lfsKind, parseGitArgs, type GitArgs } from "./git-args.js";
 import { gitLineProblems, isGit, mayRunGit, sandboxedMayRunGit, shellOfTmpScript, UNREADABLE } from "./git-line.js";
-import { inSessionTmp, sessionTmp } from "./destructive.js";
+import { inSessionTmp, lineTargets } from "../shell/write-target.js";
 import { discoveredRepoProblem, namedRepoProblem, ownGitPlaces, PLANTED_ADVICE } from "./git-repo.js";
 import { protectedNames, protectedTopFiles, SETTINGS_NAME, shellWriteProblem } from "./paths.js";
 import { ownerDirection } from "./owner-files.js";
@@ -1036,7 +1036,7 @@ function shellDecision(command: string, given: ShellScope): string[] {
   const unseen = given.sandboxed && given.kind === "worker" && !namesProtected(command, given);
   const scope: ShellScope = { ...given, unseen, linkFree: unseen && !namesLink(command, start) };
   const parsed = parseShell(command);
-  const tmp = given.sandboxed && given.kind === "worker" ? sessionTmp(command, start) : undefined;
+  const tmp = given.sandboxed && given.kind === "worker" ? lineTargets(command, start) : undefined;
   const git = tmp ? sandboxedMayRunGit(command, parsed, start, (w) => inSessionTmp(w, tmp)) : mayRunGit(command, parsed, start);
   if (git) out.push(...gitLineProblems(parsed, git, scope.sandboxed));
   if (!parsed.ok) return out.length ? out : [unreadableLine(parsed.error)];

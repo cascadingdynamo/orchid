@@ -8,6 +8,7 @@ import { braceWords, globEscape, globMatches, globUnescape, hasGlob, LIT, mayExp
 import { commandName, isOrchid } from "./command-name.js";
 import { programName, readings } from "./options.js";
 import { parseShell, type Case, type Command, type List, type Pipeline, type Word } from "./shell.js";
+import { tmpdirPlace, type LineTargets } from "./write-target.js";
 
 /**
  * Walks every simple command a shell command runs, for guards that look for one kind of command
@@ -38,8 +39,8 @@ export interface Where {
    * CDPATH (round 10), or a caller asks.
    */
   cdpath?: boolean;
-  /** The session's own temp folder, where the caller knows `$TMPDIR` is it on this line (#617): `cd "$TMPDIR/x"` lands there. */
-  tmpdir?: string;
+  /** What the line makes known about its variables (write-target.ts lineTargets, #617, #634): `cd "$TMPDIR/x"` lands where the reader says. */
+  targets?: LineTargets;
 }
 
 /** One word as the visitor sees it: its text, and whether it holds an expansion (its value is unknown). */
@@ -284,7 +285,7 @@ const arg = (w: Word): Arg => ({ text: w.text, dynamic: w.expands || w.braces, p
 
 /** A word's glob source; a word Orchid made (xargs' input) is read as written, its globs live. */
 const sourceOf = (a: Arg) => a.source ?? a.text;
-const clone = (at: Where): Where => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}), ...(at.tmpdir ? { tmpdir: at.tmpdir } : {}) });
+const clone = (at: Where): Where => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}), ...(at.targets ? { targets: at.targets } : {}) });
 
 /**
  * `patterns`: per word, whether bash expands a glob or `~` in it (unquoted); a word from a script
@@ -320,11 +321,11 @@ export function walkCommands<T>(
   depth = 0,
   redirect?: VisitRedirect<T>,
   assign?: VisitAssign<T>,
-  options: { cdpath?: boolean; tmpdir?: string } = {},
+  options: { cdpath?: boolean; targets?: LineTargets } = {},
 ): T | undefined {
   // A command that names CDPATH anywhere (`CDPATH=~ cd .ssh`, `export CDPATH`) may set it.
   const cdpath = options.cdpath === true || command.includes("CDPATH");
-  return walkScript(command, { dir: cwd, env: {}, stack: [], ...(cdpath ? { cdpath } : {}), ...(options.tmpdir ? { tmpdir: options.tmpdir } : {}) }, { visit, unsure, redirect, assign }, depth);
+  return walkScript(command, { dir: cwd, env: {}, stack: [], ...(cdpath ? { cdpath } : {}), ...(options.targets ? { targets: options.targets } : {}) }, { visit, unsure, redirect, assign }, depth);
 }
 
 function walkScript<T>(command: string, at: Where, w: Walk<T>, depth: number): T | undefined {
@@ -532,12 +533,12 @@ const a0 = (args: Arg[]) => cdOperands(args)?.[0];
 
 /** A `cd`, `pushd` or `popd`: moves `at`; true when it was one. */
 function moveDir(name: string, args: Arg[], at: Where): boolean {
-  const tmp = a0(args) && at.tmpdir ? /^\$\{?TMPDIR\}?((?:\/[\w.@+-]+)*)\/?$/.exec(a0(args)!.text) : null;
+  const tmp = a0(args) && at.targets ? tmpdirPlace(a0(args)!, at.targets) : undefined;
   const named = (a: Arg | undefined) =>
     a === undefined
       ? homedir()
-      : tmp && a === a0(args) && !tmp[1]!.split("/").includes("..")
-        ? path.join(at.tmpdir!, tmp[1]!)
+      : tmp && a === a0(args)
+        ? tmp
       : a.dynamic && !/^(~|\$HOME|\$\{HOME\})/.test(a.text)
         ? UNKNOWN
         : at.cdpath && searchesCdpath(a.text)

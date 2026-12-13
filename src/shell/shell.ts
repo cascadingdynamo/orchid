@@ -117,8 +117,10 @@ const newWord = (): Word => ({ text: "", quoted: false, expands: false, braces: 
 
 /** Appends text bash takes literally (quoted or escaped) to a word: marked in its glob source. */
 function literal(w: Word, text: string): void {
+  // A quoted letter right after `$NAME` (`"$TMPDIR"'b'`) is no part of the name: marked, so a reader of the source (write-target.ts) ends the name there (#634).
+  const ends = /[A-Za-z0-9_]/.test(text[0] ?? "") && /(?:^|[^\u0001])\$[A-Za-z_]\w*$/.test(w.source);
   w.text += text;
-  w.source += globEscape(text);
+  w.source += (ends ? LIT : "") + globEscape(text);
 }
 
 /** Appends unquoted text to a word, which bash may expand: as it is in both. */
