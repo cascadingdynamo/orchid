@@ -1,6 +1,7 @@
 import type { Ledger, Question } from "../ledger/ledger.js";
 import { actionLabel } from "../ledger/owner-actions.js";
-import { SETTING_MERGE_POST, SETTING_REMINDED, waitingOnOwner } from "../owner/waiting.js";
+import { SETTING_MERGE_POST, SETTING_REMINDED, type WaitingEntry } from "../owner/waiting.js";
+import { blockedReason } from "../streams/worker-status.js";
 import type { Links } from "./links.js";
 import { LINE_BREAK } from "../text/lines.js";
 
@@ -47,35 +48,44 @@ function short(text: string, n = 90): string {
 }
 
 /**
- * The pin's items: from waitingOnOwner (src/owner/waiting.ts), as the pin has always listed them:
- * questions, and finished streams with a post to react to, in the order they were collected. The
- * pin reads no root, so a merge is listed wherever its post is (adding blocked tasks, proposals or
- * the landsItself rule here would change the pin: the owner's choice, not this module's).
+ * The pin's items: every entry of what waits on the owner (ownerWaiting, src/owner/snapshot.ts),
+ * the same list whose count the bot's status, the board and /orchid status give (#539), so the pin
+ * and its header never disagree with them. A halt is not an item: its alert is the notice, and the
+ * owner's state is Blocked. Discord's own marks (a question's post, a merge's post, a reminder) are
+ * read here as they are now, since the entries may be up to a sync old.
  */
-export function waitingItems(ledger: Ledger, links: Links, inboxId: string, orchestratorId: string): WaitingItem[] {
-  return waitingOnOwner({ ledger }).flatMap((e): WaitingItem[] => {
-    const q = e.question;
+export function waitingItems(entries: readonly WaitingEntry[], ledger: Ledger, links: Links, inboxId: string, orchestratorId: string): WaitingItem[] {
+  return entries.flatMap((e): WaitingItem[] => {
+    const q = e.question && ledger.getQuestion(e.question.id);
     if (q && (e.kind === "question" || e.kind === "approval")) {
       return [{
         key: e.key,
         action: `${verb(q)}: ${short(e.title)}`,
         where: links.message(`#${q.id}`, inboxId, q.discord_message_id),
         unblocks: e.unblocks ?? (e.task ? `**${e.task.title}** (${e.task.id})` : undefined),
-        overdue: e.overdue,
+        overdue: !!ledger.getSetting(SETTING_REMINDED(q.id)),
         since: e.since,
       }];
     }
-    if (e.kind === "merge" && e.stream?.post) {
-      return [{ key: e.key, action: `React ✅ to merge **${e.stream.name}**`, where: links.message("post", orchestratorId, e.stream.post), unblocks: "its slot, and streams that wait for it", overdue: false, since: e.since }];
+    if (e.kind === "merge" && e.stream) {
+      const post = ledger.getSetting(SETTING_MERGE_POST(e.stream.id));
+      const unblocks = "its slot, and streams that wait for it";
+      if (post) return [{ key: e.key, action: `React ✅ to merge **${e.stream.name}**`, where: links.message("post", orchestratorId, post), unblocks, overdue: false, since: e.since }];
+      return [{ key: e.key, action: `Merge **${e.stream.name}**: its post to react to comes next`, where: links.message("#orchestrator", orchestratorId, undefined), unblocks, overdue: false, since: e.since }];
+    }
+    if (e.kind === "blocked" && e.task) {
+      const task = ledger.getTask(e.task.id);
+      const worker = (task?.stream_id ? ledger.streamAgents(task.stream_id) : []).filter((a) => a.task_id === e.task!.id && a.role === "worker").at(-1);
+      const thread = ledger.getSetting(`forum:${e.task.id}`);
+      return [{ key: e.key, action: `**${e.task.title}** (${e.task.id}) is blocked${worker ? blockedReason(worker) : ""}. The orchestrator clears it, or asks you here`, where: thread ? links.thread("its post", thread) : "#orchestrator", overdue: false, since: e.since }];
     }
     return [];
   });
 }
 
-/** `blocked`: tasks blocked with nothing asked of the owner yet, as lines; the orchestrator clears each or asks. */
-export function waitingText(items: WaitingItem[], label: string, blocked: string[] = []): string {
+/** The pin's text: its header counts the items, which are every thing that waits on the owner (waitingItems). */
+export function waitingText(items: WaitingItem[], label: string): string {
   const head = `**Waiting on you**${label} · ${items.length}`;
-  if (!items.length && blocked.length) return [head, ...blocked, "The orchestrator clears it, or asks you here."].join("\n");
   if (!items.length) return `${head}\nNothing needs you right now. Orchid keeps working.`;
   const lines = items.map((i) => {
     const when = `<t:${Math.floor(Date.parse(i.since) / 1000)}:R>`;

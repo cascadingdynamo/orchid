@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { waitingRows } from "../../src/dashboard-view.js";
 import { Links } from "../../src/discord/links.js";
 import { waitingItems, waitingText } from "../../src/discord/waiting.js";
+import { ownerWaiting } from "../../src/owner/snapshot.js";
 import { waitingOnOwner } from "../../src/owner/waiting.js";
 import { FIXTURES, NOW } from "./fixtures.js";
 
@@ -11,31 +12,31 @@ import { FIXTURES, NOW } from "./fixtures.js";
  * "Waiting on you" has one source (#544 slice 2, design §2.4; #317 class 5): Discord's pin and the
  * dashboard's rows are both made from waitingOnOwner, each in its own order (review L1).
  *
- * waiting.golden.json is what both printed on these fixture ledgers before they shared the source
- * (main at 908f9d75): moving them onto it changed no byte of either.
+ * waiting.golden.json is what both print on these fixture ledgers. The rows are what the dashboard
+ * printed before they shared the source (main at 908f9d75), byte for byte. The pin lists every
+ * entry since #539 (blocked tasks, and merges whose post is still to come), so its header counts
+ * what the bot's status, the board and /orchid status count.
  */
 const GOLDEN = JSON.parse(readFileSync(path.join(__dirname, "waiting.golden.json"), "utf8")) as Record<string, { pin: string; rows: unknown[] }>;
 const links = new Links({ messageUrl: (c, m) => `https://discord.test/${c}/${m}` });
 
 describe("Waiting on you, one source for Discord's pin and the dashboard", () => {
   for (const [name, make] of Object.entries(FIXTURES)) {
-    it(`prints the same pin and rows as before on the "${name}" ledger`, () => {
+    it(`prints the golden pin and rows on the "${name}" ledger`, () => {
       const f = make();
-      expect(waitingText(waitingItems(f.ledger, links, "inbox", "orch"), "")).toBe(GOLDEN[name]!.pin);
+      expect(waitingText(waitingItems(ownerWaiting({ ledger: f.ledger, root: f.root, config: f.config }, NOW), f.ledger, links, "inbox", "orch"), "")).toBe(GOLDEN[name]!.pin);
       expect(JSON.parse(JSON.stringify(waitingRows({ name: f.name, root: f.root, ledger: f.ledger, config: f.config, supervisor: f.supervisor }, NOW)))).toEqual(GOLDEN[name]!.rows);
     });
 
     it(`lists on both surfaces only what waitingOnOwner returns, on the "${name}" ledger`, () => {
       const f = make();
       const all = waitingOnOwner({ ledger: f.ledger, root: f.root, config: f.config, supervisor: f.supervisor }, NOW).map((e) => e.key);
-      const pinOnly = waitingOnOwner({ ledger: f.ledger }, NOW).map((e) => e.key);
       const rows = waitingRows({ name: f.name, root: f.root, ledger: f.ledger, config: f.config, supervisor: f.supervisor }, NOW).map((r) => r.key);
-      const pin = waitingItems(f.ledger, links, "inbox", "orch").map((i) => i.key);
+      const pin = waitingItems(ownerWaiting({ ledger: f.ledger, root: f.root, config: f.config }, NOW), f.ledger, links, "inbox", "orch").map((i) => i.key);
       expect(rows.every((k) => all.includes(k)), "a dashboard row waitingOnOwner did not return").toBe(true);
-      expect(pin.every((k) => pinOnly.includes(k)), "a pin item waitingOnOwner did not return").toBe(true);
-      // Every entry but proposed work is a dashboard row; the pin keeps its two kinds.
+      // Every entry but proposed work is a dashboard row; the pin lists the same, less a halt (its alert is the notice).
       expect([...rows].sort()).toEqual(all.filter((k) => !k.startsWith("p:")).sort());
-      expect(pin).toEqual(pinOnly.filter((k) => k.startsWith("q:") || k === "merge:web"));
+      expect([...pin].sort()).toEqual(all.filter((k) => !k.startsWith("p:") && k !== "halted").sort());
     });
   }
 

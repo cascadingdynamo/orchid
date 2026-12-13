@@ -17,14 +17,34 @@ function isApproval(q) {
 /**
  * prRequired's answer, kept while the repository's git config and its CI files are unchanged
  * (src/fs/stamp-cache.ts): it runs git, and the daemon and Discord read this every few seconds (#539).
+ * shortcut: a remote defined in an [include]d file, config.worktree or the global or system config
+ * is not stamped, so adding one there shows only once .git/config or a CI path changes; stamp those
+ * files too if a project ever defines its remote there.
  */
 const landing = new StampCache("whether streams land through PRs");
 function landsThroughPrs(root, config) {
     const key = JSON.stringify([root, config.merge?.requirePr, remoteOf(config), config.github?.repo, config.forge]);
     const dirs = resolveGitDirs(root);
     const stamp = () => (dirs ? joinStamps(stampPaths([path.join(dirs.common, "config"), ...CI_PATHS.map((p) => path.join(root, p))])) : undefined);
-    return landing.get(key, stamp, () => prRequired(root, config).on);
+    // A failed read (a timeout, a lock) is the safe guess, not git's answer: thrown out of the cache, which keeps no thrown answer.
+    let guess;
+    try {
+        return landing.get(key, stamp, () => {
+            const r = prRequired(root, config);
+            if (r.unsure) {
+                guess = r.on;
+                throw UNSURE;
+            }
+            return r.on;
+        });
+    }
+    catch (err) {
+        if (err === UNSURE)
+            return guess;
+        throw err;
+    }
 }
+const UNSURE = Symbol("git could not be read");
 /** Everything that waits on the owner now, in collection order. */
 export function waitingOnOwner(src, now = Date.now()) {
     const { ledger } = src;

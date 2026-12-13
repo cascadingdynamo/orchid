@@ -50,6 +50,7 @@ export { baseOf, remoteOf };
  * Whether streams must land through a PR: `merge.requirePr` when set, else on when the
  * repository has a remote, a forge and CI, since only then is there CI a local merge skips.
  */
+/** `unsure`: git could not be read, so the answer is the safe guess, not git's (never keep it). */
 export function prRequired(root, config) {
     const set = config.merge?.requirePr;
     if (typeof set === "boolean")
@@ -58,7 +59,7 @@ export function prRequired(root, config) {
     const url = remoteUrl(root, remote);
     // A remote git can't read is not "no remote": that would land work without the CI a PR runs (#322).
     if (!url.ok)
-        return { on: true, why: `${url.why}, so Orchid can't tell whether it runs CI` };
+        return { on: true, why: `${url.why}, so Orchid can't tell whether it runs CI`, unsure: true };
     if (!url.out)
         return { on: false, why: `no ${remote} remote` };
     if (!config.github?.repo && !config.forge)

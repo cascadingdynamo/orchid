@@ -1,6 +1,6 @@
 {
   "full": {
-    "pin": "**Waiting on you** · 5\n1. Approve or reject: Tag v0.1.0 now? (#1, <t:1796639400:R>)\n2. Pick one: T4 failed 3 times. What next? (#2, <t:1796640000:R>)\n   Unblocks **Parser** (T4).\n3. ⏰ Type an answer: Which name should the new command have? It is a longer question than the pin shows on one… (#3, <t:1796640600:R>)\n   Unblocks the CLI help.\n4. Press **Promote T5**: Run the archive now? (#4, <t:1796641200:R>)\n5. React ✅ to merge **Web** ([post](<https://discord.test/orch/m-web>), <t:1796642700:R>)\n   Unblocks its slot, and streams that wait for it.",
+    "pin": "**Waiting on you** · 8\n1. Approve or reject: Tag v0.1.0 now? (#1, <t:1796639400:R>)\n2. Pick one: T4 failed 3 times. What next? (#2, <t:1796640000:R>)\n   Unblocks **Parser** (T4).\n3. ⏰ Type an answer: Which name should the new command have? It is a longer question than the pin shows on one… (#3, <t:1796640600:R>)\n   Unblocks the CLI help.\n4. Press **Promote T5**: Run the archive now? (#4, <t:1796641200:R>)\n5. Merge **API**: its post to react to comes next (#orchestrator, <t:1796642100:R>)\n   Unblocks its slot, and streams that wait for it.\n6. React ✅ to merge **Web** ([post](<https://discord.test/orch/m-web>), <t:1796642700:R>)\n   Unblocks its slot, and streams that wait for it.\n7. **Tag check fails on macOS** (T3) is blocked. The orchestrator clears it, or asks you here (#orchestrator, <t:1796633220:R>)\n8. **Lexer** (T5) is blocked. The orchestrator clears it, or asks you here (#orchestrator, <t:1796634060:R>)",
     "rows": [
       {
         "key": "t:T3",
@@ -86,7 +86,7 @@
     ]
   },
   "landsItself": {
-    "pin": "**Waiting on you** · 5\n1. Approve or reject: Tag v0.1.0 now? (#1, <t:1796639400:R>)\n2. Pick one: T4 failed 3 times. What next? (#2, <t:1796640000:R>)\n   Unblocks **Parser** (T4).\n3. ⏰ Type an answer: Which name should the new command have? It is a longer question than the pin shows on one… (#3, <t:1796640600:R>)\n   Unblocks the CLI help.\n4. Press **Promote T5**: Run the archive now? (#4, <t:1796641200:R>)\n5. React ✅ to merge **Web** ([post](<https://discord.test/orch/m-web>), <t:1796642700:R>)\n   Unblocks its slot, and streams that wait for it.",
+    "pin": "**Waiting on you** · 6\n1. Approve or reject: Tag v0.1.0 now? (#1, <t:1796639400:R>)\n2. Pick one: T4 failed 3 times. What next? (#2, <t:1796640000:R>)\n   Unblocks **Parser** (T4).\n3. ⏰ Type an answer: Which name should the new command have? It is a longer question than the pin shows on one… (#3, <t:1796640600:R>)\n   Unblocks the CLI help.\n4. Press **Promote T5**: Run the archive now? (#4, <t:1796641200:R>)\n5. **Tag check fails on macOS** (T3) is blocked. The orchestrator clears it, or asks you here (#orchestrator, <t:1796633220:R>)\n6. **Lexer** (T5) is blocked. The orchestrator clears it, or asks you here (#orchestrator, <t:1796634060:R>)",
     "rows": [
       {
         "key": "t:T3",

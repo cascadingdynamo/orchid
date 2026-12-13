@@ -68,7 +68,7 @@ export function ownerStateOf(i) {
     // Ready work held back by the usage budget, below the limit itself: nothing runs, and not for lack of work.
     const held = i.usageHold?.();
     if (held)
-        return say("blocked", held, "Blocked: usage pacing");
+        return say("blocked", held.reason, held.short);
     return say("idle", "no work is in progress and nothing needs you.");
 }
 /**
@@ -81,6 +81,7 @@ export function ownerState(src, now = Date.now()) {
     const waiting = ownerWaiting({ ledger, root: src.root, config, supervisor }, now);
     const st = idleStatus(ledger, config, now);
     const status = supervisor?.status();
+    const workersWorking = workerStatuses(ledger, running).filter((w) => w.state === "working").length;
     const owner = ownerStateOf({
         paused: isPaused(ledger),
         idle: st.state === "working" ? null : { maintenance: st.state === "maintenance", reason: st.line ?? null },
@@ -88,16 +89,32 @@ export function ownerState(src, now = Date.now()) {
         running,
         turnActive: !!status?.turnActive,
         // The house rule for a worker: one that asked and did nothing since waits; with Orchid stopped, none runs.
-        agentsRunning: workerStatuses(ledger, running).filter((w) => w.state === "working").length,
+        agentsRunning: workersWorking,
         waiting,
         usageHold: () => {
             if (!ledger.tasksWithStatus(["ready"]).length)
                 return undefined;
             const b = usageBudget(ledger, config, now);
-            return b.level === "limited" || b.level === "hard" ? holdReason(b, config.usage, { cmd: config.hookCommand }) : undefined;
+            const reason = b.level === "limited" || b.level === "hard" ? holdReason(b, config.usage, { cmd: config.hookCommand }) : undefined;
+            return reason ? { reason, short: holdShort(b) } : undefined;
         },
     });
-    return { ...owner, waiting };
+    return { ...owner, waiting, workersWorking };
+}
+/** Which limit holds the work back, in a word or two: pacing is Orchid's choice, a limit is not. */
+function holdShort(b) {
+    switch (b.hold?.kind) {
+        case "pace":
+        case "soft":
+        case "warning":
+            return "Blocked: usage pacing";
+        case "hard":
+            return "Blocked: usage.hardLimit";
+        case "limited":
+            return b.hold.apiBudget ? "Blocked: API budget" : "Blocked: usage limit";
+        default:
+            return "Blocked: usage limit";
+    }
 }
 /** What waits on the owner, as every surface counts it: waitingOnOwner less proposed work (not counted yet). */
 export function ownerWaiting(src, now = Date.now()) {

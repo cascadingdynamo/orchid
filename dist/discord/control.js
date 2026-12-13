@@ -11,7 +11,7 @@ import { eventGate, gatesReport, reviewSlotLines } from "../ledger/gates-report.
 import { changeable, noteable, pollAnswer, recommendationLine, tasksWithOpenQuestion, widgetFor } from "../ledger/questions.js";
 import { OwnerQueue } from "./owner-queue.js";
 import { MessageAcks, DONE, FAILED } from "./acks.js";
-import { blockedReason, taskWaitsFor, workerLine, workerStatuses } from "../streams/worker-status.js";
+import { taskWaitsFor, workerLine, workerStatuses } from "../streams/worker-status.js";
 import { progressLine, statusLabel } from "../streams/work-state.js";
 import { taskHold } from "../streams/env-hold.js";
 import { endedByEnvironment } from "../streams/heal.js";
@@ -1887,9 +1887,8 @@ export class ControlBot {
         const due = this.reminded.splice(0).filter((id) => this.ledger.getQuestion(id)?.status === "open" && !this.ledger.getSetting(SETTING_REMINDED(id)));
         for (const id of due)
             this.ledger.setSetting(SETTING_REMINDED(id), "1");
-        const items = waitingItems(this.ledger, this.links, this.ids.inbox, this.ids.orchestrator);
-        const blocked = items.length ? [] : workerStatuses(this.ledger).filter((w) => w.state === "stopped" && this.ledger.getTask(w.agent.task_id ?? "")?.status === "blocked").map((w) => `${this.taskName(this.ledger.getTask(w.agent.task_id))} is blocked${blockedReason(w.agent)}.`);
-        const text = waitingText(items, this.label, blocked);
+        const items = waitingItems(this.ownerNow().waiting, this.ledger, this.links, this.ids.inbox, this.ids.orchestrator);
+        const text = waitingText(items, this.label);
         const id = this.ledger.getSetting("discord.waitingMessage");
         if (this.ledger.getSetting("discord.waitingText") !== text || !id) {
             try {
@@ -2576,8 +2575,9 @@ export class ControlBot {
     /** One line for the cross-project status. */
     summaryLine() {
         const streams = this.ledger.listStreams().filter((x) => holdsSlot(this.ledger, x)).length;
-        const running = this.ledger.listAgents().filter((a) => a.status === "running").length;
-        return `**${this.projectName}**: ${this.ownerNow().line} ${streams} stream(s), ${running} agent(s) running.`;
+        // Workers that work, as the line counts them: one that asked and did nothing since waits (#539).
+        const owner = this.ownerNow();
+        return `**${this.projectName}**: ${owner.line} ${streams} stream(s), ${owner.workersWorking} worker(s) working.`;
     }
     /** /orchid status: this project in full, then a line per project; or one named project in full. */
     statusAcross(project, fromOwnChannel = true) {

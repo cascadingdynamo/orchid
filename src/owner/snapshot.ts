@@ -2,7 +2,7 @@ import { idleStatus, isPaused } from "../actors/index.js";
 import type { OrchidConfig } from "../config.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { workerStatuses } from "../streams/worker-status.js";
-import { usageBudget } from "../streams/usage.js";
+import { usageBudget, type Budget } from "../streams/usage.js";
 import { holdReason } from "../streams/usage-hold.js";
 import { LINE_BREAK } from "../text/lines.js";
 import { waitingOnOwner, type WaitingEntry, type WaitingSource } from "./waiting.js";
@@ -40,7 +40,7 @@ export interface StateInput {
   /** A problem the owner must fix before anything starts (#578's setup panel; no caller yet). */
   setupProblem?: string;
   /** Why the usage budget holds ready work back, read only when nothing else explains a quiet project. */
-  usageHold?: () => string | undefined;
+  usageHold?: () => { reason: string; short: string } | undefined;
 }
 
 export const STATE_LABEL: Record<OwnerState, string> = { working: "Working", waiting: "Waiting on you", idle: "Idle", paused: "Paused", blocked: "Blocked" };
@@ -116,7 +116,7 @@ export function ownerStateOf(i: StateInput): OwnerLine {
   if (i.idle) return say("idle", i.idle.reason?.replace(/^Idle /, "") ?? "no new development starts.");
   // Ready work held back by the usage budget, below the limit itself: nothing runs, and not for lack of work.
   const held = i.usageHold?.();
-  if (held) return say("blocked", held, "Blocked: usage pacing");
+  if (held) return say("blocked", held.reason, held.short);
   return say("idle", "no work is in progress and nothing needs you.");
 }
 
@@ -134,12 +134,13 @@ export interface OwnerSource {
  * The one builder of the owner's state: what waits on the owner (waitingOnOwner, as the dashboard
  * lists it: proposed work is not counted yet) and the state's line.
  */
-export function ownerState(src: OwnerSource, now = Date.now()): OwnerLine & { waiting: WaitingEntry[] } {
+export function ownerState(src: OwnerSource, now = Date.now()): OwnerLine & { waiting: WaitingEntry[]; workersWorking: number } {
   const { ledger, config, supervisor } = src;
   const running = src.running ?? true;
   const waiting = ownerWaiting({ ledger, root: src.root, config, supervisor }, now);
   const st = idleStatus(ledger, config, now);
   const status = supervisor?.status();
+  const workersWorking = workerStatuses(ledger, running).filter((w) => w.state === "working").length;
   const owner = ownerStateOf({
     paused: isPaused(ledger),
     idle: st.state === "working" ? null : { maintenance: st.state === "maintenance", reason: st.line ?? null },
@@ -147,15 +148,32 @@ export function ownerState(src: OwnerSource, now = Date.now()): OwnerLine & { wa
     running,
     turnActive: !!status?.turnActive,
     // The house rule for a worker: one that asked and did nothing since waits; with Orchid stopped, none runs.
-    agentsRunning: workerStatuses(ledger, running).filter((w) => w.state === "working").length,
+    agentsRunning: workersWorking,
     waiting,
     usageHold: () => {
       if (!ledger.tasksWithStatus(["ready"]).length) return undefined;
       const b = usageBudget(ledger, config, now);
-      return b.level === "limited" || b.level === "hard" ? holdReason(b, config.usage, { cmd: config.hookCommand }) : undefined;
+      const reason = b.level === "limited" || b.level === "hard" ? holdReason(b, config.usage, { cmd: config.hookCommand }) : undefined;
+      return reason ? { reason, short: holdShort(b) } : undefined;
     },
   });
-  return { ...owner, waiting };
+  return { ...owner, waiting, workersWorking };
+}
+
+/** Which limit holds the work back, in a word or two: pacing is Orchid's choice, a limit is not. */
+function holdShort(b: Budget): string {
+  switch (b.hold?.kind) {
+    case "pace":
+    case "soft":
+    case "warning":
+      return "Blocked: usage pacing";
+    case "hard":
+      return "Blocked: usage.hardLimit";
+    case "limited":
+      return b.hold.apiBudget ? "Blocked: API budget" : "Blocked: usage limit";
+    default:
+      return "Blocked: usage limit";
+  }
 }
 
 /** What waits on the owner, as every surface counts it: waitingOnOwner less proposed work (not counted yet). */

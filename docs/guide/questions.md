@@ -36,9 +36,11 @@ boundaries, without waiting for formal wording.
 
 One message pinned in #inbox lists only what blocks on you right now: the exact action (Approve or
 reject, Pick one, Press **Open web over the cap**...), what it unblocks, and a link to the
-question. It is edited in place, never reposted, and says "Nothing needs you right now" when
-nothing does. The bot's status shows the count ("2 waiting on you") or what Orchid is doing
-("working", "paused"). Once a question has waited `questionReminderMinutes` while the
+question. It also lists finished streams waiting for your merge (with the post to react to, once
+it is up) and blocked tasks the orchestrator has not asked about yet. Its count is the one the
+bot's status, the board and `/orchid status` give. It is edited in place, never reposted, and says
+"Nothing needs you right now" when nothing does. The bot's status shows the count ("2 waiting on
+you") beside what Orchid is doing ("Working", "Paused", "Usage limit until 14:00 UTC"). Once a question has waited `questionReminderMinutes` while the
 orchestrator is idle, its line gets ⏰ and you get one ping for it if it holds a task that is not
 minor, a landing, a command waiting for your Allow, the first plan, a release, or an agent's
 question about no task (usually a boundary, such as spending or scope, holding the orchestrator).

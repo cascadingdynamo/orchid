@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { OWNER } from "../../src/authority/index.js";
@@ -12,8 +12,9 @@ import { Links } from "../../src/discord/links.js";
 import { waitingItems, waitingText } from "../../src/discord/waiting.js";
 import { gitsStarted } from "../../src/git/process.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { OWNER_STATE_SETTING, keepOwnerState, ownerState, ownerStateOf, type StateInput } from "../../src/owner/snapshot.js";
+import { OWNER_STATE_SETTING, keepOwnerState, ownerState, ownerWaiting, ownerStateOf, type StateInput } from "../../src/owner/snapshot.js";
 import type { WaitingEntry } from "../../src/owner/waiting.js";
+import { workSummary } from "../../src/schedule/summary.js";
 import { noteToolCall } from "../../src/streams/worker-status.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { tempRepo, testEnv } from "../helpers.js";
@@ -77,7 +78,7 @@ describe("ownerStateOf: five states, each beside its counterpart", () => {
     expect(ownerStateOf({ ...base, supervisor: { state: "limited", limit: { resumeAt: "2026-12-10T14:00:00.000Z" } } })).toMatchObject({ line: "Blocked: usage limit reached; work resumes at 14:00 UTC.", short: "Usage limit until 14:00 UTC" });
     expect(ownerStateOf({ ...base, setupProblem: "The `claude` CLI is not on PATH." })).toMatchObject({ state: "blocked", short: "Blocked: setup" });
     // Ready work held back by usage pacing is Blocked with the hold's words; with nothing held it is Idle.
-    expect(ownerStateOf({ ...base, usageHold: () => "92% of the weekly limit is used: no new streams until Mon 09:00." })).toMatchObject({ state: "blocked", line: "Blocked: 92% of the weekly limit is used: no new streams until Mon 09:00.", short: "Blocked: usage pacing" });
+    expect(ownerStateOf({ ...base, usageHold: () => ({ reason: "92% of the weekly limit is used: no new streams until Mon 09:00.", short: "Blocked: usage pacing" }) })).toMatchObject({ state: "blocked", line: "Blocked: 92% of the weekly limit is used: no new streams until Mon 09:00.", short: "Blocked: usage pacing" });
     expect(ownerStateOf({ ...base, usageHold: () => undefined }).line).toBe(IDLE);
   });
 });
@@ -99,7 +100,7 @@ describe("every surface prints the one owner state (#539)", () => {
       expect(view.owner).toBe(line);
       expect(view.waiting.map((w) => w.key)).toEqual([`q:${ask.id}`]);
       const links = new Links({ messageUrl: (c, m) => `https://discord.test/${c}/${m}` });
-      expect(waitingText(waitingItems(ledger, links, "inbox", "orch"), "")).toBe(`**Waiting on you** · 1\n1. Approve or reject: Ship the site? (#${ask.id}, <t:${Math.floor(Date.parse(ask.created_at) / 1000)}:R>)`);
+      expect(waitingText(waitingItems(ownerWaiting({ ledger, root, config: loadConfig(root) }), ledger, links, "inbox", "orch"), "")).toBe(`**Waiting on you** · 1\n1. Approve or reject: Ship the site? (#${ask.id}, <t:${Math.floor(Date.parse(ask.created_at) / 1000)}:R>)`);
 
       // Its counterpart: answered, nothing waits, and every surface says so.
       ledger.answerQuestion(ask.id, "Approved", OWNER);
@@ -108,7 +109,7 @@ describe("every surface prints the one owner state (#539)", () => {
       expect(window()).toBe(IDLE);
       expect(await statusLine(root)).toBe(`State: ${IDLE}`);
       expect(projectView({ name: "app", root, ledger, config: loadConfig(root), supervisor: sup }, Date.now()).owner).toBe(IDLE);
-      expect(waitingText(waitingItems(ledger, links, "inbox", "orch"), "")).toMatch(/· 0\nNothing needs you/);
+      expect(waitingText(waitingItems(ownerWaiting({ ledger, root, config: loadConfig(root) }), ledger, links, "inbox", "orch"), "")).toMatch(/· 0\nNothing needs you/);
       // A look with nothing changed prints nothing again.
       const before = lines.length;
       daemon.tellState();
@@ -145,23 +146,31 @@ describe("every surface prints the one owner state (#539)", () => {
     const { daemon, root, ledger, window } = await daemonOn({ chat: client });
     try {
       const r = daemon.projects[0]!;
-      const fixtures: [string, () => void][] = [
+      const fixtures: [string, () => void | Promise<void>][] = [
         ["nothing waits", () => {}],
         ["one question", () => void ledger.askQuestion({ text: "Ship the site?", recommend: "approve", why: "The checks pass." })],
         ["a question and a blocked task", () => void (ledger.addTask({ id: "T9", title: "Parser" }), ledger.updateTask("T9", { status: "blocked" }))],
+        // The owner's /orchid pause, the way a pause is made (a "paused" setting written by anyone else is put back).
+        ["paused, with both still waiting", async () => void (await client.command("pause", DISCORD_OWNER))],
       ];
       for (const [name, make] of fixtures) {
-        make();
+        await make();
         const owner = ownerState({ ledger, root, config: loadConfig(root), supervisor: r.supervisor });
         daemon.tellState();
         expect(window(), name).toBe(owner.line);
         expect(await statusLine(root), name).toBe(`State: ${owner.line}`);
         expect(projectView({ name: "app", root, ledger, config: loadConfig(root), supervisor: r.supervisor }, Date.now()).owner, name).toBe(owner.line);
         expect((await client.command("status", DISCORD_OWNER))[0]!.split("\n")[0], name).toBe(`State: ${owner.line}`);
-        expect(r.bot!.summaryLine(), name).toContain(owner.line);
+        expect(r.bot!.summaryLine(), name).toContain(`${owner.line} 0 stream(s), ${owner.workersWorking} worker(s) working.`);
         await r.bot!.sync();
         const presence = client.statuses.at(-1)!;
-        expect(presence, name).toBe(owner.waitingCount ? `${owner.waitingCount} waiting on you` : "Nothing to do");
+        const lead = owner.state === "paused" ? "Paused · " : "";
+        expect(presence, name).toBe(owner.waitingCount ? `${lead}${owner.waitingCount} waiting on you` : "Nothing to do");
+        // The pinned "Waiting on you" counts and lists the same things (its header, one line per item).
+        const pin = ledger.getSetting("discord.waitingText")!;
+        expect(pin.split("\n")[0], name).toBe(`**Waiting on you** · ${owner.waitingCount}`);
+        expect(pin.split("\n").filter((l) => /^\d+\. /.test(l)), name).toHaveLength(owner.waitingCount);
+        if (owner.waitingCount > 1) expect(pin, name).toContain("**Parser** (T9) is blocked");
       }
     } finally {
       await daemon.stop();
@@ -201,10 +210,11 @@ describe("every surface prints the one owner state (#539)", () => {
       // Its counterpart while running: the line this run printed.
       const ledger = daemon.projects[0]!.project.ledger;
       await waitFor(() => !daemon.projects[0]!.supervisor!.status().turnActive, "the first turn to end");
-      // The config stops loading while Orchid runs: the line, and what `orchid status` reads, still follow the ledger.
+      // The config file breaks while Orchid runs (the owner-approved baseline stands in here; the
+      // watch-only guard below covers a config that fails outright): the line still follows the ledger.
       writeFileSync(path.join(root, CONFIG_FILE), "{ not json");
       const ask = ledger.askQuestion({ text: "Ship the site?", recommend: "approve", why: "The checks pass." });
-      daemon.tellState();
+      daemon.tellState(Date.now() + 61_000);
       const line = `Waiting on you (1): question #${ask.id} "Ship the site?".`;
       expect(lines.filter((l) => l.startsWith("[app] state: ")).at(-1)).toBe(`[app] state: ${line}`);
       expect(JSON.parse(ledger.getSetting(OWNER_STATE_SETTING)!)).toEqual({ state: "waiting", line });
@@ -219,6 +229,26 @@ describe("every surface prints the one owner state (#539)", () => {
     expect(after.getSetting(OWNER_STATE_SETTING)).toBeUndefined();
     after.close();
     expect(await statusLine(root, { running: true })).toBe("State: Working: the orchestrator is starting a fresh session. 1 thing waits on you.");
+  });
+
+  it("guard: a config that stops loading still gets a fresh state line, never a frozen one", async () => {
+    // Watch-only: no owner-approved baseline stands in for the file, so the config truly fails to load.
+    const root = tempRepo();
+    const lines: string[] = [];
+    const daemon = await startDaemon({ projects: [{ name: "app", root, supervise: false }], runner: new FakeSessionRunner(), pollMs: 0, watchMs: 0, questionMs: 0, log: (t) => lines.push(t) });
+    try {
+      const ledger = daemon.projects[0]!.project.ledger;
+      expect(lines.filter((l) => l.startsWith("[app] state: ")).at(-1)).toBe("[app] state: Idle: watching only; no orchestrator runs here.");
+      writeFileSync(path.join(root, CONFIG_FILE), "{ not json");
+      const ask = ledger.askQuestion({ text: "Ship the site?", recommend: "approve", why: "The checks pass." });
+      // A minute on, so the window reads the config again and finds it broken.
+      daemon.tellState(Date.now() + 61_000);
+      const line = `Waiting on you (1): question #${ask.id} "Ship the site?".`;
+      expect(lines.filter((l) => l.startsWith("[app] state: ")).at(-1)).toBe(`[app] state: ${line}`);
+      expect(JSON.parse(ledger.getSetting(OWNER_STATE_SETTING)!)).toEqual({ state: "waiting", line });
+    } finally {
+      await daemon.stop();
+    }
   });
 
   it("guard: reading the owner state starts no git per read while a stream waits to merge, only when git's answer can have changed", async () => {
@@ -259,6 +289,35 @@ describe("every surface prints the one owner state (#539)", () => {
       await daemon.stop();
     }
   }, budget(30_000, "waits twice for git's stamps to age past two seconds, and starts a daemon"));
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("keeps no answer from a git read that failed: the next read asks git again, and the line names the merge while git can't tell", async () => {
+    const f = FIXTURES.full!();
+    const config = { ...DEFAULT_CONFIG };
+    const gitConfig = path.join(f.root, ".git", "config");
+    // git cannot read its config: prRequired's safe guess ("streams land through PRs") is not git's answer.
+    chmodSync(gitConfig, 0o000);
+    try {
+      await new Promise((r) => setTimeout(r, 2100));
+      const reads = [0, 1].map((i) => {
+        const g = gitsStarted();
+        ownerState({ ledger: f.ledger, root: f.root, config }, NOW + i);
+        return gitsStarted() - g;
+      });
+      expect(reads[1], "the failed read was kept").toBeGreaterThan(0);
+    } finally {
+      chmodSync(gitConfig, 0o644);
+    }
+    // Its counterpart: readable again, git's answer (no remote: Orchid does not land itself) lists the merges.
+    expect(ownerState({ ledger: f.ledger, root: f.root, config }, NOW + 2).waiting.map((e) => e.key)).toContain("merge:web");
+  }, budget(20_000, "waits for git's stamps to age past two seconds"));
+
+  it("counts what waits in the weekly summary as every surface does, leaving out streams Orchid lands itself", () => {
+    for (const name of ["full", "landsItself"]) {
+      const f = FIXTURES[name]!();
+      const n = ownerState({ ledger: f.ledger, root: f.root, config: f.config }, NOW).waitingCount;
+      expect(workSummary(f.ledger, NOW - 86_400_000, NOW, { root: f.root, config: f.config }), name).toContain(`Waiting on you: ${n}.`);
+    }
+  });
 
   it("guard: no file outside src/owner/ words the supervisor's state as the owner's or counts what waits on the owner itself (#317 class 5)", () => {
     const SRC = path.join(__dirname, "..", "..", "src");

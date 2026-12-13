@@ -216,7 +216,7 @@ export interface Daemon {
   /** Without Discord: print each question asked since the last look, once, with how to answer it (also every questionMs). */
   tellOwner(): void;
   /** Print each project's owner state if it changed since the last look (also every questionMs, #539). */
-  tellState(): void;
+  tellState(now?: number): void;
   /** True while the daemon holds its process open: from start until stop() (#515). */
   held(): boolean;
   /** Settles once stop() has finished: the daemon's lifetime, whatever its projects run. */
@@ -375,10 +375,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    */
   const stateTold = new Map<Project, { seen: string; line: string; config: OrchidConfig; configAt: number }>();
   const stateLive = new Set<Project>();
-  const tellState = (r: Pick<RunningProject, "entry" | "project" | "supervisor">) => {
+  const tellState = (r: Pick<RunningProject, "entry" | "project" | "supervisor">, now = Date.now()) => {
     const { ledger, paths } = r.project;
     if (stopping || !stateLive.has(r.project) || !ledger.isOpen) return;
-    const now = Date.now();
     const seen = ownerStateKey(ledger, r.supervisor, now);
     const last = stateTold.get(r.project);
     if (last?.seen === seen) return;
@@ -559,6 +558,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         log(`[${entry.name}] Discord bot ready${options.chat.client.botName?.() ? ` as ${options.chat.client.botName()}` : ""}.`);
       }
       let watch: OwnerWatch | undefined;
+      // The last run's line is not this one's: cleared before the lock says Orchid runs, so until this
+      // run says its own, `orchid status` builds it (#539).
+      keepOwnerState(project.ledger, undefined);
       if (supervisor) {
         // While agents run here, owner authority comes from Discord (docs/guide/authority.md): the
         // lock tells the CLI so, and the watch puts back owner writes the daemon did not make.
@@ -581,8 +583,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           timers.push(everyTick("daemon owner watch", check, options.watchMs ?? 3000, { live: () => live() && project.ledger.isOpen, onError: onError("daemon owner watch") }));
         }
       }
-      // The last run's line is not this one's: until this run says its own, `orchid status` builds it (#539).
-      keepOwnerState(project.ledger, undefined);
       if (supervisor) {
         supervisor.on({
           alert: (t, o) => {
@@ -957,7 +957,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           for (const s of result.run) {
             if (s.what === "sweep") act(r, "schedules", `Scheduled sweep: ${formatSweep(runSweep(r.project.ledger, cfg, r.project.paths.root, { now })).replace(/\n/g, " ")}`, { to: "ledger" });
             else if (s.what === "summary") {
-              const text = takeSummary(r.project.ledger, now);
+              const text = takeSummary(r.project.ledger, now, { root: r.project.paths.root, config: cfg });
               log(`[${r.entry.name}] ${text.replace(/\n/g, " ")}`);
               trace(r.project.ledger, "schedules", `posted the summary "${s.id}" (set by ${s.by})`, { to: "ledger" });
               void r.bot?.alert(text);
@@ -1148,7 +1148,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
     };
     if (!options.chat && (options.questionMs ?? 2000) > 0) timers.push(everyTick("daemon terminal questions", tellOwner, options.questionMs ?? 2000, { live, onError: onError("daemon terminal questions") }));
-    if ((options.questionMs ?? 2000) > 0) timers.push(everyTick("daemon owner state", () => running.forEach(tellState), options.questionMs ?? 2000, { live, onError: onError("daemon owner state") }));
+    if ((options.questionMs ?? 2000) > 0) timers.push(everyTick("daemon owner state", () => running.forEach((r) => tellState(r)), options.questionMs ?? 2000, { live, onError: onError("daemon owner state") }));
 
     const roadmapTick = async () => {
       for (const r of running) {
@@ -1216,7 +1216,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       tidyBranches: tidy,
       checkOwners: () => checks.forEach((c) => c()),
       tellOwner,
-      tellState: () => running.forEach(tellState),
+      tellState: (now?: number) => running.forEach((r) => tellState(r, now)),
       held: () => alive.held,
       stopped: done,
       async stop() {
