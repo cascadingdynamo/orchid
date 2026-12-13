@@ -420,16 +420,17 @@ export function recordFinding(ledger: Ledger, stream: string, f: FindingInput, a
   });
   if (same) {
     const e = findingEvidence(ledger, same.id)!;
-    // The same finding sent again (a reviewer that re-ran the command) is already recorded: nothing changes (#635).
+    // The same finding sent again (a reviewer that re-ran the command) is not a second finding: no copy, no event (#635).
     const repeat = (x: { scenario: string; evidence: string }) => x.scenario === f.scenario && x.evidence === f.evidence;
-    if (repeat(e) || (e.also ?? []).some(repeat)) return same;
+    const again = repeat(e) || (e.also ?? []).some(repeat);
     // The joined task takes the more serious relevance; a correction found before merge is fixed in the stream.
     const relevance = graver(e.relevance, f.relevance as FindingRelevance);
     ledger.transaction(() => {
-      ledger.setSetting(evidenceKey(same.id), JSON.stringify({ ...e, relevance, also: [...(e.also ?? []), { title: f.title, scenario: f.scenario, evidence: f.evidence }] }));
+      ledger.setSetting(evidenceKey(same.id), JSON.stringify({ ...e, relevance, also: again ? e.also : [...(e.also ?? []), { title: f.title, scenario: f.scenario, evidence: f.evidence }] }));
       if (pre && e.when === "before-merge" && isCorrectionRelevance(relevance) && fixesInStream(ledger, stream)) intoStream(ledger, same.id, stream);
     });
     save(ledger, { ...r, findings: [...new Set([...r.findings, same.id])] });
+    if (again) return ledger.getTask(same.id)!;
     ledger.logEvent("stream.blind_finding", { stream, task: same.id, title: f.title, same_cause: true, ...(pre ? { before_merge: true } : {}), ...(by?.byOwner ? { by_owner: true } : {}) }, actor);
     if (pre) roundNotice(ledger, at.root, stream, r.round ?? 1, savedPr(ledger, stream)?.number);
     return ledger.getTask(same.id)!;
