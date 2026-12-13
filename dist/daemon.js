@@ -58,7 +58,7 @@ import { weekPerSession } from "./streams/ratio.js";
 import { hoursAt } from "./actors/hours.js";
 import { actorRuns, idleAfter, trace, workingHours } from "./actors/index.js";
 import { Ledger } from "./ledger/ledger.js";
-import { stopSessionOrphans } from "./process/session-orphans.js";
+import { stopSessionOrphans, sweepLines } from "./process/session-orphans.js";
 import { claimDaemon, claimHolder, claimProvesGone, otherDaemonProblem, releaseDaemonClaim } from "./authority/daemon-claim.js";
 import { everyTick } from "./db/ticks.js";
 import { DELIVERED_KEY } from "./supervisor/owner-decisions.js";
@@ -415,12 +415,11 @@ export async function startDaemon(options) {
                 });
                 if (swept === undefined)
                     log(`[${entry.name}] Cannot ${look}: this system gives Orchid no process start time to tell them from a later process with the same pid. End any leftover claude process of this project yourself.`);
-                if (swept?.stopped.length)
-                    log(`[${entry.name}] Stopped ${swept.stopped.length} process(es) the earlier daemon's sessions left running (pid ${swept.stopped.join(", ")}).`);
-                if (swept?.refused.length)
-                    log(`[${entry.name}] Could not stop pid ${swept.refused.join(", ")}, left running by the earlier daemon's sessions: it belongs to another user.`);
-                if (swept?.left.length)
-                    log(`[${entry.name}] Could not stop pid ${swept.left.join(", ")}, left running by the earlier daemon's sessions, even with SIGKILL.`);
+                if (swept)
+                    for (const line of sweepLines(entry.name, swept))
+                        log(line);
+                if (swept?.incomplete)
+                    keep = true;
             }
             const forgotten = settles && !keep ? forgetAllSessions(project.ledger) : 0;
             if (forgotten)

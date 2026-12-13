@@ -19,8 +19,9 @@ import { processStart, PS_ENV, runPs } from "../fs/process-holder.js";
  * - on Linux, its starting environment carries the key of a session this project's ledger recorded
  *   (SESSION_KEY_VAR, kept in the ledger only as a hash);
  * - or its parent is pid 1 (init took it when the daemon died) and its arguments carry
- *   `--session-id=<id>` (how the Agent SDK starts Claude Code) for such a session: a live process
- *   with that text in its arguments (the owner resuming by hand, a grep) is never one;
+ *   `--session-id=<id>` for such a session beside the SDK's stream-json arguments: a live process
+ *   with that text in its arguments (the owner resuming by hand, a grep), or the owner's job left
+ *   to init, is never one;
  * - or it descends from one of those, by parent pid, started after its parent.
  *
  * Each is signalled only while its pid still names the process read, by start (processStart), so a
@@ -69,22 +70,37 @@ export function processTable(platform: NodeJS.Platform = process.platform): Proc
 const ticks = (start: string) => (start.startsWith("linux:") ? Number(start.slice(start.lastIndexOf(":") + 1)) : undefined);
 
 /**
- * The processes of the recorded sessions, and everything they started, in `table`; never `self` or
- * its ancestors. A root proves it is a dead daemon's session process, not text in a live process's
- * arguments (an owner's `claude --session-id=<id>`, a `grep -e --session-id=<id>`): the session's key
- * in its starting environment (Linux), or the `--session-id` flag and pid 1 for its parent, since a
- * daemon killed hard leaves its children to init (launchd on macOS).
+ * The processes of the recorded sessions, and everything they started, in `table`; never `self`, its
+ * ancestors (the keeper) or its own children. A root proves it is a dead daemon's session process, not
+ * text in a live process's arguments (an owner's `claude --session-id=<id>`, a `grep -e
+ * --session-id=<id>`): the session's key in its starting environment (Linux); or pid 1 for its parent
+ * (a daemon killed hard leaves its children to init, launchd on macOS) with the arguments only the
+ * Agent SDK gives Claude Code: `--session-id=<id>` beside `--input-format stream-json` and
+ * `--output-format stream-json` (an owner's `nohup claude --session-id=<id>` has no stream-json).
+ * `known`: targets of an earlier read, roots again where their pid still has the same start.
  */
-export function orphanTargets(table: ProcRow[], sessions: { session: string; keyHash: string }[], self = process.pid): ProcRow[] {
+export function orphanTargets(table: ProcRow[], sessions: { session: string; keyHash: string }[], self = process.pid, known: ProcRow[] = []): ProcRow[] {
   const ids = new Set(sessions.map((s) => s.session));
   const hashes = new Set(sessions.map((s) => s.keyHash));
   const byPid = new Map(table.map((r) => [r.pid, r]));
   const mine = new Set<number>();
   for (let p: number | undefined = self; p && !mine.has(p); p = byPid.get(p)?.ppid) mine.add(p);
+  // Its own children too: started by this daemon, they may carry a key it inherited from an old session's shell.
+  const ownTree = new Set([self]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const r of table) if (!ownTree.has(r.pid) && ownTree.has(r.ppid)) (ownTree.add(r.pid), mine.add(r.pid), (grew = true));
+  }
   const keyPrefix = `${SESSION_KEY_VAR}=`;
-  const flagged = (r: ProcRow) => r.ppid === 1 && r.args.some((a, i) => (a.startsWith("--session-id=") && ids.has(a.slice(13))) || (a === "--session-id" && ids.has(r.args[i + 1] ?? "")));
+  const pair = (args: string[], flag: string) => args.some((a, i) => a === `${flag}=stream-json` || (a === flag && args[i + 1] === "stream-json"));
+  const flagged = (r: ProcRow) =>
+    r.ppid === 1 &&
+    pair(r.args, "--input-format") &&
+    pair(r.args, "--output-format") &&
+    r.args.some((a, i) => (a.startsWith("--session-id=") && ids.has(a.slice(13))) || (a === "--session-id" && ids.has(r.args[i + 1] ?? "")));
   const keyed = (r: ProcRow) => !!r.env?.some((e) => e.startsWith(keyPrefix) && hashes.has(createHash("sha256").update(e.slice(keyPrefix.length)).digest("hex")));
-  const found = new Map(table.filter((r) => !mine.has(r.pid) && (keyed(r) || flagged(r))).map((r) => [r.pid, r]));
+  const again = new Set(known.map((k) => `${k.pid}:${k.start}`));
+  const found = new Map(table.filter((r) => !mine.has(r.pid) && (again.has(`${r.pid}:${r.start}`) || keyed(r) || flagged(r))).map((r) => [r.pid, r]));
   // A child started before its parent is a later process on a reused pid (Linux reads /proc one process at a time).
   const after = (child: ProcRow, parent: ProcRow) => !((ticks(child.start) ?? Infinity) < (ticks(parent.start) ?? -Infinity));
   for (let grew = true; grew; ) {
@@ -110,17 +126,7 @@ function running(r: ProcRow): boolean {
   return processStart(r.pid) === r.start;
 }
 
-/** Send `sig` to each row still running as read; the pids that refused it as another user's (EPERM). */
-function send(rows: ProcRow[], sig: NodeJS.Signals, refused: Set<number>): void {
-  for (const r of rows) {
-    if (!running(r)) continue;
-    try {
-      process.kill(r.pid, sig);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "EPERM") refused.add(r.pid);
-    }
-  }
-}
+type Kill = (pid: number, sig: NodeJS.Signals) => void;
 
 async function gone(rows: ProcRow[], waitMs: number): Promise<ProcRow[]> {
   let left = rows;
@@ -131,45 +137,83 @@ async function gone(rows: ProcRow[], waitMs: number): Promise<ProcRow[]> {
 }
 
 export interface Sweep {
+  /** Signalled (each while its pid still had the start read) and no longer running. */
   stopped: number[];
   /** Still running after SIGKILL: stuck in the kernel. */
   left: number[];
   /** Another user's processes, which this user may not signal. */
   refused: number[];
+  /** Why a read of the process table after the first failed, so descendants may have been missed. */
+  incomplete?: string;
 }
 
 /**
- * Stop the recorded sessions' leftover processes. First SIGSTOP, reading the table again until no new
- * descendant appears, so a child started after the first read is not missed (a stopped process
- * starts none). Then SIGTERM and SIGCONT (git drops its locks on SIGTERM), and SIGKILL whatever still
- * runs after `graceMs`. Undefined where processes cannot be read (Windows); throws when reading fails.
+ * Stop the recorded sessions' leftover processes: SIGTERM (git drops its locks on it), then, after up
+ * to `graceMs`, the table is read again for children they started since (still under a slow parent,
+ * or on Linux carrying the session's key), which get SIGTERM too (at most three reads); then SIGKILL
+ * whatever still runs. Only these two
+ * signals: nothing is ever left half-handled (stopped) when a step fails. A failed first read throws;
+ * a failed later read ends the look (`incomplete`). Undefined where processes cannot be read (Windows).
  */
-export async function stopSessionOrphans(sessions: { session: string; keyHash: string }[], graceMs = 3000, table: () => ProcRow[] | undefined = processTable): Promise<Sweep | undefined> {
-  const none: Sweep = { stopped: [], left: [], refused: [] };
-  if (!sessions.length) return none;
+export async function stopSessionOrphans(
+  sessions: { session: string; keyHash: string }[],
+  o: { graceMs?: number; table?: () => ProcRow[] | undefined; kill?: Kill } = {},
+): Promise<Sweep | undefined> {
+  const graceMs = o.graceMs ?? 3000;
+  const table = o.table ?? processTable;
+  const kill: Kill = o.kill ?? ((pid, sig) => process.kill(pid, sig));
+  const sweep: Sweep = { stopped: [], left: [], refused: [] };
+  if (!sessions.length) return sweep;
+  const signalled = new Map<string, ProcRow>();
   const refused = new Set<number>();
-  const targets = new Map<string, ProcRow>();
-  for (let round = 0; round < 5; round++) {
-    const rows = table();
+  const send = (rows: ProcRow[], sig: NodeJS.Signals) => {
+    for (const r of rows) {
+      if (!running(r)) continue;
+      try {
+        kill(r.pid, sig);
+        signalled.set(`${r.pid}:${r.start}`, r);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "EPERM") refused.add(r.pid);
+      }
+    }
+  };
+  const seen = new Map<string, ProcRow>();
+  for (let round = 0; round < 3; round++) {
+    let rows: ProcRow[] | undefined;
+    try {
+      rows = table();
+    } catch (err) {
+      if (!round) throw err;
+      sweep.incomplete = (err as Error).message;
+      break;
+    }
     if (!rows) {
       if (!round) return undefined;
       break;
     }
-    const fresh = orphanTargets(rows, sessions).filter((r) => !targets.has(`${r.pid}:${r.start}`));
+    const fresh = orphanTargets(rows, sessions, process.pid, [...seen.values()]).filter((r) => !seen.has(`${r.pid}:${r.start}`));
     if (!fresh.length) break;
-    for (const r of fresh) targets.set(`${r.pid}:${r.start}`, r);
-    send(fresh, "SIGSTOP", refused);
+    for (const r of fresh) seen.set(`${r.pid}:${r.start}`, r);
+    send(fresh, "SIGTERM");
+    // Read again either way: on Linux a child its parent's death left to init still carries the session's key.
+    await gone([...seen.values()], graceMs);
   }
-  const all = [...targets.values()];
-  if (!all.length) return none;
-  send(all, "SIGTERM", refused);
-  send(all, "SIGCONT", refused);
-  const termed = await gone(all, graceMs);
-  if (termed.length) send(termed, "SIGKILL", refused);
+  const termed = (await gone([...seen.values()], 0)).filter((r) => !refused.has(r.pid));
+  if (termed.length) send(termed, "SIGKILL");
   const left = termed.length ? await gone(termed, 2000) : [];
-  return {
-    stopped: all.filter((t) => !left.includes(t)).map((t) => t.pid),
-    left: left.filter((t) => !refused.has(t.pid)).map((t) => t.pid),
-    refused: left.filter((t) => refused.has(t.pid)).map((t) => t.pid),
-  };
+  sweep.stopped = [...signalled.values()].filter((r) => !left.includes(r)).map((r) => r.pid);
+  sweep.left = left.filter((r) => !refused.has(r.pid)).map((r) => r.pid);
+  sweep.refused = [...refused];
+  return sweep;
+}
+
+/** What the start says about a sweep, one line each, for the project `name`. */
+export function sweepLines(name: string, s: Sweep): string[] {
+  const pids = (p: number[]) => `pid ${p.join(", ")}`;
+  const lines: string[] = [];
+  if (s.stopped.length) lines.push(`[${name}] Stopped ${s.stopped.length} process(es) the earlier daemon's sessions left running (${pids(s.stopped)}).`);
+  if (s.refused.length) lines.push(`[${name}] Could not stop ${pids(s.refused)}, left running by the earlier daemon's sessions: ${s.refused.length > 1 ? "they belong" : "it belongs"} to another user.`);
+  if (s.left.length) lines.push(`[${name}] Could not stop ${pids(s.left)}, left running by the earlier daemon's sessions, even with SIGKILL.`);
+  if (s.incomplete) lines.push(`[${name}] The look for processes the earlier daemon's sessions left running was incomplete (${s.incomplete}): processes they started may still run. The next start looks again; end any leftover claude process of this project yourself.`);
+  return lines;
 }

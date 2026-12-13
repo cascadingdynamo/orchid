@@ -40,9 +40,8 @@ SIGKILL, a native crash) is a crash too, reported as 128 plus the signal's numbe
 A daemon killed this way cannot stop its agents, so their Claude Code processes keep running. The
 next start stops them before it gives their tasks back: every process of a session the ledger
 still records that the dead daemon left to the system (and everything those processes started),
-judged by pid and start time, so a later process that got the same pid is never touched. A process
-you started yourself and that still has its parent (your shell), even one naming such a
-session, is left alone. It prints `Stopped N process(es) the earlier
+judged by pid and start time, so a later process that got the same pid is never touched. A `claude`
+you started yourself, even one naming such a session, is left alone. It prints `Stopped N process(es) the earlier
 daemon's sessions left running (pid ...)`. On Windows it cannot tell those processes apart and says
 so; end any leftover `claude` process of the project yourself.
 
