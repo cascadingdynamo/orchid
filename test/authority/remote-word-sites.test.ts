@@ -37,7 +37,7 @@ const EXEMPT: { file: string; holds: string; why: string }[] = [
   },
   {
     file: "authority/line-disk.ts",
-    holds: "add(diskEffect(words, at.dir, dynamic, sources, singles, at)",
+    holds: "add(diskEffect(words, at.dir, dynamic, sources, singles)",
     why: "records which names the line's commands may change here, for judging their neighbours, by the one table of writes (writes.ts), where a remote source already lands as its remote path's name; a remote target read as a local name only adds a name",
   },
 ];

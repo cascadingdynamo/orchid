@@ -43,8 +43,6 @@ export interface Where {
   targets?: LineTargets;
   /** The last cd, pushd or popd before here, as written, and its folder's word where bash works it out (a refusal names both, advice.ts). */
   lastCd?: { shown: string; folder?: { text: string; source: string }; to?: string };
-  /** A command or assignment ran before here on the line: it may have set HOME, PWD or OLDPWD, so a leading `~` may be anything (perl's reader, cut review 5). */
-  ran?: boolean;
 }
 
 /** One word as the visitor sees it: its text, and whether it holds an expansion (its value is unknown). */
@@ -291,7 +289,7 @@ const arg = (w: Word): Arg => ({ text: w.text, dynamic: w.expands || w.braces, p
 
 /** A word's glob source; a word Orchid made (xargs' input) is read as written, its globs live. */
 const sourceOf = (a: Arg) => a.source ?? textSource(a.text);
-const clone = (at: Where): Where => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}), ...(at.targets ? { targets: at.targets } : {}), ...(at.lastCd ? { lastCd: at.lastCd } : {}), ...(at.ran ? { ran: true } : {}) });
+const clone = (at: Where): Where => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}), ...(at.targets ? { targets: at.targets } : {}), ...(at.lastCd ? { lastCd: at.lastCd } : {}) });
 
 /**
  * `patterns`: per word, whether bash expands a glob or `~` in it (unquoted); a word from a script
@@ -415,7 +413,6 @@ function walkList<T>(list: List, at: Where, w: Walk<T>, depth: number, loop = fa
       // `(( ... ))` is arithmetic in this shell: seen as the command `((` with its text.
       const arith = item.kind === "subshell" && item.arith !== undefined ? w.visit(["((", item.arith], here, depth, [false, true], [false, false], ["((", globEscape(item.arith)], [false, false]) : undefined;
       if (arith) return arith;
-      if (item.kind === "subshell" && item.arith !== undefined) here.ran = at.ran = true;
       if (item.kind === "case") {
         const found = walkCase(item, here, w, depth, rule.loop);
         if (found) return found;
@@ -644,7 +641,6 @@ function walkCommandIn<T>(cmd: Command, at: Where, w: Walk<T>, depth: number): T
     // HOME) reaches every command after it, so later commands see it as theirs (#164 review).
     if (!words.length) {
       if (guard === 0) Object.assign(at.env, local.env);
-      at.ran = true;
       const found = names.length ? w.assign?.(names, local) : undefined;
       if (found) return found;
       break;
@@ -659,7 +655,6 @@ function walkCommandIn<T>(cmd: Command, at: Where, w: Walk<T>, depth: number): T
       words.map(sourceOf),
       words.map((x) => x.single === true),
     );
-    at.ran = true;
     if (found) return found;
     const name = commandName(words[0]!.text);
     // A builtin is its exact word: `/usr/bin/cd` and `CD` are programs that move nothing. A first

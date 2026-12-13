@@ -3,7 +3,8 @@ import { globUnescape, LIT, textSource } from "./glob.js";
 import { namesTmpdir, type Distrust, type LineTargets } from "./write-target.js";
 
 /**
- * A refusal of a write Orchid can't place names every unknown part of the line, each with a short fixed
+ * A refusal of a write Orchid can't place names every unknown part of that write (the sandboxed checks
+ * report the first refused write on a line, restricted mode every one), each with a short fixed
  * instruction (#648, the owner's decision after cut review 3). It never rewrites the command: a rewritten
  * line can do another job (empty a file, drop a command the rest needs). Each instruction's example, and
  * the instruction followed on the lines it is given for, runs in every mode that shows it
@@ -31,6 +32,8 @@ export const INSTRUCTIONS = {
   copyOut: { say: "copy it with cp, then delete the temp file with rm", examples: ['cp "$TMPDIR/p.py" sub/p.py && rm -f "$TMPDIR/p.py"'] },
   noLinkMade: { say: "copy the file instead of making a link (a plain cp)", examples: ['cp a.ts "$TMPDIR/w6"'] },
   intoWorktree: { say: "write into your worktree instead, as a command of its own", examples: ["mv x.py sub/x.py"] },
+  /** An mv into the temp folder: the same job without moving a link there. */
+  copyIn: { say: "copy it into the temp folder with cp, then delete the original with rm", examples: ['cp README.md "$TMPDIR/R.md" && rm -f README.md'] },
   plainParts: { say: "write that part as plain commands", examples: ['printf x > "$TMPDIR/u.txt"'] },
   noLink: { say: "name a place in your temp folder that no link leads out of", examples: ['printf x > "$TMPDIR/u.txt"'] },
 } as const;
@@ -91,8 +94,9 @@ function forDistrust(d: Distrust, self: boolean, redirect: boolean): string {
   if (d.kind === "link") return INSTRUCTIONS.noLinkMade.say;
   if (d.kind === "state") return redirect ? INSTRUCTIONS.keepState.say : INSTRUCTIONS.alone.say;
   if (d.kind === "unread") return INSTRUCTIONS.plainParts.say;
-  // A move into the temp folder can't be trusted even alone: it goes into the worktree.
-  return self || d.kind === "intoTmp" ? INSTRUCTIONS.intoWorktree.say : INSTRUCTIONS.ownCommand.say;
+  // A move into the temp folder can't be trusted even alone: a copy and a delete do its job.
+  if (d.kind === "intoTmp") return INSTRUCTIONS.copyIn.say;
+  return self ? INSTRUCTIONS.intoWorktree.say : INSTRUCTIONS.ownCommand.say;
 }
 
 /** Every unknown part of the line, each with its instruction, as sentences starting with a space; "" for none. */
@@ -106,8 +110,11 @@ export function namedCauses(r: Refused): string {
   for (const x of xs) parts.push(`\`${x}\` in ${shown} is known only when the line runs: ${nameOut}`);
   if (r.target) {
     if (source.includes(`${LIT}$`)) {
-      const folder = r.target.text.split("/")[0]!;
-      parts.push(`the \`$\` in ${shown} is quoted, so it names a folder called \`${folder}\` here: ${folder === "$TMPDIR" && r.tmpOk !== false ? INSTRUCTIONS.quotedDollar.say : nameOut}`);
+      // The part of the name the quoted `$` is in: a plain name there, not a variable.
+      const parts_ = source.split("/");
+      const at = parts_.findIndex((c) => c.includes(`${LIT}$`));
+      const name = globUnescape(parts_[at]!);
+      parts.push(`the \`$\` in ${shown} is quoted, so \`${name}\` is a plain name here: ${at === 0 && name === "$TMPDIR" && r.tmpOk !== false ? INSTRUCTIONS.quotedDollar.say : nameOut}`);
     }
     if (globUnescape(source).split("/").includes("..")) parts.push(`\`..\` in ${shown} may lead out of the folder it starts in: ${INSTRUCTIONS.noDotDot.say}`);
   }

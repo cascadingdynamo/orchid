@@ -34,7 +34,7 @@ export interface Word {
    * glob only at its `*`, and `e/\*star` names the file `*star`.
    */
   source: string;
-  /** Every expansion in it is double-quoted, so bash never splits it: one word, whatever it expands to (but `"$@"`). */
+  /** Every expansion in it is double-quoted, so bash never splits it: one word, whatever it expands to (but `"$@"`, `"${a[@]}"` and `"${!a}"`, which may name `@`). */
   single?: boolean;
   /** Commands substituted in it (`$(...)`, backticks, `<(...)`, an expanding heredoc body), parsed. */
   substitutions: List[];
@@ -442,7 +442,7 @@ class Parser {
       }
     }
     if (bracket >= 0 && w.source.indexOf("]", bracket) >= 0) w.pattern = true;
-    if (w.expands && !bareExpansion && !w.braces && !w.pattern && !/\$(?:[@]|\{[^}]*@)/.test(w.text)) w.single = true;
+    if (w.expands && !bareExpansion && !w.braces && !w.pattern && !/\$(?:[@]|\{[^}]*@|\{!)/.test(w.text)) w.single = true;
     return w;
   }
 

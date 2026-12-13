@@ -908,7 +908,7 @@ function commandProblem(words: string[], at: Where, scope: ShellScope, dynamic?:
   // A word Orchid made (xargs' input) may be any name: a glob that is never matched on disk.
   const argWords: Arg[] = args.map((text, k) => {
     const source = sources?.[k + 1] ?? textSource(text);
-    return dynamic?.[k + 1] && !mayExpand(source) ? { text, source: "*", made: true } : { text, source, ...(singles?.[k + 1] ? { single: true } : {}), ...(!at.ran && source.startsWith("~") ? { homeSure: true } : {}) };
+    return dynamic?.[k + 1] && !mayExpand(source) ? { text, source: "*", made: true } : { text, source, ...(singles?.[k + 1] ? { single: true } : {}) };
   });
   const hidden = optionMayHide(name, argWords);
   if (hidden && ARCHIVERS.has(name)) return `\`${hidden.text}\` may expand to a name that starts with @ or - once bash expands it (a file named @spec or ${RISKY_LETTER[name]} there, say), which ${name === "zip" ? "zip reads as a file of patterns or an option" : "bsdtar reads as an archive that may list files to read, and tar as an option"}, so Orchid can't tell what ${name} reads or writes. Write ./${hidden.text} instead of ${hidden.text}.`;

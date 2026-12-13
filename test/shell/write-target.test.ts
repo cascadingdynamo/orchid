@@ -24,8 +24,11 @@ function targets(command: string): (Target | undefined)[] {
 
 describe("one write-target reader (#634)", () => {
   it("follows $TMPDIR, and a variable set once to $TMPDIR/... or a plain mktemp folder only as holding no work (main's rule)", () => {
-    expect(targets('printf x > "$TMPDIR/a b/c.md"')).toEqual([{ paths: ["/t/own/a b/c.md"], tmp: "own" }]);
-    expect(targets('cd "$TMPDIR/t" && printf x > a.md')).toEqual([{ paths: ["/t/own/t/a.md"] }]);
+    expect(targets('printf x > "$TMPDIR/a b/c.md"')).toEqual([{ paths: [path.join(OWN, "a b/c.md")], tmp: "own" }]);
+    // Compared relative to OWN: a cd's folder is resolved, which on Windows adds a drive.
+    const [inT] = targets('cd "$TMPDIR/t" && printf x > a.md');
+    expect(inT?.paths.map((p) => path.relative(OWN, p))).toEqual([path.join("t", "a.md")]);
+    expect(inT?.tmp).toBeUndefined();
     expect(targets('d=$(mktemp -d); printf x > "$d/x"')).toEqual([{ paths: [], tmp: "made" }]);
     expect(targets('R=$TMPDIR/fx; printf x > "$R/x"')).toEqual([{ paths: [], tmp: "made" }]);
     // Never past the folder, never the folder itself.
@@ -38,7 +41,7 @@ describe("one write-target reader (#634)", () => {
   it("reads mixed quoting the way bash does", () => {
     // The name ends at a quoted letter: `"$TMP"'DIR/x'` is $TMP, then DIR/x.
     expect(targets(`printf x > "$TMP"'DIR/x'`)).toEqual([undefined]);
-    expect(targets(`printf x > "$TMPDIR"'/x'`)).toEqual([{ paths: ["/t/own/x"], tmp: "own" }]);
+    expect(targets(`printf x > "$TMPDIR"'/x'`)).toEqual([{ paths: [path.join(OWN, "x")], tmp: "own" }]);
     // A sed script whose only expansion is $TMPDIR is read with a path in it, so it no longer makes $TMPDIR unknown.
     expect(lineTargets(`sed -n 's|a|'"$TMPDIR"'|p' -- x.py > "$TMPDIR/t"`, START).tmpdirKnown).toBe(true);
     expect(lineTargets(`sed -n 's|a|'"$X"'|p' -- x.py > "$TMPDIR/t"`, START).tmpdirKnown).toBe(false);

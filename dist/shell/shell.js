@@ -379,7 +379,7 @@ class Parser {
         }
         if (bracket >= 0 && w.source.indexOf("]", bracket) >= 0)
             w.pattern = true;
-        if (w.expands && !bareExpansion && !w.braces && !w.pattern && !/\$(?:[@]|\{[^}]*@)/.test(w.text))
+        if (w.expands && !bareExpansion && !w.braces && !w.pattern && !/\$(?:[@]|\{[^}]*@|\{!)/.test(w.text))
             w.single = true;
         return w;
     }

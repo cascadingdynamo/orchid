@@ -115,7 +115,7 @@ describe("one write-target reader (#634)", () => {
     // Where the writing command itself is the cause, running it on its own changes nothing: the worktree is the instruction.
     const self = verdict('mv x.py "$TMPDIR/x.py"');
     expect(self).toContain("may make or move a link");
-    expect(causes(self!)).toContain(INSTRUCTIONS.intoWorktree.say);
+    expect(causes(self!)).toContain(INSTRUCTIONS.copyIn.say);
     expect(causes(self!)).not.toContain(INSTRUCTIONS.ownCommand.say);
     expect(verdict('mv x.py "sub/x.py"')).toBeUndefined();
   });
@@ -239,7 +239,8 @@ describe("one write-target reader (#634)", () => {
      * git-line's unreadable line, destructive.ts's runAlone and its delete advice. Each is as on main.
      */
     const noPlace = [/`ln` may write over or delete files/, /`tee .*` may write over a file\. Use the Edit tool, or `tee -a`/, /Run the command that makes the link on a line of its own first\./, /List the files, then name them/, /Delete the folder instead/, /Put that part in a script file, or write it as plain commands/, /runs after a command that moves files, so Orchid can't tell what it loses\. Run it as its own command\./, /hard-links .*; a hard link would let them\. Copy its content instead\./];
-    const names = ["u.txt", "my file.md", "deep/er/n.md"];
+    // Two names (a space, and folders) cover what three did; CI time is budgeted (#336).
+    const names = ["my file.md", "deep/er/n.md"];
     /** Lines refused because Orchid can't tell, or won't allow, where they write: what comes before the writer, its target, what comes after. */
     type Seed = { prefix?: string; target: string; suffix?: string };
     const tmp = (name: string) => `"$TMPDIR/${name}"`;
@@ -348,7 +349,7 @@ describe("one write-target reader (#634)", () => {
       ["alias ll='ls -l'; ll > ll.txt", "fullPath", "alias ll='ls -l'; ll > PLACE/ll.txt", "runs"],
       ['mv "$TMPDIR/p.py" src/pkg/parse.py', "copyOut", 'cp "$TMPDIR/p.py" src/pkg/parse.py && rm -f "$TMPDIR/p.py"', "asks dirty"],
       ['sort a.ts > "$TMPDIR/s.ts" && mv "$TMPDIR/s.ts" a.ts', "copyOut", 'sort a.ts > "$TMPDIR/s.ts" && cp "$TMPDIR/s.ts" a.ts && rm -f "$TMPDIR/s.ts"', "asks dirty"],
-      ['mv x.py "$TMPDIR/x.py"', "intoWorktree", "mv x.py sub/x.py", "runs"],
+      ['mv x.py "$TMPDIR/x.py"', "copyIn", 'cp x.py "$TMPDIR/x.py" && rm -f x.py', "runs"],
       ['cp -s PLACE/a.ts "$TMPDIR/w6"; cp x.py "$TMPDIR/w6"', "noLinkMade", 'cp PLACE/a.ts "$TMPDIR/w6"; cp x.py "$TMPDIR/w6"', "runs"],
       ['cp a.ts "$TMPDIR/$f"', "nameOut", 'cp a.ts "$TMPDIR/x.ts"', "runs"],
       ["cd sub; echo x > a.txt", "joinCd", "cd sub && echo x > a.txt", "runs"],
@@ -362,7 +363,8 @@ describe("one write-target reader (#634)", () => {
       ['source a.sh; . b.sh; alias x=y; enable -n echo; export PATH=/x:$PATH; mv "$TMPDIR/p.py" sub/p.py; npm test > "$TMPDIR/t.log"', "copyOut", 'cp "$TMPDIR/p.py" sub/p.py && rm -f "$TMPDIR/p.py"', "runs"],
       ['mv a.ts b.ts; mv x.py y.py; hash -r; cp -r src s2; mv README.md R.md; ln -s q sub/q; echo x > "$TMPDIR/o.txt"', "noLinkMade", 'echo x > "$TMPDIR/o.txt"', "runs"],
       ["pushd +1; echo x > u.txt", "notThroughCd", "echo x > PLACE/u.txt", "runs"],
-      ['mv x.py "$TMPDIR/w7"; echo x > "$TMPDIR/w7"', "intoWorktree", "mv x.py sub/w7", "runs"],
+      ['mv x.py "$TMPDIR/w7"; echo x > "$TMPDIR/w7"', "copyIn", 'cp x.py "$TMPDIR/w7" && rm -f x.py', "runs"],
+      ['mv a.ts "$TMPDIR/a.ts"; echo x > "$TMPDIR/o.txt"', "copyIn", 'cp a.ts "$TMPDIR/a.ts" && rm -f a.ts', "asks dirty"],
     ];
     const wrong: string[] = [];
     for (const [line, key, followed, expected] of cases) {
@@ -399,9 +401,12 @@ describe("one write-target reader (#634)", () => {
       if (verdict(line) !== undefined) wrong.push(`refused: ${line} -> ${verdict(line)}`);
     // Cut review 5: a brace with an empty choice vanishes; a line may set HOME, PWD or OLDPWD before `~`; -F, -C
     // and -D take their word only up to whitespace. A double-quoted -e value is one word and stays the value.
-    for (const edit of ["perl {,} -pi -e 1 ROOT/.git/hooks/pre-commit", "perl {,} -pi -e 1 hk", "perl -e1 {,} -pi'sub/*' hk; cp x.py sub/hk", "HOME=-pe1; perl ~ -i'sub/*' hk; cp x.py sub/hk", "HOME=; perl ~ -pi -e 1 hk", "export HOME=; perl ~ -pi -e 1 hk", "read HOME < x.py; perl ~ -i -e1 hk", "declare HOME=-pe1; perl ~ -i -e1 hk", "{ HOME=; }; perl ~ -pi -e 1 hk", "(( HOME=0 )); perl ~ -pi -e 1 hk", "PWD=-pe1; perl ~+ -i -e1 hk", "OLDPWD=-pe1; perl ~- -i -e1 hk", "perl -F' -pi' -e1 -- -i hk", "perl -C' -pi' -e 1 hk", "perl -D' -pi' -e 1 hk", 'perl -F" -pisub/*" -e1 hk -i; cp x.py sub/hk', "perl -pe 1 $X -i hk"])
+    for (const edit of ["perl {,} -pi -e 1 ROOT/.git/hooks/pre-commit", "perl {,} -pi -e 1 hk", "perl -e1 {,} -pi'sub/*' hk; cp x.py sub/hk", "HOME=-pe1; perl ~ -i'sub/*' hk; cp x.py sub/hk", "HOME=; perl ~ -pi -e 1 hk", "export HOME=; perl ~ -pi -e 1 hk", "read HOME < x.py; perl ~ -i -e1 hk", "declare HOME=-pe1; perl ~ -i -e1 hk", "{ HOME=; }; perl ~ -pi -e 1 hk", "(( HOME=0 )); perl ~ -pi -e 1 hk",
+      // Cut review 6, hole 1 (the owner's decision: a leading ~ counts only as an -e/-E/-I value or the last word), and hole 2 (`"${!a}"` may split).
+      "case x in x) HOME=-pe1;; esac; perl ~ -i -e1 hk", "until perl ~ -i -e1 hk; do HOME=-pe1; done", "HOME=-pe1 x=$(perl ~ -i -e1 hk)", "HOME= bash -c 'perl ~ -pi -e1 hk'", "function f { perl ~ -pi -e1 hk; }; HOME=; f", "HOME=-pe1 eval 'perl ~ -i -e1 hk'", "HOME=; perl -I ~ x -pi hk", "perl ~/bin/tool.pl a.ts", "cd sub && perl ~/bin/t.pl ../a.ts",
+      'set -- 1 -pi; a=@; perl -e "x${!a}" ROOT/.git/hooks/pre-commit -i', 'set -- lib -pi; a=@; perl -I "x${!a}" -e1 ROOT/.git/hooks/pre-commit -i', 'set -- 1 -pi; a=@; perl -e "x${!a}" orchid.config.json -i', 'set -- 1 -pi; a=@; perl -e "x${!a}" hk -i', "PWD=-pe1; perl ~+ -i -e1 hk", "OLDPWD=-pe1; perl ~- -i -e1 hk", "perl -F' -pi' -e1 -- -i hk", "perl -C' -pi' -e 1 hk", "perl -D' -pi' -e 1 hk", 'perl -F" -pisub/*" -e1 hk -i; cp x.py sub/hk', "perl -pe 1 $X -i hk"])
       for (const mode of [verdict, (l: string) => verdict(l, dirty)]) if (mode(edit) === undefined) wrong.push(`allowed: ${edit}`);
-    for (const line of ["perl -ne 'print' ~/.bashrc", "perl ~/bin/tool.pl a.ts", "perl -CS -ne 'print' x.py", "perl -pi.bak -e 's/a/b/' src/pkg/*.py", 'perl -pe "s/VERSION/$VERSION/" a.ts > "$TMPDIR/v.ts"', `perl -E "say '$GREETING'" > "$TMPDIR/g.txt"`, `perl -le "print '$USER'"`, 'perl -e "print qq{$HOME\\n}"', 'perl -ne "print if /$P/" a.ts'])
+    for (const line of ["perl -ne 'print' ~/.bashrc", "perl -I ~/perl5/lib/perl5 x.py", "perl -I ~/lib -e 'print 1'", "perl -Ilib -I ~/lib x.py", "cd sub && perl -I ~/perl5/lib/perl5 ../x.py ../a.ts", 'perl -pe "s/a/$V/" a.ts > "$TMPDIR/o"', "perl -CS -ne 'print' x.py", "perl -pi.bak -e 's/a/b/' src/pkg/*.py", 'perl -pe "s/VERSION/$VERSION/" a.ts > "$TMPDIR/v.ts"', `perl -E "say '$GREETING'" > "$TMPDIR/g.txt"`, `perl -le "print '$USER'"`, 'perl -e "print qq{$HOME\\n}"', 'perl -ne "print if /$P/" a.ts'])
       for (const state of [clean, dirty]) if (verdict(line, state) !== undefined) wrong.push(`refused: ${line} -> ${verdict(line, state)}`);
     // SHOULD 6: `:~` and `=~` past a `/` are letters, as bash reads them.
     for (const line of ["cp a.ts sub/a:~b", "echo x > sub/x=~y"]) if (verdict(line) !== undefined) wrong.push(`refused: ${line} -> ${verdict(line)}`);

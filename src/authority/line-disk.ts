@@ -224,21 +224,21 @@ function nameOf(word: Arg, dir: string, spelled = true): Name[] | undefined {
 }
 
 /** The words of a command as the table reads them: a word Orchid made (xargs' input) may be any name. */
-export function argsOf(words: string[], dynamic: boolean[], sources: string[], singles: boolean[] = [], at?: Where): Arg[] {
+export function argsOf(words: string[], dynamic: boolean[], sources: string[], singles: boolean[] = []): Arg[] {
   return words.slice(1).map((text, k) => {
     const source = sources[k + 1] ?? sourceOf({ text });
-    return dynamic[k + 1] && !mayExpand(source) ? { text, source: "*", made: true } : { text, source, ...(singles[k + 1] ? { single: true } : {}), ...(at && !at.ran && source.startsWith("~") ? { homeSure: true } : {}) };
+    return dynamic[k + 1] && !mayExpand(source) ? { text, source: "*", made: true } : { text, source, ...(singles[k + 1] ? { single: true } : {}) };
   });
 }
 
 /** Whether a command may change the disk, and where: THE one answer both checkers use. */
-export function diskEffect(words: string[], dir: string, dynamic: boolean[] = [], sources: string[] = words, singles: boolean[] = [], at?: Where): Effect {
+export function diskEffect(words: string[], dir: string, dynamic: boolean[] = [], sources: string[] = words, singles: boolean[] = []): Effect {
   const name = commandName(words[0] ?? "");
   if (name === "" || WRAPPERS.has(name) || QUIET.has(name)) return NONE;
   // `sh -c '...'`: the walk visits the script's commands. A shell running a file runs what Orchid can't see.
   if (SHELLS.has(name)) return !sources.slice(1).some((x) => mayExpand(x)) && words.slice(1).some((w) => /^-[a-z]*c[a-z]*$/.test(w)) ? NONE : ANYWHERE;
   if (readOnlyProblem([name, ...words.slice(1)], sources) === undefined) return NONE;
-  const args = argsOf(words, dynamic, sources, singles, at);
+  const args = argsOf(words, dynamic, sources, singles);
   let written: Written[];
   // Every word that may be a name: one bash may turn into an option counts as a name too.
   const makes = name === "mkdir" || name === "touch";
@@ -408,7 +408,7 @@ export class LineDisk {
         command,
         cwd,
         (words, at, _depth, dynamic, _patterns, sources, singles) => {
-          add(diskEffect(words, at.dir, dynamic, sources, singles, at), at, words.join(" ").slice(0, 80));
+          add(diskEffect(words, at.dir, dynamic, sources, singles), at, words.join(" ").slice(0, 80));
           return undefined;
         },
         () => undefined as unknown as true,

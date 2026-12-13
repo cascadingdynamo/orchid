@@ -244,7 +244,7 @@ function sandboxedLine(command, scope, say) {
         if (OWNERS.has(name))
             say(`\`${name}\` is not allowed. ${instead(name) ?? ""}`.trim(), name);
         if (scope.worktree) {
-            const writes = programWrites(name, words.slice(1).map((text, k) => { const source = sources[k + 1] ?? globEscape(text); return { text, source, ...(dynamic[k + 1] ? { made: true } : {}), ...(singles[k + 1] ? { single: true } : {}), ...(!at.ran && source.startsWith("~") ? { homeSure: true } : {}) }; }));
+            const writes = programWrites(name, words.slice(1).map((text, k) => ({ text, source: sources[k + 1] ?? globEscape(text), ...(dynamic[k + 1] ? { made: true } : {}), ...(singles[k + 1] ? { single: true } : {}) })));
             const local = localPathWords(words, sources);
             if (typeof writes !== "string")
                 for (const w of writes)

@@ -66,19 +66,23 @@ splits into a second assignment). Each round's fix was a larger grammar (`steady
   fix, tightened in cut review 5): every word up to the script is literal, double-quoted with a literal
   `-` head (read up to its first expansion), or one bash works out that can't start with `-` and can't
   vanish. A brace counts only if no choice is empty (`{,}` vanishes); a glob only where the word after it
-  would end the switches too (nullglob); a leading `~` only where nothing ran before it on the line (perl is
-  the line's first command; walk.ts `Where.ran`, carried as `Arg.homeSure`), since an earlier command or
-  assignment may set HOME, PWD or OLDPWD to anything, even nothing (`HOME=; perl ~ -pi …`, `export
-  HOME=-pe1; …`, `read HOME`); after one, only as the last word, where nothing after it is a file to edit.
-  A prefix on perl's own command doesn't change its `~`. So `perl ~/bin/tool.pl a.ts` and `perl -ne
-  'print' ~/.bashrc` run; `cd sub && perl ~/bin/t.pl a.ts` is refused (a listed shape). Every letter of every bundle is one whose rest-of-word reading was checked
+  would end the switches too (nullglob); a leading `~`, `~+`, `~-` or `~user` only as the value right after a bare
+  `-e`, `-E` or `-I` (perl takes it whatever it holds; with a `/` after it, it never vanishes:
+  `perl -I ~/perl5/lib/perl5 script.pl` runs) or as the last word on perl's command (nothing after it is
+  a file to edit: `perl -ne 'print' ~/.bashrc` runs). Anywhere else the line may have set HOME, PWD or
+  OLDPWD to anything, even nothing, in more ways than a checker can follow (a `$( )` after an assignment,
+  a prefix on a nested shell or eval, `BASH_ENV`, a function body, a loop condition, a `case` arm: cut
+  review 6, hole 1), so the owner's decision is to read no line state at all here. Newly refused vs
+  main, a listed shape: a `~` script or file with files after it (`perl ~/bin/tool.pl a.ts`, `cd sub &&
+  perl ~/bin/t.pl a.ts`, `perl -ne 'print' ~/notes.txt a.ts`). Every letter of every bundle is one whose rest-of-word reading was checked
   against perl's source (perl.c `moreswitches`): `-V` and `-d` go on to the next letter unless `:` (or
   `t:`, `=`) follows, so `-Vpi`, `-dpi` and `-dtpi` edit in place (the reviewer ran them on a scratch
   file); `-F`, `-C` and `-D` take their word only up to whitespace, so only a literal rest without any is
   read (`perl -F' -pi' -e1 hk` edits in place; this closes a pre-existing hole too). The word after a bare
   `-e`, `-E` or `-I` is perl's value whatever it is, so a literal or double-quoted one is read as the
   value: `perl -pe "s/VERSION/$VERSION/" a.ts > "$TMPDIR/v.ts"` runs as on main. The parser's
-  `Word.single` is carried to the walk's visitors and `Arg.single` for this. An unquoted value (`perl -pe
+  `Word.single` is carried to the walk's visitors and `Arg.single` for this; a word holding `${!` is
+  never single (`a=@; "${!a}"` expands like `"$@"`: cut review 6, hole 2). An unquoted value (`perl -pe
   1 $X -i hk`) may split or vanish and stays unsure. The reader was checked against real perl on scratch
   files with the security reviewer's oracle (an import hook that reports `$^I` and `@ARGV` and exits
   before any file is read): over 3,371 perl lines, no line perl edits in place is read as not. Anything else is read
@@ -125,12 +129,14 @@ splits into a second assignment). Each round's fix was a larger grammar (`steady
   writes as its own command, apart from the rest of the line" (cut review 5); an mv out of the temp folder: "copy it with cp, then delete the temp file with rm"; a link maker
   (ln, `cp -s`, `cp -l`): "copy the file instead of making a link"; a command that changes files (mv, `cp
   -r`, hash -r): "run it as its own command first, then the write"; the writer itself, or an mv into the
-  temp folder (not trusted even alone): "write into your worktree instead, as a command of its own",
+  temp folder (not trusted even alone): "copy it into the temp folder with cp, then delete the original
+  with rm"; the writer itself otherwise: "write into your worktree instead, as a command of its own",
   unless the target already names an expansion. Causes are grouped by instruction first, so every
   instruction that fits is shown, and each instruction is said once; at most five causes are listed
   under one, then "and N more like them"; a shown word is cut at 80 characters. Restricted mode, which
   refuses `"$TMPDIR/…"`, is never pointed there (a quoted `$` gets "write the name out, in your
-  worktree"; a quoted `$HOME` anywhere gets "write the name out"). A `pushd +N` is no folder by name, so
+  worktree"; the text names the part of the name the quoted `$` is in, and only a leading `$TMPDIR` part
+  outside restricted mode gets "write "$TMPDIR/…" in double quotes"). A `pushd +N` is no folder by name, so
   it is never joined to. A target with a quote that matters is shown with its quoted part
   in single quotes (`$TMP'D'IR/a.ts`), an equivalent spelling (the parser keeps no raw text). The test
   follows each instruction on the line it is given for, where that is mechanical. Round 3's generated "This runs: …" forms were

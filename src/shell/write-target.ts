@@ -153,9 +153,9 @@ export function lineTargets(command: string, start: string, ownTmp?: string): Li
       // A link made on the line (`ln -s "$PWD" "$TMPDIR/w"`) isn't there to resolve before it runs. The
       // table's answer (writes.ts): ln makes one, a move may move one, a copy with only no-link options none.
       // A word whose only expansion is $TMPDIR is a path in the temp folder, never an option (a sed script with it is read as written, #634).
-      const links = mayLink(name, argsOf(words, dynamic, sources, singles, at).map((a, k) => tmpdirFilled(sources[k + 1] ?? a.source, ownTmp) ?? a), at.dir, ownTmp);
+      const links = mayLink(name, argsOf(words, dynamic, sources, singles).map((a, k) => tmpdirFilled(sources[k + 1] ?? a.source, ownTmp) ?? a), at.dir, ownTmp);
       if (links) {
-        const written = programWrites(name, argsOf(words, dynamic, sources, singles, at));
+        const written = programWrites(name, argsOf(words, dynamic, sources, singles));
         // ln, and cp's -s/-l (which the table marks as copies that may relocate a link), make a link.
         const makes = name === "ln" || (name === "cp" && words.slice(1).some((w) => /^-[a-zA-Z]*[sl]|^--(?:symbolic-)?link$/.test(w))) || (typeof written !== "string" && written.some((x) => x.link?.how === "link"));
         const fromTmp = name === "mv" && sources.slice(1, -1).some((s, k) => !words[k + 1]!.startsWith("-") && namesTmpdir({ text: words[k + 1]!, source: s }));

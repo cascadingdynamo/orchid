@@ -941,7 +941,7 @@ function commandProblem(words, at, scope, dynamic, sources, singles) {
     // A word Orchid made (xargs' input) may be any name: a glob that is never matched on disk.
     const argWords = args.map((text, k) => {
         const source = sources?.[k + 1] ?? textSource(text);
-        return dynamic?.[k + 1] && !mayExpand(source) ? { text, source: "*", made: true } : { text, source, ...(singles?.[k + 1] ? { single: true } : {}), ...(!at.ran && source.startsWith("~") ? { homeSure: true } : {}) };
+        return dynamic?.[k + 1] && !mayExpand(source) ? { text, source: "*", made: true } : { text, source, ...(singles?.[k + 1] ? { single: true } : {}) };
     });
     const hidden = optionMayHide(name, argWords);
     if (hidden && ARCHIVERS.has(name))

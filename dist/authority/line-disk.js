@@ -96,14 +96,14 @@ function nameOf(word, dir, spelled = true) {
     return out;
 }
 /** The words of a command as the table reads them: a word Orchid made (xargs' input) may be any name. */
-export function argsOf(words, dynamic, sources, singles = [], at) {
+export function argsOf(words, dynamic, sources, singles = []) {
     return words.slice(1).map((text, k) => {
         const source = sources[k + 1] ?? sourceOf({ text });
-        return dynamic[k + 1] && !mayExpand(source) ? { text, source: "*", made: true } : { text, source, ...(singles[k + 1] ? { single: true } : {}), ...(at && !at.ran && source.startsWith("~") ? { homeSure: true } : {}) };
+        return dynamic[k + 1] && !mayExpand(source) ? { text, source: "*", made: true } : { text, source, ...(singles[k + 1] ? { single: true } : {}) };
     });
 }
 /** Whether a command may change the disk, and where: THE one answer both checkers use. */
-export function diskEffect(words, dir, dynamic = [], sources = words, singles = [], at) {
+export function diskEffect(words, dir, dynamic = [], sources = words, singles = []) {
     const name = commandName(words[0] ?? "");
     if (name === "" || WRAPPERS.has(name) || QUIET.has(name))
         return NONE;
@@ -112,7 +112,7 @@ export function diskEffect(words, dir, dynamic = [], sources = words, singles = 
         return !sources.slice(1).some((x) => mayExpand(x)) && words.slice(1).some((w) => /^-[a-z]*c[a-z]*$/.test(w)) ? NONE : ANYWHERE;
     if (readOnlyProblem([name, ...words.slice(1)], sources) === undefined)
         return NONE;
-    const args = argsOf(words, dynamic, sources, singles, at);
+    const args = argsOf(words, dynamic, sources, singles);
     let written;
     // Every word that may be a name: one bash may turn into an option counts as a name too.
     const makes = name === "mkdir" || name === "touch";
@@ -291,7 +291,7 @@ export class LineDisk {
         try {
             const line = lineTargets(command, cwd);
             walkCommands(command, cwd, (words, at, _depth, dynamic, _patterns, sources, singles) => {
-                add(diskEffect(words, at.dir, dynamic, sources, singles, at), at, words.join(" ").slice(0, 80));
+                add(diskEffect(words, at.dir, dynamic, sources, singles), at, words.join(" ").slice(0, 80));
                 return undefined;
             }, () => undefined, 0, (r, at) => {
                 add(redirectEffect(r.op, { text: r.target.text, source: r.target.source }, at.dir, line), undefined, `${r.op} ${r.target.text}`);

@@ -259,7 +259,7 @@ const FROM_STDIN = { text: "<stdin>", dynamic: true };
 const arg = (w) => ({ text: w.text, dynamic: w.expands || w.braces, pattern: w.pattern, source: w.source, ...(w.single ? { single: true } : {}) });
 /** A word's glob source; a word Orchid made (xargs' input) is read as written, its globs live. */
 const sourceOf = (a) => a.source ?? textSource(a.text);
-const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}), ...(at.targets ? { targets: at.targets } : {}), ...(at.lastCd ? { lastCd: at.lastCd } : {}), ...(at.ran ? { ran: true } : {}) });
+const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}), ...(at.targets ? { targets: at.targets } : {}), ...(at.lastCd ? { lastCd: at.lastCd } : {}) });
 /**
  * Calls `visit` on every view of every simple command in `command`: as written, then with each
  * wrapper peeled off (`env`, `timeout 60`, `xargs`, `flock`, `orchid run ... --`), and inside
@@ -351,8 +351,6 @@ function walkList(list, at, w, depth, loop = false) {
             const arith = item.kind === "subshell" && item.arith !== undefined ? w.visit(["((", item.arith], here, depth, [false, true], [false, false], ["((", globEscape(item.arith)], [false, false]) : undefined;
             if (arith)
                 return arith;
-            if (item.kind === "subshell" && item.arith !== undefined)
-                here.ran = at.ran = true;
             if (item.kind === "case") {
                 const found = walkCase(item, here, w, depth, rule.loop);
                 if (found)
@@ -588,7 +586,6 @@ function walkCommandIn(cmd, at, w, depth) {
         if (!words.length) {
             if (guard === 0)
                 Object.assign(at.env, local.env);
-            at.ran = true;
             const found = names.length ? w.assign?.(names, local) : undefined;
             if (found)
                 return found;
@@ -597,7 +594,6 @@ function walkCommandIn(cmd, at, w, depth) {
         const found = w.visit(words.map((x) => x.text), local, depth, words.map((x) => x.dynamic), 
         // A word Orchid made (xargs' input) may be anything: counted as a glob.
         words.map((x) => x.pattern ?? true), words.map(sourceOf), words.map((x) => x.single === true));
-        at.ran = true;
         if (found)
             return found;
         const name = commandName(words[0].text);

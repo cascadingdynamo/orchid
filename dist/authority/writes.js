@@ -804,17 +804,20 @@ function perlSwitches(args) {
     const literal = (a) => a !== undefined && !a.made && !mayExpand(a.source);
     // A word bash works out ends the switches only if every word it may become can't start with `-` and it
     // can't vanish, or vanishing leaves a word that ends them too: braces with an empty choice (`{,}`) and
-    // globs (nullglob) may vanish; a leading `~` after something on the line that may have set HOME, PWD or
-    // OLDPWD may be anything, so it counts only as the last word (whatever it becomes, nothing after it is a file to edit).
+    // globs (nullglob) may vanish; a leading `~` may be anything the line set HOME, PWD or OLDPWD to, even
+    // nothing, so it counts only as the last word (whatever it becomes, nothing after it is a file to edit).
     const plainWord = (k) => {
         const a = args[k];
         if (a.made || mayStartWith(a.source, "-") || braceWords(a.source)?.some((w) => w === "") !== false)
             return false;
-        if (a.source.startsWith("~") && a.homeSure !== true)
+        if (a.source.startsWith("~"))
             return k === args.length - 1;
         const next = args[k + 1];
         return !hasGlob(a.source) || next === undefined || (literal(next) ? !mayStartWith(next.source, "-") : plainWord(k + 1));
     };
+    // A value word (after a bare -e, -E, -I) led by a tilde with a `/` after it and nothing else bash works out:
+    // one word that never vanishes (`~/lib` is at least `/lib`), whatever HOME holds (`perl -I ~/perl5/lib/perl5 x.pl`).
+    const tildeValue = (a) => a !== undefined && !a.made && /^~[^/]*\//.test(a.source) && !mayExpand(a.source.slice(a.source.indexOf("/")));
     // A double-quoted word whose literal head is a switch: one word, read letter by letter up to its first expansion.
     const quotedSwitch = (a) => a.single === true && !a.made && /^\u0001?-/.test(a.source);
     // `_why` says what Orchid can't read, for whoever reads this code; the checks judge the files.
@@ -875,7 +878,7 @@ function perlSwitches(args) {
                     script = true;
                 if (rest === "") {
                     const value = args[++k];
-                    if (!literal(value) && !(value?.single === true && !value.made))
+                    if (!literal(value) && !(value?.single === true && !value.made) && !tildeValue(value))
                         return unsure(`the word after \`${t}\` is known only when the line runs`, k + 1);
                 }
                 break;
