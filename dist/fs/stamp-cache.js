@@ -143,8 +143,12 @@ export function stampPaths(paths) {
     return { text: parts.join("|"), newest };
 }
 /**
- * A stamp of a git index file: its size, mtime, ctime, inode and the checksum git writes at its end.
- * Undefined when there is none to trust (missing, or written with index.skipHash, so no checksum).
+ * A stamp of a git index file's content: its size and the checksum git writes at its end (a hash of
+ * every byte before it). Not its mtime, ctime or inode: some git rewrites an index whose bytes it
+ * did not change (Apple Git 2.54's write-tree renames a fresh copy over it on every run, #667), and a
+ * stamp of that file would change on every read, so an answer about the index would never be kept.
+ * A content hash also has no timestamp tick for a second write to hide in, so its `newest` is never
+ * recent. Undefined when there is none to trust (missing, or written with index.skipHash, so no checksum).
  */
 export function stampIndexFile(file) {
     let fd;
@@ -157,7 +161,7 @@ export function stampIndexFile(file) {
         readSync(fd, tail, 0, 32, Number(s.size) - 32);
         if (tail.subarray(12).every((b) => b === 0))
             return undefined;
-        return { text: `${statText(file, s)}:${tail.toString("hex")}`, newest: newestOf(s) };
+        return { text: `${file}:${s.size}:${tail.toString("hex")}`, newest: -Infinity };
     }
     catch {
         return undefined;

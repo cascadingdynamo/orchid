@@ -1,11 +1,12 @@
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { addStreamWorktree } from "../../src/git/admin.js";
 import { forceJail } from "../../src/authority/place-jail.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
-import { git, onCleanup, tempDir, tempRepo, testProject } from "../helpers.js";
+import { addWorktree, git, onCleanup, rootLedger, tempDir, tempRepo, testProject } from "../helpers.js";
+import { backupDir, snapshotWorktree } from "../../src/backup/index.js";
 import { testSupervisor } from "../test-supervisor.js";
 
 /**
@@ -108,7 +109,7 @@ describe("git processes per session launch and per judged command (#284, #193)",
     // on every git version (racily clean entries made git 2.56 rewrite the index on each add).
     const steady = await gitsOf(() => ask("Bash", { command: "ls" }, { agentId: "sub-0" }));
     expect(steady.length, steady.join("\n")).toBeLessThanOrEqual(3 + 3);
-    expect(steady.filter((c) => / add -A | write-tree$|^git write-tree/.test(c))).toEqual([]);
+    expect(steady.filter((c) => / add -A | write-tree\b/.test(c))).toEqual([]);
     // A change is seen through every cache: a new file in one place is stored, a commit's tip saved.
     writeFileSync(path.join(places[1]!, "new.md"), "x\n");
     git(places[0]!, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "moved");
@@ -150,5 +151,38 @@ describe("git processes per session launch and per judged command (#284, #193)",
     const steady = await gitsOf(() => ask("Bash", { command: "git status" }, {}));
     expect(steady.filter((c) => /ls-files -z --stage|write-tree/.test(c)), steady.join("\n")).toEqual([]);
     await t.supervisor.stop();
+  });
+
+  // Guard for the class "a snapshot index that never settles while nothing changed" (#667). Apple
+  // Git 2.54's write-tree renames a byte-identical copy over the index on every run (new inode, new
+  // mtime): a cache keyed on the index's stat data then missed every time, and every command ran
+  // ls-files --stage and write-tree again for every place. Emulated here by rewriting the index the
+  // same way between snapshots, so the guard fails on any OS and any git.
+  it("a snapshot index rewritten with the same bytes still counts as settled: no ls-files --stage or write-tree while nothing changed (#667)", async () => {
+    useTrace();
+    forceJail(null);
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w667");
+    const index = path.join(backupDir(repo), "orchid-index", "w667");
+    const rewrite = () => {
+      const copy = `${index}.copy`;
+      writeFileSync(copy, readFileSync(index));
+      const later = new Date(Date.now() + 5_000);
+      utimesSync(copy, later, later);
+      renameSync(copy, index);
+    };
+    // The first snapshot makes the index; the second reads it once for gitlinks: settled from then on.
+    snapshotWorktree(rootLedger(repo), repo, wt);
+    snapshotWorktree(rootLedger(repo), repo, wt);
+    for (let i = 0; i < 3; i++) {
+      rewrite();
+      const run = await gitsOf(() => snapshotWorktree(rootLedger(repo), repo, wt));
+      expect(run.filter((c) => /ls-files -z --stage| write-tree\b/.test(c)), run.join("\n")).toEqual([]);
+    }
+    // A real change to the place still reaches the index and a new snapshot.
+    writeFileSync(path.join(wt, "new.md"), "x\n");
+    rewrite();
+    const changed = await gitsOf(() => expect(snapshotWorktree(rootLedger(repo), repo, wt)!.stored).toBe(true));
+    expect(changed.filter((c) => / write-tree\b/.test(c))).toHaveLength(1);
   });
 });

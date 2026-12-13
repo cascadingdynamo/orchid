@@ -474,9 +474,14 @@ function missingObject(err: unknown): boolean {
   return /\binvalid object [0-7]+ [0-9a-f]{40,64}\b|\bunable to read [0-9a-f]{40,64}\b|\bmissing (?:blob|tree) [0-9a-f]{40,64}\b/.test(`${e?.message ?? ""}\n${e?.stderr ?? ""}`);
 }
 
-/** The tree of a snapshot index: write-tree, or its last answer while the index file is unchanged (see indexTrees). */
+/**
+ * The tree of a snapshot index: write-tree, or its last answer while the index file is unchanged (see indexTrees).
+ * Built from the entries, never from the index's cached trees: Apple Git 2.54 trusts a cached tree
+ * whose object is gone and prints its id (#667), so a lost snapshot would never be stored again.
+ * Built once per change of the index (the cached answer covers the rest), and every tree it names is then in backup.git.
+ */
 function indexTree(root: string, index: string): string {
-  return indexTrees.get(index, () => stampIndexFile(index), () => bgit(root, ["write-tree"], { GIT_INDEX_FILE: index }));
+  return indexTrees.get(index, () => stampIndexFile(index), () => bgit(root, ["write-tree", "--ignore-cache-tree"], { GIT_INDEX_FILE: index }));
 }
 
 /**
@@ -841,9 +846,10 @@ export function currentTips(root: string): Record<string, string> {
  *   feeds saveTips and currentTips: what backup.git keeps, and the tips an undo point records
  *   (src/authority/undo.ts). Never a permission check: the head the destructive-command checks use
  *   is read fresh for each command (src/supervisor/sandboxing.ts).
- * - `indexTrees`: the tree `write-tree` gave for a snapshot index, against the index file (size,
- *   mtime, inode and git's own checksum at its end). `add -A` runs whenever ls-files sees a change
- *   and rewrites the index then, so an unchanged stamp means the same tree. Dropped, with the
+ * - `indexTrees`: the tree `write-tree` gave for a snapshot index, against the index file's content
+ *   (its size and git's own checksum at its end; not its stat data, which a git that rewrites the
+ *   same bytes changes on every run, #667). `add -A` runs whenever ls-files sees a change and
+ *   rewrites the index then, so an unchanged stamp means the same tree. Dropped, with the
  *   indexes themselves, when pruneBackups lets git delete objects.
  * - `gitlinkFree`: a snapshot index found to hold no gitlink and nothing of `.orchid/` (dropUnkept), against the same stamp.
  *   Only a write changes what an index holds, and every write changes the stamp; one that dropped
