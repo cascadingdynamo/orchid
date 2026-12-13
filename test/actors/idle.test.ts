@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { OWNER as OWNER_ACTOR } from "../../src/authority/index.js";
-import { enterIdle, HOURS, idleLiftText, idleStatusText, isIdle, ROADMAP_DONE } from "../../src/actors/index.js";
+import { enterIdle, HOURS, idleLiftText, idleRefusal, idleStatusText, isIdle, ROADMAP_DONE, roadmapDoneBrief } from "../../src/actors/index.js";
 import { forgedAlert, hoursStuckText } from "../../src/daemon.js";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
@@ -53,7 +53,7 @@ describe("Idle from the CLI", () => {
 
     const open = await orchid(repo, AGENT, "stream", "open", "parser", "--task", "T1");
     expect(open.code).toBe(1);
-    expect(open.err).toMatch(/^Refused: Orchid is idle, so opening stream parser waits until the owner resumes\./);
+    expect(open.err).toMatch(/^Refused: Orchid is idle, so opening stream parser waits until the owner lifts Idle with `orchid idle off` \(or \/orchid resume on Discord\)\./);
     const worker = await orchid(repo, AGENT, "agent", "register", "--role", "worker", "--task", "T1");
     expect(worker.code).toBe(1);
     expect(worker.err).toMatch(/starting a worker waits/);
@@ -267,38 +267,69 @@ describe("hooks are safety rules", () => {
   });
 });
 
-// Guard for #538's class: every owner-facing line that says how to get out of Idle names the command
-// that lifts it on the owner's surface. `orchid resume` lifts only a pause, so it is never the answer
-// for Idle in the terminal; Discord's /orchid resume does lift it.
+// Guard for #538's class (the source scan is test/actors/resume-wording-guard.test.ts): every
+// instruction that says how to get out of Idle, in each variant (the owner's, working hours,
+// Maintenance), names the command that lifts it on the owner's surface. `orchid resume` lifts only a
+// pause, so it is never the answer for Idle in the terminal; Discord's /orchid resume does lift it.
 describe("every instruction to leave Idle names the command that lifts it (#538)", () => {
   const since = "2026-12-10T00:00:00.000Z";
-  const repo = tempRepo();
-  const project = testProject(repo);
-  enterIdle(project.ledger, "owner");
-  const terminal: [string, string][] = [
-    ["orchid idle status, plain Idle", idleStatusText({ state: "idle", idle: { since, by: "owner" } })],
-    ["orchid idle status, working hours", idleStatusText({ state: "idle", idle: { since, by: HOURS }, line: "Idle outside working hours; work starts again 09:00." })],
-    ["orchid idle status, Maintenance", idleStatusText({ state: "maintenance", idle: { since, by: ROADMAP_DONE } })],
-    ["the orchestrator's prompt", buildOrchestratorPrompt(project, DEFAULT_CONFIG, { discord: false })],
-    ["what the orchestrator passes on", idleLiftText(false)],
-    ["the working-hours trigger stuck idle", hoursStuckText(true, "Idle was still on", false)],
-    ["the authority watch's revert", forgedAlert([{ what: "setting idle", plain: "Idle", at: since }], [], false)],
-  ];
-  for (const [where, text] of terminal) {
-    it(`terminal: ${where} names \`orchid idle off\``, () => {
+  const VARIANTS: [string, string][] = [["the owner's Idle", "owner"], ["working-hours Idle", HOURS], ["Maintenance", ROADMAP_DONE]];
+  const forged = (discord: boolean) => forgedAlert([{ what: "setting idle", plain: "Idle", at: since }], [], discord);
+
+  /** Each variant's prompt and live notice for one surface, through the real supervisor. */
+  async function told(discord: boolean): Promise<[string, string][]> {
+    const repo = tempRepo();
+    const project = testProject(repo);
+    const runner = new FakeSessionRunner();
+    const supervisor = testSupervisor({ project, config: DEFAULT_CONFIG, runner, idleCheckMs: 10, terminal: !discord });
+    await supervisor.start();
+    const session = runner.current!;
+    const texts: [string, string][] = [];
+    for (const [name, by] of VARIANTS) {
+      project.ledger.setSetting("idle", undefined);
+      enterIdle(project.ledger, by);
+      texts.push([`the orchestrator's prompt, ${name}`, buildOrchestratorPrompt(project, DEFAULT_CONFIG, { discord })]);
+      const before = session.received.length;
+      supervisor.noticeIdle();
+      await waitFor(() => session.received.slice(before).some((m) => m.startsWith("Orchid: ")), `the ${name} notice`);
+      texts.push([`the live notice, ${name}`, session.received.slice(before).find((m) => m.startsWith("Orchid: "))!]);
+    }
+    await supervisor.stop();
+    return texts;
+  }
+
+  it("terminal: each names `orchid idle off`, never resume", async () => {
+    const texts: [string, string][] = [
+      ...VARIANTS.map(([name, by]): [string, string] => [`orchid idle status, ${name}`, idleStatusText({ state: by === ROADMAP_DONE ? "maintenance" : "idle", idle: { since, by }, line: by === HOURS ? "Idle outside working hours; work starts again 09:00." : undefined })]),
+      ["what the orchestrator passes on", idleLiftText(false)],
+      ["the working-hours trigger stuck idle", hoursStuckText(true, "Idle was still on", false)],
+      ["the authority watch's revert", forged(false)],
+      ...(await told(false)),
+    ];
+    for (const [where, text] of texts) {
+      expect(text, where).toContain("`orchid idle off`");
+      expect(text, where).not.toMatch(/waits for resume|owner resumes|\/orchid resume/);
+    }
+  });
+
+  it("Discord: each names /orchid resume", async () => {
+    const texts: [string, string][] = [
+      ["what the orchestrator passes on", idleLiftText(true)],
+      ["the working-hours trigger stuck idle", hoursStuckText(true, "Idle was still on", true)],
+      ["the authority watch's revert", forged(true)],
+      ...(await told(true)),
+    ];
+    for (const [where, text] of texts) {
+      expect(text, where).toContain("/orchid resume");
+      expect(text, where).not.toMatch(/waits for resume|owner resumes/);
+    }
+  });
+
+  it("a refusal, which does not know the surface, names both commands in every variant", () => {
+    for (const text of [idleRefusal("starting a worker"), idleRefusal("starting a worker", "orchid", false, "09:00"), idleRefusal("starting a worker", "orchid", true), roadmapDoneBrief()]) {
       expect(text).toContain("`orchid idle off`");
-      expect(text).not.toMatch(/waits for resume|\/orchid resume/);
-    });
-  }
-  const discord: [string, string][] = [
-    ["the orchestrator's prompt", buildOrchestratorPrompt(project, DEFAULT_CONFIG, { discord: true })],
-    ["what the orchestrator passes on", idleLiftText(true)],
-    ["the working-hours trigger stuck idle", hoursStuckText(true, "Idle was still on", true)],
-  ];
-  for (const [where, text] of discord) {
-    it(`Discord: ${where} names /orchid resume`, () => {
       expect(text).toContain("/orchid resume");
-      expect(text).not.toMatch(/waits for resume/);
-    });
-  }
+      expect(text).not.toMatch(/owner resumes/);
+    }
+  });
 });

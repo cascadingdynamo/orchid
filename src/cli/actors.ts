@@ -36,7 +36,7 @@ export function registerActorCommands(program: Command, ctx: Ctx): void {
       }
       if (s !== "on" && s !== "off") throw new Error("Use `orchid idle`, `orchid idle off` or `orchid idle status`.");
       ownerOnly();
-      if (s === "on") deps.out(enterIdle(p.ledger, who()) ? "Idle: no new development; running work finishes. `orchid idle off` resumes." : "Already idle.");
+      if (s === "on") deps.out(enterIdle(p.ledger, who()) ? "Idle: no new development; running work finishes. `orchid idle off` turns it off." : "Already idle.");
       else deps.out(ownerLeaveIdle(p.ledger, who(), loadConfig(p.paths.root)) ? "Idle is off; development continues." : "Not idle.");
     });
 

@@ -754,7 +754,7 @@ export class Supervisor {
     if (isPaused(this.ledger)) {
       this.setState("paused");
       // A restart keeps the pause; the owner lifts it from Discord or, with Orchid stopped, the terminal.
-      this.alert("paused", this.options.terminal ? "Orchid is paused from a previous run: nothing runs until you resume. Stop Orchid, run `orchid resume`, and start it again." : "Orchid is paused from a previous run. Send /orchid resume to start the orchestrator.");
+      this.alert("paused", this.options.terminal ? "Orchid is paused from a previous run. Stop Orchid, run `orchid resume`, and start it again." : "Orchid is paused from a previous run. Send /orchid resume to start the orchestrator.");
       return;
     }
     if (this.limit?.kind === "budget") {
@@ -1728,12 +1728,13 @@ export class Supervisor {
       this.sendFromHuman(t);
     };
     const hold = "Start no development: Orchid refuses new streams, workers and task starts, and holds landing, releases, sweeps and scheduled development jobs. Running work finishes.";
-    const file = `When the owner asks for work, file it with \`${cmd} task add\` (it goes to the inbox) and say it waits until ${idleLiftText(!this.options.terminal, cmd)}.`;
-    if (idle?.by === ROADMAP_DONE) return void tell(`Orchid: Maintenance is on. ${roadmapDoneBrief(cmd)}`);
+    const lift = idleLiftText(!this.options.terminal, cmd);
+    const file = `When the owner asks for work, file it with \`${cmd} task add\` (it goes to the inbox) and say it waits until ${lift}.`;
+    if (idle?.by === ROADMAP_DONE) return void tell(`Orchid: Maintenance is on. ${roadmapDoneBrief(cmd, !this.options.terminal)}`);
     if (idle?.by === HOURS) {
       const st = idleStatus(this.ledger, this.options.config);
       const landing = this.options.config.idle?.hours?.landing ? " Already-approved work still lands through Orchid's auto-land." : "";
-      return void tell(`Orchid: Idle is on outside working hours, until working hours start${st.untilText ? ` at ${st.untilText}` : ""}, or the owner resumes. Keep answering the owner, with the context you have. ${hold}${landing} ${file}`);
+      return void tell(`Orchid: Idle is on outside working hours, until working hours start${st.untilText ? ` at ${st.untilText}` : ""}, or ${lift}. Keep answering the owner, with the context you have. ${hold}${landing} ${file}`);
     }
     tell(
       idle
@@ -2162,7 +2163,7 @@ export class Supervisor {
       this.holdWork({ pausedTasks: limit.pausedTasks, pausedAgents: limit.pausedAgents });
       this.pauseSeen = true;
       this.setState("paused");
-      this.alert("limitOverButPaused", `${budget ? "The API budget stop" : "The usage limit"} is over, but Orchid is paused: nothing runs until you resume, and the interrupted tasks come first then.`);
+      this.alert("limitOverButPaused", `${budget ? "The API budget stop" : "The usage limit"} is over, but Orchid is paused: nothing runs until ${this.options.terminal ? "you stop Orchid, run `orchid resume`, and start it again" : "you send /orchid resume"}, and the interrupted tasks come first then.`);
       return;
     }
     this.stopLimitTimer();

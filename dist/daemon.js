@@ -1283,7 +1283,7 @@ export function forgedAlert(found, running, discord) {
     const list = found.map((f) => `${f.what} (${f.at.slice(11, 19)} UTC)`).join("; ");
     const { text, one } = forgedSubject(found);
     const recovery = discord
-        ? "If it was you, do it again from Discord, or stop Orchid first; then turn Idle off."
+        ? "If it was you, do it again from Discord, or stop Orchid first; then send /orchid resume to turn Idle off."
         : "If it was you: stop Orchid (Ctrl+C where `orchid supervise` runs; its agents stop with it), do it again in your terminal, run `orchid idle off`, then start Orchid again with `orchid supervise --no-discord`.";
     return (`${text} ${OUTSIDE}, so Orchid undid ${one ? "it" : "them"}: ${list}. ` +
         `Idle is on, so no new work starts${running.length ? `; running: ${running.join(", ")}` : ""}. ` +
