@@ -90,7 +90,7 @@ describe("orchid doctor and the project config", () => {
     expect(code).toBe(1);
     expect(text).toContain("✗ Config: orchid.config.json: maxStreams must be a whole number of 0 or more");
     expect(text).toContain("✓ Claude login");
-    expect(text).toContain("Fix the items marked ✗");
+    expect(text).toContain("Still to do:\n  - Fix Config (marked ✗ above).");
     expect(files()).toEqual(before);
   });
 

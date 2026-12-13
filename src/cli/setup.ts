@@ -7,7 +7,7 @@ import type { Command } from "commander";
 import { formatChecks, GIT_INSTALL, runDoctor } from "../setup/doctor.js";
 import { lastLoaded } from "../skills/last-loaded.js";
 import { orchidEnvFile, readEnvFile, withOrchidEnv, writeEnvFile } from "../setup/env.js";
-import { runWizard, type Ask } from "../setup/wizard.js";
+import { runWizard, SAID_AT_THE_END, type Ask } from "../setup/wizard.js";
 import type { TemplateName } from "../templates.js";
 import { orchidRoot, realShell, shellGit, type Shell } from "../update/update.js";
 import type { CliDeps } from "./app.js";
@@ -20,9 +20,17 @@ import { PidSessionProbe } from "../ledger/reconcile.js";
 import { fromGit } from "../git/reported-path.js";
 import { answerLines } from "../ledger/answer-how.js";
 
-/** A terminal prompt; `secret` answers are not echoed. */
+/** Ctrl-C or the end of input at a prompt: setup stops there, after saying what is left (#556). */
+export class PromptClosed extends Error {
+  constructor() {
+    super("Setup stopped.");
+  }
+}
+
+/** A terminal prompt; `secret` answers are not echoed. Rejects with PromptClosed on Ctrl-C or end of input. */
 export const terminalAsk: Ask = (question, options) =>
-  new Promise((resolve) => {
+  new Promise((resolve, reject) => {
+    let answered = false;
     let muted = false;
     const output = new Writable({
       write(chunk, _enc, done) {
@@ -31,7 +39,15 @@ export const terminalAsk: Ask = (question, options) =>
       },
     });
     const rl = createInterface({ input: process.stdin, output, terminal: true });
+    // Without this the prompt closes and its promise never settles, so nothing after it runs.
+    rl.on("SIGINT", () => rl.close());
+    rl.on("close", () => {
+      if (answered) return;
+      process.stdout.write("\n");
+      reject(new PromptClosed());
+    });
     rl.question(question, (answer) => {
+      answered = true;
       rl.close();
       if (options?.secret) process.stdout.write("\n");
       resolve(answer);
@@ -96,12 +112,12 @@ export function initRepository(shell: Shell, dir: string): { message: string; er
     return !r.ok && r.kind === "no-identity";
   });
   // What to set and run next is said once, by setup's project step (firstRunProblem), not here too.
-  const later = `Made ${dir} a git repository (branch ${branch}), with no first commit yet: git has no name and email to commit with. Setup says what to run when it ends.`;
+  const later = `Made ${dir} a git repository (branch ${branch}), with no first commit yet: git has no name and email to commit with. ${SAID_AT_THE_END}`;
   if (noIdentity) return { message: later };
   const commit = git("commit", "-q", "--allow-empty", "-m", "chore: start the repository");
   if (!commit.ok) {
     if (commit.kind === "no-identity") return { message: later };
-    return { message: `Made ${dir} a git repository (branch ${branch}), with no first commit yet: ${commit.why}. Setup says what to run when it ends.` };
+    return { message: `Made ${dir} a git repository (branch ${branch}), with no first commit yet: ${commit.why}. ${SAID_AT_THE_END}` };
   }
   return { message: `Made ${dir} a git repository (branch ${branch}) with a first commit of what was here.` };
 }
@@ -127,6 +143,56 @@ export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: 
     if (set.length) deps.out(`Cleared ${set.join(", ")} in ${file}.`);
     for (const n of names.filter((n) => !set.includes(n))) deps.out(`${n} was not set in ${file}.`);
   };
+  const setup = async (opts: { template?: TemplateName; discord?: boolean; pluginInstall: boolean; yes?: boolean }) => {
+    let root = gitRoot(deps.cwd);
+    if (!root) {
+      const shell = deps.shell ?? realShell;
+      const ask = opts.yes ? async () => "y" : (deps.ask ?? terminalAsk);
+      const answer = (await ask(`${deps.cwd} is not a git repository yet. Orchid keeps every change on a branch, so it needs git. Make this folder a repository now (git init and a first commit)? [Y/n] `, { default: "y" })).trim();
+      if (answer && !/^y(es)?$/i.test(answer)) {
+        deps.err("Run `git init` here (or cd into your project), then `orchid setup` again.");
+        setExit(1);
+        return;
+      }
+      const r = initRepository(shell, deps.cwd);
+      if (r.error) {
+        deps.err(r.error);
+        setExit(1);
+        return;
+      }
+      deps.out(r.message);
+      root = gitRoot(deps.cwd);
+      if (!root) {
+        setExit(1);
+        return;
+      }
+    }
+    const { DiscordJsChatClient } = await import("../discord/discordjs.js");
+    const code = await runWizard({
+      root,
+      env: deps.env,
+      shell: deps.shell ?? realShell,
+      ask: deps.ask ?? terminalAsk,
+      out: deps.out,
+      yes: opts.yes,
+      template: opts.template,
+      discord: opts.discord,
+      installPlugin: opts.pluginInstall === false ? false : opts.yes ? true : undefined,
+      chat: deps.chat ? () => deps.chat! : (token, guild) => new DiscordJsChatClient(token, guild),
+      orchidPlugin: path.join(deps.orchidRoot ?? orchidRoot(), "plugin"),
+    });
+    setExit(code);
+    if (code === 0 && process.platform === "linux") {
+      // The owner opens the dashboard from the app menu, not a terminal (docs/guide/dashboard.md).
+      const { installLauncher, orchidCommand } = await import("../dashboard-link.js");
+      const root = deps.orchidRoot ?? orchidRoot();
+      deps.out(`Added Orchid dashboard to your app menu (${installLauncher({ command: orchidCommand(root), orchidRoot: root, env: deps.env, home: deps.env.HOME })}).`);
+    }
+    if (code === 0) {
+      const asked = askOwnerIntent(root, deps, { name: path.basename(root) });
+      if (asked) deps.out(asked);
+    }
+  };
   program
     .command("setup")
     .description("Set Orchid up for this project in a few answers: prerequisites, a preset, the Claude Code plugin, and Discord if you want it.")
@@ -138,53 +204,12 @@ export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: 
     .option("--clear <names>", "only remove these values from Orchid's secrets file, comma-separated (such as ORCHID_GITHUB_TOKEN); the file is rewritten in place, never deleted")
     .action(async (opts: { template?: TemplateName; discord?: boolean; pluginInstall: boolean; yes?: boolean; clear?: string }) => {
       if (opts.clear !== undefined) return clearSecrets(opts.clear);
-      let root = gitRoot(deps.cwd);
-      if (!root) {
-        const shell = deps.shell ?? realShell;
-        const ask = opts.yes ? async () => "y" : (deps.ask ?? terminalAsk);
-        const answer = (await ask(`${deps.cwd} is not a git repository yet. Orchid keeps every change on a branch, so it needs git. Make this folder a repository now (git init and a first commit)? [Y/n] `, { default: "y" })).trim();
-        if (answer && !/^y(es)?$/i.test(answer)) {
-          deps.err("Run `git init` here (or cd into your project), then `orchid setup` again.");
-          setExit(1);
-          return;
-        }
-        const r = initRepository(shell, deps.cwd);
-        if (r.error) {
-          deps.err(r.error);
-          setExit(1);
-          return;
-        }
-        deps.out(r.message);
-        root = gitRoot(deps.cwd);
-        if (!root) {
-          setExit(1);
-          return;
-        }
-      }
-      const { DiscordJsChatClient } = await import("../discord/discordjs.js");
-      const code = await runWizard({
-        root,
-        env: deps.env,
-        shell: deps.shell ?? realShell,
-        ask: deps.ask ?? terminalAsk,
-        out: deps.out,
-        yes: opts.yes,
-        template: opts.template,
-        discord: opts.discord,
-        installPlugin: opts.pluginInstall === false ? false : opts.yes ? true : undefined,
-        chat: deps.chat ? () => deps.chat! : (token, guild) => new DiscordJsChatClient(token, guild),
-        orchidPlugin: path.join(deps.orchidRoot ?? orchidRoot(), "plugin"),
-      });
-      setExit(code);
-      if (code === 0 && process.platform === "linux") {
-        // The owner opens the dashboard from the app menu, not a terminal (docs/guide/dashboard.md).
-        const { installLauncher, orchidCommand } = await import("../dashboard-link.js");
-        const root = deps.orchidRoot ?? orchidRoot();
-        deps.out(`Added Orchid dashboard to your app menu (${installLauncher({ command: orchidCommand(root), orchidRoot: root, env: deps.env, home: deps.env.HOME })}).`);
-      }
-      if (code === 0) {
-        const asked = askOwnerIntent(root, deps, { name: path.basename(root) });
-        if (asked) deps.out(asked);
+      try {
+        await setup(opts);
+      } catch (err) {
+        if (!(err instanceof PromptClosed)) throw err;
+        deps.err(err.message);
+        setExit(130);
       }
     });
 

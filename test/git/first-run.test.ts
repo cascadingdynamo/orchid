@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/app.js";
@@ -13,6 +13,9 @@ import { readGitState } from "../../src/git/git-state.js";
 import { isUnborn, UnbornHead } from "../../src/git/process.js";
 import { FIRST_COMMIT, FIRST_COMMIT_STEPS, IDENTITY_FIX } from "../../src/git/unborn.js";
 import { EXIT_CONFIG } from "../../src/setup/setup-problem.js";
+import { SAID_AT_THE_END } from "../../src/setup/wizard.js";
+import { PromptClosed, terminalAsk } from "../../src/cli/setup.js";
+import { PassThrough } from "node:stream";
 import { realShell, shellGit } from "../../src/update/update.js";
 import { OWNER } from "../../src/authority/index.js";
 import { applyIntent, askIntent, foundInRepo, getIntent, intentTag } from "../../src/direction/intent.js";
@@ -119,6 +122,9 @@ describe("a first run in a repository with no commits (#489)", () => {
     expect(init.out).toContain("orchid-full has no commits yet, and Orchid needs one to start. git also has no name and email to commit with, so set them first.");
     expect(init.out).toContain(IDENTITY_FIX);
     expect(init.out).toContain(`Then run: ${FIRST_COMMIT}`);
+    // "set up" only when nothing is left (#556).
+    expect(init.out).not.toContain("Orchid is set up.");
+    expect(init.out).toContain("Orchid's settings and hooks are in place, but it can't start yet.");
     const sup = await orchid(repo, home, "supervise", "--no-keeper", "--no-discord");
     expect(sup.code).toBe(EXIT_CONFIG);
     expect(sup.err).toContain(IDENTITY_FIX);
@@ -384,6 +390,137 @@ describe("the rest of the first-run path (#489)", () => {
     expect(text).toContain("Then start it here with: orchid supervise --no-discord");
     // Said once.
     expect(text.split("has no commits yet").length).toBe(2);
+  });
+
+  /**
+   * #556, class: a message that promises a later step when an earlier exit can skip it ("Setup says
+   * what to run when it ends", then an exit before the end). Guard: setup run from an empty folder to
+   * each early exit still says the git name and email it promised, after the promise.
+   */
+  const shellWith = (loggedIn: boolean) => ({
+    run: (cmd: string, args: string[], cwd?: string) => {
+      if (cmd === "which" || cmd === "where") return { code: 0, stdout: `/usr/bin/${args[0]}\n`, stderr: "" };
+      if (path.basename(cmd) === "git") return realShell.run(cmd, args, cwd ?? process.cwd());
+      if (`${path.basename(cmd)} ${args.join(" ")}` === "claude auth status") return { code: 0, stdout: JSON.stringify({ loggedIn, authMethod: "claude.ai", apiProvider: "firstParty" }), stderr: "" };
+      return { code: 0, stdout: "2.1.211 (Claude Code)\n", stderr: "" };
+    },
+  });
+  const exits = [
+    { exit: "no Claude login", argv: ["--no-discord"], answers: [], loggedIn: false, badConfig: false, listed: ["Fix Claude login (marked ✗ above).", "Then run `orchid setup` again; it installs"] },
+    { exit: "a blocking machine check (a bad config)", argv: ["--no-discord"], answers: [], loggedIn: true, badConfig: true, listed: ["Fix Config (marked ✗ above).", "Then run `orchid setup` again."] },
+    { exit: "a declined step (no such preset)", argv: ["--no-discord"], answers: ["nope"], loggedIn: true, badConfig: false, listed: ["Choose a preset that exists", "Then run `orchid setup` again."] },
+    { exit: "a failed step (Discord)", argv: ["--discord", "--no-plugin-install"], answers: ["", "", "", "", "n", "123"], loggedIn: true, badConfig: false, listed: ['Discord: the application ID "123" is not 17 to 20 digits.', "Then run `orchid setup --discord` again."] },
+  ];
+  const setupTo = async (row: (typeof exits)[number], identity: boolean) => {
+    const home = noIdentityHome();
+    if (identity) writeFileSync(process.env.GIT_CONFIG_GLOBAL!, "[user]\n\tname = Owner\n\temail = owner@example.com\n");
+    const dir = path.join(tempDir(), "empty");
+    mkdirSync(dir);
+    if (row.badConfig) writeFileSync(path.join(dir, "orchid.config.json"), JSON.stringify({ maxStreams: -1 }));
+    const queue = ["y", ...row.answers];
+    const out: string[] = [];
+    const code = await runCli(["setup", ...row.argv], { cwd: dir, env: testEnv({ HOME: home, ORCHID_ENV_FILE: path.join(tempDir(), ".env") }), home, out: (s) => out.push(s), err: (s) => out.push(s), shell: shellWith(row.loggedIn), ask: async () => queue.shift() ?? "", echoRuns: false });
+    return { code, text: out.join("\n") };
+  };
+  it.each(exits)("setup keeps its promise to say what to run, on every exit: $exit (#556)", async (row) => {
+    const { code, text } = await setupTo(row, false);
+    expect(code).toBe(1);
+    expect(text).toContain(SAID_AT_THE_END);
+    expect(text.lastIndexOf(IDENTITY_FIX)).toBeGreaterThan(text.indexOf(SAID_AT_THE_END));
+    plainOnly(text);
+  });
+
+  /** #556, class: an exit 1 that reads as success, or says a failure twice. Guard: with git ready, every exit lists what stopped it, once, and never says Ready or Done. */
+  it.each(exits)("every failed setup lists what stopped it once and never says Ready or Done: $exit (#556)", async (row) => {
+    const { code, text } = await setupTo(row, true);
+    expect(code).toBe(1);
+    expect(text).not.toMatch(/\bReady\.|\bDone\./);
+    const list = text.slice(text.lastIndexOf("Still to do:\n"));
+    expect(text.lastIndexOf("Still to do:\n")).toBeGreaterThan(-1);
+    for (const item of row.listed) expect(list).toContain(`  - ${item}`);
+    // No line is said twice (the ✗ line above and the list), and doctor is named at most once.
+    const lines = text.split("\n").filter((l) => l.trim());
+    expect(lines.filter((l, i) => lines.indexOf(l) !== i)).toEqual([]);
+    for (const [, said] of text.matchAll(/^(?:✗ [^:]+: |    fix: )(.+)$/gm)) expect(text.split(said!).length).toBe(2);
+    expect(text.split("orchid doctor").length).toBeLessThanOrEqual(2);
+    plainOnly(text);
+  });
+
+  it("Ctrl-C or the end of input at a prompt stops setup with what is left and exit 130 (#556)", async () => {
+    // The real prompt: closing its input rejects with PromptClosed instead of never settling.
+    const input = new PassThrough();
+    const stdin = Object.getOwnPropertyDescriptor(process, "stdin")!;
+    Object.defineProperty(process, "stdin", { value: input, configurable: true });
+    try {
+      const asked = terminalAsk("Preset [default]: ");
+      input.end();
+      await expect(asked).rejects.toBeInstanceOf(PromptClosed);
+    } finally {
+      Object.defineProperty(process, "stdin", stdin);
+    }
+    // Setup closed at its second question: the list still prints, then one plain line, exit 130.
+    const home = noIdentityHome();
+    const dir = path.join(tempDir(), "empty");
+    mkdirSync(dir);
+    const queue = ["y"];
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runCli(["setup", "--no-discord"], { cwd: dir, env: testEnv({ HOME: home, ORCHID_ENV_FILE: path.join(tempDir(), ".env") }), home, out: (s) => out.push(s), err: (s) => err.push(s), shell: shellWith(false), ask: async () => (queue.length ? queue.shift()! : Promise.reject(new PromptClosed())), echoRuns: false });
+    expect(code).toBe(130);
+    expect(err).toEqual(["Setup stopped."]);
+    const text = out.join("\n");
+    expect(text).toContain("Still to do:\n  - Fix Claude login (marked ✗ above).");
+    expect(text.lastIndexOf(IDENTITY_FIX)).toBeGreaterThan(text.indexOf(SAID_AT_THE_END));
+  });
+
+  it("without a Claude login, setup still sets up the project, lists what is left once, and doctor says it too (#556)", async () => {
+    const home = noIdentityHome();
+    const dir = path.join(tempDir(), "empty");
+    mkdirSync(dir);
+    const out: string[] = [];
+    const env = testEnv({ HOME: home, ORCHID_ENV_FILE: path.join(tempDir(), ".env") });
+    const shell = shellWith(false);
+    const queue = ["y"];
+    const code = await runCli(["setup", "--no-discord"], { cwd: dir, env, home, out: (s) => out.push(s), err: (s) => out.push(s), shell, ask: async () => queue.shift() ?? "", echoRuns: false });
+    const text = out.join("\n");
+    expect(code).toBe(1);
+    // The project step ran: .gitignore and hooks are written; the plugin install, which needs Claude Code, is left.
+    expect(readFileSync(path.join(dir, ".gitignore"), "utf8")).toContain(".orchid/");
+    expect(readFileSync(path.join(dir, ".claude", "settings.json"), "utf8")).toContain("orchid hook");
+    expect(text).not.toContain("Install Orchid's Claude Code plugin");
+    expect(text).toContain("Still to do:\n  - Fix Claude login (marked ✗ above).");
+    expect(text.split("Claude Code is not logged in").length).toBe(2);
+    expect(text).not.toContain("claude plugin install");
+    expect(text).toContain("Then run `orchid setup` again; it installs Orchid's Claude Code plugin, which needs Claude Code.");
+    expect(text.split(IDENTITY_FIX).length).toBe(2);
+    expect(text).not.toMatch(/Done\.|Ready\./);
+
+    const doc: string[] = [];
+    await runCli(["doctor"], { cwd: dir, env, home, out: (s) => doc.push(s), err: (s) => doc.push(s), shell, echoRuns: false });
+    expect(doc.join("\n")).toMatch(/✗ Commits: no commits yet.*\n    fix: Set them here: git config user\.name/);
+    expect(doc.join("\n")).toContain("✓ Hooks");
+  });
+
+  it("doctor outside a git repository says so and names the command; a repository without a config still hears what git lacks (#556)", async () => {
+    const home = noIdentityHome();
+    const dir = tempDir();
+    const doc: string[] = [];
+    const env = testEnv({ HOME: home });
+    const shell = shellWith(true);
+    expect(await runCli(["doctor"], { cwd: dir, env, home, out: (s) => doc.push(s), err: (s) => doc.push(s), shell, echoRuns: false })).toBe(1);
+    expect(doc.join("\n")).toContain("✗ Project: this folder is not in a git repository\n    fix: orchid setup (it offers to make this folder one), or cd into your project");
+    const repo = freshRepo();
+    const doc2: string[] = [];
+    await runCli(["doctor"], { cwd: repo, env, home, out: (s) => doc2.push(s), err: (s) => doc2.push(s), shell, echoRuns: false });
+    expect(doc2.join("\n")).toContain("✗ Commits: no commits yet");
+    expect(doc2.join("\n")).toContain("✗ Project: no orchid.config.json");
+  });
+
+  it("the promise that setup says what to run at its end is made only by the module that keeps it (#556)", () => {
+    const files = (readdirSync("src", { recursive: true }) as string[]).filter((f) => f.endsWith(".ts"));
+    // Any wording of the promise: "says what to run when it ends", "says what is left at the end", ...
+    const saying = files.filter((f) => /says what (?:to run|to do|is left)[^."`]*(?:when it ends|at the end)/i.test(readFileSync(path.join("src", f), "utf8")));
+    expect(saying.map((f) => f.split(path.sep).join("/"))).toEqual(["setup/wizard.ts"]);
   });
 
   it("a plain git init on master: init says the branch, keeps it in Orchid's state, and nothing in the path assumes main", async () => {

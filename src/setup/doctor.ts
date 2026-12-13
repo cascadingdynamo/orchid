@@ -604,7 +604,9 @@ export function projectSteps(o: DoctorOptions & { root: string }): DoctorStep[] 
   return [
     { name: "Project", run: () => project().line ?? { name: "Project", level: "ok", detail: `${CONFIG_FILE} is valid` } },
     // What stops `orchid supervise` on a first run (#489): no commits yet, or no git name and email. Silent when neither.
-    withConfig("Commits", () => {
+    // Needs no config (#556): a project that setup could not finish still hears what git lacks.
+    { name: "Commits", run: () => {
+      if (!existsSync(path.join(root, ".git"))) return undefined;
       const state = firstRun(root);
       const problem = firstRunProblem(root, state);
       if (!problem) return undefined;
@@ -614,7 +616,7 @@ export function projectSteps(o: DoctorOptions & { root: string }): DoctorStep[] 
           ? ["no commits yet: Orchid needs one to start", state.noIdentity ? `${IDENTITY_FIX} Then run: ${FIRST_COMMIT}` : `Run: ${FIRST_COMMIT}`]
           : ["git has no name and email to commit with, so agents' commits fail", IDENTITY_FIX];
       return { name: "Commits", level: "fail", blocking: false, detail, fix };
-    }),
+    } },
     withConfig("Usage pacing", usagePacingCheck),
     withConfig(".gitignore", () => {
       const ignore = existsSync(path.join(root, ".gitignore")) ? readRegularFile(path.join(root, ".gitignore"), PROJECT_FILE_MAX) : "";
@@ -749,9 +751,12 @@ function networkCheck(o: DoctorOptions, root: string, config: OrchidConfig): Che
   return [{ name: "Network", level: "warn", detail: "no package registry Orchid recognises is here yet; agents reach one once a worker writes package.json, pyproject.toml, Cargo.toml or go.mod", fix: `Nothing to do for those. Agents ask you before they reach any other host, or list hosts in ${CONFIG_FILE}: "agentSandbox": { "allowedDomains": ["<host>"] }.` }];
 }
 
+/** Outside any git repository there is no project to check, and doctor says so with the fix (#556). */
+const NOT_A_REPOSITORY: DoctorStep = { name: "Project", run: () => ({ name: "Project", level: "fail", detail: "this folder is not in a git repository", fix: "orchid setup (it offers to make this folder one), or cd into your project" }) };
+
 /** Every step `orchid doctor` runs: the machine's, then the project's when there is one. */
 export function doctorSteps(o: DoctorOptions): { machine: DoctorStep[]; project: DoctorStep[] } {
-  return { machine: machineSteps(o), project: o.root ? projectSteps({ ...o, root: o.root }) : [] };
+  return { machine: machineSteps(o), project: o.root ? projectSteps({ ...o, root: o.root }) : [NOT_A_REPOSITORY] };
 }
 
 /** Run doctorSteps' steps (runSteps), the bad config shown once. */
@@ -766,11 +771,12 @@ export function runDoctor(o: DoctorOptions): Check[] {
   return runDoctorSteps(doctorSteps(o));
 }
 
-export function formatChecks(checks: Check[]): string {
+/** `summary: false` leaves out the closing count, for a caller that ends with its own list of what is left. */
+export function formatChecks(checks: Check[], summary = true): string {
   const mark = { ok: "✓", warn: "!", fail: "✗" } as const;
   const lines = checks.map((c) => `${mark[c.level]} ${c.name}: ${c.detail}${c.level !== "ok" && c.fix ? `\n    fix: ${c.fix}` : ""}`);
   const fails = checks.filter((c) => c.level === "fail").length;
   const warns = checks.filter((c) => c.level === "warn").length;
-  lines.push(fails ? `${fails} problem(s) to fix${warns ? `, ${warns} optional` : ""}.` : warns ? `Ready. ${warns} optional item(s).` : "Ready.");
+  if (summary) lines.push(fails ? `${fails} problem(s) to fix${warns ? `, ${warns} optional` : ""}.` : warns ? `Ready. ${warns} optional item(s).` : "Ready.");
   return lines.join("\n");
 }
