@@ -10,6 +10,23 @@ export type AgentStatus = (typeof AGENT_STATUSES)[number];
 export const TERMINAL_AGENT_STATUSES: readonly AgentStatus[] = ["done", "failed", "abandoned"];
 
 /**
+ * Whether a row in each status claims a live session (#274). A daemon that starts settles the worker
+ * rows that claim one its own pool does not hold: the daemon that ran them is gone. A Record, so a new
+ * status does not compile until it is classified here.
+ */
+export const AGENT_STATUS_HOLDS_SESSION: Readonly<Record<AgentStatus, boolean>> = {
+  queued: false,
+  running: true,
+  // Waiting on the owner with its session open.
+  blocked: true,
+  stalled: false,
+  paused: false,
+  done: false,
+  failed: false,
+  abandoned: false,
+};
+
+/**
  * inbox → planned → ready → running → verifying → done, plus blocked and dropped.
  * See docs/decisions/ ("Task stages and gates"). `todo` from older ledgers became `ready`.
  */
