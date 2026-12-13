@@ -16,8 +16,15 @@ import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe } from "../ledger/reconcile.js";
 import { fromGit } from "../git/reported-path.js";
 import { answerLines } from "../ledger/answer-how.js";
-/** A terminal prompt; `secret` answers are not echoed. */
-export const terminalAsk = (question, options) => new Promise((resolve) => {
+/** Ctrl-C or the end of input at a prompt: setup stops there, after saying what is left (#556). */
+export class PromptClosed extends Error {
+    constructor() {
+        super("Setup stopped.");
+    }
+}
+/** A terminal prompt; `secret` answers are not echoed. Rejects with PromptClosed on Ctrl-C or end of input. */
+export const terminalAsk = (question, options) => new Promise((resolve, reject) => {
+    let answered = false;
     let muted = false;
     const output = new Writable({
         write(chunk, _enc, done) {
@@ -27,7 +34,16 @@ export const terminalAsk = (question, options) => new Promise((resolve) => {
         },
     });
     const rl = createInterface({ input: process.stdin, output, terminal: true });
+    // Without this the prompt closes and its promise never settles, so nothing after it runs.
+    rl.on("SIGINT", () => rl.close());
+    rl.on("close", () => {
+        if (answered)
+            return;
+        process.stdout.write("\n");
+        reject(new PromptClosed());
+    });
     rl.question(question, (answer) => {
+        answered = true;
         rl.close();
         if (options?.secret)
             process.stdout.write("\n");
@@ -131,18 +147,7 @@ export function registerSetupCommands(program, deps, setExit) {
         for (const n of names.filter((n) => !set.includes(n)))
             deps.out(`${n} was not set in ${file}.`);
     };
-    program
-        .command("setup")
-        .description("Set Orchid up for this project in a few answers: prerequisites, a preset, the Claude Code plugin, and Discord if you want it.")
-        .option("--template <name>", "the preset (default: detected from the files: node, python or default)")
-        .option("--discord", "set up the Discord bot now")
-        .option("--no-discord", "skip Discord (use the terminal)")
-        .option("--no-plugin-install", "do not install Orchid's Claude Code plugin with the claude CLI")
-        .option("-y, --yes", "take every default without asking")
-        .option("--clear <names>", "only remove these values from Orchid's secrets file, comma-separated (such as ORCHID_GITHUB_TOKEN); the file is rewritten in place, never deleted")
-        .action(async (opts) => {
-        if (opts.clear !== undefined)
-            return clearSecrets(opts.clear);
+    const setup = async (opts) => {
         let root = gitRoot(deps.cwd);
         if (!root) {
             const shell = deps.shell ?? realShell;
@@ -191,6 +196,28 @@ export function registerSetupCommands(program, deps, setExit) {
             const asked = askOwnerIntent(root, deps, { name: path.basename(root) });
             if (asked)
                 deps.out(asked);
+        }
+    };
+    program
+        .command("setup")
+        .description("Set Orchid up for this project in a few answers: prerequisites, a preset, the Claude Code plugin, and Discord if you want it.")
+        .option("--template <name>", "the preset (default: detected from the files: node, python or default)")
+        .option("--discord", "set up the Discord bot now")
+        .option("--no-discord", "skip Discord (use the terminal)")
+        .option("--no-plugin-install", "do not install Orchid's Claude Code plugin with the claude CLI")
+        .option("-y, --yes", "take every default without asking")
+        .option("--clear <names>", "only remove these values from Orchid's secrets file, comma-separated (such as ORCHID_GITHUB_TOKEN); the file is rewritten in place, never deleted")
+        .action(async (opts) => {
+        if (opts.clear !== undefined)
+            return clearSecrets(opts.clear);
+        try {
+            await setup(opts);
+        }
+        catch (err) {
+            if (!(err instanceof PromptClosed))
+                throw err;
+            deps.err(err.message);
+            setExit(130);
         }
     });
     program

@@ -213,7 +213,7 @@ describe("orchid setup", () => {
     const out2: string[] = [];
     const missing = fakeShell({ "which claude": { code: 1, stdout: "" } });
     expect(await runCli(["setup", "--yes"], { cwd: tempRepo(), env, out: (s) => out2.push(s), err: (s) => out2.push(s), shell: missing, echoRuns: false })).toBe(1);
-    expect(out2.join("\n")).toContain("Still to do before Orchid can start:\n  - Claude Code: Install Claude Code");
+    expect(out2.join("\n")).toContain("Still to do:\n  - Fix Claude Code (marked ✗ above).");
   });
 });
 

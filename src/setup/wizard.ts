@@ -70,11 +70,13 @@ interface WizardState {
   project: boolean;
   /** Installing the plugin was left for a run with Claude Code ready. */
   pluginLater: boolean;
+  /** The command the closing list asks for again: `orchid setup`, or with --discord after a failed Discord step. */
+  rerun: string;
   start: string;
 }
 
 export async function runWizard(o: WizardOptions): Promise<number> {
-  const s: WizardState = { todo: [], project: false, pluginLater: false, start: "orchid supervise --no-discord" };
+  const s: WizardState = { todo: [], project: false, pluginLater: false, rerun: "orchid setup", start: "orchid supervise --no-discord" };
   let code = 1;
   try {
     code = await wizardSteps(o, s);
@@ -82,14 +84,16 @@ export async function runWizard(o: WizardOptions): Promise<number> {
   } finally {
     // Every exit, early ones included, ends with what is still missing (#556): the git name and email,
     // the login, a skipped step. Nothing promised earlier is left unsaid.
+    // Each item is said once: the closing list leaves out the check lines it says itself (Commits) or
+    // contradicts (Plugins, when the plugin waits for Claude Code), and a ✗ already printed in full is only named.
     const first = firstRunProblem(o.root);
-    if (s.project) o.out("\n" + formatChecks(projectChecks({ root: o.root, env: o.env, shell: o.shell, home: o.home, orchidPlugin: o.orchidPlugin }).filter((c) => !first || c.name !== "Commits"), !s.todo.length));
-    if (s.todo.length) {
-      o.out(`\nStill to do before Orchid can start:\n${[...s.todo, ...(first ? [first] : []), `Then run \`orchid setup\` again${s.pluginLater ? "; it installs Orchid's Claude Code plugin, which needs Claude Code" : ""}.`].map((t) => `  - ${t}`).join("\n")}\nCheck everything again any time with: orchid doctor`);
-    } else if (code === 0) {
+    const shown = projectChecks({ root: o.root, env: o.env, shell: o.shell, home: o.home, orchidPlugin: o.orchidPlugin }).filter((c) => !(first && c.name === "Commits") && !(s.pluginLater && c.name === "Plugins"));
+    if (s.project) o.out("\n" + formatChecks(shown, code === 0));
+    if (code !== 0) {
+      const rerun = `Then run \`${s.rerun}\` again${s.pluginLater ? "; it installs Orchid's Claude Code plugin, which needs Claude Code" : ""}.`;
+      o.out(`\nStill to do:\n${[...s.todo, ...(first ? [first] : []), rerun].map((t) => `  - ${t}`).join("\n")}`);
+    } else {
       o.out(first ? `\nNot ready to start yet. ${first}\nThen start it here with: ${s.start}\nCheck everything again any time with: orchid doctor` : `\nDone. Start it here with: ${s.start}\nCheck everything again any time with: orchid doctor`);
-    } else if (first) {
-      o.out(`\nAlso before Orchid can start: ${first}`);
     }
   }
 }
@@ -98,13 +102,14 @@ async function wizardSteps(o: WizardOptions, s: WizardState): Promise<number> {
   const ask: Ask = o.yes ? async (_q, opts) => opts?.default ?? "" : o.ask;
   o.out("Orchid setup. Checking this machine first.\n");
   const machine = machineChecks({ env: o.env, shell: o.shell, root: o.root });
-  o.out(formatChecks(machine.filter((c) => c.name !== "Discord")));
+  // No closing count here: the ending says what is left, once.
+  o.out(formatChecks(machine.filter((c) => c.name !== "Discord"), false));
   const blocking = machine.filter((c) => c.level === "fail" && c.blocking);
-  s.todo.push(...blocking.map((c) => `${c.name}: ${c.fix ?? c.detail}`));
+  if (blocking.length) s.todo.push(`Fix ${blocking.map((c) => c.name).join(" and ")} (marked ✗ above).`);
   // Node, git or the config: the project step needs them. Claude Code alone blocks only installing the plugin.
   if (blocking.some((c) => !CLAUDE_CHECKS.has(c.name))) return 1;
   const claudeReady = !blocking.length;
-  if (!claudeReady) o.out("\nClaude Code is not ready (marked ✗ above). Setup does the steps that don't need it now, and says what is left at the end.");
+  if (!claudeReady) o.out(`\nClaude Code is not ready (marked ✗ above), so setup does the steps that don't need it now. ${SAID_AT_THE_END}`);
 
   // The project.
   o.out(`\nProject: ${o.root}`);
@@ -173,9 +178,10 @@ async function wizardSteps(o: WizardOptions, s: WizardState): Promise<number> {
   const wantDiscord = o.discord ?? (configured ? false : yesNo(await ask("Steer Orchid from Discord? You can skip this and use the terminal. [y/N] ", { default: "n" }), false));
   if (configured && o.discord === undefined) o.out(`Discord is already set up (${o.env.DISCORD_TOKEN ? "from the environment" : file}).`);
   s.start = `orchid supervise${wantDiscord || configured ? "" : " --no-discord"}`;
-  if (wantDiscord) {
-    const code = await discordSteps(o, ask, file);
-    if (code) return code;
+  const discordFailed = wantDiscord ? await discordSteps(o, ask, file) : undefined;
+  if (discordFailed) {
+    s.todo.push(`Discord: ${discordFailed}`);
+    s.rerun = "orchid setup --discord";
   }
   return s.todo.length ? 1 : 0;
 }
@@ -203,7 +209,8 @@ async function apiBudgetStep(o: WizardOptions, ask: Ask, chosen: boolean): Promi
   o.out(monthlyUsd > 0 ? `API billing is on, with a budget of $${monthlyUsd} a month.` : `API billing is on with no budget, so Orchid spends nothing until you set apiBudget.monthlyUsd in ${CONFIG_FILE}.`);
 }
 
-async function discordSteps(o: WizardOptions, ask: Ask, file: string): Promise<number> {
+/** The Discord walk-through; on a failure, why, for the closing list (which asks for `orchid setup --discord` again). */
+async function discordSteps(o: WizardOptions, ask: Ask, file: string): Promise<string | undefined> {
   o.out(
     [
       "",
@@ -215,20 +222,17 @@ async function discordSteps(o: WizardOptions, ask: Ask, file: string): Promise<n
   );
   const app = (await ask("Application ID: ")).trim();
   if (!SNOWFLAKE.test(app)) {
-    o.out("That does not look like an application ID (17 to 20 digits). Run `orchid setup --discord` again.");
-    return 1;
+    return `the application ID "${app}" is not 17 to 20 digits.`;
   }
   o.out(`4. Invite the bot to your server with this link:\n   ${inviteUrl(app)}\n\nThen turn on Developer Mode (User Settings, Advanced) so you can copy IDs with a right-click.`);
   const guild = (await ask("Server ID (right-click the server icon, Copy Server ID): ")).trim();
   const owner = (await ask("Your user ID (right-click your name, Copy User ID): ")).trim();
   if (!SNOWFLAKE.test(guild) || !SNOWFLAKE.test(owner)) {
-    o.out("Server and user IDs are 17 to 20 digits. Run `orchid setup --discord` again.");
-    return 1;
+    return "the server and user IDs must be 17 to 20 digits.";
   }
   const token = (await ask("Bot token (Bot, Reset Token; it is not shown as you paste): ", { secret: true })).trim();
   if (!token) {
-    o.out("No token given. Run `orchid setup --discord` again when you have it.");
-    return 1;
+    return "no bot token was given.";
   }
   writeEnvFile(file, { DISCORD_TOKEN: token, DISCORD_GUILD_ID: guild, DISCORD_OWNER_ID: owner, DISCORD_APP_ID: app }, o.env);
   o.out(`Saved to ${file} (readable only by you, outside every repository).`);
@@ -246,5 +250,5 @@ async function discordSteps(o: WizardOptions, ask: Ask, file: string): Promise<n
       await client.disconnect().catch(() => undefined);
     }
   }
-  return 0;
+  return undefined;
 }
