@@ -25,6 +25,12 @@ export const INSTRUCTIONS = {
         say: "a separate command wouldn't keep what it sets, so drop the redirect and read the output, or write the file into your worktree by its full path",
         examples: ["source x.sh && npm test", "PATH=./node_modules/.bin:$PATH npm test > PLACE/vt.log"],
     },
+    /** The same two for a tee into the file: tee over a file already in the worktree is refused, so a new one. */
+    fullPathTee: { say: "tee into a new file by its full path in your worktree, or drop the tee and read the output", examples: ["printf x | tee PLACE/u.txt", "printf x"] },
+    keepStateTee: {
+        say: "a separate command wouldn't keep what it sets, so drop the tee and read the output, or tee into a new file by its full path in your worktree",
+        examples: ["source x.sh && npm test", "PATH=./node_modules/.bin:$PATH npm test | tee PLACE/vt.log"],
+    },
     ownCommand: { say: "run it as its own command first, then the write", examples: ["mv README.md R.md", 'printf x > "$TMPDIR/u.txt"'] },
     /** A write that isn't a redirect (rm, cp, mv) after what sets state: it needs none of that state. */
     alone: { say: "run the command that writes as its own command, apart from the rest of the line", examples: ["rm -f u.txt", 'cp a.ts "$TMPDIR/u.txt"'] },
@@ -70,7 +76,7 @@ function expansions(source, skipHead) {
     return [...new Set(out)];
 }
 /** The instruction for a command that stops Orchid trusting `$TMPDIR`; `self`: it is the command that writes. */
-function forDistrust(d, self, redirect) {
+function forDistrust(d, self, r) {
     if (d.say)
         return d.say;
     if (d.kind === "fromTmp")
@@ -78,7 +84,7 @@ function forDistrust(d, self, redirect) {
     if (d.kind === "link")
         return INSTRUCTIONS.noLinkMade.say;
     if (d.kind === "state")
-        return redirect ? INSTRUCTIONS.keepState.say : INSTRUCTIONS.alone.say;
+        return r.redirect ? INSTRUCTIONS.keepState.say : r.tee ? INSTRUCTIONS.keepStateTee.say : INSTRUCTIONS.alone.say;
     if (d.kind === "unread")
         return INSTRUCTIONS.plainParts.say;
     // A move into the temp folder can't be trusted even alone: a copy and a delete do its job.
@@ -120,7 +126,7 @@ export function namedCauses(r) {
         if (r.cd && !cdXs.length)
             parts.push(`\`${r.cd.shown}\` before it may fail, and the shell then stays where it was: ${inside ? INSTRUCTIONS.joinCd.say : notThrough}`);
         if (!r.cd)
-            parts.push(`Orchid can't tell which folder the shell is in here: ${r.redirect ? INSTRUCTIONS.fullPath.say : INSTRUCTIONS.alone.say}`);
+            parts.push(`Orchid can't tell which folder the shell is in here: ${r.redirect ? INSTRUCTIONS.fullPath.say : r.tee ? INSTRUCTIONS.fullPathTee.say : INSTRUCTIONS.alone.say}`);
     }
     // Every command that stops Orchid trusting `$TMPDIR`, where the write depends on it; the writer itself
     // only where nothing in its target is unknown already (writing the name out is then enough).
@@ -130,7 +136,7 @@ export function namedCauses(r) {
             if (self && xs.length)
                 continue;
             const what = d.command ? `\`${cut(d.command)}\` ${d.why}` : d.why;
-            parts.push(`${what}${UNTRUSTED}: ${forDistrust(d, self, r.redirect === true)}`);
+            parts.push(`${what}${UNTRUSTED}: ${forDistrust(d, self, r)}`);
         }
     if (!parts.length && r.target && namesTmpdir(r.target))
         parts.push(`${shown} may lead out of your temp folder through a link: ${INSTRUCTIONS.noLink.say}`);

@@ -368,6 +368,10 @@ describe("one write-target reader (#634)", () => {
       ["pushd +1; echo x > u.txt", "notThroughCd", "echo x > PLACE/u.txt", "runs"],
       ['mv x.py "$TMPDIR/w7"; echo x > "$TMPDIR/w7"', "copyIn", 'cp x.py "$TMPDIR/w7" && rm -f x.py', "runs"],
       ['mv a.ts "$TMPDIR/a.ts"; echo x > "$TMPDIR/o.txt"', "copyIn", 'cp a.ts "$TMPDIR/a.ts" && rm -f a.ts', "asks dirty"],
+      // Cut review 11, MUST 1: a tee Orchid can't place names its causes, with tee's own instructions (never `tee -a`, which appends).
+      ['source env.sh; npm test | tee "$TMPDIR/t.log"', "keepStateTee", "source env.sh; npm test | tee PLACE/t.log", "runs"],
+      ['export PATH=/x:$PATH; npm test | tee "$TMPDIR/t.log"', "keepStateTee", "export PATH=/x:$PATH; npm test", "runs"],
+      ["source .venv/bin/activate && pytest | tee py.log", "fullPathTee", "source .venv/bin/activate && pytest | tee PLACE/py.log", "runs"],
     ];
     const wrong: string[] = [];
     for (const [line, key, followed, expected] of cases) {
@@ -394,8 +398,13 @@ describe("one write-target reader (#634)", () => {
       ["perl t/$name.t", 'Put it in double quotes ("t/$name.t").', ['perl "t/$name.t"']],
       ["perl -ne 'print' ~/notes/$f.txt", 'Put it in double quotes (~/"notes/$f.txt")', ["perl -ne 'print' ~/\"notes/$f.txt\""]],
       // Cut review 10, NITs 5 and 6: quotes would turn a glob off or expand a quoted `$`; only -- is offered.
-      ["perl -ne 'print if /TODO/' src/*/$f.ts", "switches, so Orchid reads perl as editing every later word in place. Put -- before it.", ["perl -ne 'print if /TODO/' -- src/*/$f.ts"]],
+      ["perl -ne 'print if /TODO/' src/*/$f.ts", "Orchid can't tell which words bash makes of it, so Orchid reads perl as editing every later word in place. Put -- before it.", ["perl -ne 'print if /TODO/' -- src/*/$f.ts"]],
       ["perl -ne 'print' '$x'/$f", "switches, so Orchid reads perl as editing every later word in place. Put -- before it.", ["perl -ne 'print' -- '$x'/$f"]],
+      // Cut review 11, SHOULD 2 and NIT 5: the `~` arm too; quotes would turn the glob or brace off.
+      ["perl -ne 'print' ~/logs/$d/*.log a.ts", "it also has a `$`, and Orchid can't tell which words bash makes of it, so Orchid reads perl as editing every later word in place. Put -- before it.", ["perl -ne 'print' -- ~/logs/$d/*.log a.ts"]],
+      ["perl -ne 'print' src/{a,b}/$f", "Orchid can't tell which words bash makes of it, so Orchid reads perl as editing every later word in place. Put -- before it.", ["perl -ne 'print' -- src/{a,b}/$f"]],
+      // A script word quotes can't keep as written has no fixed form (listed in the PR): never advised in quotes it already has.
+      ['perl ~/bin/"$@" a.ts', "it also has a `$`, and Orchid can't tell which words bash makes of it, so Orchid reads perl as editing every later word in place. Write perl's switches and script out plainly.", []],
     ] as const) {
       if (!hook(line)?.includes(says)) wrong.push(`${line}: no split cause -> ${hook(line)}`);
       for (const f of followed) if (hook(f) !== undefined) wrong.push(`followed, refused: ${f} -> ${hook(f)}`);
@@ -410,20 +419,31 @@ describe("one write-target reader (#634)", () => {
     // Cut review 10, MUST 1: a perl word with no literal head beside a "$TMPDIR/…" redirect; -- before a file word, ./ at a script's start.
     for (const [line, says, followed] of [
       [`perl -ne 'print if /TODO/' *.ts > "$TMPDIR/todo.txt"`, "put -- before it", [`perl -ne 'print if /TODO/' -- *.ts > "$TMPDIR/todo.txt"`]],
-      [`find . -name '*.ts' | xargs perl -ne 'print if /TODO/' > "$TMPDIR/todo.txt"`, "the files xargs adds are known only when the line runs, and may be or hide one of perl's switches), so Orchid can't trust `$TMPDIR` on this line: put -- at the end of perl's words", [`find . -name '*.ts' | xargs perl -ne 'print if /TODO/' -- > "$TMPDIR/todo.txt"`]],
+      [`find . -name '*.ts' | xargs perl -ne 'print if /TODO/' > "$TMPDIR/todo.txt"`, "`perl -ne print if /TODO/` may edit every later word in place (the files xargs adds are known only when the line runs, and may be or hide one of perl's switches), so Orchid can't trust `$TMPDIR` on this line: put -- at the end of perl's words", [`find . -name '*.ts' | xargs perl -ne 'print if /TODO/' -- > "$TMPDIR/todo.txt"`]],
       [`perl -pe 's/a/b/' $f > "$TMPDIR/o.txt"`, "put -- before it", [`perl -pe 's/a/b/' -- $f > "$TMPDIR/o.txt"`]],
       [`perl -lne 'print' "$@" > "$TMPDIR/o.txt"`, "put -- before it", [`perl -lne 'print' -- "$@" > "$TMPDIR/o.txt"`]],
       [`for t in t/*.t; do perl -Ilib "$t"; done > "$TMPDIR/t.log"`, 'put ./ at its start ("./$t")', [`for t in t/*.t; do perl -Ilib "./$t"; done > "$TMPDIR/t.log"`]],
       [`perl $SCRIPT a.ts > "$TMPDIR/o.txt"`, 'put ./ at its start ("./$SCRIPT")', [`perl "./$SCRIPT" a.ts > "$TMPDIR/o.txt"`]],
       [`perl *.pl a.ts > "$TMPDIR/o.txt"`, "put ./ at its start (./*.pl)", [`perl ./*.pl a.ts > "$TMPDIR/o.txt"`]],
+      // Cut review 11, MUST 1: the same beside a tee into "$TMPDIR/…" (the perl word is the cause, not the tee).
+      [`perl -ne 'print if /TODO/' *.ts | tee "$TMPDIR/todo.txt"`, "put -- before it", [`perl -ne 'print if /TODO/' -- *.ts | tee "$TMPDIR/todo.txt"`]],
+      [`find . -name '*.ts' | xargs perl -ne 'print if /TODO/' | tee "$TMPDIR/todo.txt"`, "`perl -ne print if /TODO/` may edit every later word in place (the files xargs adds are known only when the line runs, and may be or hide one of perl's switches), so Orchid can't trust `$TMPDIR` on this line: put -- at the end of perl's words", [`find . -name '*.ts' | xargs perl -ne 'print if /TODO/' -- | tee "$TMPDIR/todo.txt"`]],
+      [`perl -ne 'print' $f | tee "$TMPDIR/tee.txt"`, "put -- before it", [`perl -ne 'print' -- $f | tee "$TMPDIR/tee.txt"`]],
+      [`perl -ne 'print' src/$f | tee "$TMPDIR/tee.txt"`, 'put it in double quotes ("src/$f") or put -- before it', [`perl -ne 'print' "src/$f" | tee "$TMPDIR/tee.txt"`, `perl -ne 'print' -- src/$f | tee "$TMPDIR/tee.txt"`]],
+      [`perl -pe 's/a/b/' $f | sort | tee "$TMPDIR/s.txt" > /dev/null`, "put -- before it", [`perl -pe 's/a/b/' -- $f | sort | tee "$TMPDIR/s.txt" > /dev/null`]],
+      // Cut review 11, NIT 5: quotes would turn the brace off; only -- is offered.
+      [`perl -ne 'print' src/{a,b}/$f > "$TMPDIR/o.txt"`, "Orchid can't tell which words bash makes of it), so Orchid can't trust `$TMPDIR` on this line: put -- before it.", [`perl -ne 'print' -- src/{a,b}/$f > "$TMPDIR/o.txt"`]],
     ] as const) {
-      for (const state of [clean, dirty]) if (!verdict(line, state)?.includes(says)) wrong.push(`${line}: no working perl instruction -> ${verdict(line, state)}`);
+      for (const state of [clean, dirty]) if (!verdict(line, state)?.includes(says) || verdict(line, state)?.includes("tee -a")) wrong.push(`${line}: no working perl instruction -> ${verdict(line, state)}`);
       for (const f of followed) for (const got of [verdict(f), verdict(f, dirty)]) if (got !== undefined) wrong.push(`followed, refused: ${f} -> ${got}`);
     }
-    // SHOULD 2: a `~` word that also splits names both causes; written out with the rest quoted, it runs.
+    // Cut review 11, NIT 4: a `$` Orchid can't tell is unquoted (a glob kept the word from being one) isn't called unquoted, nor advised in quotes.
+    for (const line of [`perl "./$d"/*.pl > "$TMPDIR/o.txt"`, `perl "./$@" > "$TMPDIR/o.txt"`])
+      for (const state of [clean, dirty]) if (!verdict(line, state)?.includes("has a `$` where perl still reads switches, and Orchid can't tell which words bash makes of it), so Orchid can't trust `$TMPDIR` on this line: write perl's switches and script out plainly.")) wrong.push(`${line}: -> ${verdict(line, state)}`);
+    // SHOULD 2: a `~` word that also splits names both causes; written out with the rest quoted, it runs (cut review 11, SHOULD 3: the home folder shown).
     {
       const line = "perl ~/bin/$tool.pl a.ts";
-      if (!hook(line)?.includes("it also has an unquoted `$`, and bash may split it into switches") || !hook(line)?.includes('Write the path out in place of `~`, with the rest in double quotes (…/"bin/$tool.pl").')) wrong.push(`${line}: not both causes -> ${hook(line)}`);
+      if (!hook(line)?.includes("it also has an unquoted `$`, and bash may split it into switches") || !hook(line)?.includes(`Write the path out in place of \`~\`, with the rest in double quotes (${homedir()}/"bin/$tool.pl").`)) wrong.push(`${line}: not both causes -> ${hook(line)}`);
       const f = `perl ${homedir()}/"bin/$tool.pl" a.ts`;
       for (const got of [hook(f), verdict(f), verdict(f, dirty)]) if (got !== undefined) wrong.push(`followed, refused: ${f} -> ${got}`);
     }

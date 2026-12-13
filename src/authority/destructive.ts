@@ -152,10 +152,10 @@ export interface Here {
  * Given the word Orchid can't place, the advice names every unknown part of the line, each with a fixed
  * instruction (advice.ts namedCauses).
  */
-const nameThemOn = (shown: string, scope: DestructiveScope, here?: Here, writer?: readonly string[], word?: { text: string; source?: string }): DestructiveVerdict => {
+const nameThemOn = (shown: string, scope: DestructiveScope, here?: Here, writer?: readonly string[], word?: { text: string; source?: string }, tee = false): DestructiveVerdict => {
   const head = `Orchid can't tell which files \`${shown.slice(0, 80)}\` deletes or writes over.`;
   const folder = /^rm\b.* ([\w.-][\w./-]*)\/\*$/.exec(shown)?.[1];
-  const causes = word && here ? namedCauses({ ...here, target: word, ...(writer ? { writer: writer.join(" ") } : {}), ...(scope.targets ? { line: scope.targets } : {}), ...(scope.worktree ? { worktree: scope.worktree } : {}) }) : "";
+  const causes = word && here ? namedCauses({ ...here, target: word, tee, ...(writer ? { writer: writer.join(" ") } : {}), ...(scope.targets ? { line: scope.targets } : {}), ...(scope.worktree ? { worktree: scope.worktree } : {}) }) : "";
   // A delete whose only unknown is a glob, its folder known: the files are listed, or the folder deleted. Anything else names its causes.
   const globOnly = /^rm\b/.test(shown) && here?.dirKnown && !/`[$`~]/.test(causes);
   if (causes && !globOnly) return refuse(`${head}${causes}`);
@@ -238,7 +238,7 @@ function commandVerdicts(words: string[], dir: string, scope: DestructiveScope, 
   const name = commandName(words[0] ?? "");
   const args = words.slice(1);
   const out: DestructiveVerdict[] = [];
-  const nameThem = (shown: string, w?: string) => nameThemOn(shown, scope, here, words, w === undefined || w === "<stdin>" ? undefined : { text: w, ...(sourceOf(w) !== undefined ? { source: sourceOf(w) } : {}) });
+  const nameThem = (shown: string, w?: string, tee = false) => nameThemOn(shown, scope, here, words, w === undefined || w === "<stdin>" ? undefined : { text: w, ...(sourceOf(w) !== undefined ? { source: sourceOf(w) } : {}) }, tee);
   // A word's glob source, read by the one write-target reader (several words of one text and different quoting: none).
   const sourceOf = (w: string) => {
     const all = new Set(words.flatMap((x, k) => (x === w ? [sources[k] ?? textSource(x)] : [])));
@@ -278,7 +278,7 @@ function commandVerdicts(words: string[], dir: string, scope: DestructiveScope, 
       const file = resolvePath(dir, w, sourceOf(w));
       const secrets = file && file !== LOOP && isFolder(file) === false ? secretsAt(file, scope) : [];
       if (secrets.length) out.push(secretsAsk(`${name} ${w}`, secrets));
-      else if (unlisted && name === "tee" && !args.includes("-a") && !/^\/dev\//.test(w) && !free(w) && (file === undefined || (file !== LOOP && existsSync(file) && within(place(scope.worktree ?? scope.root) ?? "", file)))) out.push(refuse(`\`tee ${w}\` may write over a file. Use the Edit tool, or \`tee -a\` to add to it.`));
+      else if (unlisted && name === "tee" && !args.includes("-a") && !/^\/dev\//.test(w) && !free(w) && (file === undefined || (file !== LOOP && existsSync(file) && within(place(scope.worktree ?? scope.root) ?? "", file)))) out.push(file === undefined ? nameThem(`tee ${w}`, w, true) : refuse(`\`tee ${w}\` may write over a file. Use the Edit tool, or \`tee -a\` to add to it.`));
       else if (scope.unlisted && file === undefined && /\.env/.test(w)) out.push(nameThem(`${name} ${w}`, w));
     }
   if (["rm", "rmdir", "unlink", "shred"].includes(name)) for (const w of positional(args)) del(w);

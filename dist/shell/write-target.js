@@ -117,8 +117,9 @@ export function lineTargets(command, start, ownTmp) {
             // A perl Orchid reads as in place only because a word may be a switch: that cause, and its own instruction.
             const why = typeof written === "string" ? undefined : written.find((x) => x.why)?.why;
             const [cause, fix] = why?.split(PERL_UNSURE) ?? [];
+            // xargs' files (walk.ts FROM_STDIN, last) aren't on the line: the cause names them.
             if (cause && fix)
-                distrusts(shown, `may edit every later word in place (${cause})`, "files", fix[0].toLowerCase() + fix.slice(1).replace(/\.$/, ""));
+                distrusts(dynamic.at(-1) && words.at(-1) === "<stdin>" ? words.slice(0, -1).join(" ") : shown, `may edit every later word in place (${cause})`, "files", fix[0].toLowerCase() + fix.slice(1).replace(/\.$/, ""));
             else
                 distrusts(shown, links, makes ? "link" : fromTmp ? "fromTmp" : intoTmp ? "intoTmp" : "files");
         }
