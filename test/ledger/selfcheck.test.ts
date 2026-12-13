@@ -12,7 +12,9 @@ import { recordLanding } from "../../src/streams/work-state.js";
 import { recordVerification } from "../../src/streams/verify.js";
 import { dropObject, git, tempDir, tempRepo, testEnv, runPassed } from "../helpers.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { doneWhenLines, isPromiseDoc, parseSelfCheck, selfCheckGate, selfCheckProblems, taskDoneWhen } from "../../src/ledger/selfcheck.js";
+import { doneWhenLines, doneWhenSection, fixDoneWhen, isPromiseDoc, parseSelfCheck, selfCheckGate, selfCheckProblems, selfCheckProblemsAt, taskDoneWhen, unreadDoneWhen, unreadPlanDoneWhen } from "../../src/ledger/selfcheck.js";
+import { checkMove, DONE_WHEN_GUIDE, PLAN_TEMPLATE } from "../../src/ledger/gates.js";
+import { draftPlanText, templateComments } from "../../src/ledger/plans.js";
 
 const ISSUE = `From the first self-run review.
 
@@ -361,5 +363,231 @@ describe("the self-check gate when git can't list what the branch changed (#293)
     const task = l.addTask({ id: "T1", title: "guide" });
     expect(selfCheckGate(l, task, repo, "main")?.reason).toMatch(/Orchid can't tell which docs changed: git could not list the files this branch changes since [0-9a-f]{7}/);
     l.close();
+  });
+});
+
+// #639: the exact plan from gate run 2 (REV-mdlinkcheck-2.md). Its Done when lines sit under a
+// "Done when:" lead-in line, not a heading; its Test plan says "for each Done when line".
+const REV_MDLINKCHECK_2 = `# REV-mdlinkcheck-2: Heading anchors wrong for _underscore_ emphasis: valid #links reported broken
+
+## Scope
+Heading slugs are made from the heading's rendered text, as GitHub does: emphasis markers
+(\`_x_\`, \`__x__\`, \`*x*\`, \`**x**\`) are removed before slugging, while underscores inside a
+word (\`snake_case\`) stay, since GitHub keeps them.
+
+Done when:
+- \`## _Emphasised_ heading\` gives anchor \`emphasised-heading\`; \`## __Bold__ words\` gives \`bold-words\`.
+- \`## snake_case name\` still gives \`snake_case-name\`.
+- The existing 30 tests still pass.
+
+## Risk
+low. Slug function change in a stdlib CLI; no security, data or compatibility impact.
+
+## Test plan
+- Add tests in tests/test_mdlinkcheck.py for each Done when line.
+- Run with \`orchid run test --task REV-mdlinkcheck-2 -- python3 -m unittest discover -s tests -v\`.
+
+## Files
+- src/mdlinkcheck/parse.py
+- tests/test_mdlinkcheck.py
+`;
+
+describe("Done when parsing: inline Markdown and lead-in lines are never structure (#639)", () => {
+  it("reads the exact REV-mdlinkcheck-2 plan: the three bullets under 'Done when:', not 'line' from the Test plan", () => {
+    expect(doneWhenLines(REV_MDLINKCHECK_2)).toEqual([
+      "`## _Emphasised_ heading` gives anchor `emphasised-heading`; `## __Bold__ words` gives `bold-words`.",
+      "`## snake_case name` still gives `snake_case-name`.",
+      "The existing 30 tests still pass.",
+    ]);
+  });
+
+  it("keeps items that start with, contain or are entirely a code span, beside an ordinary item", () => {
+    const items = [
+      "`--strict` makes warnings errors",
+      "a lone `-` or `*` in a span: `- * : #` stays text",
+      "`## Heading` in a span is not a heading",
+      "`* not a bullet`",
+      "`key: value`",
+      "the CLI prints `# 3 checked` at the end",
+      "an ordinary item",
+    ];
+    for (const lead of ["## Done when", "Done when:", "**Done when:**"]) {
+      expect(doneWhenLines(`# T\n\n${lead}\n${items.map((i) => `- ${i}`).join("\n")}\n\n## Files\n- a.ts\n`), lead).toEqual(items);
+    }
+  });
+
+  it("a 'Done when' mid-sentence is not a Done when line; one that starts a sentence or bullet still is", () => {
+    expect(doneWhenLines("- Add tests for each Done when line.\nRe-read the Done when list.")).toEqual([]);
+    expect(doneWhenLines("Fix it. Done when: `orchid run test` passes.\n- Done when the CLI exits 0.\n**Done when:** the doc says so.")).toEqual([
+      "`orchid run test` passes",
+      "the CLI exits 0",
+      "the doc says so",
+    ]);
+  });
+});
+
+// #650: real lead-ins from issue #251 and #242 that end in ":" before their bullets.
+const ISSUE_251 = `**Done when** the mixed fixture drafts:
+- web: \`npm test\` in web/;
+- api: \`uv run pytest\` in api/;
+- engine: \`cargo test\` in engine/;
+- infra: \`terraform validate\` only, or no command;
+- an install per area, and domains npm + pypi + crates;
+- four areas, with the doc map;
+- each command with its source.
+
+Also:
+- A change touching only web/ runs web's checks plus the integration checks, not api's or engine's (test).
+`;
+const ISSUE_242 = `**Done when** #256 and #257 are closed, with their behavioural tests covering:
+- static per-role configuration;
+- adaptive selection by complexity, risk and uncertainty;
+- escalation when justified;
+- no escalation for non-reasoning failures;
+- work and context preserved across model changes;
+- usage routing without lowering required scrutiny;
+- owner overrides and backward-compatible defaults;
+- recorded and observable decisions.
+
+Earlier discussion is in the comments below.
+`;
+
+describe("Done when parsing: a lead-in sentence is never an item, and a section is never silently empty (#650)", () => {
+  it("a Done when line ending in ':' opens the section: its bullets are the items, the lead-in is not", () => {
+    expect(doneWhenLines(ISSUE_251)).toEqual([
+      "web: `npm test` in web/;",
+      "api: `uv run pytest` in api/;",
+      "engine: `cargo test` in engine/;",
+      "infra: `terraform validate` only, or no command;",
+      "an install per area, and domains npm + pypi + crates;",
+      "four areas, with the doc map;",
+      "each command with its source.",
+    ]);
+    expect(doneWhenLines(ISSUE_242)).toHaveLength(8);
+    expect(doneWhenLines(ISSUE_242)[0]).toBe("static per-role configuration;");
+    for (const lead of ["Done when all of these hold:", "Done when (all hold):", "_Done when:_", "**Done when**:", "## **Done when**", "## Done when (acceptance)", "##### Done when"]) {
+      expect(doneWhenLines(`${lead}\n- a works\n- b works\n\n## Files\n- x\n`), lead).toEqual(["a works", "b works"]);
+    }
+    // A one-line Done when with content after the colon is still a sentence item.
+    expect(doneWhenLines("Done when: a works and b works.\n")).toEqual(["a works and b works"]);
+  });
+
+  it("each section ends on its own count: a flush line after a later section's first bullet ends it", () => {
+    // Before #650 the end check counted items across sections, so the second section ran on into "Notes:".
+    expect(doneWhenLines("## Done when\n- a\n\n## Scope\nx\n\nDone when:\nIntro line.\n- b\nNotes:\n- not an item\n")).toEqual(["a", "b"]);
+    expect(doneWhenLines("## Done when\n- a\n\n## Scope\nDone when:\n- b\nNotes:\n- not an item\n")).toEqual(["a", "b"]);
+  });
+
+  it("an indented continuation line stays part of its item", () => {
+    expect(doneWhenLines("Done when:\n- a works when\n  wrapped over two lines\n- b works\n")).toEqual(["a works when wrapped over two lines", "b works"]);
+  });
+
+  it("a Done when section with text but no bullet is unread; an empty section or no section is not", () => {
+    expect(doneWhenSection("## Done when\nThe CLI exits 0 and prints the count.\n\n## Files\n- x\n")).toEqual({ lines: [], unread: true });
+    expect(doneWhenSection("Done when:\n| check | proof |\n|---|---|\n")).toEqual({ lines: [], unread: true });
+    expect(doneWhenSection(`## Done when\n${DONE_WHEN_GUIDE}\n\n## Files\n- x\n`)).toEqual({ lines: [], unread: false });
+    expect(doneWhenSection("## Scope\nx\n## Files\n- x\n")).toEqual({ lines: [], unread: false });
+    // Items that quote an HTML comment in code (gate run 2's REV-mdlinkcheck-2-2) stay whole.
+    expect(doneWhenLines("Done when:\n- `Intro <!-- start` hides nothing after it\n- `end -->` alone is text\n")).toEqual(["`Intro <!-- start` hides nothing after it", "`end -->` alone is text"]);
+  });
+
+  it("task ready refuses a plan whose Done when section Orchid can't read, naming the plan file; the advised bullet form passes", () => {
+    const dir = tempDir();
+    mkdirSync(path.join(dir, "plans"), { recursive: true });
+    const file = path.join(dir, "plans", "T1.md");
+    const ledger = new Ledger(":memory:");
+    const t = ledger.addTask({ id: "T1", title: "count", status: "planned" });
+    const plan = (doneWhen: string) => `# T1\n\n## Scope\nx\n\n## Done when\n${doneWhen}\n\n## Risk\nlow\n\n## Test plan\nx\n\n## Files\n- x\n`;
+    writeFileSync(file, plan("The CLI exits 0 and prints the count."));
+    const refused = checkMove({ ledger, orchidDir: dir, root: dir }, t, "ready");
+    expect(refused).toMatchObject({ ok: false, gate: "plan" });
+    expect(refused.reason).toContain(`Write each item as a bullet under "## Done when" in ${file}`);
+    // The advised form: the same item as a bullet.
+    writeFileSync(file, plan("- the CLI exits 0 and prints the count"));
+    expect(checkMove({ ledger, orchidDir: dir, root: dir }, t, "ready").ok).toBe(true);
+    // An unread section beside read lines refuses too, or its text would be dropped silently (#650 re-review).
+    for (const text of [
+      `# T1\n\n## Scope\nx\n\nDone when:\nThe CLI exits 0 and prints.\n\n${plan("- b works")}`,
+      plan("| check | proof |\n|---|---|\n| x | y |").replace("## Scope\nx", "## Scope\nDone when the thing works."),
+    ]) {
+      writeFileSync(file, text);
+      expect(doneWhenSection(text).lines.length).toBeGreaterThan(0);
+      expect(checkMove({ ledger, orchidDir: dir, root: dir }, t, "ready")).toMatchObject({ ok: false, gate: "plan" });
+    }
+    // Their advised form: every item a bullet.
+    writeFileSync(file, plan("- the CLI exits 0 and prints\n- b works").replace("## Scope\nx", "## Scope\nDone when the thing works."));
+    expect(checkMove({ ledger, orchidDir: dir, root: dir }, t, "ready").ok).toBe(true);
+    // No Done when section at all: ready as before.
+    writeFileSync(file, plan("").replace("## Done when\n", ""));
+    expect(checkMove({ ledger, orchidDir: dir, root: dir }, t, "ready").ok).toBe(true);
+  });
+
+  it("at done the worker only gets a note for an unread plan section, never a refusal; its self-check maps the Scope", () => {
+    const repo = tempRepo();
+    mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
+    const plan = path.join(repo, ".orchid", "plans", "T1.md");
+    // Edited after ready, so the task is running with an unread plan section.
+    writeFileSync(plan, "# T1\n\n## Scope\nx\n\n## Done when\nThe CLI exits 0.\n");
+    const l = new Ledger(":memory:");
+    const t = l.addTask({ id: "T1", title: "count", plan_path: plan });
+    const check = parseSelfCheck("## Done when\n- x => test/x.test.ts \"x\"\n## Failure modes\n- none credible: tiny\n");
+    expect(unreadDoneWhen(l, t)).toBe(`Note: T1: the plan ${plan} has a Done when section Orchid read no items from, so nothing in it is required at the done gate; the self-check maps the plan's Scope instead.`);
+    expect(fixDoneWhen(l, t, true)).toBe(unreadDoneWhen(l, t));
+    expect(selfCheckProblemsAt(check, taskDoneWhen(l, t), { docs: [] })).toEqual([]);
+    l.setSetting(`task.selfcheck:T1`, JSON.stringify(check));
+    expect(selfCheckGate(l, t, repo, "main")).toBeUndefined();
+    // Its counterpart: a plan with a readable item still refuses an unmapped line.
+    writeFileSync(plan, "# T1\n\n## Scope\nx\n\n## Done when\n- the CLI exits 0\n");
+    expect(unreadDoneWhen(l, t)).toBeUndefined();
+    // An unread section beside a read line is still noted, naming that only the read lines are mapped.
+    writeFileSync(plan, "# T1\n\n## Scope\nDone when the CLI exits 0.\n\n## Done when\n| a | b |\n");
+    expect(unreadDoneWhen(l, t)).toBe(`Note: T1: the plan ${plan} has a Done when section Orchid read no items from, so nothing in it is required at the done gate; the self-check maps only the Done when lines Orchid read.`);
+    writeFileSync(plan, "# T1\n\n## Scope\nx\n\n## Done when\n- the CLI exits 0\n");
+    expect(selfCheckGate(l, t, repo, "main")?.reason).toContain('these "Done when" lines have no test or command: "the CLI exits 0"');
+  });
+
+  it("an issue's unread Done when section is a note everywhere, never a refusal; an issue with bullets is required", () => {
+    const dir = tempDir();
+    mkdirSync(path.join(dir, "plans"), { recursive: true });
+    const file = path.join(dir, "plans", "T2.md");
+    writeFileSync(file, "# T2\n\n## Scope\nx\n\n## Risk\nlow\n\n## Test plan\nx\n\n## Files\n- x\n");
+    const ledger = new Ledger(":memory:");
+    const u = ledger.addTask({ id: "T2", title: "count", status: "planned", issue: 9, plan_path: file });
+    ledger.setSetting("github.body:9", "## Done when\nThe CLI exits 0.\n");
+    expect(unreadDoneWhen(ledger, u)).toBe("Note: T2: issue #9 has a Done when section Orchid read no items from, so nothing in it is required at the done gate; the self-check maps the plan's Scope instead.");
+    expect(unreadPlanDoneWhen("T2", file, readFileSync(file, "utf8"))).toBeUndefined();
+    const check = parseSelfCheck("## Done when\n- x => t\n## Failure modes\n- none credible: tiny\n");
+    expect(selfCheckProblemsAt(check, taskDoneWhen(ledger, u), { docs: [] })).toEqual([]);
+    // Its counterpart: the issue's bullet is read and must be mapped.
+    ledger.setSetting("github.body:9", "## Done when\n- the CLI exits 0\n");
+    expect(unreadDoneWhen(ledger, u)).toBeUndefined();
+    expect(selfCheckProblemsAt(check, taskDoneWhen(ledger, u), { docs: [] })[0]).toContain('"the CLI exits 0"');
+  });
+
+  it("a multi-line comment in the section is not text; a bullet ending in ':' is an item with its continuation", () => {
+    expect(doneWhenSection("## Done when\n<!--\nguide\n-->\n\n## Files\n- x\n")).toEqual({ lines: [], unread: false });
+    expect(doneWhenSection("## Done when\n<!-- guide\nmore -->\n- a works\n")).toEqual({ lines: ["a works"], unread: false });
+    // Beside it: real text after the comment is still unread.
+    expect(doneWhenSection("## Done when\n<!--\nguide\n-->\nThe CLI exits 0.\n")).toEqual({ lines: [], unread: true });
+    // A comment never closed before the section ends hid its items: unread, so ready refuses.
+    expect(doneWhenSection("## Done when\n<!-- guide\n- a works\n- b works\n\n## Risk\nlow\n")).toEqual({ lines: [], unread: true });
+    expect(doneWhenSection("## Done when\n<!-- guide\n- a works\n")).toEqual({ lines: [], unread: true });
+    // Text after `-->` on the same line is content, not part of the comment.
+    expect(doneWhenSection("## Done when\n<!-- x --> The CLI exits 0.\n\n## Risk\nlow\n")).toEqual({ lines: [], unread: true });
+    expect(doneWhenSection("## Done when\n<!-- guide\nend --> - a works\n- b works\n")).toEqual({ lines: ["a works", "b works"], unread: false });
+    expect(doneWhenSection("## Done when\n<!-- x --> - a works\n")).toEqual({ lines: ["a works"], unread: false });
+    expect(doneWhenLines("## Done when\n- Done when the CLI prints:\n\n      orchid ok\n- b works\n")).toEqual(["Done when the CLI prints: orchid ok", "b works"]);
+    // A non-bullet line ending in ':' is still a lead-in, not an item.
+    expect(doneWhenLines("Done when the CLI prints:\n- a works\n")).toEqual(["a works"]);
+  });
+
+  it("the plan template and a drafted plan both carry the one Done when section guide, with no item to map", () => {
+    expect(PLAN_TEMPLATE).toContain(`## Done when\n${DONE_WHEN_GUIDE}\n`);
+    const draft = draftPlanText({ id: "T1", title: "x" } as never);
+    expect(draft).toContain(`## Done when\n${DONE_WHEN_GUIDE}\n`);
+    expect(doneWhenSection(PLAN_TEMPLATE)).toEqual({ lines: [], unread: false });
+    expect(doneWhenSection(draft)).toEqual({ lines: [], unread: false });
+    // The guide is the template's own comment, so it never counts in the high-risk approval digest.
+    expect(templateComments()).toContain(DONE_WHEN_GUIDE);
   });
 });

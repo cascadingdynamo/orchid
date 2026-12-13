@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Task } from "./ledger.js";
-import { HIGH_RISK_MEANS, planPath } from "./gates.js";
+import { DONE_WHEN_GUIDE, HIGH_RISK_MEANS, planPath } from "./gates.js";
 import { SPEC_TEMPLATE, type TaskKind } from "./spec.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 import { roadmapPath } from "../authority/owner-files.js";
@@ -21,12 +21,12 @@ const DRAFT_LINE = `${DRAFT_MARKER} Orchid wrote this from the roadmap. Check ea
 const highRiskComment = () => `<!-- ${HIGH_RISK_MEANS} -->`;
 
 /**
- * The template's own comments, exactly as Orchid writes them: the draft line and the high-risk
- * definition. The plan digest leaves out only these (#286 D3); any other comment is plan text.
+ * The template's own comments, exactly as Orchid writes them: the draft line, the high-risk
+ * definition and the Done when guide. The plan digest leaves out only these (#286 D3); any other comment is plan text.
  * A function, not a constant: gates.ts and spec.ts import each other's modules.
  */
 export function templateComments(): string[] {
-  return [DRAFT_LINE, highRiskComment()];
+  return [DRAFT_LINE, highRiskComment(), DONE_WHEN_GUIDE];
 }
 
 export function isDraft(text: string): boolean {
@@ -125,6 +125,9 @@ export function draftPlanText(task: Task, roadmap?: string, kind: TaskKind = "no
     "",
     "## Scope",
     section ? `From the roadmap (${task.roadmap_ref}):\n\n${section}` : `${task.title}${task.roadmap_ref ? `\n\n(Roadmap: ${task.roadmap_ref}; no matching heading was found.)` : ""}`,
+    "",
+    "## Done when",
+    DONE_WHEN_GUIDE,
     "",
     "## Risk",
     "medium. This is Orchid's guess: change it if the task is riskier or safer, and say why.",

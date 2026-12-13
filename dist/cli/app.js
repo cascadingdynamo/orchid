@@ -74,7 +74,7 @@ import { afterMerged, baseOf, branchOffBase, currentPr, landedProblem, landsLoca
 import { gitWorkProbe, landedRef, noteRunBase, streamStart } from "../streams/landed.js";
 import { clearLanding, landingProof, progressLine, statusLabel } from "../streams/work-state.js";
 import { landedOutcomes, refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
-import { fixDoneWhen, formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
+import { fixDoneWhen, formatSelfCheck, selfCheck, selfcheckTag, unreadDoneWhen } from "../ledger/selfcheck.js";
 import { noteFoundationChange } from "../streams/foundations.js";
 import { askOwnerOverride } from "../ledger/override.js";
 import { workerLine, workerStatuses } from "../streams/worker-status.js";
@@ -660,6 +660,12 @@ export async function runCli(argv, deps) {
         const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root, config, git };
         const strict = effectiveMode(p.ledger, config, "review", task) === "strict";
         let result = checkMove(ctx, task, to, { promoted: opts.promoted, strict });
+        // The worker can't edit the plan or the issue, so an unread Done when section is a note at done, never a refusal (#650).
+        if (to === "done") {
+            const note = unreadDoneWhen(p.ledger, task);
+            if (note)
+                deps.err(note);
+        }
         // A high-risk plan asks the owner once, with its spec written, so one answer approves both;
         // what it said is kept, so landing asks again only if the work departs from it (#286 D3).
         if (!result.ok && to === "ready" && result.gate === "approval" && result.patch?.risk === "high" && /is high risk and needs/.test(result.reason ?? "") && !askedOwner(p.ledger, approvalTag(id))) {
@@ -761,8 +767,11 @@ export async function runCli(argv, deps) {
         // The gate's patch field by field, never spread: every updateTask patch names its fields (#332 item 5).
         p.ledger.updateTask(id, { status: to, plan_path: result.patch?.plan_path, risk: result.patch?.risk });
         // Only a re-plan by the owner or the orchestrator replaces the fixed lines; a worker, or a caller that dropped its agent variables, keeps them.
-        if (to === "ready")
-            fixDoneWhen(p.ledger, p.ledger.getTask(id), ["owner", "orchestrator"].includes(who().kind));
+        if (to === "ready") {
+            const unread = fixDoneWhen(p.ledger, p.ledger.getTask(id), ["owner", "orchestrator"].includes(who().kind));
+            if (unread)
+                deps.err(unread);
+        }
         // Going ready from planning (not back from running or blocked): a change to a shared foundation tells the work it reaches (#339 P7).
         if (to === "ready" && (task.status === "planned" || task.status === "inbox"))
             noteFoundation(ctx, p.ledger.getTask(id));
@@ -993,7 +1002,9 @@ export async function runCli(argv, deps) {
         // Created straight at ready: fix its Done when lines now, so a later ready move can't take them from a plan the worker edited.
         if (status === "ready") {
             const added = { ...open().ledger.getTask(id), plan_path: planPath(open().paths.dir, id) };
-            fixDoneWhen(open().ledger, added, true);
+            const unread = fixDoneWhen(open().ledger, added, true);
+            if (unread)
+                deps.err(unread);
             noteFoundation({ ledger: open().ledger, root, config, orchidDir: open().paths.dir }, added);
         }
         refresh();

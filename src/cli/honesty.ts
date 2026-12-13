@@ -13,7 +13,7 @@ import { loadConfig } from "../config.js";
 import { gitState } from "../git/git-state.js";
 import { taskWorktree } from "../ledger/gates.js";
 import type { Project } from "../ledger/project.js";
-import { changedPromiseDocs, parseSelfCheck, recordSelfCheck, selfCheckProblemsAt, selfCheckTemplate, taskDoneWhen } from "../ledger/selfcheck.js";
+import { changedPromiseDocs, parseSelfCheck, recordSelfCheck, selfCheckProblemsAt, selfCheckTemplate, taskDoneWhen, unreadDoneWhen } from "../ledger/selfcheck.js";
 import { blindBrief, finishBlindReview, reviewedFiles, pendingBlindReviews, recordFinding, reviewCaller, type FindingInput } from "../streams/blind-review.js";
 import { baseOf, landedRef } from "../streams/landed.js";
 import { prRequired } from "../streams/merge.js";
@@ -89,6 +89,8 @@ export function registerHonestyCommands(program: Command, task: Command, ctx: Ct
       const check = { ...parseSelfCheck(await fileText(p, opts.file)), commit: gitState(cwd).commit ?? undefined };
       recordSelfCheck(p.ledger, id, check, actorOf(deps));
       const problems = selfCheckProblemsAt(check, doneWhen, changed);
+      const note = unreadDoneWhen(p.ledger, t);
+      if (note) deps.err(note);
       ctx.refresh();
       deps.out(problems.length ? `${id}: self-check recorded, still incomplete: ${problems.join("; ")}.` : `${id}: self-check recorded, complete.`);
       if (problems.length) ctx.fail();
