@@ -16,10 +16,12 @@ import { processStart, PS_ENV, runPs } from "../fs/process-holder.js";
  * start gives their tasks back (#660), so before that it stops them. A process is one of them only
  * by proof read from the process itself, never by a pid on record:
  *
- * - its arguments carry `--session-id=<id>` (how the Agent SDK starts Claude Code) for a session
- *   this project's ledger recorded, or, on Linux, its starting environment carries the key of such
- *   a session (SESSION_KEY_VAR, kept in the ledger only as a hash);
- * - or it descends from one of those, by parent pid, at the moment the table is read.
+ * - on Linux, its starting environment carries the key of a session this project's ledger recorded
+ *   (SESSION_KEY_VAR, kept in the ledger only as a hash);
+ * - or its parent is pid 1 (init took it when the daemon died) and its arguments carry
+ *   `--session-id=<id>` (how the Agent SDK starts Claude Code) for such a session: a live process
+ *   with that text in its arguments (the owner resuming by hand, a grep) is never one;
+ * - or it descends from one of those, by parent pid, started after its parent.
  *
  * Each is signalled only while its pid still names the process read, by start (processStart), so a
  * pid reused in between is never signalled. Never this process or its ancestors (the keeper).
@@ -63,7 +65,16 @@ export function processTable(platform: NodeJS.Platform = process.platform): Proc
   return undefined;
 }
 
-/** The processes of the recorded sessions, and everything they started, in `table`; never `self` or its ancestors. */
+/** Linux start ticks, to order a parent and child; undefined elsewhere (macOS's ps reads pid, ppid and start in one snapshot). */
+const ticks = (start: string) => (start.startsWith("linux:") ? Number(start.slice(start.lastIndexOf(":") + 1)) : undefined);
+
+/**
+ * The processes of the recorded sessions, and everything they started, in `table`; never `self` or
+ * its ancestors. A root proves it is a dead daemon's session process, not text in a live process's
+ * arguments (an owner's `claude --session-id=<id>`, a `grep -e --session-id=<id>`): the session's key
+ * in its starting environment (Linux), or the `--session-id` flag and pid 1 for its parent, since a
+ * daemon killed hard leaves its children to init (launchd on macOS).
+ */
 export function orphanTargets(table: ProcRow[], sessions: { session: string; keyHash: string }[], self = process.pid): ProcRow[] {
   const ids = new Set(sessions.map((s) => s.session));
   const hashes = new Set(sessions.map((s) => s.keyHash));
@@ -71,14 +82,16 @@ export function orphanTargets(table: ProcRow[], sessions: { session: string; key
   const mine = new Set<number>();
   for (let p: number | undefined = self; p && !mine.has(p); p = byPid.get(p)?.ppid) mine.add(p);
   const keyPrefix = `${SESSION_KEY_VAR}=`;
-  const isSession = (r: ProcRow) =>
-    r.args.some((a, i) => (a.startsWith("--session-id=") && ids.has(a.slice(13))) || (a === "--session-id" && ids.has(r.args[i + 1] ?? ""))) ||
-    !!r.env?.some((e) => e.startsWith(keyPrefix) && hashes.has(createHash("sha256").update(e.slice(keyPrefix.length)).digest("hex")));
-  const found = new Map(table.filter((r) => !mine.has(r.pid) && isSession(r)).map((r) => [r.pid, r]));
+  const flagged = (r: ProcRow) => r.ppid === 1 && r.args.some((a, i) => (a.startsWith("--session-id=") && ids.has(a.slice(13))) || (a === "--session-id" && ids.has(r.args[i + 1] ?? "")));
+  const keyed = (r: ProcRow) => !!r.env?.some((e) => e.startsWith(keyPrefix) && hashes.has(createHash("sha256").update(e.slice(keyPrefix.length)).digest("hex")));
+  const found = new Map(table.filter((r) => !mine.has(r.pid) && (keyed(r) || flagged(r))).map((r) => [r.pid, r]));
+  // A child started before its parent is a later process on a reused pid (Linux reads /proc one process at a time).
+  const after = (child: ProcRow, parent: ProcRow) => !((ticks(child.start) ?? Infinity) < (ticks(parent.start) ?? -Infinity));
   for (let grew = true; grew; ) {
     grew = false;
     for (const r of table) {
-      if (!found.has(r.pid) && found.has(r.ppid) && !mine.has(r.pid)) {
+      const parent = found.get(r.ppid);
+      if (!found.has(r.pid) && parent && after(r, parent) && !mine.has(r.pid)) {
         found.set(r.pid, r);
         grew = true;
       }
@@ -97,15 +110,19 @@ function running(r: ProcRow): boolean {
   return processStart(r.pid) === r.start;
 }
 
-async function signal(rows: ProcRow[], sig: NodeJS.Signals, waitMs: number): Promise<ProcRow[]> {
+/** Send `sig` to each row still running as read; the pids that refused it as another user's (EPERM). */
+function send(rows: ProcRow[], sig: NodeJS.Signals, refused: Set<number>): void {
   for (const r of rows) {
     if (!running(r)) continue;
     try {
       process.kill(r.pid, sig);
-    } catch {
-      // Gone meanwhile.
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EPERM") refused.add(r.pid);
     }
   }
+}
+
+async function gone(rows: ProcRow[], waitMs: number): Promise<ProcRow[]> {
   let left = rows;
   for (const until = Date.now() + waitMs; ; await sleep(100)) {
     left = left.filter(running);
@@ -113,17 +130,46 @@ async function signal(rows: ProcRow[], sig: NodeJS.Signals, waitMs: number): Pro
   }
 }
 
+export interface Sweep {
+  stopped: number[];
+  /** Still running after SIGKILL: stuck in the kernel. */
+  left: number[];
+  /** Another user's processes, which this user may not signal. */
+  refused: number[];
+}
+
 /**
- * Stop the recorded sessions' leftover processes: SIGTERM (git drops its locks on it), then SIGKILL
- * whatever still runs after `graceMs`. Undefined where processes cannot be read (Windows).
+ * Stop the recorded sessions' leftover processes. First SIGSTOP, reading the table again until no new
+ * descendant appears, so a child started after the first read is not missed (a stopped process
+ * starts none). Then SIGTERM and SIGCONT (git drops its locks on SIGTERM), and SIGKILL whatever still
+ * runs after `graceMs`. Undefined where processes cannot be read (Windows); throws when reading fails.
  */
-export async function stopSessionOrphans(sessions: { session: string; keyHash: string }[], graceMs = 3000, table: () => ProcRow[] | undefined = processTable): Promise<{ stopped: number[]; left: number[] } | undefined> {
-  if (!sessions.length) return { stopped: [], left: [] };
-  const rows = table();
-  if (!rows) return undefined;
-  const targets = orphanTargets(rows, sessions);
-  if (!targets.length) return { stopped: [], left: [] };
-  const termed = await signal(targets, "SIGTERM", graceMs);
-  const left = termed.length ? await signal(termed, "SIGKILL", 2000) : [];
-  return { stopped: targets.filter((t) => !left.includes(t)).map((t) => t.pid), left: left.map((t) => t.pid) };
+export async function stopSessionOrphans(sessions: { session: string; keyHash: string }[], graceMs = 3000, table: () => ProcRow[] | undefined = processTable): Promise<Sweep | undefined> {
+  const none: Sweep = { stopped: [], left: [], refused: [] };
+  if (!sessions.length) return none;
+  const refused = new Set<number>();
+  const targets = new Map<string, ProcRow>();
+  for (let round = 0; round < 5; round++) {
+    const rows = table();
+    if (!rows) {
+      if (!round) return undefined;
+      break;
+    }
+    const fresh = orphanTargets(rows, sessions).filter((r) => !targets.has(`${r.pid}:${r.start}`));
+    if (!fresh.length) break;
+    for (const r of fresh) targets.set(`${r.pid}:${r.start}`, r);
+    send(fresh, "SIGSTOP", refused);
+  }
+  const all = [...targets.values()];
+  if (!all.length) return none;
+  send(all, "SIGTERM", refused);
+  send(all, "SIGCONT", refused);
+  const termed = await gone(all, graceMs);
+  if (termed.length) send(termed, "SIGKILL", refused);
+  const left = termed.length ? await gone(termed, 2000) : [];
+  return {
+    stopped: all.filter((t) => !left.includes(t)).map((t) => t.pid),
+    left: left.filter((t) => !refused.has(t.pid)).map((t) => t.pid),
+    refused: left.filter((t) => refused.has(t.pid)).map((t) => t.pid),
+  };
 }

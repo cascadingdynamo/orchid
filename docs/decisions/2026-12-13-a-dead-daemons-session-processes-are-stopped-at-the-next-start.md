@@ -19,19 +19,37 @@ project's claim, or the project is watch-only with no live daemon), it first sto
 processes (src/process/session-orphans.ts), before the supervisor starts, gives tasks back or
 starts any session:
 
-- **Which processes:** only by proof read from the process now, never by a pid on record. A
-  process whose arguments carry `--session-id=<id>` for a session the ledger records (the Agent
-  SDK starts Claude Code with that flag, checked in SDK 0.3.336's ProcessTransport), or on Linux
-  whose starting environment carries such a session's key (`ORCHID_SESSION_KEY`, which the ledger
-  keeps only as a hash). Then every descendant of those, by parent pid, at the moment of reading.
-  Never the daemon itself or its ancestors (the keeper). Another project's sessions are in another
-  ledger; an owner's own `claude` has no recorded session id or key; neither is touched.
-- **How:** SIGTERM (git removes its lock files on it), then SIGKILL after 3 seconds for what still
-  runs. Each signal is sent only while the pid still names the process that was read, by its start
-  as processStart reads it (src/fs/process-holder.ts), so a pid reused in between is never
-  signalled.
+- **Which processes:** only by proof read from the process now, never by a pid on record. A root
+  is a process that proves it is a dead daemon's session process, not one that only carries the
+  right text:
+  - on Linux, its starting environment carries the key of a session the ledger records
+    (`ORCHID_SESSION_KEY`, which the ledger keeps only as a hash; every SDK session gets it);
+  - or its parent is pid 1 and its arguments carry `--session-id=<id>` for such a session (the
+    Agent SDK starts Claude Code with that flag, checked in SDK 0.3.336's ProcessTransport). A
+    daemon killed hard leaves its children to init: launchd on macOS, which has no other reaper.
+    On Linux a subreaper (`systemd --user`) may take them instead, which is why the key is the main
+    proof there.
+  Then every descendant of a root, by parent pid, that started after its parent (on Linux, where
+  /proc is read one process at a time, a "child" older than its parent is a later process on a
+  reused pid).
+- **Never touched:** this daemon and its ancestors (the keeper) and their children; any process
+  under a live parent unless it carries a recorded session's key (Linux) or descends from a root.
+  So the owner's own `claude`, even one resuming a recorded session by hand with
+  `--session-id=<id>`, a `grep -e --session-id=<id>`, or a shell whose quoted command holds that
+  text, keeps running while its parent lives. Left to init itself (its shell gone), such a process
+  on macOS is taken for a session process: the flag and pid 1 are all macOS shows. Another
+  project's sessions are in another ledger.
+- **How:** SIGSTOP first, reading the table again until no new descendant appears (a stopped
+  process starts none), so a child started after the first read is not missed. Then SIGTERM and
+  SIGCONT (git removes its lock files on SIGTERM), and SIGKILL after 3 seconds for what still runs.
+  Each signal is sent only while the pid still names the process that was read, by its start as
+  processStart reads it (src/fs/process-holder.ts), so a pid reused in between is never signalled.
+- **When the look fails** (`ps` times out, say): the start says so, the tasks are given back
+  anyway (#660), and the session records are kept, so the next start looks again. Kept records
+  name no one (a record of an ended session authenticates nothing); they only hold back carrying an
+  ended worker's approvals to its successor until a start forgets them.
 - **The terminal says it:** `Stopped N process(es) the earlier daemon's sessions left running (pid
-  ...)`, and names any pid even SIGKILL did not end.
+  ...)`, and names any pid another user owns (refused) or that even SIGKILL did not end.
 - Cost: nothing on a clean start (a clean stop forgets every record); after a crash one /proc pass
   (Linux) or one `ps` (macOS).
 
@@ -41,8 +59,9 @@ starts any session:
   tree by double-forking, as long as it kept the variable), parent pid, start ticks and boot id.
 - **macOS:** one `ps -ax -o pid,ppid,lstart,command` in a fixed locale and time zone. `ps -E` no
   longer shows other processes' environments (checked on Darwin 27.2), so only the `--session-id`
-  flag and the process tree count: a command whose Claude Code already exited, reparented to
-  launchd, is not found.
+  flag (with pid 1 as parent) and the process tree count: a command whose Claude Code already
+  exited, reparented to launchd, is not found. A follow-up is to find those by their working
+  folder inside a recorded worker's worktree.
 - **Windows:** no process start reader (as for the claim in #660), so a pid cannot be told from a
   reused one: nothing is stopped, and when records exist the start says it cannot look and asks the
   owner to end leftover `claude` processes. The worker rows are still settled (#660).

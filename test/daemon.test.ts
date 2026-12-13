@@ -165,7 +165,8 @@ describe("daemon", () => {
     try {
       const app = daemon.projects[0]!.supervisor!;
       const start = Date.now();
-      while (app.state !== "limited" && Date.now() - start < 3000) await new Promise((r) => setTimeout(r, 5));
+      // The account's limit, not the state: the supervisor says "limited" before it writes the account (enterLimit awaits stopWork first).
+      while (!other.limitedUntil() && Date.now() - start < 3000) await new Promise((r) => setTimeout(r, 5));
       expect(app.state).toBe("limited");
       const week = other.readings().find((r) => r.window === "seven_day") as SavedReading | undefined;
       expect(week).toMatchObject({ utilization: 0.42, from: path.basename(a) });

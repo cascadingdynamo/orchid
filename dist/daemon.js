@@ -404,20 +404,25 @@ export async function startDaemon(options) {
             // Their processes first (#661): an earlier daemon killed hard left them running, and nothing below
             // (its tasks given back, a new worker in the same place) may happen while they still edit.
             const sessions = settles ? recordedSessions(project.ledger) : [];
+            // A look that failed keeps the records, so the next start looks again (#661).
+            let keep = false;
             if (sessions.length) {
                 const look = `look for processes the earlier daemon's ${sessions.length} session(s) may have left running`;
                 const swept = await stopSessionOrphans(sessions).catch((err) => {
-                    log(`[${entry.name}] Could not ${look}: ${err.message}`);
+                    keep = true;
+                    log(`[${entry.name}] Could not ${look} (${err.message}); their tasks are given back anyway, and the next start looks again. End any leftover claude process of this project yourself.`);
                     return null;
                 });
                 if (swept === undefined)
                     log(`[${entry.name}] Cannot ${look}: this system gives Orchid no process start time to tell them from a later process with the same pid. End any leftover claude process of this project yourself.`);
-                else if (swept?.stopped.length)
+                if (swept?.stopped.length)
                     log(`[${entry.name}] Stopped ${swept.stopped.length} process(es) the earlier daemon's sessions left running (pid ${swept.stopped.join(", ")}).`);
+                if (swept?.refused.length)
+                    log(`[${entry.name}] Could not stop pid ${swept.refused.join(", ")}, left running by the earlier daemon's sessions: it belongs to another user.`);
                 if (swept?.left.length)
                     log(`[${entry.name}] Could not stop pid ${swept.left.join(", ")}, left running by the earlier daemon's sessions, even with SIGKILL.`);
             }
-            const forgotten = settles ? forgetAllSessions(project.ledger) : 0;
+            const forgotten = settles && !keep ? forgetAllSessions(project.ledger) : 0;
             if (forgotten)
                 log(`[${entry.name}] Forgot ${forgotten} session record(s) from an earlier start.`);
             const config = loadConfig(project.paths.root);
