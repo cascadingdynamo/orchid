@@ -95,7 +95,7 @@ describe("a dead daemon's session processes (#661)", () => {
       otherSeed.close();
 
       // The worker's Claude Code, with a command it ran (a child that dropped the session's variables).
-      const grandchildCode = `const c = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { env: { PATH: process.env.PATH }, stdio: "ignore" }); console.log(c.pid); setInterval(() => {}, 1000)`;
+      const grandchildCode = `const c = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { env: {}, stdio: "ignore" }); console.log(c.pid); setInterval(() => {}, 1000)`;
       const oldWorker = standIn([`--session-id=${worker}`], { ORCHID_ROOT: a, ORCHID_SESSION_ID: worker, ORCHID_SESSION_KEY: workerKey }, grandchildCode);
       const oldOrchestrator = standIn(["--session-id", orchestrator], { ORCHID_ROOT: a, ORCHID_SESSION_ID: orchestrator, ORCHID_SESSION_KEY: orchestratorKey });
       const command = Number(await firstLine(oldWorker.child));

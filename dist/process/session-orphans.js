@@ -1,11 +1,10 @@
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readdirSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { osProcessView } from "../authority/os.js";
 import { SESSION_KEY_VAR } from "../authority/actor.js";
 import { osProcessProbe } from "../jobs/process-probe.js";
-import { processStart, PS_ENV } from "../fs/process-holder.js";
+import { processStart, PS_ENV, runPs } from "../fs/process-holder.js";
 /** Every process this user can see, or undefined where no start reader exists (Windows). */
 export function processTable(platform = process.platform) {
     if (platform === "linux") {
@@ -25,7 +24,7 @@ export function processTable(platform = process.platform) {
     }
     if (platform === "darwin") {
         // lstart prints as processStart's `ps -o lstart=` does, in the same fixed environment.
-        const out = execFileSync("/bin/ps", ["-ax", "-ww", "-o", "pid=,ppid=,lstart=,command="], { env: { ...PS_ENV }, encoding: "utf8", timeout: 10_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+        const out = runPs(["-ax", "-ww", "-o", "pid=,ppid=,lstart=,command="], { env: { ...PS_ENV } });
         return out.split("\n").flatMap((line) => {
             const m = /^\s*(\d+)\s+(\d+)\s+(\w{3} \w{3} [ \d]\d \d\d:\d\d:\d\d \d{4})\s+(.*)$/.exec(line);
             return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), start: `darwin:${m[3]}`, args: m[4].split(/\s+/) }] : [];
