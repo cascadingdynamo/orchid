@@ -16,6 +16,23 @@ export function setStartDeadline(ms) {
         startDeadline = was;
     };
 }
+/**
+ * How long a background pass waits on one forge call (#686): the issue sync, the land pass, releases,
+ * branch upkeep. A hung `gh` there kept the pass's busy flag set, so it never ran again. Longer than
+ * the start's: a paginated `gh issue list` on a big repository, or a merge, can take minutes.
+ */
+export const PASS_DEADLINE_MS = 5 * 60_000;
+let passDeadline = PASS_DEADLINE_MS;
+/** A background pass's deadline per forge call, now. */
+export const passDeadlineMs = () => passDeadline;
+/** For tests: a shorter pass deadline, until the returned function puts it back. */
+export function setPassDeadline(ms) {
+    const was = passDeadline;
+    passDeadline = ms;
+    return () => {
+        passDeadline = was;
+    };
+}
 /** The plain words for a call that ran out of time: `<what> did not answer within <n>s`. */
 export const noAnswer = (what, ms) => `${what} did not answer within ${ms / 1000}s`;
 /** A call that ran out of time, as opposed to one that failed. */
