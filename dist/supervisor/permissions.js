@@ -22,7 +22,7 @@ import { gitSubcommand, parseGitArgs } from "../authority/git-args.js";
 import { localPathWords, rsyncRemote, tarRemote } from "../authority/remote.js";
 import { commandName } from "../shell/command-name.js";
 import { parseShell } from "../shell/shell.js";
-import { ADVICE, lineTargets, writeTarget } from "../shell/write-target.js";
+import { ADVICE, knownWord, lineTargets, writeTarget } from "../shell/write-target.js";
 import { appMenuDirs, orchidStateDirs } from "../setup/user-paths.js";
 import { spawnModelRefusal } from "../models/pick.js";
 /** Tools that read or plan and never need asking. */
@@ -242,7 +242,8 @@ function sandboxedLine(command, scope, say) {
         if (OWNERS.has(name))
             say(`\`${name}\` is not allowed. ${instead(name) ?? ""}`.trim(), name);
         if (scope.worktree) {
-            const writes = programWrites(name, words.slice(1).map((text, k) => ({ text, source: sources[k + 1] ?? globEscape(text), ...(dynamic[k + 1] ? { made: true } : {}) })));
+            // A word whose variables the line makes known is read as the program gets it (knownWord), as the path written out would be.
+            const writes = programWrites(name, words.slice(1).map((text, k) => (dynamic[k + 1] && knownWord(sources[k + 1] ?? text, at, targets)) || { text, source: sources[k + 1] ?? globEscape(text), ...(dynamic[k + 1] ? { made: true } : {}) }));
             const local = localPathWords(words, sources);
             // A word with a variable (marked made) is judged too: the one reader follows what the line makes known, and leaves the rest to the sandbox.
             if (typeof writes !== "string")

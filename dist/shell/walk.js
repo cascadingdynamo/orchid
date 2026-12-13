@@ -285,12 +285,41 @@ function goTo(at, dir) {
 export function walkCommands(command, cwd, visit, unsure, depth = 0, redirect, assign, options = {}) {
     // A command that names CDPATH anywhere (`CDPATH=~ cd .ssh`, `export CDPATH`) may set it.
     // CDPATH set in the environment the check runs in (a session Orchid didn't start) applies to every relative cd (#648 review 3).
-    const cdpath = options.cdpath === true || command.includes("CDPATH") || !!process.env.CDPATH;
+    // Names are matched after quote removal (#648 review 4: `export C"DPATH"=..`, `read -r P''S4`, `printf -v BASH_"CMDS[cat]"`).
+    const names = namesText(command);
+    const cdpath = options.cdpath === true || names.includes("CDPATH") || !!process.env.CDPATH;
     // What a command name runs, changed where the walk can't follow (#648 review 3): a remapped name
     // (BASH_CMDS, BASH_ALIASES) or PS4, which runs code before every traced command.
-    if (/BASH_(CMDS|ALIASES)|\bPS4\b/.test(command))
+    if (/BASH_(CMDS|ALIASES)|\bPS4\b/.test(names))
         return unsure("remaps");
     return walkScript(command, { dir: cwd, env: {}, stack: [], count: { n: 0 }, ...(cdpath ? { cdpath } : {}), ...(options.targets ? { targets: options.targets } : {}) }, { visit, unsure, redirect, assign }, depth);
+}
+/** ANSI-C escapes (`$'...'`) as bash reads them: the text a name written that way spells. */
+function ansiC(body) {
+    const simple = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
+    return body.replace(/\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|c.|.)/gs, (m, e) => {
+        if (/^[xuU]/.test(e))
+            return String.fromCodePoint(Number.parseInt(e.slice(1), 16) % 0x110000);
+        if (/^[0-7]/.test(e))
+            return String.fromCharCode(Number.parseInt(e, 8) & 0xff);
+        if (e[0] === "c" && e.length === 2)
+            return String.fromCharCode(e.charCodeAt(1) & 0x1f);
+        return simple[e] ?? m;
+    });
+}
+/**
+ * A command's text after quote removal, for matching the names bash reads itself (#648 review 4):
+ * line continuations dropped, `$'...'` decoded, then every quote and backslash removed, so `P"S4"`,
+ * `P\S4`, `C''DPATH` and `$'PS\x34'` all read as the name bash assigns. It only over-matches (a
+ * name split across words never joins), so a check that refuses on a match stays safe.
+ */
+export function namesText(command) {
+    if (!/['"\\]/.test(command))
+        return command;
+    return command
+        .replace(/\\\n/g, "")
+        .replace(/\$'((?:[^'\\]|\\[\s\S])*)'/g, (_m, body) => ansiC(body))
+        .replace(/['"\\]/g, "");
 }
 function walkScript(command, at, w, depth) {
     if (depth >= LIMIT)
@@ -875,26 +904,62 @@ function expansionAssignments(word) {
     }
     return out;
 }
-/** Leading options of a builtin as bash's getopt reads them: the letters given, the values taken (by letter), and where the operands start. */
-function builtinOptions(args, valued, plus = false) {
+/**
+ * The options each builtin that assigns takes, as bash 5.3 reads them (`help <builtin>`): the letters
+ * that take a value, the letters that don't, and whether `+` starts options too (declare's `+x`).
+ */
+const BUILTIN_OPTIONS = {
+    declare: { valued: "", flags: "aAfFgiIlnprtux", plus: true },
+    typeset: { valued: "", flags: "aAfFgiIlnprtux", plus: true },
+    local: { valued: "", flags: "aAfFgiIlnprtux", plus: true },
+    export: { valued: "", flags: "fnp" },
+    readonly: { valued: "", flags: "aAfp" },
+    unset: { valued: "", flags: "fvn" },
+    read: { valued: "adinNptu", flags: "Eers" },
+    printf: { valued: "v", flags: "" },
+    mapfile: { valued: "dnOsuCc", flags: "t" },
+    readarray: { valued: "dnOsuCc", flags: "t" },
+    getopts: { valued: "", flags: "" },
+};
+/**
+ * THE reader of an assigning builtin's leading options (#648 review 4), as bash's getopt reads them,
+ * shared by assignedVariables (what a command sets) and write-target.ts steadyLine (whether a line is
+ * steady), so the two can't disagree. `printOnly`: the command only prints or works on functions, and
+ * assigns no variable: declare, typeset and local with -p, -f or -F (export -p and readonly -p still
+ * assign their NAME=value operands, bash's setattr.def). getopts takes no options but skips one `--`.
+ * Undefined for a name that isn't one of these builtins.
+ */
+export function builtinArgs(name, args) {
+    const spec = BUILTIN_OPTIONS[name];
+    if (!spec)
+        return undefined;
     let letters = "";
     const values = [];
     let i = 0;
+    let dashdash = false;
+    if (name === "getopts") {
+        dashdash = args[0] === "--";
+        return { letters, values, operands: dashdash ? 1 : 0, dashdash, printOnly: false };
+    }
     for (; i < args.length; i++) {
         const a = args[i];
-        if (a === "--")
-            return { letters, values, operands: i + 1 };
-        if (a.length < 2 || !(a.startsWith("-") || (plus && a.startsWith("+"))))
+        if (a === "--") {
+            dashdash = true;
+            i++;
+            break;
+        }
+        if (a.length < 2 || !(a.startsWith("-") || (spec.plus && a.startsWith("+"))))
             break;
         for (let j = 1; j < a.length; j++) {
             letters += a[j];
-            if (valued.includes(a[j])) {
+            if (spec.valued.includes(a[j])) {
                 values.push([a[j], j + 1 < a.length ? a.slice(j + 1) : (args[++i] ?? "")]);
                 break;
             }
         }
     }
-    return { letters, values, operands: i };
+    const printOnly = (name === "declare" || name === "typeset" || name === "local") && /[pfF]/.test(letters);
+    return { letters, values, operands: i, dashdash, printOnly };
 }
 const DECLARES = new Set(["declare", "typeset", "local", "readonly", "export"]);
 /**
@@ -928,9 +993,9 @@ export function assignedVariables(words, dynamic) {
     if (own)
         return [...out, ...own];
     if (DECLARES.has(name)) {
-        const { letters, operands } = builtinOptions(args, "", true);
-        // -p prints; -f and -F work on functions.
-        if (/[pfF]/.test(letters))
+        const { letters, operands, printOnly } = builtinArgs(name, args);
+        // declare/typeset/local -p prints; -f and -F work on functions. export -p and readonly -p still assign.
+        if (printOnly)
             return out;
         for (const op of args.slice(operands)) {
             const set = assignmentWord(op);
@@ -950,7 +1015,7 @@ export function assignedVariables(words, dynamic) {
         return out;
     }
     if (name === "unset") {
-        const { letters, operands } = builtinOptions(args, "");
+        const { letters, operands } = builtinArgs(name, args);
         if (letters.includes("f"))
             return out;
         for (const op of args.slice(operands))
@@ -958,13 +1023,13 @@ export function assignedVariables(words, dynamic) {
         return out;
     }
     if (name === "printf") {
-        const { values } = builtinOptions(args, "v");
+        const { values } = builtinArgs(name, args);
         for (const [, v] of values)
             out.push(...names(v));
         return out;
     }
     if (name === "read") {
-        const { values, operands } = builtinOptions(args, "adinNptu");
+        const { values, operands } = builtinArgs(name, args);
         for (const [letter, v] of values)
             if (letter === "a")
                 out.push(...names(v));
@@ -976,7 +1041,7 @@ export function assignedVariables(words, dynamic) {
         return out;
     }
     if (name === "mapfile" || name === "readarray") {
-        const { operands } = builtinOptions(args, "dnOsuCc");
+        const { operands } = builtinArgs(name, args);
         const ops = args.slice(operands);
         for (const op of ops)
             out.push(...names(op));
@@ -999,8 +1064,12 @@ export function assignedVariables(words, dynamic) {
         out.push(...names(args[0]));
         return out;
     }
-    if (name === "getopts" && args[1] !== undefined)
-        out.push(...names(args[1]));
+    if (name === "getopts") {
+        // `getopts -- optstring name`: bash skips the `--` (#648 review 4).
+        const name_ = args[builtinArgs(name, args).operands + 1];
+        if (name_ !== undefined)
+            out.push(...names(name_));
+    }
     return out;
 }
 /** Words that a shell will run as a script (`sh -c`, `eval`, `watch`): a script with an expansion in it is unknown. */
