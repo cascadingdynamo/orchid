@@ -4,8 +4,9 @@ import path from "node:path";
 import os from "node:os";
 import { normalizeCommand } from "../authority/approval.js";
 import { commandName, isOwnOrchid } from "../shell/command-name.js";
-import { assignedVariables, UNKNOWN, walkCommands, expandPath } from "../shell/walk.js";
+import { assignedVariables, walkCommands } from "../shell/walk.js";
 import { asFileAdvice, mayExpand, mayStartWith } from "../shell/glob.js";
+import { writeTarget } from "../shell/write-target.js";
 import { readOnlyProblem } from "./readonly.js";
 import { tryReal } from "../authority/real-path.js";
 import { execOption, gitSubcommand, isWatched, parseGitArgs } from "../authority/git-args.js";
@@ -226,11 +227,12 @@ export function restrictedTier(command, scope) {
     if (scope.allow.some((a) => normalizeCommand(a) === normalizeCommand(command) && !allowEntryProblem(a)))
         return { tier: "auto" };
     const tmp = scope.tmp ?? os.tmpdir();
+    // The one write-target reader (src/shell/write-target.ts); restricted mode reads no variable (judgeBash refuses them).
     const outside = (dir, word) => {
-        const p = expandPath(dir, word);
-        if (p === UNKNOWN)
-            return `\`${word}\` is a path Orchid cannot resolve before it runs`;
-        return within(scope.place, p) || within(tmp, p) ? undefined : `\`${word}\` is outside ${scope.place}`;
+        const p = writeTarget(word, dir)?.paths[0];
+        if (p === undefined)
+            return `\`${word.text}\` is a path Orchid cannot resolve before it runs`;
+        return within(scope.place, p) || within(tmp, p) ? undefined : `\`${word.text}\` is outside ${scope.place}`;
     };
     let never;
     let asks;
@@ -251,7 +253,7 @@ export function restrictedTier(command, scope) {
             const local = localPathWords(words, sources);
             for (const target of targets)
                 if (local(target))
-                    never ??= outside(at.dir, target);
+                    never ??= outside(at.dir, { text: target });
         }
         // Orchid itself, by its bare name or its real install path; a program merely named orchid asks (#183).
         // The owner's hook command too, as long as nothing on the line changes the shell it runs in (lineSetsEnv).
@@ -273,7 +275,7 @@ export function restrictedTier(command, scope) {
     }, 0, (r, at) => {
         const fd = /^\d+$|^-$/.test(r.target.text) && r.op.includes("&");
         if (r.op.includes(">") && !fd && !/^\/dev\/(null|stdout|stderr)$/.test(r.target.text))
-            never ??= outside(at.dir, r.target.text);
+            never ??= outside(at.dir, r.target);
         return undefined;
     });
     if (never)
