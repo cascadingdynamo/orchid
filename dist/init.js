@@ -1,5 +1,5 @@
 import { repoRelative } from "./git/worktrees.js";
-import { execGit } from "./git/daemon-git.js";
+import { trackedFiles } from "./git/gate-read.js";
 import { writeProtected } from "./authority/protected-write.js";
 import { PLAN_TEMPLATE } from "./ledger/gates.js";
 import { PR_TEMPLATE } from "./github/roadmap.js";
@@ -213,14 +213,9 @@ export function usesTypeScript(root) {
     catch {
         // Not valid JSON: the other signals decide.
     }
-    try {
-        const out = execGit(["-C", root, "ls-files", "-z", "--", "*.ts", "*.tsx", "*.mts", "*.cts", ":(exclude)*.d.ts", ":(exclude)*.d.mts", ":(exclude)*.d.cts"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 });
-        return out.length > 0;
-    }
-    catch (err) {
-        // More output than the buffer holds is many TypeScript files; no git repository is none.
-        return Boolean(err.stdout);
-    }
+    // A checkout git can't list (no repository, git failing) has no tracked TypeScript to count.
+    const tracked = trackedFiles(root);
+    return tracked.ok && tracked.out.some((f) => /\.(ts|tsx|mts|cts)$/.test(f) && !/\.d\.(ts|mts|cts)$/.test(f));
 }
 /**
  * What init says about the base branch: where work lands and why, or the mismatch to fix, and what
