@@ -488,8 +488,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       const settles = !(claimHolder(project.ledger) || (entry.supervise === false && supervision(project.paths.dir).running));
       // Their processes first (#661): an earlier daemon killed hard left them running, and nothing below
       // (its tasks given back, a new worker in the same place) may happen while they still edit.
-      if (settles) {
-        const sessions = recordedSessions(project.ledger);
+      const sessions = settles ? recordedSessions(project.ledger) : [];
+      if (sessions.length) {
         const look = `look for processes the earlier daemon's ${sessions.length} session(s) may have left running`;
         const swept = await stopSessionOrphans(sessions).catch((err: Error) => {
           log(`[${entry.name}] Could not ${look}: ${err.message}`);
