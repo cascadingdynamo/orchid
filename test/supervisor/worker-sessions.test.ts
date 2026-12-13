@@ -181,8 +181,15 @@ describe("a starting daemon settles the worker rows an earlier daemon left claim
     return { ledger, supervisor: await w.start(), place };
   }
 
-  it("marks a worker's row as its pool's in the same write that marks it running, before the start can be killed", async () => {
+  it("guard: marks a worker's row as its pool's in the same transaction that marks it running, before the start can be killed", async () => {
     const w = world();
+    // Whether a transaction is open as the marker is logged: no kill can come between it and the row's update.
+    const inTransaction: boolean[] = [];
+    const log = w.ledger.logEvent.bind(w.ledger);
+    w.ledger.logEvent = ((kind: string, ...rest: unknown[]) => {
+      if (kind === WORKER_STARTING) inTransaction.push(w.ledger.db.inTransaction);
+      return (log as (...a: unknown[]) => unknown)(kind, ...rest);
+    }) as typeof w.ledger.logEvent;
     // The socket never comes up: the start is caught after the row is marked, where a kill leaves it.
     const supervisor = await w.start(() => new Promise<never>(() => {}));
     void supervisor.startWorker({ agent: "w1", type: "orchid:implementer", prompt: "Do it." }).catch(() => {});
@@ -190,6 +197,7 @@ describe("a starting daemon settles the worker rows an earlier daemon left claim
     const row = w.ledger.getAgent("w1")!;
     expect(row).toMatchObject({ status: "running", session_id: expect.any(String) });
     expect(w.ledger.listEvents({ kind: WORKER_STARTING }).map((e) => e.payload)).toEqual([{ agent: "w1", session: row.session_id }]);
+    expect(inTransaction).toEqual([true]);
     expect(w.ledger.listEvents({ kind: "worker.started" })).toEqual([]);
   });
 

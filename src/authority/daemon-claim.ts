@@ -20,8 +20,9 @@ export const DAEMON_CLAIM = "supervisor:claim";
  * name is not judged here: holderGone never calls one gone, so a daemon killed before a hostname
  * change (a Mac whose name follows its network, a rebuilt container, a renamed machine) would lock
  * the project for good. Two machines never share a ledger (WAL needs shared memory), so such a claim
- * is this machine under an old name or a container on this kernel. For those, supervisor.json,
- * checked before the claim (src/daemon.ts), decides as it did before the claim row existed.
+ * is this machine under an old name, where supervisor.json, checked before the claim (src/daemon.ts),
+ * still names a live daemon; or a container on this kernel, which is not detected (its pids are in
+ * another namespace): two daemons can then run, as on main, which has no single-instance check.
  */
 function liveOther(row: string | undefined): Holder | undefined {
   const h = parseHolder(row);
@@ -29,6 +30,16 @@ function liveOther(row: string | undefined): Holder | undefined {
 }
 
 const read = (ledger: Ledger) => (ledger.db.prepare("SELECT value FROM kv WHERE key = ?").get(DAEMON_CLAIM) as { value: string } | undefined)?.value;
+
+/**
+ * Whether the claim row names `pid` on this host and that holder is provably gone: supervisor.json
+ * naming the same pid is then the same dead daemon's, whatever process has that pid now (supervisor.json
+ * has no start time on macOS or Windows, so a reused pid would pass as it).
+ */
+export function claimProvesGone(ledger: Ledger, pid: number): boolean {
+  const h = parseHolder(read(ledger));
+  return !!h && h.host === os.hostname() && h.pid === pid && holderGone(h);
+}
 
 /** Another live daemon holding the project's claim, or undefined. */
 export function claimHolder(ledger: Ledger): Holder | undefined {
@@ -79,7 +90,9 @@ export function otherDaemonProblem(other: Pick<Holder, "pid">, view: ProcessView
   const systemctl = user === undefined ? "sudo systemctl" : Number(user) === uid ? "systemctl --user" : undefined;
   const pidAdvice = `press Ctrl+C in the terminal running it, or run \`kill ${other.pid}\``;
   // Inside a service it is not the top of (a keeper's child, npx, a terminal app's unit): name nothing to stop, only where to look.
-  const inService = isServiceCgroup(cgroup) ? `; if a service starts it again, \`systemctl status ${other.pid}\` names that service` : "";
+  // Under this user's systemd the system manager would name only user@<uid>.service, the user manager.
+  const status = cgroup?.includes(`/user@${uid}.service/`) ? "systemctl --user status" : "systemctl status";
+  const inService = isServiceCgroup(cgroup) ? `; if a service starts it again, \`${status} ${other.pid}\` names that service` : "";
   const stop = unit && systemctl ? `run \`${systemctl} stop ${unit.split("/").pop()}\`` : pidAdvice + inService;
   return `Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, ${stop}.`;
 }

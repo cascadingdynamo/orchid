@@ -104,6 +104,8 @@ describe("one daemon claims a project, in one ledger write transaction (#274)", 
   const PID_ADVICE = `${LEAD}press Ctrl+C in the terminal running it, or run \`kill 4242\`.`;
   /** Inside a service the daemon is not the top of: nothing named to stop, only the read-only place to look. */
   const IN_SERVICE = `${LEAD}press Ctrl+C in the terminal running it, or run \`kill 4242\`; if a service starts it again, \`systemctl status 4242\` names that service.`;
+  /** The same under this user's systemd, whose units the system manager would name only as user@<uid>.service. */
+  const IN_USER_SERVICE = IN_SERVICE.replace("systemctl status", "systemctl --user status");
   const MANAGER = "/user.slice/user-1000.slice/user@1000.service/init.scope";
 
   it("names the daemon's unit when systemd started it: systemctl --user for this user's unit, sudo systemctl for a system unit", () => {
@@ -116,15 +118,18 @@ describe("one daemon claims a project, in one ledger write transaction (#274)", 
     const h = { pid: 4242 };
     // KDE starts each app as a transient service: stopping Konsole's would end the owner's terminal.
     const konsole = "/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.kde.konsole@a1b2.service";
-    expect(otherDaemonProblem(h, view(konsole, konsole), 1000)).toBe(IN_SERVICE);
+    expect(otherDaemonProblem(h, view(konsole, konsole), 1000)).toBe(IN_USER_SERVICE);
     // A CI runner's agent, with the daemon spawned somewhere under it.
     expect(otherDaemonProblem(h, view("/system.slice/hosted-compute-agent.service", "/system.slice/hosted-compute-agent.service"), 1000)).toBe(IN_SERVICE);
     // The keeper's child, as the documented `ExecStart=… orchid supervise` runs it (and npx): its parent is the unit's top.
     expect(otherDaemonProblem(h, view("/system.slice/orchid.service", "/system.slice/orchid.service"), 1000)).toBe(IN_SERVICE);
+    // The same as the docs' user unit (docs/guide/updates.md): systemctl --user status, or it names the user manager.
+    const user = "/user.slice/user-1000.slice/user@1000.service/app.slice/orchid.service";
+    expect(otherDaemonProblem(h, view(user, user), 1000)).toBe(IN_USER_SERVICE);
     // tmux run from a user unit, its server in a child cgroup of the unit.
     const tmux = "/user.slice/user-1000.slice/user@1000.service/app.slice/tmux.service";
-    expect(otherDaemonProblem(h, view(tmux, `${tmux}/server`), 1000)).toBe(IN_SERVICE);
-    // Another user's user unit: neither systemctl --user nor sudo systemctl reaches it.
+    expect(otherDaemonProblem(h, view(tmux, `${tmux}/server`), 1000)).toBe(IN_USER_SERVICE);
+    // Another user's user unit: neither systemctl --user nor sudo systemctl stops it; this user's systemd does not hold it either.
     expect(otherDaemonProblem(h, view("/user.slice/user-1001.slice/user@1001.service/app.slice/orchid.service", MANAGER.replaceAll("1000", "1001")), 1000)).toBe(IN_SERVICE);
     // A terminal scope, and a host with no cgroups (macOS under launchd, nohup): no terminal assumed.
     expect(otherDaemonProblem(h, view("/user.slice/user-1000.slice/session-3.scope", "/user.slice/user-1000.slice/session-3.scope"), 1000)).toBe(PID_ADVICE);

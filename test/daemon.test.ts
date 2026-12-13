@@ -14,10 +14,20 @@ import { DAEMON_CLAIM } from "../src/authority/daemon-claim.js";
 import { WORKER_STARTING } from "../src/supervisor/workers.js";
 import { processStart } from "../src/fs/process-holder.js";
 import os from "node:os";
-import { writeSupervisorLock } from "../src/authority/index.js";
+import { recordSession, writeSupervisorLock } from "../src/authority/index.js";
+import { sessionOpen } from "../src/authority/session-record.js";
 import { osProcessProbe } from "../src/jobs/queue.js";
 
 const OWNER = "owner-1";
+
+/**
+ * The refusal beside a daemon (pid `pid`) a test spawned, whole: it is no service's top process on any
+ * host, so the pid advice; inside a service (a CI runner's), with where to look. Never a unit to stop.
+ */
+const refusal = (pid: number) =>
+  new RegExp(
+    `^Another Orchid daemon already supervises this project; a second one would end the agents it runs\\. To stop it, press Ctrl\\+C in the terminal running it, or run \`kill ${pid}\`(; if a service starts it again, \`systemctl (--user )?status ${pid}\` names that service)?\\.$`,
+  );
 
 function channelsFor(...names: string[]) {
   const out: Record<string, string> = {};
@@ -233,9 +243,8 @@ describe("daemon", () => {
       claim.setSetting(DAEMON_CLAIM, JSON.stringify({ pid: other.pid!, host: os.hostname(), start: processStart(other.pid!) ?? "", token: "ab12" }));
       claim.close();
       await expect(startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} })).rejects.toThrow(
-        // The child shares its parent's cgroup on every host, so it is no service's top process: pid advice, never a unit
-        // (inside a CI runner's service, followed by where to look: the wording test covers that).
-        `Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, press Ctrl+C in the terminal running it, or run \`kill ${other.pid}\``,
+        // The child shares its parent's cgroup on every host, so it is no service's top process: pid advice, never a unit.
+        refusal(other.pid!),
       );
       const look = testLedger(db);
       expect(look.getAgent("old")!.status).toBe("running");
@@ -271,9 +280,8 @@ describe("daemon", () => {
     try {
       writeSupervisorLock(orchidDir, { pid: other.pid!, token: osProcessProbe.startToken(other.pid!) ?? null, discord: false, at: new Date().toISOString() });
       await expect(startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} })).rejects.toThrow(
-        // The child shares its parent's cgroup on every host, so it is no service's top process: pid advice, never a unit
-        // (inside a CI runner's service, followed by where to look: the wording test covers that).
-        `Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, press Ctrl+C in the terminal running it, or run \`kill ${other.pid}\``,
+        // The child shares its parent's cgroup on every host, so it is no service's top process: pid advice, never a unit.
+        refusal(other.pid!),
       );
       const look = testLedger(path.join(orchidDir, "orchid.db"));
       expect(look.getSetting(DAEMON_CLAIM)).toBeUndefined();
@@ -300,10 +308,10 @@ describe("daemon", () => {
     seed.setSetting(DAEMON_CLAIM, JSON.stringify({ pid: other.pid!, host: `${os.hostname()}-old`, start: "", token: "ab12" }));
     seed.close();
     try {
-      // While supervisor.json names that daemon live, the start is refused, as main refuses it.
+      // While supervisor.json names that daemon live, the start is refused.
       writeSupervisorLock(orchidDir, { pid: other.pid!, token: osProcessProbe.startToken(other.pid!) ?? null, discord: false, at: new Date().toISOString() });
       await expect(startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} })).rejects.toThrow(
-        `Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, press Ctrl+C in the terminal running it, or run \`kill ${other.pid}\``,
+        refusal(other.pid!),
       );
     } finally {
       other.kill();
@@ -315,6 +323,59 @@ describe("daemon", () => {
       expect(JSON.parse(daemon.projects[0]!.project.ledger.getSetting(DAEMON_CLAIM)!)).toMatchObject({ pid: process.pid, host: os.hostname() });
     } finally {
       await daemon.stop();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("starts beside a supervisor.json whose pid now names another process, when the claim proves its daemon gone (#274)", async () => {
+    // On macOS supervisor.json carries no start time, so a crashed daemon's pid reused by any process passed as it.
+    const a = tempRepo();
+    const runner = new FakeSessionRunner();
+    await (await startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} })).stop();
+    const orchidDir = path.join(a, ".orchid");
+    const other = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+    const exited = new Promise((r) => other.once("exit", r));
+    try {
+      // The dead daemon's claim: this host, the same pid, a start the live process does not have.
+      const seed = testLedger(path.join(orchidDir, "orchid.db"));
+      seed.setSetting(DAEMON_CLAIM, JSON.stringify({ pid: other.pid!, host: os.hostname(), start: process.platform === "darwin" ? "darwin:Thu Jan  1 00:00:00 1970" : "linux:x:1", token: "ab12" }));
+      seed.close();
+      writeSupervisorLock(orchidDir, { pid: other.pid!, token: null, discord: false, at: new Date().toISOString() });
+      const daemon = await startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} });
+      try {
+        expect(JSON.parse(daemon.projects[0]!.project.ledger.getSetting(DAEMON_CLAIM)!)).toMatchObject({ pid: process.pid });
+      } finally {
+        await daemon.stop();
+      }
+    } finally {
+      other.kill();
+      await exited;
+    }
+  });
+
+  it("a watch-only start beside a live daemon whose claim is under an old host name forgets none of its sessions (#274)", async () => {
+    const a = tempRepo();
+    const runner = new FakeSessionRunner();
+    await (await startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} })).stop();
+    const orchidDir = path.join(a, ".orchid");
+    const other = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+    const exited = new Promise((r) => other.once("exit", r));
+    try {
+      const seed = testLedger(path.join(orchidDir, "orchid.db"));
+      seed.setSetting(DAEMON_CLAIM, JSON.stringify({ pid: other.pid!, host: `${os.hostname()}-old`, start: "", token: "ab12" }));
+      recordSession(seed, { session: "s-live", role: "orchestrator" });
+      seed.close();
+      writeSupervisorLock(orchidDir, { pid: other.pid!, token: osProcessProbe.startToken(other.pid!) ?? null, discord: false, at: new Date().toISOString() });
+      const lines: string[] = [];
+      const daemon = await startDaemon({ projects: [{ name: "app", root: a, supervise: false }], runner, pollMs: 0, watchMs: 0, log: (l) => lines.push(l) });
+      try {
+        expect(sessionOpen(daemon.projects[0]!.project.ledger, "s-live")).toBe(true);
+        expect(lines.join("\n")).not.toContain("Forgot");
+      } finally {
+        await daemon.stop();
+      }
+    } finally {
+      other.kill();
+      await exited;
     }
   });
 
