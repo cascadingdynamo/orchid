@@ -214,6 +214,20 @@ describe("a starting daemon settles the worker rows an earlier daemon left claim
     await expect(t.supervisor.startWorker({ agent: "w1", type: "orchid:implementer", prompt: "Do it." })).rejects.toThrow(/old is running in/);
   });
 
+  it("a start held after its row is marked, then a new supervisor on the project: the row is settled and its task offered again (#274 end to end)", async () => {
+    const w = world();
+    w.ledger.registerAgent({ id: "w2", role: "worker", task_id: "t1", worktree_path: w.place, status: "queued" });
+    w.ledger.updateTask("t1", { owner_agent: "w2" });
+    // The first daemon's start never gets past its socket; it is never stopped, as a kill leaves it.
+    const first = await w.start(() => new Promise<never>(() => {}));
+    void first.startWorker({ agent: "w2", type: "orchid:implementer", prompt: "Do it." }).catch(() => {});
+    await settle();
+    expect(w.ledger.getAgent("w2")).toMatchObject({ status: "running" });
+    await w.start();
+    expect(w.ledger.getAgent("w2")).toMatchObject({ status: "abandoned", last_summary: `Interrupted by Orchid restarting: ${LOST_REASON}.` });
+    expect(w.ledger.getTask("t1")).toMatchObject({ status: "paused", owner_agent: null });
+  });
+
   it("guard: leaves a worker row an unsupervised owner session's subagent took through the subagent-start hook: its subagent still runs", async () => {
     const w = world();
     const ctx = { project: w.project, config: DEFAULT_CONFIG, env: {} };

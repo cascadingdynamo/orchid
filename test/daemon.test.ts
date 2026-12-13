@@ -233,8 +233,9 @@ describe("daemon", () => {
       claim.setSetting(DAEMON_CLAIM, JSON.stringify({ pid: other.pid!, host: os.hostname(), start: processStart(other.pid!) ?? "", token: "ab12" }));
       claim.close();
       await expect(startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} })).rejects.toThrow(
-        // The child shares its parent's cgroup on every host, so it is no service's top process: pid advice, never a unit.
-        `Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, press Ctrl+C in the terminal running it, or run \`kill ${other.pid}\`.`,
+        // The child shares its parent's cgroup on every host, so it is no service's top process: pid advice, never a unit
+        // (inside a CI runner's service, followed by where to look: the wording test covers that).
+        `Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, press Ctrl+C in the terminal running it, or run \`kill ${other.pid}\``,
       );
       const look = testLedger(db);
       expect(look.getAgent("old")!.status).toBe("running");
@@ -270,8 +271,9 @@ describe("daemon", () => {
     try {
       writeSupervisorLock(orchidDir, { pid: other.pid!, token: osProcessProbe.startToken(other.pid!) ?? null, discord: false, at: new Date().toISOString() });
       await expect(startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} })).rejects.toThrow(
-        // The child shares its parent's cgroup on every host, so it is no service's top process: pid advice, never a unit.
-        `Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, press Ctrl+C in the terminal running it, or run \`kill ${other.pid}\`.`,
+        // The child shares its parent's cgroup on every host, so it is no service's top process: pid advice, never a unit
+        // (inside a CI runner's service, followed by where to look: the wording test covers that).
+        `Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, press Ctrl+C in the terminal running it, or run \`kill ${other.pid}\``,
       );
       const look = testLedger(path.join(orchidDir, "orchid.db"));
       expect(look.getSetting(DAEMON_CLAIM)).toBeUndefined();
@@ -283,6 +285,37 @@ describe("daemon", () => {
     // The counterpart: the same lock, its process gone, is stale and this start goes ahead.
     const daemon = await startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} });
     await daemon.stop();
+  });
+
+  it("does not let a claim left under another host name lock the project: supervisor.json decides, as before the claim row (#274)", async () => {
+    const a = tempRepo();
+    const runner = new FakeSessionRunner();
+    await (await startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} })).stop();
+    const orchidDir = path.join(a, ".orchid");
+    const db = path.join(orchidDir, "orchid.db");
+    const other = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+    const exited = new Promise((r) => other.once("exit", r));
+    // A daemon this machine ran under its old name (a Mac whose name follows its network, a rebuilt container).
+    const seed = testLedger(db);
+    seed.setSetting(DAEMON_CLAIM, JSON.stringify({ pid: other.pid!, host: `${os.hostname()}-old`, start: "", token: "ab12" }));
+    seed.close();
+    try {
+      // While supervisor.json names that daemon live, the start is refused, as main refuses it.
+      writeSupervisorLock(orchidDir, { pid: other.pid!, token: osProcessProbe.startToken(other.pid!) ?? null, discord: false, at: new Date().toISOString() });
+      await expect(startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} })).rejects.toThrow(
+        `Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, press Ctrl+C in the terminal running it, or run \`kill ${other.pid}\``,
+      );
+    } finally {
+      other.kill();
+      await exited;
+    }
+    // The counterpart: that daemon gone (killed, never released), its claim under the old name does not keep this start out.
+    const daemon = await startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} });
+    try {
+      expect(JSON.parse(daemon.projects[0]!.project.ledger.getSetting(DAEMON_CLAIM)!)).toMatchObject({ pid: process.pid, host: os.hostname() });
+    } finally {
+      await daemon.stop();
+    }
   });
 
   // Guard for the class "one event announced by two writers" (#541): a paused start says the resume steps once.

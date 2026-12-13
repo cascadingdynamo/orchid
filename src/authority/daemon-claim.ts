@@ -1,4 +1,5 @@
 import { holderGone, isOwnProcess, ownHolder, parseHolder, type Holder } from "../fs/process-holder.js";
+import os from "node:os";
 import { openLedgerDb } from "../ledger/open.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { isServiceCgroup, osProcessView, type ProcessView } from "./os.js";
@@ -14,10 +15,17 @@ import { isServiceCgroup, osProcessView, type ProcessView } from "./os.js";
  */
 export const DAEMON_CLAIM = "supervisor:claim";
 
-/** The live daemon other than this process that `row` names, or undefined. */
+/**
+ * The live daemon other than this process that `row` names, or undefined. A claim from another host
+ * name is not judged here: holderGone never calls one gone, so a daemon killed before a hostname
+ * change (a Mac whose name follows its network, a rebuilt container, a renamed machine) would lock
+ * the project for good. Two machines never share a ledger (WAL needs shared memory), so such a claim
+ * is this machine under an old name or a container on this kernel. For those, supervisor.json,
+ * checked before the claim (src/daemon.ts), decides as it did before the claim row existed.
+ */
 function liveOther(row: string | undefined): Holder | undefined {
   const h = parseHolder(row);
-  return h && !isOwnProcess(h) && !holderGone(h) ? h : undefined;
+  return h && h.host === os.hostname() && !isOwnProcess(h) && !holderGone(h) ? h : undefined;
 }
 
 const read = (ledger: Ledger) => (ledger.db.prepare("SELECT value FROM kv WHERE key = ?").get(DAEMON_CLAIM) as { value: string } | undefined)?.value;
@@ -59,7 +67,8 @@ export function releaseDaemonClaim(dbFile: string, mine: string): void {
  * when the daemon is its top process (its parent is outside the unit, so systemd started it): a
  * daemon run from a terminal app's or tmux's service, or from a CI runner's, shares that unit with
  * its parent, and stopping the unit would end the terminal or runner. A user unit is named only for
- * this user's own systemd. Anywhere else: Ctrl+C where it runs, or `kill` (SIGTERM stops it cleanly).
+ * this user's own systemd. Anywhere else: Ctrl+C where it runs, or `kill` (SIGTERM stops it cleanly);
+ * inside a service, also the read-only `systemctl status <pid>`, for a service that starts it again.
  */
 export function otherDaemonProblem(other: Pick<Holder, "pid">, view: ProcessView = osProcessView, uid = process.getuid?.()): string {
   const cgroup = view.linux ? view.cgroup(other.pid) : undefined;
@@ -68,6 +77,9 @@ export function otherDaemonProblem(other: Pick<Holder, "pid">, view: ProcessView
   const unit = up !== undefined && up !== cgroup && !up.startsWith(`${cgroup}/`) ? cgroup : undefined;
   const user = unit?.match(/\/user@(\d+)\.service\//)?.[1];
   const systemctl = user === undefined ? "sudo systemctl" : Number(user) === uid ? "systemctl --user" : undefined;
-  const stop = unit && systemctl ? `run \`${systemctl} stop ${unit.split("/").pop()}\`` : `press Ctrl+C in the terminal running it, or run \`kill ${other.pid}\``;
+  const pidAdvice = `press Ctrl+C in the terminal running it, or run \`kill ${other.pid}\``;
+  // Inside a service it is not the top of (a keeper's child, npx, a terminal app's unit): name nothing to stop, only where to look.
+  const inService = isServiceCgroup(cgroup) ? `; if a service starts it again, \`systemctl status ${other.pid}\` names that service` : "";
+  const stop = unit && systemctl ? `run \`${systemctl} stop ${unit.split("/").pop()}\`` : pidAdvice + inService;
   return `Another Orchid daemon already supervises this project; a second one would end the agents it runs. To stop it, ${stop}.`;
 }
