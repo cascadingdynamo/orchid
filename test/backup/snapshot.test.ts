@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { backupDir, backupNow, failureCategory, forgetGitCaches, refuseEmptySnapshot, WRITE_TREE_RETRIES, currentTips, latestSnapshot, latestSnapshots, pruneBackups, restoreFiles, restoreRef, savedTips, saveTips, snapshotChanges, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
@@ -512,6 +512,29 @@ exec "${realGit}" "$@"
     // The lost objects are written again: the latest snapshot can be restored.
     expect(git(repo, "--git-dir", bd, "cat-file", "-t", first.tree)).toBe("tree");
     expect(git(repo, "--git-dir", bd, "cat-file", "-t", blob)).toBe("blob");
+  });
+
+  // Guard for the class "a snapshot index git cannot read is never made again" (#667 review): an
+  // older Orchid under the owner's core.splitIndex left a split index whose shared half went with
+  // its scratch folder, and every read of it (the gitlink check first) failed, snapshot after snapshot.
+  it("makes a snapshot index git cannot read again: a split index whose shared half is gone, as an older Orchid left it under core.splitIndex", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w19");
+    writeFileSync(path.join(wt, "a.txt"), "a\n");
+    snapshotWorktree(rootLedger(repo), repo, wt);
+    const dir = path.join(backupDir(repo), "orchid-index");
+    execFileSync("git", ["--git-dir", backupDir(repo), "update-index", "--split-index"], { env: { ...process.env, GIT_INDEX_FILE: path.join(dir, "w19") } });
+    // git writes the shared half into its git folder: for Orchid's add, the scratch folder it then deleted.
+    const shared = readdirSync(backupDir(repo)).filter((f) => f.startsWith("sharedindex."));
+    expect(shared).toHaveLength(1);
+    rmSync(path.join(backupDir(repo), shared[0]!));
+    forgetGitCaches();
+    writeFileSync(path.join(wt, "b.txt"), "b\n");
+    const snap = snapshotWorktree(rootLedger(repo), repo, wt)!;
+    expect(snap.stored).toBe(true);
+    expect(git(repo, "--git-dir", backupDir(repo), "ls-tree", "--name-only", snap.commit).split("\n")).toEqual(expect.arrayContaining(["a.txt", "b.txt"]));
+    // A readable index again: the next snapshot of an unchanged place stores nothing new.
+    expect(snapshotWorktree(rootLedger(repo), repo, wt)!.stored).toBe(false);
   });
 
   it("refuses an empty tree for a place that has files", () => {

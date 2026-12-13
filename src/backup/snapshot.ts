@@ -395,7 +395,8 @@ function snapshotLocked(root: string, worktree: string, options: SnapshotOptions
     }
   };
   // The index is only a cache of file stats: it is made again from the files when it names objects a
-  // failed snapshot left behind (would fail every snapshot from now on), and when write-tree failed
+  // failed snapshot left behind (would fail every snapshot from now on), when git cannot read it at
+  // all (unreadableIndex, whichever read fails first), and when write-tree failed
   // WRITE_TREE_RETRIES times running for any other reason (a damaged index would not mend by itself
   // before the daily prune). Any other failure would come back the same, and rehashing every file
   // each time would not mend it.
@@ -411,7 +412,7 @@ function snapshotLocked(root: string, worktree: string, options: SnapshotOptions
     ({ tree, skipped } = capture(false));
     rmSync(failsFile, { force: true });
   } catch (err) {
-    if (missingObject(err)) {
+    if (missingObject(err) || unreadableIndex(err)) {
       ({ tree, skipped } = remake());
     } else if ((err as Record<symbol, unknown>)?.[AT_WRITE_TREE]) {
       const n = (Number(readIfExists(failsFile)) || 0) + 1;
@@ -470,6 +471,16 @@ export function failureCategory(err: unknown): FailureCategory {
   return "other";
 }
 
+/**
+ * Whether a git failure says the snapshot index itself cannot be read (corrupt, a format this git
+ * does not know, a split index whose shared half is gone, #667 review). Any read of it can be the
+ * first to fail (the gitlink check is), and it would fail the same way every time: it is made again.
+ */
+function unreadableIndex(err: unknown): boolean {
+  const e = err as { message?: string; stderr?: string | Buffer };
+  return /index file open failed|index file corrupt|bad signature 0x|bad index file sha1 signature|bad index version|index file smaller than expected|index uses \S+ extension, which we do not understand/.test(`${e?.message ?? ""}\n${e?.stderr ?? ""}`);
+}
+
 /** Whether a git failure says an object is missing (an index naming one: `invalid object <mode> <id> for <path>`). */
 function missingObject(err: unknown): boolean {
   const e = err as { message?: string; stderr?: string | Buffer };
@@ -484,8 +495,9 @@ function missingObject(err: unknown): boolean {
  * `cat-file` once it is packed), and when it is missing the trees are built again from the entries:
  * `--ignore-cache-tree`, hidden in git ("only useful for debugging") and kept here on purpose. Not
  * on every run: on a 50,000-file place with loose objects it took 320 ms against 28 ms.
- * shortcut: a cached subtree whose object alone is gone (its root still there) is not caught on
- * Apple's git; gc never leaves that (a root keeps its subtrees), only damage by hand does.
+ * shortcut: on Apple's git a cached subtree or blob whose object alone is gone (its root still
+ * there) is not caught; gc never leaves that (a root keeps all it names), only damage by hand or an
+ * unclean shutdown (git syncs no loose object by default) could. Upgrade if one is ever seen.
  */
 function indexTree(root: string, index: string): string {
   return indexTrees.get(index, () => stampIndexFile(index), () => {
