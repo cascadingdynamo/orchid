@@ -324,6 +324,7 @@ class Parser {
         // Where the first unquoted `[` is in the word's source: a glob if any `]` follows it in the word.
         let bracket = -1;
         let bareExpansion = false;
+        let globbed = false;
         while (!this.done()) {
             const c = this.peek();
             if (isBreak(c))
@@ -360,7 +361,7 @@ class Parser {
                 // unquoted `[` counts when any `]` follows it in the word, quoted or not, whatever lies
                 // between (a quoted space or `;`, round 7); a lone `[` or `[[` is no glob.
                 if (c === "*" || c === "?")
-                    w.pattern = true;
+                    w.pattern = globbed = true;
                 if (c === "[" && bracket < 0)
                     bracket = w.source.length;
                 // Bash expands a leading `~` only when its whole prefix up to the first `/` is unquoted: `~""/x`,
@@ -379,8 +380,9 @@ class Parser {
             }
         }
         if (bracket >= 0 && w.source.indexOf("]", bracket) >= 0)
-            w.pattern = true;
-        if (w.expands && !bareExpansion && !w.braces && !w.pattern && !/\$(?:[@]|\{[^}]*@|\{!)/.test(w.text))
+            w.pattern = globbed = true;
+        // A tilde makes one word too (`~/"$f"`): only a glob may make several.
+        if (w.expands && !bareExpansion && !w.braces && !globbed && !/\$(?:[@]|\{[^}]*@|\{!)/.test(w.text))
             w.single = true;
         return w;
     }

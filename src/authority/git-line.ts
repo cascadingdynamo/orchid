@@ -238,7 +238,7 @@ function gitWordsProblem(words: Word[]): string[] | undefined {
   const sub = words[1]?.text ?? "";
   const bad = words.find((w, i) => {
     if (literal(w)) return false;
-    if (w.expands) return !(sub === "commit" && w.single && !w.opaque && !COMPLEX.test(w.text) && /^(-a?m|--message)$/.test(words[i - 1]!.text));
+    if (w.expands) return !(sub === "commit" && w.single && !w.pattern && !w.opaque && !COMPLEX.test(w.text) && /^(-a?m|--message)$/.test(words[i - 1]!.text));
     return !(i > 1 && TAKES_GLOBS.has(sub) && !mayStartWith(w.source, "-") && !w.text.startsWith("~"));
   });
   return bad ? [worked(bad.text, sub === "commit")] : undefined;

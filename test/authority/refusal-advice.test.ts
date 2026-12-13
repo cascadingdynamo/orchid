@@ -388,6 +388,22 @@ describe("one write-target reader (#634)", () => {
       for (const refusal of [verdict(line), hook(line)]) if (!refusal?.includes("Write the path out.") || /\$S\b/.test(refusal)) wrong.push(`${line}: no path cause -> ${refusal}`);
       for (const got of [verdict(followed), verdict(followed, dirty), hook(followed)]) if (got !== undefined) wrong.push(`followed, refused: ${followed} -> ${got}`);
     }
+    // Cut review 9: a word with an unquoted `$` where perl reads switches may split into them; quoted, or after --, it runs.
+    for (const [line, says, followed] of [
+      ["perl -ne 'print' src/$f", 'Put it in double quotes ("src/$f") or put -- before it.', ["perl -ne 'print' \"src/$f\"", "perl -ne 'print' -- src/$f"]],
+      ["perl t/$name.t", 'Put it in double quotes ("t/$name.t").', ['perl "t/$name.t"']],
+      ["perl -ne 'print' ~/notes/$f.txt", 'Put it in double quotes (~/"notes/$f.txt")', ["perl -ne 'print' ~/\"notes/$f.txt\""]],
+    ] as const) {
+      if (!hook(line)?.includes(says)) wrong.push(`${line}: no split cause -> ${hook(line)}`);
+      for (const f of followed) if (hook(f) !== undefined) wrong.push(`followed, refused: ${f} -> ${hook(f)}`);
+    }
+    for (const [line, says, followed] of [
+      [`perl -pe 's/a/b/' src/$f > "$TMPDIR/o.txt"`, 'put it in double quotes ("src/$f") or put -- before it', [`perl -pe 's/a/b/' "src/$f" > "$TMPDIR/o.txt"`, `perl -pe 's/a/b/' -- src/$f > "$TMPDIR/o.txt"`]],
+      [`perl -pe 's/a/b/' "$f" > "$TMPDIR/o.txt"`, "may start with `-`, which perl reads as a switch), so Orchid can't trust `$TMPDIR` on this line: put -- before it", [`perl -pe 's/a/b/' -- "$f" > "$TMPDIR/o.txt"`]],
+    ] as const) {
+      if (!verdict(line)?.includes(says)) wrong.push(`${line}: no perl instruction -> ${verdict(line)}`);
+      for (const f of followed) for (const got of [verdict(f), verdict(f, dirty)]) if (got !== undefined) wrong.push(`followed, refused: ${f} -> ${got}`);
+    }
     // A quoted `$` is named by the part of the name it is in.
     for (const [line, part] of [[`echo x > "$TMPDIR"/'$X'/a.ts`, "$X"], ["echo x > '$TMPDIR/a.ts'", "$TMPDIR"], ["echo x > 'sub/$n.txt'", "$n.txt"]] as const) {
       const refusal = verdict(line) ?? restricted(line) ?? "";
@@ -425,12 +441,15 @@ describe("one write-target reader (#634)", () => {
     // Cut reviews 7–8 in the unsandboxed hook: a glob in a value's tilde prefix, a brace in a quoted tilde prefix or a
     // last `~` word, and an unquoted expansion's split fields. The sandboxed checks refuse those that name a file Orchid
     // guards in the worktree or ROOT; a write that lands outside the worktree is the OS sandbox's to stop.
-    const everywhere = ["shopt -s nullglob; perl -e ~*/x -I -pi hk", "perl -e ~?/x -I -pi hk", "perl -e ~[a]/x -I -pi hk", "perl -e ~+*/x -I -pi hk", "perl -e ~/lib* -I -pi hk", 'cp ~{"x.py",+/hk}', 'OLDPWD=ROOT; cp ~{"x.py",-/orchid.config.json}', "HOME=-pi OLDPWD=ROOT/.git/hooks; perl -Ilib -e1 ~{,-/pre-commit}", "HOME=-pi OLDPWD=ROOT; perl -Mstrict -e1 ~{,-/orchid.config.json}", 'X=" -pi orchid.config.json"; shopt -s nullglob; perl -e1 zz*$X'];
+    const everywhere = ["shopt -s nullglob; perl -e ~*/x -I -pi hk", "perl -e ~?/x -I -pi hk", "perl -e ~[a]/x -I -pi hk", "perl -e ~+*/x -I -pi hk", "perl -e ~/lib* -I -pi hk", 'cp ~{"x.py",+/hk}', 'OLDPWD=ROOT; cp ~{"x.py",-/orchid.config.json}', "HOME=-pi OLDPWD=ROOT/.git/hooks; perl -Ilib -e1 ~{,-/pre-commit}", "HOME=-pi OLDPWD=ROOT; perl -Mstrict -e1 ~{,-/orchid.config.json}", "HOME=-pi; perl -Ilib -e1 {~,hk}", "PWD=-pi; perl -Ilib -e1 {~+,hk}", "HOME=-pi OLDPWD=ROOT/.git/hooks; perl -Ilib -e1 {~,~-/pre-commit}", "HOME=-pi OLDPWD=ROOT; perl -Mstrict -e1 {~,~-/orchid.config.json}", 'X=" -pi orchid.config.json"; shopt -s nullglob; perl -e1 zz*$X'];
     for (const edit of everywhere) for (const mode of [verdict, (l: string) => verdict(l, dirty)]) if (mode(edit) === undefined) wrong.push(`allowed: ${edit}`);
     for (const edit of [...everywhere, "HOME=-pi; perl -e1 ~{,+/hk}", "HOME=-pi; perl -mstrict -e1 ~{,+/a.ts}", "HOME=-pi; perl -Iinc -e1 ~{,+/a.ts}", 'X=" -pi hk"; shopt -s nullglob; perl -e1 zz*$X', 'X="q* -pi hk"; perl -e1 zz$X', "perl -e1 zz$X a.ts", 'set -- " -pi hk"; shopt -s nullglob; perl -e1 zz*$1', 'shopt -s nullglob; perl -e1 zz*$(printf " -pi hk")', 'X=" -pi hk"; shopt -s nullglob; perl -Ilib -e1 zz*$X'])
       if (hook(edit) === undefined) wrong.push(`hookU allows: ${edit}`);
-    for (const line of ['cp x.py ~"q"', "perl -e1 ~"]) if (hook(line) !== undefined) wrong.push(`hookU refuses: ${line} -> ${hook(line)}`);
-    for (const state of [clean, dirty]) if (verdict("perl -e1 ~", state) !== undefined) wrong.push("refused: perl -e1 ~");
+    for (const line of ['cp x.py ~"q"', "perl -e1 ~", "perl -e1 {a.ts,x.py}", 'HOME=-pi; perl -Ilib -e1 {"~",hk}', `perl -ne 'print' "src/$f"`, "perl -ne 'print' -- src/$f", `perl -ne 'print' ~/"$f"`, "perl -ne 'print' a.ts\\`"])
+      if (hook(line) !== undefined) wrong.push(`hookU refuses: ${line} -> ${hook(line)}`);
+    for (const line of ["perl -e1 ~", "perl -e1 {a.ts,x.py}", 'HOME=-pi; perl -Ilib -e1 {"~",hk}', "perl x.pl $f", 'perl -e1 "$X"']) for (const state of [clean, dirty]) if (verdict(line, state) !== undefined) wrong.push(`refused: ${line} -> ${verdict(line, state)}`);
+    // These keep main's verdict in the unsandboxed hook: refused only as a word that may become an option.
+    for (const line of ["perl x.pl $f", 'perl -e1 "$X"']) if (!/may become an option of perl/.test(hook(line) ?? "")) wrong.push(`hookU: ${line} -> ${hook(line)}`);
     // The cause comes first; a write refused on every reading keeps its own text (cut review 8, SHOULD 1).
     for (const refusal of [hook("perl -i ~/x.pl hk"), verdict("perl -i ~/x.pl hk")]) if (!refusal?.includes("Write the path out.") || !refusal.includes("Agents do not edit .git")) wrong.push(`cause without the .git text: ${refusal}`);
     if (!verdict("perl -pi ~/x.pl ../out.txt")?.includes("`perl ... ../out.txt` writes outside your worktree")) wrong.push("cause without the outside-worktree name");

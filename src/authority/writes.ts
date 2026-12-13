@@ -919,6 +919,9 @@ function backups(file: Arg, suffix: Arg): Written[] {
   return [named, path.posix.join(path.posix.dirname(file.text), named)].map((text) => ({ text, source: mayExpand(file.source) ? `${globEscape(path.posix.dirname(text))}/*` : globEscape(text), link }));
 }
 
+/** How a perl refusal's cause (Written.why) joins its fixed instruction. */
+export const PERL_UNSURE = ", so Orchid reads perl as editing every later word in place. ";
+
 /** A backup suffix that may be anything: a perl in-place edit Orchid can't read (perlSwitches). */
 const UNSURE_SUFFIX: Arg = { text: "$S", source: "$S" };
 
@@ -947,10 +950,9 @@ function perlSwitches(args: Arg[]): { inPlace?: Arg; files: Arg[]; why?: string;
   const plainWord = (k: number): boolean => {
     const a = args[k]!;
     if (a.made || mayStartWith(a.source, "-") || braceWords(a.source)?.some((w) => w === "") !== false) return false;
-    // An unquoted expansion's fields split, and a glob before them may vanish (nullglob): `zz*$X` may be `-pi hk`.
-    if (a.single !== true && unmarked(a.source, "$`") >= 0) return false;
-    // A brace makes several words, each with its own tilde (`~{,+/hk}` is `$HOME $PWD/hk`).
-    if (a.source.startsWith("~")) return k === args.length - 1 && braceWords(a.source)?.length === 1;
+    if (splits(a)) return false;
+    // A brace makes several words, each with its own tilde (`~{,+/hk}` is `$HOME $PWD/hk`, `{~,hk}` is `$HOME hk`).
+    if (a.source.startsWith("~") || braceWords(a.source)?.some((w) => w.startsWith("~")) !== false) return k === args.length - 1 && braceWords(a.source)?.length === 1;
     const next = args[k + 1];
     return !hasGlob(a.source) || next === undefined || (literal(next) ? !mayStartWith(next.source, "-") : plainWord(k + 1));
   };
@@ -959,21 +961,30 @@ function perlSwitches(args: Arg[]): { inPlace?: Arg; files: Arg[]; why?: string;
   const tildeValue = (a: Arg | undefined) => a !== undefined && !a.made && /^~[^/]*\//.test(a.source) && !mayExpandPastTilde(a.source);
   // A double-quoted word whose literal head is a switch: one word, read letter by letter up to its first expansion.
   const quotedSwitch = (a: Arg) => a.single === true && !a.made && /^\u0001?-/.test(a.source);
+  // An unquoted expansion's fields split, and a glob before them may vanish (nullglob): `zz*$X` may be `-pi hk`.
+  const splits = (a: Arg) => a.single !== true && unmarked(a.source, "$`") >= 0;
   // `why`: what Orchid can't read; the checks judge the files, and show it in place of their own text.
   const unsure = (why: string, from = k, fix = "Write perl's switches and script out plainly.") => ({
     inPlace: UNSURE_SUFFIX,
     files: args.slice(from).filter((a) => !literal(a) || !a.text.startsWith("-")),
-    why: `${why}, so Orchid reads perl as editing every later word in place. ${fix}`,
+    why: `${why}${PERL_UNSURE}${fix}`,
   });
+  // The word in double quotes, past a leading `~…/`, which quotes would make a letter.
+  const quoted = (t: string) => (/^~[^/"]*\//.test(t) ? t.replace(/^(~[^/]*\/)(.*)$/, '$1"$2"') : `"${t}"`);
   // A word bash works out where perl still reads switches; a leading `~` has its own cause and fix. Read as the
   // path it most likely is, an in-place switch before it still edits the later words (`sure`): their own refusals hold.
   const unknownWord = (a: Arg) =>
-    a.source.startsWith("~")
+    // Double quotes keep it one word; past a leading `~…/` (a tilde word counts only as the last word).
+    splits(a) && !a.made && (a.source.startsWith("~") ? k === args.length - 1 && /^~[^/"]*\//.test(a.text) : !mayStartWith(a.source, "-"))
+      ? unsure(`\`${a.text}\` has an unquoted ${a.source[unmarked(a.source, "$`")] === "$" ? "\`$\`" : "backtick"} where perl still reads switches, and bash may split it into switches`, k, `Put it in double quotes (${quoted(a.text)})${script ? " or put -- before it" : ""}.`)
+      : a.source.startsWith("~")
       ? {
           ...unsure(`\`${a.text}\` stands where perl still reads switches, and bash makes it from HOME, PWD or OLDPWD, which the line may set to a switch or to nothing`, k, "Write the path out."),
           ...(inPlace !== undefined ? { sure: { inPlace, files: args.slice(script ? k : k + 1) } } : {}),
         }
-      : unsure(`\`${a.text}\` is known only when the line runs, and may be or hide one of perl's switches`);
+      : script && !a.made && a.single === true
+        ? unsure(`\`${a.text}\` is known only when the line runs, and may start with \`-\`, which perl reads as a switch`, k, "Put -- before it.")
+        : unsure(`\`${a.text}\` is known only when the line runs, and may be or hide one of perl's switches`);
   let inPlace: Arg | undefined;
   let script = false;
   let k = 0;

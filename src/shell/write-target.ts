@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { tryReal, within } from "../authority/real-path.js";
 import { argsOf } from "../authority/line-disk.js";
-import { onlyNoLinkOptions, programWrites } from "../authority/writes.js";
+import { onlyNoLinkOptions, PERL_UNSURE, programWrites } from "../authority/writes.js";
 import { commandName } from "./command-name.js";
 import { globEscape, globUnescape, LIT, mayExpand, mayExpandPastTilde, textSource } from "./glob.js";
 import { afterAssignment } from "./shell.js";
@@ -46,6 +46,8 @@ export interface Distrust {
    * `intoTmp` is an mv into it (not trusted even alone); `link` makes a link; `unread` is a part Orchid can't read.
    */
   kind: "state" | "files" | "fromTmp" | "intoTmp" | "link" | "unread";
+  /** The instruction itself, where the command gives its own (a perl Orchid reads as in place, writes.ts PERL_UNSURE). */
+  say?: string;
 }
 
 /**
@@ -131,7 +133,7 @@ export function lineTargets(command: string, start: string, ownTmp?: string): Li
   const values = new Map<string, string>();
   const found: Distrust[] = [];
   const bare = new Map<string, string | undefined>();
-  const distrusts = (shown: string, why: string, kind: Distrust["kind"]) => void (found.some((d) => d.command === shown && d.why === why) || found.push({ command: shown, why, kind }));
+  const distrusts = (shown: string, why: string, kind: Distrust["kind"], say?: string) => void (found.some((d) => d.command === shown && d.why === why) || found.push({ command: shown, why, kind, ...(say ? { say } : {}) }));
   let redefines = /\bfunction\b|\(\s*\)|\$'/.test(command) || (command.match(/mktemp/g) ?? []).length !== (command.match(/\$\(mktemp(?: -d)?\)/g) ?? []).length;
   const note = (name: string, shown: string, value?: string) => {
     counts.set(name, (counts.get(name) ?? 0) + 1);
@@ -161,7 +163,11 @@ export function lineTargets(command: string, start: string, ownTmp?: string): Li
         const fromTmp = name === "mv" && sources.slice(1, -1).some((s, k) => !words[k + 1]!.startsWith("-") && namesTmpdir({ text: words[k + 1]!, source: s }));
         const last = sources.length - 1;
         const intoTmp = name === "mv" && last > 1 && namesTmpdir({ text: words[last]!, source: sources[last]! });
-        distrusts(shown, links, makes ? "link" : fromTmp ? "fromTmp" : intoTmp ? "intoTmp" : "files");
+        // A perl Orchid reads as in place only because a word may be a switch: that cause, and its own instruction.
+        const why = typeof written === "string" ? undefined : written.find((x) => x.why)?.why;
+        const [cause, fix] = why?.split(PERL_UNSURE) ?? [];
+        if (cause && fix) distrusts(shown, `may edit every later word in place (${cause})`, "files", fix[0]!.toLowerCase() + fix.slice(1).replace(/\.$/, ""));
+        else distrusts(shown, links, makes ? "link" : fromTmp ? "fromTmp" : intoTmp ? "intoTmp" : "files");
       }
       for (const n of assignedVariables(words, dynamic)) note(n, shown);
       // A prefix (`PATH=./bin mktemp`) sets these for that command, or bare ones before it (noted, and blamed, where they were set).

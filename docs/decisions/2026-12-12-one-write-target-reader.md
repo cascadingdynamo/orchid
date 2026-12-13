@@ -80,7 +80,10 @@ splits into a second assignment). Each round's fix was a larger grammar (`steady
   count. A last `~` word counts only without braces (`~{,+/hk}` is two words), a tilde
   prefix holding a quote stays a pattern when it holds a brace too (bash expands the braces first), and a word
   with an unquoted `$` or backtick never ends perl's switches: its fields split, and a glob before them may
-  vanish (`X=" -pi hk"; shopt -s nullglob; perl -e1 zz*$X`; cut review 8). Every letter of every bundle is one whose rest-of-word reading was checked
+  vanish (`X=" -pi hk"; shopt -s nullglob; perl -e1 zz*$X`; cut review 8). Its refusal says so and says to put
+  the word in double quotes (`"src/$f"`, `~/"notes/$f.txt"`) or, for a file, to put -- before it. A brace
+  alternative that starts with `~` counts as a `~` word (`{~,hk}`), and a tilde word whose `$` is inside double
+  quotes (`~/"$f"`) is one word (cut review 9). Every letter of every bundle is one whose rest-of-word reading was checked
   against perl's source (perl.c `moreswitches`): `-V` and `-d` go on to the next letter unless `:` (or
   `t:`, `=`) follows, so `-Vpi`, `-dpi` and `-dtpi` edit in place (the reviewer ran them on a scratch
   file); `-F`, `-C` and `-D` take their word only up to whitespace, so only a literal rest without any is

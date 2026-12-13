@@ -34,8 +34,8 @@ export const LIT = "\u0001";
  * "n^A.md"` was judged as `n.md`). Every text-to-source fallback goes through this (test/shell/write-target.test.ts guards it).
  */
 export const textSource = (text) => text.replaceAll(LIT, LIT + LIT);
-/** Characters a glob source marks when literal: the globs, brace syntax, `~`, `$`, and LIT itself. */
-const SPECIAL = /[\u0001*?[\]{},~$]/g;
+/** Characters a glob source marks when literal: the globs, brace syntax, `~`, `$`, a backtick, and LIT itself. */
+const SPECIAL = /[\u0001*?[\]{},~$`]/g;
 /** `text` as a glob source whose every character is literal: a known path (the cwd, a tool's path). */
 export const globEscape = (text) => text.replace(SPECIAL, (c) => LIT + c);
 /** A glob source as the text it names when read literally (the word as bash leaves it on no match). */

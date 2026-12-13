@@ -90,6 +90,7 @@ function expansions(source: string, skipHead: boolean): string[] {
 
 /** The instruction for a command that stops Orchid trusting `$TMPDIR`; `self`: it is the command that writes. */
 function forDistrust(d: Distrust, self: boolean, redirect: boolean): string {
+  if (d.say) return d.say;
   if (d.kind === "fromTmp") return INSTRUCTIONS.copyOut.say;
   if (d.kind === "link") return INSTRUCTIONS.noLinkMade.say;
   if (d.kind === "state") return redirect ? INSTRUCTIONS.keepState.say : INSTRUCTIONS.alone.say;

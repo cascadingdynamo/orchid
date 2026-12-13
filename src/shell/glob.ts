@@ -38,8 +38,8 @@ export const LIT = "\u0001";
  */
 export const textSource = (text: string): string => text.replaceAll(LIT, LIT + LIT);
 
-/** Characters a glob source marks when literal: the globs, brace syntax, `~`, `$`, and LIT itself. */
-const SPECIAL = /[\u0001*?[\]{},~$]/g;
+/** Characters a glob source marks when literal: the globs, brace syntax, `~`, `$`, a backtick, and LIT itself. */
+const SPECIAL = /[\u0001*?[\]{},~$`]/g;
 
 /** `text` as a glob source whose every character is literal: a known path (the cwd, a tool's path). */
 export const globEscape = (text: string) => text.replace(SPECIAL, (c) => LIT + c);
