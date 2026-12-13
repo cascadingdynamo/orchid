@@ -151,8 +151,8 @@ describe("cleanup after a local merge (#622)", () => {
 
 // Each goes through the real `orchid run` and `orchid task done` in a stream clone; the conflict test also lands one stream locally.
 const SYNC_BUDGET = budget(30_000, "two stream clones, a local landing, and real orchid run and task done calls in a clone");
-// The held tests share one fixture (beforeAll); these few make six or seven orchid calls each.
-const CALLS_BUDGET = budget(20_000, "six or seven real orchid run and task done calls in a stream clone");
+// The held tests share one fixture (beforeAll); the two that make four orchid calls (two of them `task done`, at 60-85 git processes each, #662) need more than the default.
+const CALLS_BUDGET = budget(20_000, "four real orchid run and task done calls in a stream clone, two of them task done");
 const SYNC_CONFIG = { release: { enabled: false, checks: ["npm test"] }, attribution: { claude: false } };
 
 /** The sync task's worker, in b's clone: real `orchid` calls as a worker on `task`. */
@@ -232,7 +232,7 @@ describe("Orchid's own merge-main task records its own self-check (#638)", () =>
     expect(taskChecklist(p.ledger, p.ledger.getTask(p.sync)!)).toContain(SYNC_DONE_WHEN);
     p.ledger.updateTask(p.sync, { status: "verifying" });
     expect(syncBrief(p.ledger, p.sync, loadConfig(base.repo)).join("\n")).toContain(SYNC_DONE_WHEN);
-  }, CALLS_BUDGET);
+  });
 
   it("Orchid's record made for a refused move never vouches for a later commit, beside the clean sync it records once the move happens", async () => {
     const p = held();
@@ -302,22 +302,26 @@ describe("Orchid's own merge-main task records its own self-check (#638)", () =>
     expect(selfCheck(p.ledger, p.sync)).toBeUndefined();
   });
 
-  it("a passing `true` is not the project's tests: held until the test command passes on the merged commit", async () => {
+  it("a passing `true` or the test command with arguments added is not the project's tests: held", async () => {
     const p = held();
     mergeMain(p, "b");
     await runPassed(p.cli(["run", "test", "--task", p.sync, "--", "true"]));
+    // The test command with arguments added may run no test at all (`-t nothing-matches`): no proof for Orchid's record either.
+    await runPassed(p.cli(["run", "test", "--task", p.sync, "--", "node -e 0 nothing-matches"]));
     const r = await p.finish();
     expect(r.code).toBe(1);
     expect(r.err).toContain("no passing run of the project's test command (`npm test`)");
     expect(selfCheck(p.ledger, p.sync)).toBeUndefined();
-    // The test command with arguments added may run no test at all (`-t nothing-matches`): no proof for Orchid's record either.
-    await runPassed(p.cli(["run", "test", "--task", p.sync, "--", "node -e 0 nothing-matches"]));
-    expect((await p.finish()).err).toContain("no passing run of the project's test command (`npm test`)");
-    expect(selfCheck(p.ledger, p.sync)).toBeUndefined();
-    // The counterpart: the project's test command passes there, and Orchid records it.
+  });
+
+  it("beside a passing `true`, the project's test command passing on the merged commit reaches done", async () => {
+    const p = held();
+    mergeMain(p, "b");
+    await runPassed(p.cli(["run", "test", "--task", p.sync, "--", "true"]));
     await p.test();
     expect((await p.finish()).code).toBe(0);
-  }, CALLS_BUDGET);
+    expect(selfCheck(p.ledger, p.sync)).toMatchObject({ byOrchid: true });
+  });
 
   it("a sync with an extra edit needs the worker's own self-check, beside the clean merge Orchid vouches for", async () => {
     const p = held();
