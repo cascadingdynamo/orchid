@@ -10,8 +10,9 @@ import { Account, accountFromEnv } from "../src/streams/account.js";
 import { usageReadings, type SavedReading } from "../src/streams/usage.js";
 import { tempDir, tempRepo, testLedger } from "./helpers.js";
 import { spawn } from "node:child_process";
-import { writeSupervisorLock } from "../src/authority/index.js";
-import { osProcessProbe } from "../src/jobs/queue.js";
+import { DAEMON_CLAIM } from "../src/authority/daemon-claim.js";
+import { processStart } from "../src/fs/process-holder.js";
+import os from "node:os";
 
 const OWNER = "owner-1";
 
@@ -221,22 +222,34 @@ describe("daemon", () => {
     const other = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
     const exited = new Promise((r) => other.once("exit", r));
     try {
-      writeSupervisorLock(path.join(a, ".orchid"), { pid: other.pid!, token: osProcessProbe.startToken(other.pid!) ?? null, discord: false, at: new Date().toISOString(), cgroup: null });
-      await expect(startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} })).rejects.toThrow(`Another Orchid daemon (pid ${other.pid}) already supervises this project.`);
+      const claim = testLedger(db);
+      claim.setSetting(DAEMON_CLAIM, JSON.stringify({ pid: other.pid!, host: os.hostname(), start: processStart(other.pid!) ?? "", token: "ab12" }));
+      claim.close();
+      await expect(startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} })).rejects.toThrow(
+        `Another Orchid daemon (pid ${other.pid}) already supervises this project; a second one would end the agents it runs. To stop it, press Ctrl+C in the terminal running it (pid ${other.pid}).`,
+      );
       const look = testLedger(db);
       expect(look.getAgent("old")!.status).toBe("running");
+      // The refused start leaves the other daemon's claim as it was.
+      expect(JSON.parse(look.getSetting(DAEMON_CLAIM)!).pid).toBe(other.pid);
       look.close();
     } finally {
       other.kill();
       await exited;
     }
     // Its lock now names a dead process: this start is the project's daemon, and ends the row it left.
-    const daemon = await startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: () => {} });
+    const lines: string[] = [];
+    const daemon = await startDaemon({ projects: [{ name: "app", root: a }], runner, pollMs: 0, watchMs: 0, log: (l) => lines.push(l) });
     try {
       expect(daemon.projects[0]!.project.ledger.getAgent("old")).toMatchObject({ status: "abandoned", last_summary: expect.stringContaining("the daemon that ran it stopped") });
+      expect(lines).toContain("[app] Gave back 1 task whose worker the earlier daemon left running.");
     } finally {
       await daemon.stop();
     }
+    // Stopped, it drops its claim.
+    const after = testLedger(db);
+    expect(after.getSetting(DAEMON_CLAIM)).toBeUndefined();
+    after.close();
   });
 
   it("never says supervising when a pause from a previous run holds (#111)", async () => {
