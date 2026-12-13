@@ -280,12 +280,12 @@ describe("what each worker is doing (#600)", () => {
   it("shows one line on the board, edited in place: working, waiting, stopped", async () => {
     const t = await world(forever);
     await t.startNext();
-    expect(await t.board()).toMatch(/\n {2}- `w1` \(T1\): working, starting, <t:\d+:R>\n/);
+    expect(await t.board()).toMatch(/\n {2}- `w1` \(T1\): working, starting, last active <t:\d+:R>\n/);
     tool(t, "Edit", { file_path: path.join(t.place, "src", "sum.js") });
     // What it does alone edits the board only now and then; a change of state shows at once.
     expect(await t.board()).toContain("working, starting");
     t.bot["boardSettled"] = undefined;
-    expect(await t.board()).toMatch(/`w1` \(T1\): working, editing `sum\.js`, <t:\d+:R>/);
+    expect(await t.board()).toMatch(/`w1` \(T1\): working, editing `sum\.js`, last active <t:\d+:R>/);
 
     t.ledger.askQuestion({ text: "Which format?", agent_id: "w1", recommend: "approve", why: "Test reason." });
     expect(await t.board()).toMatch(/`w1` \(T1\): waiting for your answer to question \[?#1.*, last active <t:\d+:R>/);
@@ -357,7 +357,7 @@ describe("what each worker is doing (#600)", () => {
       await runCli(["status"], { cwd: t.repo, env: testEnv(), out: (x) => out.push(x), err: (x) => out.push(x), supervision: () => ({ running }) as never });
       return out.join("\n");
     };
-    expect(await status(true)).toContain("`w1` (T1): working, starting, just now.");
+    expect(await status(true)).toContain("`w1` (T1): working, starting, last active just now.");
     expect(await status(true)).not.toContain("Could not check sessions");
     // Left marked running by an Orchid that died.
     expect(await status(false)).toContain("`w1` (T1): stopped: Orchid is not running, last active just now.");

@@ -366,7 +366,13 @@ export function retryUnclosed(ledger: Ledger): { task: string; question: number 
 /** Record the verifier's check of landed work: only through checkRecorderProblem's rule (#433). */
 export function recordVerification(ledger: Ledger, task: Task, v: Omit<Verification, "at">, who: Who): Verification {
   const full = { ...v, at: new Date().toISOString() };
+  // The same report on the same commit since the work landed (a verifier that re-ran the command; it
+  // exits 1 while a point is left) is one check: recorded and counted once (#635). A new landing clears it.
+  const unchecked = (points: Verification["points"]) => JSON.stringify(points.filter((p) => !p.ok).map((p) => p.text));
+  const before = verification(ledger, task.id);
+  const repeat = !!before && before.commit === v.commit && unchecked(before.points) === unchecked(v.points);
   writeCheckRecord(ledger, task, who, "verify", verifiedKey(task.id), JSON.stringify(full));
+  if (repeat) return full;
   ledger.logEvent("task.verified", { task: task.id, commit: v.commit, ok: v.points.every((p) => p.ok), unchecked: v.points.filter((p) => !p.ok).map((p) => p.text) }, v.actor);
   failedCheck(ledger, ledger.getTask(task.id)!, full);
   return full;

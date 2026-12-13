@@ -136,5 +136,5 @@ export function runByOrchid(ledger: Ledger, agent: Agent): boolean {
 /** One worker in one line; the surface says how a time and a question look there. */
 export function workerLine(w: WorkerStatus, when: (iso: string) => string, question: (id: number) => string = (id) => `#${id}`): string {
   const what = w.state === "waiting" ? `waiting for your answer to ${questionRefs(w.questions.map(question))}` : w.state === "stopped" ? `stopped: ${w.detail}` : w.detail && w.detail !== "working" ? `working, ${w.detail}` : "working";
-  return `\`${w.agent.id.replace(/`/g, "")}\`${w.agent.task_id ? ` (${w.agent.task_id})` : ""}: ${what}, ${w.state === "working" ? "" : "last active "}${when(w.last)}`;
+  return `\`${w.agent.id.replace(/`/g, "")}\`${w.agent.task_id ? ` (${w.agent.task_id})` : ""}: ${what}, last active ${when(w.last)}`;
 }

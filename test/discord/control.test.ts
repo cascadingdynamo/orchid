@@ -232,7 +232,7 @@ describe("ControlBot", () => {
     await t.supervisor!.stop();
   });
 
-  it("posts one line per task event, naming the task and stream, and keeps one board edited in place", async () => {
+  it("posts one notice per task event, naming the task and stream, and keeps one board edited in place", async () => {
     const t = await setup({});
     t.ledger.addStream({ id: "math", lane: "feature", owned_paths: ["src/math/"], branch: "feat/math" });
     t.ledger.addTask({ id: "M1", title: "Add sum.js", status: "ready", stream_id: "math" });
@@ -243,14 +243,15 @@ describe("ControlBot", () => {
     expect(t.client.pinned).toContain(board()[0]!.id);
     t.ledger.updateTask("M1", { status: "running" });
     await t.bot.sync();
-    // The stream's first mention opens with why it exists; later ones do not repeat it.
-    expect(t.client.inChannel("orchestrator").map((m) => m.content)).toContain("Why this, why now: nothing recorded.\nStarted **Add sum.js** (M1) in math.");
+    // A start has no line of Orchid's: the orchestrator's message is its notice, the board its state (#635).
+    expect(t.client.inChannel("orchestrator").map((m) => m.content).filter((c) => !c.startsWith("**Orchid board**"))).toEqual([]);
     expect(board()).toHaveLength(1);
     expect(board()[0]!.content).toContain("working on **Add sum.js** (M1)");
     t.ledger.updateTask("M1", { status: "done" });
     await t.bot.sync();
     const lines = t.client.inChannel("orchestrator").map((m) => m.content);
-    expect(lines).toContain("Built: **Add sum.js** (M1) in math, not landed yet.");
+    // Its last task built, the stream's merge post is the one notice: no Built line beside it (#635).
+    expect(lines.filter((l) => l.startsWith("Built:"))).toEqual([]);
     expect(lines.some((l) => /Stream \[math\]\(<https:\/\/discord\.com\/channels\/g-fake\/t\d+\/t\d+>\) has finished all its tasks and waits to be merged \(branch feat\/math\)\. Its slot is free\./.test(l))).toBe(true);
     expect(board()[0]!.content).toContain("Stream slots: 0 of");
     expect(board()[0]!.content).toContain("- **math**: built, waiting to merge.");
