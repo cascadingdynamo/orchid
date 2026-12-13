@@ -12,6 +12,7 @@ import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import type { StartOptions } from "../../src/supervisor/session.js";
 import { WORKER_STARTING } from "../../src/supervisor/workers.js";
 import { NO_SUCH_PID, tempRepo, testLedger } from "../helpers.js";
+import { budget } from "../time-budget.js";
 
 /** A stand-in for a session process: started as the Agent SDK starts Claude Code (`--session-id=<id>`), with the session's environment. */
 function standIn(args: string[], env: Record<string, string>, code = "setInterval(() => {}, 1000)"): { child: ChildProcess; exited: Promise<NodeJS.Signals | null> } {
@@ -136,6 +137,6 @@ describe("a dead daemon's session processes (#661)", () => {
         if (alive(command)) process.kill(command);
       }
     },
-    30_000,
+    budget(15_000, "a real daemon start with six live stand-in processes and a SIGTERM wait"),
   );
 });

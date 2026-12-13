@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readdirSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { osProcessView } from "../authority/os.js";
+import { LINE_BREAK } from "../text/lines.js";
 import { SESSION_KEY_VAR } from "../authority/actor.js";
 import { osProcessProbe } from "../jobs/process-probe.js";
 import { processStart, PS_ENV, runPs } from "../fs/process-holder.js";
@@ -25,7 +26,7 @@ export function processTable(platform = process.platform) {
     if (platform === "darwin") {
         // lstart prints as processStart's `ps -o lstart=` does, in the same fixed environment.
         const out = runPs(["-ax", "-ww", "-o", "pid=,ppid=,lstart=,command="], { env: { ...PS_ENV } });
-        return out.split("\n").flatMap((line) => {
+        return out.split(LINE_BREAK).flatMap((line) => {
             const m = /^\s*(\d+)\s+(\d+)\s+(\w{3} \w{3} [ \d]\d \d\d:\d\d:\d\d \d{4})\s+(.*)$/.exec(line);
             return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), start: `darwin:${m[3]}`, args: m[4].split(/\s+/) }] : [];
         });
