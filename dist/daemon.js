@@ -16,7 +16,7 @@ import { formatSweep, runSweep, sweepDue } from "./maintenance/sweep.js";
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { CONFIG_FILE, loadConfig, projectBase } from "./config.js";
+import { CONFIG_FILE, DEFAULT_CONFIG, loadConfig, projectBase } from "./config.js";
 import { baseBranchProblem, baseMoved, baseNotice, describeBase, holdBase, keepBase, releaseHeldBase } from "./git/base-branch.js";
 import { ControlBot, DEFAULT_CHANNELS } from "./discord/control.js";
 import { DiscordProjects } from "./discord/projects.js";
@@ -67,6 +67,7 @@ import { DELIVERED_KEY } from "./supervisor/owner-decisions.js";
 import { spikeBranches } from "./streams/spike.js";
 import { NEEDS_YOU, openQuestionsBlock, questionBlock, START_NO_DISCORD, terminalSafe } from "./ledger/answer-how.js";
 import { roadmapPath } from "./authority/owner-files.js";
+import { keepOwnerState, ownerState, ownerStateKey } from "./owner/snapshot.js";
 /**
  * Read the projects file: a JSON list of { name, root, channels?, supervise? }.
  * Relative roots resolve against the file's folder.
@@ -267,6 +268,34 @@ export async function startDaemon(options) {
             tell(`${NEEDS_YOU} [${r.entry.name}] Stream ${terminalSafe(s.id)} is finished. To merge it into main: ${r.supervisor ? "stop Orchid (Ctrl+C), " : ""}run \`orchid stream merge ${name}\`${r.supervisor ? `, then start Orchid again with \`${startCommand}\`` : ""}.`);
         }
     };
+    /**
+     * The owner's state (src/owner/snapshot.ts), never the supervisor's process state (#539): printed
+     * at start and whenever its line changes, and kept for `orchid status`. Read again only when the
+     * ledger, the supervisor or the minute changed (ownerStateKey), so a quiet project costs one
+     * query per look. Only after the start line: a supervisor's first state comes inside its start.
+     */
+    const stateTold = new Map();
+    const stateLive = new Set();
+    const tellState = (r, now = Date.now()) => {
+        const { ledger, paths } = r.project;
+        if (stopping || !stateLive.has(r.project) || !ledger.isOpen)
+            return;
+        const seen = ownerStateKey(ledger, r.supervisor, now);
+        const last = stateTold.get(r.project);
+        if (last?.seen === seen)
+            return;
+        // Read again once a minute: loading it runs git (the base branch). A config that does not load
+        // still gets a fresh line (its problem is told by configOf), never a frozen one.
+        const fresh = !last || now - last.configAt >= 60_000;
+        const config = fresh ? (configOf(r) ?? DEFAULT_CONFIG) : last.config;
+        const owner = ownerState({ ledger, root: paths.root, config, supervisor: r.supervisor }, now);
+        const { line } = owner;
+        stateTold.set(r.project, { seen, line, config, configAt: fresh ? now : last.configAt });
+        if (last?.line === line)
+            return;
+        keepOwnerState(ledger, owner);
+        log(`[${r.entry.name}] state: ${line}`);
+    };
     /** Log a line and leave it as the actor's trace (src/actors/registry.ts). */
     const act = (r, name, line, o) => {
         log(`[${r.entry.name}] ${line}`);
@@ -323,6 +352,8 @@ export async function startDaemon(options) {
             await quietly(() => r.agents?.close());
             if (r.supervisor || failed)
                 await quietly(() => clearSupervisorLock(r.project.paths.dir));
+            // `orchid status` builds the line itself once this run's is gone (#539).
+            await quietly(() => r.project.ledger.isOpen && keepOwnerState(r.project.ledger, undefined));
             if (failed)
                 await quietly(() => r.project.ledger.isOpen && r.project.ledger.logEvent("orchid.start_failed", { error: failed }, "supervisor"));
             releaseHeldBase(r.entry.root);
@@ -544,6 +575,9 @@ export async function startDaemon(options) {
                 log(`[${entry.name}] Discord bot ready${options.chat.client.botName?.() ? ` as ${options.chat.client.botName()}` : ""}.`);
             }
             let watch;
+            // The last run's line is not this one's: cleared before the lock says Orchid runs, so until this
+            // run says its own, `orchid status` builds it (#539).
+            keepOwnerState(project.ledger, undefined);
             if (supervisor) {
                 // While agents run here, owner authority comes from Discord (docs/guide/authority.md): the
                 // lock tells the CLI so, and the watch puts back owner writes the daemon did not make.
@@ -583,7 +617,7 @@ export async function startDaemon(options) {
                         else
                             log(line);
                     },
-                    state: (s) => log(`[${entry.name}] state: ${s}`),
+                    state: () => tellState({ entry, project, supervisor }),
                 });
                 // Without Discord the terminal is the only place to see the orchestrator talk.
                 if (!options.chat)
@@ -655,6 +689,15 @@ export async function startDaemon(options) {
                 log(`[${entry.name}] paused in ${project.paths.root}.`);
             else
                 log(`[${entry.name}] ${supervisor ? "supervising" : "watching"} ${project.paths.root}`);
+            // A merge the owner said yes to, held last run, is tried now rather than on the first timed pass.
+            try {
+                landOwned({ entry, project, bot });
+            }
+            catch (err) {
+                log(`[${entry.name}] landing failed, and is tried again: ${err.message}`);
+            }
+            stateLive.add(project);
+            tellState({ entry, project, supervisor });
             // A lasting state, so the terminal says it at each start (Discord's notice is posted once, on entering).
             if (fixesAllowed(project.ledger))
                 log(`[${entry.name}] ${roadmapDoneLine(config.hookCommand)}`);
@@ -998,7 +1041,7 @@ export async function startDaemon(options) {
                         if (s.what === "sweep")
                             act(r, "schedules", `Scheduled sweep: ${formatSweep(runSweep(r.project.ledger, cfg, r.project.paths.root, { now })).replace(/\n/g, " ")}`, { to: "ledger" });
                         else if (s.what === "summary") {
-                            const text = takeSummary(r.project.ledger, now);
+                            const text = takeSummary(r.project.ledger, now, { root: r.project.paths.root, config: cfg });
                             log(`[${r.entry.name}] ${text.replace(/\n/g, " ")}`);
                             trace(r.project.ledger, "schedules", `posted the summary "${s.id}" (set by ${s.by})`, { to: "ledger" });
                             void r.bot?.alert(text);
@@ -1223,6 +1266,8 @@ export async function startDaemon(options) {
         };
         if (!options.chat && (options.questionMs ?? 2000) > 0)
             timers.push(everyTick("daemon terminal questions", tellOwner, options.questionMs ?? 2000, { live, onError: onError("daemon terminal questions") }));
+        if ((options.questionMs ?? 2000) > 0)
+            timers.push(everyTick("daemon owner state", () => running.forEach((r) => tellState(r)), options.questionMs ?? 2000, { live, onError: onError("daemon owner state") }));
         const roadmapTick = async () => {
             for (const r of running) {
                 const cfg = configOf(r);
@@ -1293,6 +1338,7 @@ export async function startDaemon(options) {
             tidyBranches: tidy,
             checkOwners: () => checks.forEach((c) => c()),
             tellOwner,
+            tellState: (now) => running.forEach((r) => tellState(r, now)),
             held: () => alive.held,
             discordSkipped,
             stopped: done,

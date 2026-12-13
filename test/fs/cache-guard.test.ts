@@ -70,6 +70,7 @@ const ALLOWED: Record<string, string> = {
   "discord/agent-images.ts groups": OWN_STATE,
   "discord/acks.ts open": OWN_STATE,
   "discord/control.ts alertPosts": OWN_STATE,
+  "discord/control.ts mergeRetry": OWN_STATE,
   "discord/control.ts pendingInbox": OWN_STATE,
   "discord/control.ts runningActions": OWN_STATE,
   "discord/control.ts tickets": OWN_STATE,

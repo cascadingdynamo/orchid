@@ -61,6 +61,17 @@ export function approveLanding(ledger: Ledger, stream: string, sha: string): voi
 
 const heldKey = (stream: string) => `land.held:${stream}`;
 
+/** Why the owner's ✅'d merge of `stream` is held, and whose move it is (landApproved); none while it is not held. */
+export function landHold(ledger: Ledger, stream: string): LocalHold | undefined {
+  const raw = ledger.getSetting(heldKey(stream));
+  try {
+    return raw ? (JSON.parse(raw) as LocalHold) : undefined;
+  } catch {
+    // Kept as bare text before who held it was kept: told again once, now with who.
+    return undefined;
+  }
+}
+
 /**
  * Merge every stream the owner approved. One that can't merge yet keeps its approval and is tried
  * again on the next pass, so a file the owner puts away lets it through; the reason is told once.
@@ -90,8 +101,9 @@ export function landApproved(env: LocalEnv): { stream: string; landing: LocalLan
       ledger.setSetting(key, undefined);
       ledger.setSetting(heldKey(stream), undefined);
     } else {
-      if (ledger.getSetting(heldKey(stream)) === landing.hold.text) continue;
-      ledger.setSetting(heldKey(stream), landing.hold.text);
+      const hold = JSON.stringify({ who: landing.hold.who, text: landing.hold.text });
+      if (ledger.getSetting(heldKey(stream)) === hold) continue;
+      ledger.setSetting(heldKey(stream), hold);
       ledger.logEvent("stream.merge_held", { stream, who: landing.hold.who, why: landing.hold.text }, "supervisor");
     }
     out.push({ stream, landing });
@@ -161,13 +173,13 @@ export function landLocally(env: LocalEnv, stream: string, sha: string): LocalLa
   if (!onBranch.out) return held("stream", `${s.branch} no longer holds ${sha.slice(0, 7)}, the commit its checks passed on. Finish a task in the stream again.`);
   const busy = gitUnderWay(root, base);
   if (!busy.ok) return unread(busy);
-  if (busy.out) return held("owner", `You are in the middle of a Git ${busy.out}. Finish or abort it; Orchid then merges on its own.`);
+  if (busy.out) return held("owner", `You are in the middle of a Git ${busy.out}. Finish or abort it; Orchid retries the merge on its next landing check while it runs.`);
   // Its checks ran on an older main: main goes in and they run again before it lands (#622).
   const behind = mainFirst(ledger, root, stream, sha, before);
   if (behind) return held(behind.queued ? "orchid" : "stream", behind.text);
 
   const review = preMergeHold(ledger, root, config, stream, { headSha: sha, baseSha: before });
-  if (review) return held(review.kind === "findings" ? "stream" : "orchid", review.text);
+  if (review) return held(review.kind === "findings" ? "stream" : review.kind === "owner" ? "owner" : "orchid", review.text);
   const guarded = protectedHold(ledger, root, config, stream, { headSha: sha, baseSha: before });
   // Its question is the owner's one notice.
   if (guarded.hold) return held("orchid", guarded.hold);

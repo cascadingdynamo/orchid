@@ -6,6 +6,7 @@ import { recordSelection } from "../src/models/record.js";
 import { healthBadges, projectView, queueLine, type HealthInput, type SupervisorLike } from "../src/dashboard-view.js";
 import type { JobRow } from "../src/jobs/queue.js";
 import { raiseWarning } from "../src/ledger/warnings.js";
+import { noteBuilt } from "../src/streams/local-land.js";
 import { tempRepo, testProject } from "./helpers.js";
 
 const NOW = Date.parse("2026-12-07T12:00:00Z");
@@ -78,6 +79,7 @@ describe("dashboard project view", () => {
     const ledger = ledgerFor();
     ledger.addStream({ id: "web", display_name: "Web", lane: "feature" });
     ledger.addTask({ id: "W1", title: "Page", stream_id: "web", status: "done" });
+    noteBuilt(ledger, "web", "1111111111111111111111111111111111111111");
     const merges = (requirePr: boolean) =>
       projectView({ name: "orchid", root: tempRepo(), ledger, config: { ...DEFAULT_CONFIG, merge: { ...DEFAULT_CONFIG.merge, requirePr } }, supervisor: sup() }, NOW).waiting.filter((w) => w.key.startsWith("merge:"));
     expect(merges(false).map((w) => w.title)).toEqual(["Merge Web?"]);

@@ -159,7 +159,11 @@ its entry sets `channels`, and its own category, `Orchid · app`, unless its ent
 `category` (a name, or `false` for none).
 
 One bot serves every project, and each project's commands work in its own channels.
-`/orchid status` shows the project whose channel you are in, then a line for every project.
+`/orchid status` shows the project whose channel you are in, then a line for every project. Each
+starts with the project's state for you, the line the supervise window and `orchid status` print
+(Working, Waiting on you (n), Idle, Paused or Blocked). The bot's status names it in a word or two, with the same count of what waits ("Working · 2 waiting on
+you", "Usage limit until 14:00 UTC", "Blocked: halted"; "Nothing to do" when nothing waits, since its
+"Idle" is /orchid idle's).
 `/orchid status project:site` shows one project in full, from any channel. Used in a channel no
 project owns, it lists every project.
 

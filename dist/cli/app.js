@@ -123,6 +123,8 @@ import { RESTART_CODE } from "../update/update.js";
 import { LINE_BREAK, readText, rewriteText } from "../text/lines.js";
 import { spawnProblem } from "../supervisor/spawn.js";
 import { refuseWorker, WorkerRefused } from "../supervisor/workers.js";
+import { ownerStateOutside } from "../owner/snapshot.js";
+import { unbuiltText } from "../owner/waiting.js";
 async function readStdin() {
     const chunks = [];
     for await (const chunk of process.stdin)
@@ -422,8 +424,12 @@ export async function runCli(argv, deps) {
             project = new Project(projectPaths(deps.cwd, deps.env), deps.sessions ?? new PidSessionProbe(), { worktrees: deps.worktrees, now: deps.now, readOnly: true });
         const p = open();
         const { snapshot, result } = p.snapshot({ reconcile: opts.reconcile, showAll: opts.all });
+        // The owner's state leads (#539): while Orchid runs, the line its window printed last, since only
+        // its process knows a turn, a halt or a limit; otherwise the same builder, from the ledger.
+        const supervised = (deps.supervision ?? supervision)(p.paths.dir).running;
+        const owner = ownerStateOutside({ ledger: p.ledger, root: p.paths.root, config: loadConfig(p.paths.root), running: supervised });
         if (opts.json) {
-            json({ ...snapshot, sandbox: p.ledger.getSetting(MODE_SETTING) ?? null, models: modelsInUse(p.ledger), reconcile: result ?? null });
+            json({ owner, ...snapshot, sandbox: p.ledger.getSetting(MODE_SETTING) ?? null, models: modelsInUse(p.ledger), reconcile: result ?? null });
             return;
         }
         const badge = modeBadge(p.ledger);
@@ -441,8 +447,9 @@ export async function runCli(argv, deps) {
         const malformed = opts.reconcile && who().kind === "owner" ? p.ledger.takeMalformedNotes() : [];
         const models = modelsLine(modelsInUse(p.ledger));
         // A running daemon that started without Discord because its login did not answer (#526).
-        const skipped = (deps.supervision ?? supervision)(p.paths.dir).running ? p.ledger.getSetting(DISCORD_SKIPPED_KEY) : undefined;
-        const notes = [...(skipped ? [`Orchid is running without Discord: ${skipped}.`] : []), ...(models ? [models] : []), ...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...workerStatuses(p.ledger, (deps.supervision ?? supervision)(p.paths.dir).running).map((w) => `${workerLine(w, ago)}.`), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...pressureLines(integrationPressure(p.ledger, loadConfig(p.paths.root))), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
+        const skipped = supervised ? p.ledger.getSetting(DISCORD_SKIPPED_KEY) : undefined;
+        const notes = [...(skipped ? [`Orchid is running without Discord: ${skipped}.`] : []), ...(models ? [models] : []), ...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...workerStatuses(p.ledger, supervised).map((w) => `${workerLine(w, ago)}.`), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...pressureLines(integrationPressure(p.ledger, loadConfig(p.paths.root))), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
+        deps.out(`State: ${owner.line}\n`);
         if (notes.length)
             deps.out(notes.join("\n") + "\n");
         deps.out(renderStateMarkdown(snapshot));
@@ -1870,7 +1877,7 @@ export async function runCli(argv, deps) {
             requireOwner(who(), "stream.merged");
             const r = sha ? landLocally({ ledger: p.ledger, root: p.paths.root, config }, name, sha) : undefined;
             if (!r?.merged) {
-                deps.err(`Refused: ${name} is not merged. ${r ? r.hold.text.replace(/question #(\d+)\)\./, "question #$1). Answer it with `orchid question answer $1 approve`, then run this again.") : "Orchid has no record of the commit its checks passed on: finish a task in it first."}`);
+                deps.err(`Refused: ${name} is not merged. ${r ? r.hold.text.replace(/question #(\d+)\)\./, "question #$1). Answer it with `orchid question answer $1 approve`, then run this again.") : unbuiltText(p.ledger, name)}`);
                 taskExit = 1;
                 return;
             }

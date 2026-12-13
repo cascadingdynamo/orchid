@@ -164,7 +164,8 @@ describe("several projects on one Discord server (issue #22)", () => {
     b.ledger.askQuestion({ text: "Two", recommend: "approve", why: "Test reason." });
     await b.bot.sync();
     await a.bot.sync();
-    expect(client.statuses.at(-1)).toBe("my-app: 2 waiting · orchid: stopped");
+    // No orchestrator runs in either: the owner's state (src/owner/snapshot.ts, #539) has nothing to do, not the supervisor's "stopped".
+    expect(client.statuses.at(-1)).toBe("my-app: 2 waiting · orchid: Nothing to do");
     const before = client.statuses.length;
     await b.bot.sync();
     await a.bot.sync();

@@ -39,7 +39,8 @@ function waitingItem(w: WaitingRow): string {
 }
 
 function waitingHtml(p: ProjectView): string {
-  const head = `<h2>Waiting on you${p.waiting.length ? ` <span class="b">${p.waiting.length}</span>` : ""}</h2>`;
+  // The owner's state line, the same the supervise window and `orchid status` print (#539).
+  const head = `<p class="ostate" role="status">${escape(p.owner)}</p><h2>Waiting on you${p.waiting.length ? ` <span class="b">${p.waiting.length}</span>` : ""}</h2>`;
   if (!p.waiting.length) return `${head}<div class="calm"><span class="mk ok" aria-hidden="true">✓</span>Nothing needs you.</div>`;
   return `${head}<div class="need">${p.waiting.map(waitingItem).join("")}</div>`;
 }
@@ -191,7 +192,7 @@ h2{font-size:13px;font-weight:650;margin:16px 0 8px;display:flex;align-items:cen
 .meta{display:block;margin-top:2px;color:var(--mut);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.cw{color:var(--crit);font-weight:650}
 .act{display:flex;justify-content:flex-end;max-width:420px}
 .act code{display:block;max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere;padding:4px 8px;border-radius:6px;background:var(--bg);border:1px solid var(--line);font:12.5px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;user-select:all}
-.calm{background:var(--surf);border-radius:12px;padding:0 14px;height:52px;color:var(--mut);display:flex;align-items:center;gap:12px}.calm .mk{align-self:center}
+.ostate{margin:0 0 6px;color:var(--mut)}.calm{background:var(--surf);border-radius:12px;padding:0 14px;height:52px;color:var(--mut);display:flex;align-items:center;gap:12px}.calm .mk{align-self:center}
 .st{display:grid;grid-template-columns:200px minmax(0,1fr) auto 96px 180px;gap:12px;align-items:center;height:44px;padding:0 6px;border-bottom:1px solid var(--line);cursor:pointer;border-radius:6px}
 .streams>.st:nth-last-child(2):has(+.tasks[hidden]),.streams>.tasks:last-child{border-bottom:0}.st:hover{background:var(--surf)}.st:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
 .sn{display:flex;align-items:center;gap:6px;font-weight:600}.sn>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sn small{font-weight:400;color:var(--mut);font-size:12px;margin-left:6px}
