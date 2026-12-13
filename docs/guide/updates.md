@@ -37,6 +37,14 @@ the keeper restarts it at once, then after 2, 4, 8 and 16 seconds, and stops aft
 A daemon ended by a signal while the keeper was not stopping it (the out-of-memory killer's
 SIGKILL, a native crash) is a crash too, reported as 128 plus the signal's number (137, 139).
 
+A daemon killed this way cannot stop its agents, so their Claude Code processes keep running. The
+next start stops them before it gives their tasks back: every process of a session the ledger
+still records that the dead daemon left to the system (and everything those processes started),
+judged by pid and start time, so a later process that got the same pid is never touched. A `claude`
+you started yourself, even one naming such a session, is left alone. It prints `Stopped N process(es) the earlier
+daemon's sessions left running (pid ...)`. On Windows it cannot tell those processes apart and says
+so; end any leftover `claude` process of the project yourself.
+
 ## Stopping
 
 Ctrl+C (SIGINT) or SIGTERM stops Orchid once: it stops its agents, saves their work and the
