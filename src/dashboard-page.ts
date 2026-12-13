@@ -1,6 +1,7 @@
 import { ORCHID_HEADER_SVG } from "./dashboard-icon.js";
 import type { Badge, ControlState, DashboardView, ProjectView, StreamRow, StreamTask, WaitingRow } from "./dashboard-view.js";
 import { BOARD_STAGES } from "./streams/board.js";
+import { sentence } from "./text/sentence.js";
 
 /**
  * The dashboard page (docs/decisions/2026-12-07-dashboard-redesign.md): drawn on the server from
@@ -62,7 +63,7 @@ function streamRow(s: StreamRow, id: string): string {
     .join("");
   // Why the stream runs on its model, in plain words, where a tap shows it: no hover needed on a phone.
   // The line is always there (empty without a reason), so an open panel doesn't move when the model changes.
-  const why = `<p class="mwhy">${s.model?.why ? `Why ${escape(s.model.text)}: ${escape(s.model.why)}.` : ""}</p>`;
+  const why = `<p class="mwhy">${s.model?.why ? `Why ${escape(s.model.text)}: ${escape(sentence(s.model.why))}` : ""}</p>`;
   return `${row}<div class="tasks" id="${id}" hidden>${why}${cells}</div>`;
 }
 

@@ -58,34 +58,79 @@ export function parseSelfCheck(text) {
     });
     return { doneWhen: m.get("done when") ?? [], failureModes: m.get("failure modes") ?? [], docPromises };
 }
+/** A heading whose text is "Done when", maybe bold or with a note: `## **Done when**`, `### Done when (acceptance)`. */
+const DONE_WHEN_HEADING = /^done when(?:\s*\(.*\))?$/i;
 /**
- * "Done when" lines in a plan or an issue body: the bullets under a "Done when" heading, and
- * sentences that start "Done when". Several "Done when" points in one sentence stay one line.
+ * A line that opens a Done when section without a heading: `Done when:` alone (`**Done when:**`,
+ * `_Done when:_`, also as a bullet), or a lead-in sentence that ends in ":" (`**Done when** the fixture
+ * drafts:`). The lead-in itself is not an item; the bullets under it are (#650). A bullet that ends
+ * in ":" (`- Done when the CLI prints:` over indented code) is an item, not a lead-in.
  */
-export function doneWhenLines(text) {
+const DONE_WHEN_LEAD_IN = /^\s*(?:(?:[-*+]\s+)?[*_]*done when[*_]*:?[*_]*\s*$|[*_]*done when\b.*:[*_]*\s*$)/i;
+/**
+ * "Done when" lines in a plan or an issue body: the bullets under a "Done when" heading or lead-in
+ * line, and sentences that start "Done when". Several "Done when" points in one sentence stay one
+ * line. "for each Done when line" mid-sentence is not one (#639). `unread` is true when a Done when
+ * section has text but no item Orchid can read (a paragraph or a table): that text would be
+ * required by nobody, so the self-check gate names it instead of passing with no lines. Any one such
+ * section sets it, even beside sections that were read; so does a comment still open when the section ends.
+ */
+export function doneWhenSection(text) {
     if (!text)
-        return [];
+        return { lines: [], unread: false };
     const out = [];
+    let unread = false;
     let inSection = false;
-    for (const line of text.replace(/```[\s\S]*?```/g, "").split(LINE_BREAK)) {
-        const h = /^#{1,4}\s+(.+?)\s*:?\s*$/.exec(line);
-        if (h) {
-            inSection = /^done when$/i.test(h[1]);
+    let found = 0;
+    let content = false;
+    let comment = false;
+    const close = () => {
+        // A comment still open at the section's end hid whatever followed it: unread, not empty.
+        if (inSection && (comment || (content && !found)))
+            unread = true;
+        inSection = false;
+    };
+    for (let line of text.replace(/```[\s\S]*?```/g, "").split(LINE_BREAK)) {
+        const h = /^#{1,6}\s+(.+?)\s*:?\s*$/.exec(line);
+        if (h || DONE_WHEN_LEAD_IN.test(line)) {
+            close();
+            inSection = !h || DONE_WHEN_HEADING.test(h[1].replace(/[*_]/g, "").replace(/:$/, "").trim());
+            found = 0;
+            content = false;
+            comment = false;
             continue;
         }
         if (inSection) {
+            // A comment that starts a line is not text, over one line or several (the template's guide);
+            // text after its `-->` is. Only a line that starts with `<!--` opens one, so an item quoting `<!--` in code stays whole.
+            if (comment || /^\s*<!--/.test(line)) {
+                const end = line.indexOf("-->", comment ? 0 : line.indexOf("<!--") + 4);
+                comment = end < 0;
+                line = line.slice(end + 3).trimStart();
+                if (comment || !line.trim())
+                    continue;
+            }
             const b = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.+?)\s*$/.exec(line);
-            if (b)
+            if (b) {
                 out.push(b[1]);
-            else if (line.trim() && !/^\s/.test(line) && out.length)
-                inSection = false;
-            continue;
+                found++;
+            }
+            else if (line.trim() && /^\s/.test(line) && found)
+                out[out.length - 1] += ` ${line.trim()}`;
+            else if (line.trim() && found)
+                close();
+            else if (line.trim())
+                content = true;
+            if (inSection)
+                continue;
         }
-        for (const m of line.matchAll(/\bDone when:?\s+([^.]+(?:\.(?=\S)[^.]*)*)\.?/gi))
+        for (const m of line.matchAll(/(?:^\s*(?:(?:[-*+]|\d+[.)])\s+)?|[.!?]\s+)\**Done when\**:?\**\s+([^.]+(?:\.(?=\S)[^.]*)*)\.?/gi))
             out.push(m[1].trim());
     }
-    return [...new Set(out)];
+    close();
+    return { lines: [...new Set(out)], unread };
 }
+export const doneWhenLines = (text) => doneWhenSection(text).lines;
 /**
  * Lowercase, punctuation gone, and `/`, `-` and dashes splitting words as spaces do (#191). Every
  * look-alike of a quote, apostrophe or dash is folded to the ASCII one first, here and nowhere else,
@@ -186,9 +231,9 @@ const fixedKey = (task) => `task.donewhen:${task}`;
  * orchestrator or the owner (`replace`) changes the fixed set; a worker's ready move keeps it.
  */
 export function fixDoneWhen(ledger, task, replace) {
-    if (!replace && ledger.getSetting(fixedKey(task.id)) !== undefined)
-        return;
-    ledger.setSetting(fixedKey(task.id), JSON.stringify(doneWhenLines(planText(task))));
+    if (replace || ledger.getSetting(fixedKey(task.id)) === undefined)
+        ledger.setSetting(fixedKey(task.id), JSON.stringify(doneWhenLines(planText(task))));
+    return unreadDoneWhen(ledger, task);
 }
 function fixedDoneWhen(ledger, task) {
     try {
@@ -272,6 +317,32 @@ function syncSelfCheck(ledger, task, cwd, judge, doneWhen, changed) {
             byOrchid: true,
         }, "supervisor"),
     };
+}
+/**
+ * Why `orchid task ready` refuses a plan: its Done when section has text but no item Orchid can read
+ * (a paragraph, a table, or a comment never closed), so nothing in it would be required. It refuses even
+ * when another section's lines were read. The planner who runs `task ready` can edit the plan, so the
+ * refusal is theirs; undefined when every section is read or there is none (#650).
+ */
+export function unreadPlanDoneWhen(taskId, file, text) {
+    // Any unread section refuses, even beside read lines: its text would otherwise be dropped silently.
+    if (!doneWhenSection(text).unread)
+        return undefined;
+    return `The plan for ${taskId} has a Done when section Orchid read no items from (a paragraph or a table is not read). Write each item as a bullet under "## Done when" in ${file}, then run \`orchid task ready ${taskId}\` again.`;
+}
+/**
+ * A note, never a refusal, when the task's plan or issue has a Done when section whose text Orchid
+ * could not read, even beside lines it did read. The worker who sees it at the done gate can't edit
+ * the plan or the issue, so its self-check maps the lines that were read, or the plan's Scope if none;
+ * `task ready` refuses the plan's case earlier (unreadPlanDoneWhen). Undefined otherwise (#650).
+ */
+export function unreadDoneWhen(ledger, task) {
+    const issue = task.issue ? ledger.getSetting(`github.body:${task.issue}`) : undefined;
+    const where = doneWhenSection(planText(task)).unread ? `the plan ${task.plan_path}` : doneWhenSection(issue ?? undefined).unread ? `issue #${task.issue}` : undefined;
+    if (!where)
+        return undefined;
+    const instead = taskDoneWhen(ledger, task).length ? "the self-check maps only the Done when lines Orchid read" : "the self-check maps the plan's Scope instead";
+    return `Note: ${task.id}: ${where} has a Done when section Orchid read no items from, so nothing in it is required at the done gate; ${instead}.`;
 }
 /** Docs whose promises a self-check must pin: guides and hubs, not decision records or the changelog. */
 export const isPromiseDoc = (file) => /\.md$/i.test(file) && !/^(\.orchid|\.claude|docs\/decisions|plugin)\//.test(file) && !/(^|\/)CHANGELOG\.md$/i.test(file);

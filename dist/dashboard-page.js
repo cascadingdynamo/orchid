@@ -1,5 +1,6 @@
 import { ORCHID_HEADER_SVG } from "./dashboard-icon.js";
 import { BOARD_STAGES } from "./streams/board.js";
+import { sentence } from "./text/sentence.js";
 /**
  * The dashboard page (docs/decisions/2026-12-07-dashboard-redesign.md): drawn on the server from
  * the view model, once whole and then region by region for the in-place updates, so there is one
@@ -53,7 +54,7 @@ function streamRow(s, id) {
         .join("");
     // Why the stream runs on its model, in plain words, where a tap shows it: no hover needed on a phone.
     // The line is always there (empty without a reason), so an open panel doesn't move when the model changes.
-    const why = `<p class="mwhy">${s.model?.why ? `Why ${escape(s.model.text)}: ${escape(s.model.why)}.` : ""}</p>`;
+    const why = `<p class="mwhy">${s.model?.why ? `Why ${escape(s.model.text)}: ${escape(sentence(s.model.why))}` : ""}</p>`;
     return `${row}<div class="tasks" id="${id}" hidden>${why}${cells}</div>`;
 }
 function streamsHtml(p, index) {

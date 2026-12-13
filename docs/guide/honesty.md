@@ -52,7 +52,7 @@ logged as `claim.checked`.
 The last check at done (gate `selfcheck`) wants the worker's self-check,
 recorded with `orchid task selfcheck <id> --file <file>`, or `--file -` to read it from stdin (an agent's file lies in its worktree:
 Orchid reads agents' files only inside the project and its worktrees). `--template` prints one with the task's
-"Done when" lines (from its plan's `## Done when` section and its issue) and changed docs filled in:
+"Done when" lines (the bullets under its plan's `## Done when` heading or a `Done when` line ending in `:`, and its issue's) and changed docs filled in:
 
 ```
 ## Done when
@@ -71,7 +71,10 @@ fixed at ready still count. A change is a request to the orchestrator, whose re-
 planned, then ready) fixes the new lines. An unmapped Done when line always is a finding. So is a self-check with no failure mode at all
 (at least one with a test, or `none credible: <why>`), and a changed guide with neither a pinned
 promise nor `no promise changed: <why>` (#140) (decision records, plugin prompts and the changelog are not
-promise docs). When git can't list the files the branch changes, the gate and `orchid task selfcheck`
+promise docs). When the plan has a Done when section Orchid reads no bullet in (a paragraph, a table, or a
+comment never closed), `orchid task ready` refuses, even if other Done when lines were read, and names the plan file: write each item as a bullet under `## Done when` there.
+The worker can't edit the plan or the issue, so at done and in `orchid task selfcheck` an unread section in either
+is only a note, and the self-check maps the Done when lines that were read, or the plan's Scope if none, as for a plan and issue with no Done when section. When git can't list the files the branch changes, the gate and `orchid task selfcheck`
 both say Orchid can't tell which docs changed, never that the self-check is complete.
 `orchid task show` prints the self-check for the reviewer.
 

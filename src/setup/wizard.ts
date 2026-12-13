@@ -7,10 +7,10 @@ import { CONFIG_FILE } from "../config.js";
 import type { ChatClient } from "../discord/chat.js";
 import { inviteUrl } from "../discord/invite.js";
 import { setupChannels } from "../discord/control.js";
-import { initProject, ORCHID_REPO } from "../init.js";
+import { initProject } from "../init.js";
 import { firstRunProblem } from "../git/first-run.js";
 import type { AttributionConfig } from "../attribution/attribution.js";
-import { ORCHID_PLUGIN } from "../plugin/plugin.js";
+import { commandArgs, ORCHID_PLUGIN, ownerCommand, pluginInstallSteps } from "../plugin/plugin.js";
 import { TEMPLATES, type TemplateName } from "../templates.js";
 import type { Shell } from "../update/update.js";
 import { formatChecks, machineChecks, projectChecks } from "./doctor.js";
@@ -110,18 +110,16 @@ export async function runWizard(o: WizardOptions): Promise<number> {
   const claude = machine.find((c) => c.name === "Claude Code")?.detail.split(" at ").at(-1);
   const install = o.installPlugin ?? yesNo(await ask("Install Orchid's Claude Code plugin (skills and role subagents) for this project? [Y/n] ", { default: "y" }), true);
   if (install && claude) {
-    const steps: [string, string[]][] = [
-      ["marketplace", ["plugin", "marketplace", "add", ORCHID_REPO]],
-      ["plugin", ["plugin", "install", ORCHID_PLUGIN, "--scope", "project"]],
-    ];
-    for (const [what, args] of steps) {
+    const steps = pluginInstallSteps(ORCHID_PLUGIN);
+    const failed = steps.findIndex((step) => {
+      const args = commandArgs(step).slice(1);
       const r = o.shell.run(claude, args, o.root);
-      if (r.code !== 0 && !/already/i.test(`${r.stdout}${r.stderr}`)) {
-        o.out(`Could not add the ${what} (${(r.stderr || r.stdout).trim().split(LINE_BREAK)[0]}). Run it yourself: claude ${args.join(" ")}`);
-        break;
-      }
-    }
-    o.out(`Plugin ${ORCHID_PLUGIN} is installed for this project.`);
+      if (r.code === 0 || /already/i.test(`${r.stdout}${r.stderr}`)) return false;
+      o.out(`Could not ${args[1] === "marketplace" ? "add the marketplace" : "install the plugin"} (${(r.stderr || r.stdout).trim().split(LINE_BREAK)[0]}). Run these yourself, in order:`);
+      return true;
+    });
+    if (failed < 0) o.out(`Plugin ${ORCHID_PLUGIN} is installed for this project.`);
+    else for (const step of steps.slice(failed)) o.out(`  ${ownerCommand(step)}`);
   }
 
   // Discord, optional.

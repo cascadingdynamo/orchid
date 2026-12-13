@@ -8,7 +8,7 @@ import { renderStateMarkdown } from "../ledger/state.js";
 import { roadmapRefs } from "../ledger/context.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { landsLocally } from "../streams/merge.js";
-import { HOURS, idleState, idleStatus, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
+import { HOURS, idleLiftText, idleState, idleStatus, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
 import { listGoals } from "../direction/goals.js";
 import { awaitedIntents, getIntent, intentTag, openSections, type IntentKind } from "../direction/intent.js";
 import { ownerAnswered, supervision } from "../authority/index.js";
@@ -210,7 +210,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
     "  from you proposes the next goal to them. Orchid drafts each planned task's plan from",
     "  the roadmap; when `next` says to plan a task, check the draft, delete its draft line, and mark it ready:",
     `  \`${cmd} task ready <id>\` needs .orchid/plans/<id>.md`,
-    "  (Scope, Risk, Test plan, Files). Its Done when lines are fixed at ready: a worker can't change them; to change one, move the task",
+    "  (Scope, Risk, Test plan, Files, and each Done when item as a bullet under `## Done when`). Its Done when lines are fixed at ready: a worker can't change them; to change one, move the task",
     "  back to planned, edit the plan, and ready it again. A worker is spawned only for a ready task whose dependencies are done;",
     `  \`${cmd} task done <id>\` needs a passing \`${cmd} run\` on the task branch's head commit from a clean tree.`,
     "- Say how far work has got with three words, never a bare \"done\": built (on its branch, checks pass), landed (on the",
@@ -288,16 +288,16 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
   }
   if (config.roleNote) parts.push("", config.roleNote);
   const idle = idleState(project.ledger);
-  if (idle?.by === ROADMAP_DONE) parts.push("", "## Orchid is in Maintenance: the roadmap is done", "", `Since ${idle.since}. ${roadmapDoneBrief(cmd)}`);
+  if (idle?.by === ROADMAP_DONE) parts.push("", "## Orchid is in Maintenance: the roadmap is done", "", `Since ${idle.since}. ${roadmapDoneBrief(cmd, options.discord)}`);
   else if (idle) {
     const until = idle.by === HOURS ? idleStatus(project.ledger, config).untilText : undefined;
     parts.push(
       "",
       idle.by === HOURS ? "## Orchid is idle outside working hours" : "## Orchid is idle",
       "",
-      `${idle.by === HOURS ? `Since ${idle.since}, until working hours start${until ? ` at ${until}` : ""}, or the owner resumes.` : `Turned on by ${idle.by} at ${idle.since}.`} Answer the owner as usual; start no development. Orchid refuses new`,
+      `${idle.by === HOURS ? `Since ${idle.since}, until working hours start${until ? ` at ${until}` : ""}, or ${idleLiftText(options.discord, cmd)}.` : `Turned on by ${idle.by} at ${idle.since}.`} Answer the owner as usual; start no development. Orchid refuses new`,
       "streams, workers and task starts, and holds landing, releases, sweeps and scheduled development jobs; running work",
-      `finishes. Once the owner's intent to act is clear, file what they ask for with \`${cmd} task add --serves request:<link>\` (it goes to the inbox) and say it waits for resume.`,
+      `finishes. Once the owner's intent to act is clear, file what they ask for with \`${cmd} task add --serves request:<link>\` (it goes to the inbox) and say it waits until ${idleLiftText(options.discord, cmd)}.`,
     );
   }
 
@@ -402,9 +402,9 @@ export function firstPlanSection(ledger: Ledger, cmd: string, openSections: numb
     const q = awaited.find((x) => x.agent_id === intentTag(kind) && ownerAnswered(x));
     return q ? `answered (question #${q.id}), Orchid applies it shortly` : undefined;
   };
-  lines.push(`- Purpose: ${purpose ? purpose.sentence : (pending("purpose") ?? "not set yet")}.`);
-  lines.push(`- The owner's answer about the next release: ${release ? release.text : (pending("release") ?? "not given yet")}.`);
-  if (out) lines.push(`- Out of scope (plan no work for it): ${out.text}.`);
+  lines.push(`- Purpose: ${purpose ? purpose.sentence : (pending("purpose") ?? "not set yet")}`);
+  lines.push(`- The owner's answer about the next release: ${release ? release.text : (pending("release") ?? "not given yet")}`);
+  if (out) lines.push(`- Out of scope (plan no work for it): ${out.text}`);
   else {
     const given = pending("out-of-scope");
     if (given) lines.push(`- Out of scope: ${given}, and it shows here then.`);

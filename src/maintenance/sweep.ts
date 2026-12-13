@@ -120,7 +120,7 @@ export function fileFindings(ledger: Ledger, candidates: Candidate[]): { added: 
     const owner = streams.find((s) => s.id === c.area || (s.owned_paths.length && ownsPath(s.owned_paths, `${c.area}/x`)));
     const task = addFoundTask(
       ledger,
-      { id, title: `${c.title}. Cost: ${c.cost}. Benefit: ${c.benefit} (${c.why}).`.slice(0, 300), lane: MAINTENANCE_LANE, ...(owner ? { stream_id: owner.id } : {}) },
+      { id, title: `${c.title.replace(/\s*[\r\n]+\s*/g, " ")} (cost: ${c.cost}; benefit: ${c.benefit}; ${c.why})`.slice(0, 300), lane: MAINTENANCE_LANE, ...(owner ? { stream_id: owner.id } : {}) },
       { kind: "bug", ref: `bug#${bugId}`, observed: c.why },
     );
     ledger.setSetting(`sweep:${c.key}`, id);

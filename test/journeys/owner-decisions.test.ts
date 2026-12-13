@@ -125,7 +125,7 @@ describe("every question kind, answered from every interface, reaches the orches
           else await o.client.deliver({ authorId: ME, channelId: "c-inbox", replyToId: card, content: kind === "confirm" ? "yes" : kind === "confirm, no" ? "no" : c.typed });
         }
       }
-      await o.heardOnce(...asked.map(({ c, q }) => `answered question #${q.id} ("${c.ask.text as string}"): ${how === "card" ? c.says : c.typed}`));
+      await o.heardOnce(...asked.map(({ c, q }) => `answered question #${q.id} ("${c.ask.text as string}"): "${how === "card" ? c.says : c.typed}`));
       // A command run from its card is told once, as its result.
       expect(o.heard("promoted task")).toBe(0);
     });

@@ -3,6 +3,9 @@ import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import os from "node:os";
 import path from "node:path";
 import { LINE_BREAK, readText } from "../text/lines.js";
+import { pluginInstallCommands, visibleText } from "../plugin/plugin.js";
+import { samePlace } from "../authority/real-path.js";
+import { orchidRoot } from "../update/update.js";
 
 /**
  * Every skill Orchid's agents can use, by where it comes from: Orchid's plugin, the project
@@ -42,6 +45,8 @@ export interface SkillsReport {
   missing: string[];
   /** The session whose own list this is; unset when it is read from disk. */
   from?: { session: string; at: string };
+  /** The running Orchid checkout, when settings.local.json makes it the marketplace; unset means the GitHub repo. */
+  orchidMarketplace?: string;
 }
 
 /**
@@ -201,6 +206,22 @@ function skillsOff(root: string, claudeDir: string): Set<string> {
   return off;
 }
 
+/**
+ * Orchid's own checkout as the marketplace to print, when settings.local.json names this running
+ * checkout (what `orchid init --plugin-source local` writes); otherwise unset, meaning the GitHub repo.
+ * Project files never choose the printed command (#566): a cloned repo's settings could name a
+ * shell-injecting path or another repo, so any other value is ignored and only our own path is printed.
+ */
+function orchidMarketplace(root: string): string | undefined {
+  const source = (readJson(path.join(root, ".claude", "settings.local.json"))?.extraKnownMarketplaces as Record<string, { source?: Record<string, unknown> }> | undefined)?.orchid?.source;
+  const own = orchidRoot();
+  try {
+    return source?.source === "directory" && typeof source.path === "string" && samePlace(source.path, own) ? own : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function enabledIn(root: string, home: string, claudeDir = path.join(home, ".claude")): Map<string, string[]> {
   const out = new Map<string, string[]>();
   const sources = settingsFiles(root, claudeDir);
@@ -246,7 +267,8 @@ export function listSkills(options: SkillsOptions): SkillsReport {
     plugins,
     missing: plugins.filter((p) => p.required && !(p.installed && p.enabled)).map((p) => p.id),
   };
-  const report = options.loaded ? fromSession(disk, options.loaded, required) : disk;
+  const marketplace = orchidMarketplace(options.root);
+  const report = { ...(options.loaded ? fromSession(disk, options.loaded, required) : disk), ...(marketplace ? { orchidMarketplace: marketplace } : {}) };
   const filter = options.filter?.toLowerCase();
   return filter ? { ...report, skills: report.skills.filter((s) => s.name.toLowerCase().includes(filter) || (s.plugin ?? "").toLowerCase().includes(filter)) } : report;
 }
@@ -362,10 +384,10 @@ export function formatSkills(report: SkillsReport): string {
   if (!report.plugins.length) lines.push("  none");
   for (const p of report.plugins) {
     const state = p.loaded ? "loaded" : p.enabled ? (p.installed ? (p.loaded === false ? "enabled, not loaded" : "enabled") : "enabled, not installed") : p.installed ? "installed, off" : "not installed";
-    lines.push(`  ${p.id}: ${state}${p.required ? " (required)" : ""}`);
+    lines.push(`  ${visibleText(p.id)}: ${state}${p.required ? " (required)" : ""}`);
   }
   if (report.missing.length) {
-    lines.push("", `Missing required plugins: ${report.missing.join(", ")}. Install with: claude plugin install <name@marketplace> --scope project`);
+    lines.push("", `Missing required plugins: ${report.missing.map(visibleText).join(", ")}. Install them by running these, in order:`, ...pluginInstallCommands(report.missing, report.orchidMarketplace).map((c) => `  ${c}`));
   }
   return lines.join("\n");
 }
