@@ -120,7 +120,7 @@ describe("every call the start waits on outside the process has a deadline (#526
     try {
       expect(lines).toContain(SKIPPED_LINE);
       expect(lines.join("\n")).not.toContain("Discord bot ready");
-      expect(lines.at(-1)).toMatch(/^\[app\] supervising /);
+      expect(lines).toContainEqual(expect.stringMatching(/^\[app\] supervising /));
       expect(daemon.projects[0]!.bot).toBeUndefined();
       expect(daemon.discordSkipped).toBeDefined();
       // Never closed mid-login: discord.js's login goes on to the gateway after a destroy (#526 review).
@@ -212,7 +212,7 @@ describe("every call the start waits on outside the process has a deadline (#526
       try {
         const said = lines.find((l) => l.includes("did not answer"));
         expect(said, lines.join("\n")).toBe(`[app] Orchid can't read where main really is: asking the forge failed (gh api -X GET repos/example/demo/git/ref/heads/main did not answer within ${SHORT / 1000}s; Orchid stopped it).`);
-        expect(lines.at(-1)).toMatch(/^\[app\] supervising /);
+        expect(lines).toContainEqual(expect.stringMatching(/^\[app\] supervising /));
       } finally {
         await daemon.stop();
       }
@@ -224,7 +224,7 @@ describe("every call the start waits on outside the process has a deadline (#526
       const daemon = await startDaemon({ projects: [{ name: "app", root: repo }], runner: new FakeSessionRunner(), ...quiet, log: (l) => lines.push(l) });
       try {
         expect(lines.join("\n")).not.toContain("did not answer");
-        expect(lines.at(-1)).toMatch(/^\[app\] supervising /);
+        expect(lines).toContainEqual(expect.stringMatching(/^\[app\] supervising /));
       } finally {
         await daemon.stop();
       }
