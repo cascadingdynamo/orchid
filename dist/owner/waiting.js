@@ -5,9 +5,12 @@ import path from "node:path";
 import { joinStamps, resolveGitDirs, StampCache, stampPaths } from "../fs/stamp-cache.js";
 import { CI_PATHS, prRequired } from "../streams/merge.js";
 import { awaitingMerge } from "../streams/next.js";
+import { LAND_APPROVED_PREFIX } from "../streams/local-land.js";
+import { isSpikeStream } from "../streams/spike.js";
 import { LINE_BREAK } from "../text/lines.js";
 /** Discord's markers, kept in the ledger's settings (src/discord/control.ts). */
 export const SETTING_REMINDED = (id) => `remind:${id}`;
+/** Discord's post about a finished stream: one to react ✅ to has a `react:<id>` shortcut, else it says why it can't be merged yet. */
 export const SETTING_MERGE_POST = (stream) => `merge-wait:${stream}`;
 const firstLine = (s) => s.split(LINE_BREAK)[0].trim();
 /** A question that runs or applies something once answered. */
@@ -15,14 +18,16 @@ function isApproval(q) {
     return q.kind === "action" || q.agent_id === TERMINAL_ASKER || !!q.subject?.startsWith("piece:");
 }
 /**
- * prRequired's answer, kept while the repository's git config and its CI files are unchanged
+ * Whether the owner lands finished streams (landsLocally: the owner's ✅ merges into local main), not
+ * Orchid through a PR or the orchestrator by hand: the same decision Discord's merge post makes
+ * (src/discord/control.ts offerMerges). prRequired's part of it is kept while the repository's git config and its CI files are unchanged
  * (src/fs/stamp-cache.ts): it runs git, and the daemon and Discord read this every few seconds (#539).
  * shortcut: a remote defined in an [include]d file, config.worktree or the global or system config
  * is not stamped, so adding one there shows only once .git/config or a CI path changes; stamp those
  * files too if a project ever defines its remote there.
  */
-const landing = new StampCache("whether streams land through PRs");
-function landsThroughPrs(root, config) {
+const landing = new StampCache("whether the owner lands finished streams");
+function ownerLands(root, config) {
     const key = JSON.stringify([root, config.merge?.requirePr, remoteOf(config), config.github?.repo, config.forge]);
     const dirs = resolveGitDirs(root);
     const stamp = () => (dirs ? joinStamps(stampPaths([path.join(dirs.common, "config"), ...CI_PATHS.map((p) => path.join(root, p))])) : undefined);
@@ -32,10 +37,11 @@ function landsThroughPrs(root, config) {
         return landing.get(key, stamp, () => {
             const r = prRequired(root, config);
             if (r.unsure) {
-                guess = r.on;
+                guess = false;
                 throw UNSURE;
             }
-            return r.on;
+            // landsLocally, with prRequired's answer read once.
+            return !r.on && (config.merge?.requirePr === false || !(config.github?.repo || config.forge));
         });
     }
     catch (err) {
@@ -72,11 +78,14 @@ export function waitingOnOwner(src, now = Date.now()) {
             task: task ? { id: task.id, title: task.title, lane: task.lane, severity: task.severity } : undefined,
         });
     }
-    // Where streams land through PRs, Orchid merges them itself (src/streams/land.ts): nothing to ask.
-    // Asked only once a stream waits, and kept while git config and CI files are unchanged (landsThroughPrs), since prRequired reads git and the daemon and Discord read this every few seconds (#539).
-    const finished = ledger.listStreams().filter((s) => awaitingMerge(ledger, s));
-    const landsItself = finished.length > 0 && src.root !== undefined && src.config !== undefined && landsThroughPrs(src.root, src.config);
-    for (const s of landsItself ? [] : finished) {
+    // Only the streams the owner lands, the ones Discord offers a merge for (offerMerges): Orchid merges
+    // PRs itself, the orchestrator merges a PR with no CI, a spike never lands, and an approved one is landing.
+    // Asked only once a stream waits, and kept while git config and CI files are unchanged (ownerLands), since prRequired reads git and the daemon and Discord read this every few seconds (#539).
+    const finished = ledger
+        .listStreams()
+        .filter((s) => awaitingMerge(ledger, s) && !isSpikeStream(ledger, s) && ledger.streamTasks(s.id).some((t) => t.status === "done") && !ledger.getSetting(`${LAND_APPROVED_PREFIX}${s.id}`));
+    const ownersToLand = finished.length > 0 && (src.root === undefined || src.config === undefined || ownerLands(src.root, src.config));
+    for (const s of ownersToLand ? finished : []) {
         const post = ledger.getSetting(SETTING_MERGE_POST(s.id)) ?? undefined;
         entries.push({ key: `merge:${s.id}`, kind: "merge", critical: false, title: `Merge ${s.display_name}?`, from: s.display_name, since: s.updated_at, overdue: false, stream: { id: s.id, name: s.display_name, post } });
     }

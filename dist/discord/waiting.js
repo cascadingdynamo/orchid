@@ -44,15 +44,21 @@ export function waitingItems(entries, ledger, links, inboxId, orchestratorId) {
         if (e.kind === "merge" && e.stream) {
             const post = ledger.getSetting(SETTING_MERGE_POST(e.stream.id));
             const unblocks = "its slot, and streams that wait for it";
-            if (post)
+            // A post with a ✅ shortcut is one to react to; any other says why Orchid can't merge it yet.
+            if (post && ledger.getSetting(`react:${post}`))
                 return [{ key: e.key, action: `React ✅ to merge **${e.stream.name}**`, where: links.message("post", orchestratorId, post), unblocks, overdue: false, since: e.since }];
-            return [{ key: e.key, action: `Merge **${e.stream.name}**: its post to react to comes next`, where: links.message("#orchestrator", orchestratorId, undefined), unblocks, overdue: false, since: e.since }];
+            if (post)
+                return [{ key: e.key, action: `Merge **${e.stream.name}**: see its post`, where: links.message("post", orchestratorId, post), unblocks, overdue: false, since: e.since }];
+            return [{ key: e.key, action: `Merge **${e.stream.name}**: waiting for its post`, where: "#orchestrator", unblocks, overdue: false, since: e.since }];
         }
         if (e.kind === "blocked" && e.task) {
             const task = ledger.getTask(e.task.id);
             const worker = (task?.stream_id ? ledger.streamAgents(task.stream_id) : []).filter((a) => a.task_id === e.task.id && a.role === "worker").at(-1);
-            const thread = ledger.getSetting(`forum:${e.task.id}`);
-            return [{ key: e.key, action: `**${e.task.title}** (${e.task.id}) is blocked${worker ? blockedReason(worker) : ""}. The orchestrator clears it, or asks you here`, where: thread ? links.thread("its post", thread) : "#orchestrator", overdue: false, since: e.since }];
+            // A stream's task is discussed in the stream's thread; a task's own post moved there is archived.
+            const streamThread = task?.stream_id ? ledger.getSetting(`forum:stream:${task.stream_id}`) : undefined;
+            const own = ledger.getSetting(`forum:${e.task.id}:moved`) ? undefined : ledger.getSetting(`forum:${e.task.id}`);
+            const where = streamThread ? links.thread("its stream's thread", streamThread) : own ? links.thread("its post", own) : "#orchestrator";
+            return [{ key: e.key, action: `**${e.task.title}** (${e.task.id}) is blocked${worker ? blockedReason(worker) : ""}. The orchestrator clears it, or asks you here`, where, overdue: false, since: e.since }];
         }
         return [];
     });

@@ -36,8 +36,9 @@ boundaries, without waiting for formal wording.
 
 One message pinned in #inbox lists only what blocks on you right now: the exact action (Approve or
 reject, Pick one, Press **Open web over the cap**...), what it unblocks, and a link to the
-question. It also lists finished streams waiting for your merge (with the post to react to, once
-it is up) and blocked tasks the orchestrator has not asked about yet. Its count is the one the
+question. It also lists finished streams waiting for your merge, only those you land (on local
+main, by ✅; not ones Orchid or the orchestrator merges through a PR), linking their post once it
+is up, and blocked tasks the orchestrator has not asked about yet, linking the stream's thread. Its count is the one the
 bot's status, the board and `/orchid status` give. It is edited in place, never reposted, and says
 "Nothing needs you right now" when nothing does. The bot's status shows the count ("2 waiting on
 you") beside what Orchid is doing ("Working", "Paused", "Usage limit until 14:00 UTC"). Once a question has waited `questionReminderMinutes` while the
