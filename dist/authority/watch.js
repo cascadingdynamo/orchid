@@ -517,10 +517,13 @@ export class OwnerWatch {
             catch {
                 // Deleted: now is as close as Orchid can tell.
             }
-            found.push({ what: `orchid.config.json ${changed.length ? changed.join(", ") : "(unreadable)"}`, at: when });
+            const edit = { what: `orchid.config.json ${changed.length ? changed.join(", ") : "(unreadable)"}`, at: when };
+            found.push(edit);
             const restored = withOwnerKeys(config ?? base.config, base.config);
-            if (this.putBack(this.configFile, JSON.stringify(restored, null, 2) + "\n", found, at))
+            if (this.putBack(this.configFile, JSON.stringify(restored, null, 2) + "\n", found, at)) {
                 next.config = restored;
+                edit.restoredConfig = true;
+            }
             else
                 next.config = base.config;
         }
