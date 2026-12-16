@@ -119,7 +119,10 @@ describe("which checks run on a head", () => {
     const plan = planCi(policy, { event: "push" });
     const sharded = policy.test.filter((t) => t.shards > 1);
     expect(plan.parts).toEqual(sharded.map((t) => ({ os: t.os, node: t.node, shards: t.shards })));
-    for (const t of sharded) expect(plan.test.filter((x) => x.os === t.os && x.node === t.node).map((x) => x.shard)).toEqual(Array.from({ length: t.shards }, (_, i) => i + 1));
+    for (const t of sharded) {
+      const parts = plan.test.filter((x) => x.os === t.os && x.node === t.node);
+      expect(parts).toEqual(Array.from({ length: t.shards }, (_, i) => ({ ...t, shard: i + 1 })));
+    }
   });
 
   it("nothing in the planner names an operating system or a job: cost and relevance are the project's file", () => {

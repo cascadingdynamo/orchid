@@ -27,8 +27,8 @@ fails with its numbers and what to do (on CI it is a warning), so a slow test is
 before it times out on a busier machine. Tests that run
 many git and node processes slow down when the machine is busy, so the suite starts one worker per
 core free when it starts (at least a quarter of the cores; `--maxWorkers` overrides it). On CI each
-job also fails when it uses more than 75% of its `timeout-minutes`, and Windows runs the suite in
-three parts.
+job also fails when it uses more than 75% of its `timeout-minutes`. Windows runs the suite in
+four parts on Node 22 and three on Node 24 and 26. macOS runs three parts per Node version.
 
 1. **Discord (phases 1 and 5).** Run `orchid setup --discord` (see [Discord](discord.md)),
    then `orchid supervise`, and try every slash command, a question button, and a task post.
