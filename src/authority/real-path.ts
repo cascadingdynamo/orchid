@@ -87,6 +87,22 @@ function kindOf(p: string): Kind {
   return k;
 }
 
+/** A failed lookup cannot establish that a word is link-free (#678). */
+export function mayBeLink(file: string): boolean {
+  const k = kindOf(file);
+  return "error" in k ? k.error !== "ENOENT" : k.type === "link";
+}
+
+/** Both the hook and the supervisor must give a verdict even if a path check throws (#678).
+ * Never echo an exception message here: it can contain the entire input word. */
+export function checkedDecision<T>(decide: () => T, deny: (reason: string) => T): T {
+  try {
+    return oneLook(decide);
+  } catch {
+    return deny("Orchid could not finish checking this request. Check the path lengths, permissions and links before trying again.");
+  }
+}
+
 /** readlink of `p`, once per decision; throws as readlinkSync does. */
 function readLink(p: string): string {
   return once(look?.text, p, () => readlinkSync(p));

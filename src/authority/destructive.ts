@@ -10,7 +10,7 @@ import { UNKNOWN, walkCommands } from "../shell/walk.js";
 import { namedCauses } from "../shell/advice.js";
 import { holdsNoWork, inSessionTmp, lineTargets, sourceOf, writeTarget, type LineTargets } from "../shell/write-target.js";
 import { gitSubcommand, parseGitArgs } from "./git-args.js";
-import { tryReal } from "./real-path.js";
+import { checkedDecision, tryReal } from "./real-path.js";
 import { LINE_BREAK } from "../text/lines.js";
 import { localPathWords } from "./remote.js";
 
@@ -457,6 +457,10 @@ function gitVerdicts(all: string[], dir0: string, scope: DestructiveScope, sourc
  * (tracked files of the main checkout), or undefined when it loses nothing.
  */
 export function destructiveCommand(command: string, scope: DestructiveScope): DestructiveVerdict | undefined {
+  return checkedDecision(() => destructiveDecision(command, scope), refuse);
+}
+
+function destructiveDecision(command: string, scope: DestructiveScope): DestructiveVerdict | undefined {
   const start = scope.cwd ?? scope.worktree ?? scope.root;
   const found: DestructiveVerdict[] = [];
   let moved = false;

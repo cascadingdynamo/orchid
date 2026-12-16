@@ -1,6 +1,6 @@
 import { redactSecrets } from "../ledger/redact.js";
 import { existsSync } from "node:fs";
-import { linksUnder, linkText, oneLook, PROCESS_WHY, processPath, spellings, standardStream, tryReal, within } from "../authority/real-path.js";
+import { checkedDecision, linksUnder, linkText, PROCESS_WHY, processPath, spellings, standardStream, tryReal, within } from "../authority/real-path.js";
 import { foundFolderWord, handed, programWrites, runnerCommands, sedReads } from "../authority/writes.js";
 import { globBase, LineDisk, STEADY } from "../authority/line-disk.js";
 import { agentCacheDir, agentReach, expandHome, projectWritable, READ_TOOLS, readToolProcessProblem } from "../authority/sandbox.js";
@@ -131,6 +131,9 @@ function commandProblem(words, piped, scope, sources) {
  * `cd` moves where later relative redirects land. Shell Orchid cannot read fails closed.
  */
 export function judgeBash(command, scope, worker = true) {
+    return checkedDecision(() => checkBashLine(command, scope, worker), problem => ({ ok: false, problem }));
+}
+function checkBashLine(command, scope, worker) {
     const parsed = parseShell(command);
     if (!parsed.ok)
         return { ok: false, problem: PARSE_PROBLEM.syntax(parsed.error) };
@@ -1034,7 +1037,7 @@ const overReason = (shown, kind, what = readable(shown)) => kind === "braces"
     : `Orchid denied this: the glob ${what} matches more than ${MATCH_CAP} entries (or reads more than ${DIR_CAP} folders, or one Orchid cannot list); name the folder or use the Grep/Glob tool.`;
 export function decidePermission(tool, input, context, config) {
     // One look at the disk for the whole decision (real-path.ts oneLook, #442).
-    return oneLook(() => decision(tool, input, context, config));
+    return checkedDecision(() => decision(tool, input, context, config), reason => ({ allow: false, reason }));
 }
 function decision(tool, input, context, config) {
     const worker = Boolean(context.agentId);
