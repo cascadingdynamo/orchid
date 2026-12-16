@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import path from "node:path";
 import { promisify } from "node:util";
 import { GITHUB_LOGIN_VARS, GITHUB_TOKEN_VAR, orchidEnvFile, readEnvFile } from "../setup/env.js";
@@ -6,6 +6,8 @@ import { LINE_BREAK } from "../text/lines.js";
 import { urlAccepted } from "../git/remote-url.js";
 import { parseGitArgs } from "../authority/git-args.js";
 import { programPath } from "../fs/program.js";
+import { noAnswer } from "../process/deadline.js";
+import { ownGroup, stopLeftovers } from "../shell/process-tree.js";
 
 /**
  * The one way Orchid reaches its forge (issue #80): every gh, glab and tea Orchid runs goes through
@@ -48,6 +50,69 @@ const exec = promisify(execFile);
 
 // By its absolute path (src/fs/program.ts): never a gh found in the folder it runs in (#237).
 export const execRunner: CliRunner = async (bin, args) => (await exec(programPath(bin), args, { maxBuffer: 20 * 1024 * 1024, env: forgeEnv(bin) })).stdout;
+
+/**
+ * execRunner with a deadline (#526): a CLI that has not answered in `ms` is stopped with SIGKILL
+ * (a stuck one may ignore SIGTERM) and the call fails with plain words naming it. What it started
+ * goes too (src/shell/process-tree.ts), as with git: on POSIX with no terminal it runs in a process
+ * group of its own, stopped whole; in a terminal it stays in Orchid's group, so a Ctrl+C reaches it
+ * (a background pass's gh would otherwise hold the stop until its deadline), and what it started is
+ * not waited for; on Windows its descendants are found and stopped. The start path's forge calls
+ * (startDeadlineMs) and the background passes' (passDeadlineMs, #686) run through this, so a
+ * stalled network or a stuck gh never holds the start, nor stops a pass for good.
+ */
+export const timedRunner =
+  (ms: number): CliRunner =>
+  (bin, args) =>
+    new Promise((resolve, reject) => {
+      // spawn, not execFile: execFile drops `detached`, so it can't give the CLI a group of its own.
+      const group = ownGroup();
+      const startedAt = Date.now();
+      const child = spawn(programPath(bin), args, { env: forgeEnv(bin), detached: group, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+      const out: Buffer[] = [];
+      const err: Buffer[] = [];
+      let size = 0;
+      let stopped: string | undefined;
+      const closePipes = () => {
+        const left = stopLeftovers(child.pid, startedAt, group);
+        if (!left.gone) stopped = `${stopped} (${left.note})`;
+        // A child left running may hold the output open: the call answers now, not when it ends.
+        child.stdout.destroy();
+        child.stderr.destroy();
+      };
+      const stop = (why: string) => {
+        if (stopped) return;
+        stopped = why;
+        // A wrapper may already have exited while a descendant holds its output open. In
+        // that case there is no second exit event to wait for. Otherwise reap it first so
+        // stopLeftovers can check that the whole group is gone.
+        if (child.exitCode !== null || child.signalCode !== null) return closePipes();
+        child.once("exit", closePipes);
+        child.kill("SIGKILL");
+      };
+      const timer = setTimeout(() => stop(`${noAnswer(`${path.basename(bin)} ${args.join(" ")}`, ms)}; Orchid stopped it`), ms);
+      const take = (into: Buffer[]) => (d: Buffer) => {
+        if (stopped) return;
+        into.push(d);
+        size += d.length;
+        if (size > 20 * 1024 * 1024) stop(`${path.basename(bin)} ${args.join(" ")} wrote more than 20 MB; Orchid stopped it`);
+      };
+      child.stdout.on("data", take(out));
+      child.stderr.on("data", take(err));
+      child.on("error", (e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
+      child.on("close", (code, signal) => {
+        clearTimeout(timer);
+        const stdout = Buffer.concat(out).toString("utf8");
+        const stderr = Buffer.concat(err).toString("utf8");
+        if (stopped) return reject(new Error(stopped));
+        if (code === 0) return resolve(stdout);
+        // The shape execFile's error has, which callers read (stderr for a 404).
+        reject(Object.assign(new Error(`Command failed: ${bin} ${args.join(" ")}\n${stderr}`), { code, signal, stdout, stderr }));
+      });
+    });
 
 /** A synchronous runner, as `orchid doctor`'s Shell (src/update/update.ts) is. */
 export interface SyncRunner {

@@ -42,6 +42,14 @@ orchid supervise --no-discord       # terminal only
 orchid supervise --dashboard 7420   # plus the status page on 127.0.0.1:7420 (docs/guide/dashboard.md)
 ```
 
+If Discord does not finish logging in within 30 seconds, Orchid starts without it, as with
+`--no-discord`, and says so in the terminal, by ntfy push when `NTFY_URL` is set, and in
+`orchid status` while it runs; stop it and start it again (`orchid supervise`) to try Discord again. A forge CLI (`gh`)
+that does not answer at start within 30 seconds is stopped the same way: Orchid starts, with main
+not yet verified, and says which command did not answer. After the start, a `gh` call in the issue sync, the land
+pass, releases or branch upkeep gets 5 minutes: past that it is stopped, the pass says which command
+did not answer, and the next pass tries again.
+
 Run it on a machine that stays awake. The supervisor answers the orchestrator's permission
 requests itself (see `orchestratorBash`, `workerBash` and `allowedTools` in
 `orchid.config.json`, and [Agent commands](operations.md#agent-commands)), so the project

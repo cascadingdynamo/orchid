@@ -92,16 +92,16 @@ export interface RecordOptions {
 }
 
 /** The options a real sync uses: ROADMAP.md's text, and the configured board (if any). */
-export function recordOptions(root: string, config: OrchidConfig, board?: ProjectBoard): RecordOptions {
+export function recordOptions(root: string, config: OrchidConfig, board?: ProjectBoard, run?: CliRunner): RecordOptions {
   const file = roadmapPath(root, config);
   const roadmap = existsSync(file) ? readText(file) : undefined;
   const project = config.github?.project;
   // The Projects board is GitHub's; on GitLab and Gitea it is off (projectForge says why).
-  const forge = projectForge(root, config);
+  const forge = projectForge(root, config, run);
   const onGitHub = (forge?.kind ?? "github") === "github";
   return {
     roadmap,
-    board: board ?? (project && onGitHub ? new GhProjectBoard(project.owner, project.number) : undefined),
+    board: board ?? (project && onGitHub ? new GhProjectBoard(project.owner, project.number, "gh", run) : undefined),
     probe: gitWorkProbe(root, remoteOf(config), baseOf(config)),
     links: forge?.links,
     ci: forge?.ci(),

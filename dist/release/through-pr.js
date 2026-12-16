@@ -5,6 +5,7 @@ import { baseOf, ciNotGreen, remoteOf, syncBase } from "../streams/merge.js";
 import { verifiedBase } from "../authority/real-base.js";
 import { shellGit } from "../update/update.js";
 import { settleProposal } from "./propose.js";
+import { publishAdvice } from "./publisher.js";
 import { inReleaseTree } from "./tree.js";
 import { GIT_OUTPUT, LINE_BREAK } from "../text/lines.js";
 const KEY = "release.pending";
@@ -291,7 +292,7 @@ async function tagAndPublish(env, p) {
             url = (await env.publisher.create({ tag: p.tag, name: p.tag, notes: p.notes, prerelease: p.prerelease, target })).url;
         }
         catch (err) {
-            note = ` The forge release could not be created (${err.message.split(LINE_BREAK)[0]}); create it from the tag.`;
+            note = ` ${publishAdvice(p.tag, err)}`;
         }
     }
     p.status = "released";

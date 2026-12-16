@@ -1,3 +1,4 @@
+import { DISCORD_SKIPPED_KEY } from "../process/deadline.js";
 import { apiStatusLines } from "../streams/spend.js";
 import { modelsLine } from "../models/label.js";
 import { modelsInUse } from "../models/record.js";
@@ -520,7 +521,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // Unreadable rows (#299), told to the owner once. --no-reconcile changes nothing, so it leaves them.
       const malformed = opts.reconcile && who().kind === "owner" ? p.ledger.takeMalformedNotes() : [];
       const models = modelsLine(modelsInUse(p.ledger));
-      const notes = [...(models ? [models] : []), ...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...workerStatuses(p.ledger, supervised).map((w) => `${workerLine(w, ago)}.`), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...pressureLines(integrationPressure(p.ledger, loadConfig(p.paths.root))), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
+      // A running daemon that started without Discord because its login did not answer (#526).
+      const skipped = supervised ? p.ledger.getSetting(DISCORD_SKIPPED_KEY) : undefined;
+      const notes = [...(skipped ? [`Orchid is running without Discord: ${skipped}.`] : []), ...(models ? [models] : []), ...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...workerStatuses(p.ledger, supervised).map((w) => `${workerLine(w, ago)}.`), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...pressureLines(integrationPressure(p.ledger, loadConfig(p.paths.root))), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
       deps.out(`State: ${owner.line}\n`);
       if (notes.length) deps.out(notes.join("\n") + "\n");
       deps.out(renderStateMarkdown(snapshot));
@@ -3138,6 +3141,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (server) await (await import("../dashboard-host.js")).closeNow(server);
       await follower?.stop();
       await daemon.stop();
+      // A Discord login given up on may still hold the process open (src/daemon.ts): it ends as a failed start does (src/cli/main.ts).
+      if (daemon.discordSkipped) setTimeout(() => process.exit(hookExit), 1000).unref();
     });
 
   // `list` is question's default, so a mistyped subcommand would land there and read "too many
