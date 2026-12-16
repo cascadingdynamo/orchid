@@ -1,3 +1,4 @@
+import { macOrphans } from "./mac-worker-orphans.js";
 import { createHash } from "node:crypto";
 import { readdirSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -25,10 +26,10 @@ export function processTable(platform = process.platform) {
     }
     if (platform === "darwin") {
         // lstart prints as processStart's `ps -o lstart=` does, in the same fixed environment.
-        const out = runPs(["-ax", "-ww", "-o", "pid=,ppid=,lstart=,command="], { env: { ...PS_ENV } });
+        const out = runPs(["-ax", "-ww", "-o", "pid=,ppid=,uid=,tty=,lstart=,command="], { env: { ...PS_ENV } });
         return out.split(LINE_BREAK).flatMap((line) => {
-            const m = /^\s*(\d+)\s+(\d+)\s+(\w{3} \w{3} [ \d]\d \d\d:\d\d:\d\d \d{4})\s+(.*)$/.exec(line);
-            return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), start: `darwin:${m[3]}`, args: m[4].split(/\s+/) }] : [];
+            const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\w{3} \w{3} [ \d]\d \d\d:\d\d:\d\d \d{4})\s+(.*)$/.exec(line);
+            return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), uid: Number(m[3]), tty: m[4], start: `darwin:${m[5]}`, args: m[6].split(/\s+/) }] : [];
         });
     }
     return undefined;
@@ -150,7 +151,19 @@ export async function stopSessionOrphans(sessions, o = {}) {
                 return undefined;
             break;
         }
-        const fresh = orphanTargets(rows, sessions, process.pid, [...seen.values()]).filter((r) => !seen.has(`${r.pid}:${r.start}`));
+        const known = [...seen.values()];
+        if (!round && o.windows?.length) {
+            try {
+                const mac = macOrphans(rows, o.windows, o.folders);
+                known.push(...mac.roots);
+                sweep.matches = mac.matches;
+            }
+            catch {
+                // Still stop Claude Code and its known descendants when the folder lookup fails.
+                sweep.incomplete = "lsof could not read working folders";
+            }
+        }
+        const fresh = orphanTargets(rows, sessions, process.pid, known).filter((r) => !seen.has(`${r.pid}:${r.start}`));
         if (!fresh.length)
             break;
         for (const r of fresh)

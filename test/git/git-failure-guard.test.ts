@@ -196,6 +196,7 @@ const CHILD_OK: Record<string, string> = {
   "src/ledger/artifact-scan.ts": "Orchid's own artifact scanner, forked",
   "src/maintenance/health.ts": "the POSIX shell for a health command",
   "src/measure/grade.ts": "the graded command and taskkill",
+  "src/process/mac-worker-orphans.ts": "macOS lsof for working folders after a crash. A failed lookup holds affected worker places for retry (#685)",
   "src/setup/private-file.ts": "the OS's permission tools (icacls, whoami)",
   "src/shell/process-tree.ts": "Windows PowerShell (the process list) and taskkill, to stop what a killed git started",
   "src/supervisor/auth.ts": "the agent CLI's `auth status`",

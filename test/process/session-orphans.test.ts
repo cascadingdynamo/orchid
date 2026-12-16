@@ -1,10 +1,11 @@
+import { heldWorkerPlace, holdWorkers, macOrphans } from "../../src/process/mac-worker-orphans.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { recordSession } from "../../src/authority/index.js";
+import { recordSession, worktreesRoot } from "../../src/authority/index.js";
 import { DAEMON_CLAIM } from "../../src/authority/daemon-claim.js";
 import { startDaemon } from "../../src/daemon.js";
 import { processStart } from "../../src/fs/process-holder.js";
@@ -182,6 +183,106 @@ describe("a dead daemon's session processes (#661)", () => {
       await exited;
     }
   });
+
+  it("limits the macOS folder match to launchd jobs in the worker window, excluding terminals and multiplexers", () => {
+    const from = Date.UTC(2026, 11, 16);
+    const place = path.resolve("work", "project");
+    const rows: ProcRow[] = Array.from({ length: 11 }, (_, i) => ({
+      pid: 10 + i, ppid: i === 1 ? 99 : 1, uid: process.getuid?.(), tty: i === 2 ? "ttys001" : "??", args: [],
+      start: "darwin:" + new Date(from + (i === 3 ? -1000 : i === 4 ? 6000 : i === 9 ? 0 : i === 10 ? 5000 : 1000)).toUTCString(),
+    }));
+    const result = macOrphans(rows, [{ place, from: from + 250, until: from + 5250 }], (pids) =>
+      new Map(pids.map((pid) => [pid, { cwd: pid === 15 ? place + "-other" : path.join(place, "sub"), command: pid === 16 ? "tmux: server" : pid === 17 ? "SCREEN" : "sh" }])),
+    );
+    expect(result.roots.map((r) => r.pid)).toEqual([10, 18]);
+    expect(result.matches.map((h) => h.process!.pid)).toEqual([10, 12, 16, 17, 18, 19, 20]);
+  });
+
+  it.skipIf(process.platform !== "darwin")("a job in the worker start second survives, holds the folder across restarts and releases it by leaving", async () => {
+    const place = realpathSync(tempDir());
+    const db = path.join(tempDir(), "orchid.db");
+    const pid = await orphan([], {}, `
+      process.chdir(${JSON.stringify(place)});
+      const fs = require("node:fs");
+      fs.writeFileSync("ready", "");
+      const timer = setInterval(() => {
+        if (fs.existsSync("leave")) {
+          process.chdir("/");
+          clearInterval(timer);
+        }
+      }, 50);
+      setTimeout(() => {}, 60000);
+    `);
+    try {
+      expect(await until(() => existsSync(path.join(place, "ready")))).toBe(true);
+      const row = processTable()!.find((r) => r.pid === pid)!;
+      const at = Date.parse(row.start.slice("darwin:".length) + " UTC");
+      const windows = [{ place, from: at + 500, until: at + 5000 }];
+      const sweep = await stopSessionOrphans([{ session: "old", keyHash: "none" }], { windows, table: () => [row] });
+      const ledger = testLedger(db);
+      expect(holdWorkers(ledger, windows, sweep?.matches).join(" ")).toContain(`pid ${pid}`);
+      ledger.close();
+      const reopened = testLedger(db);
+      expect(heldWorkerPlace(reopened, place)).toContain(`pid ${pid}`);
+      writeFileSync(path.join(place, "leave"), "");
+      expect(await until(() => !heldWorkerPlace(reopened, place))).toBe(true);
+      expect(alive(pid)).toBe(true);
+      reopened.close();
+    } finally {
+      if (alive(pid)) process.kill(pid, "SIGKILL");
+    }
+  });
+
+  it.skipIf(process.platform !== "darwin")(
+    "guard: a restart stops a reparented writer in the crashed worker's folder but leaves outside and older jobs alone (#685)",
+    async () => {
+      const root = tempRepo();
+      const project = { name: "app", root };
+      await (await startDaemon({ projects: [project], runner: new FakeSessionRunner(), pollMs: 0, watchMs: 0, log: () => {} })).stop();
+      const place = path.join(worktreesRoot(root), "worker");
+      const dir = path.join(place, "sub folder");
+      mkdirSync(dir, { recursive: true });
+      const pids: number[] = [];
+      const start = async (cwd: string, body: string) => {
+        const pid = await orphan([], {}, `process.chdir(${JSON.stringify(cwd)}); ${body}`);
+        pids.push(pid);
+        return pid;
+      };
+      try {
+        const older = await start(place, "setTimeout(() => {}, 60000)");
+        await new Promise((r) => setTimeout(r, 1100));
+        const session = randomUUID();
+        const seed = testLedger(path.join(root, ".orchid", "orchid.db"));
+        seed.setSetting(DAEMON_CLAIM, JSON.stringify({ pid: NO_SUCH_PID, host: os.hostname(), start: "", token: "ab12" }));
+        seed.registerAgent({ id: "old", role: "worker", session_id: session, worktree_path: place, status: "running" });
+        seed.logEvent(WORKER_STARTING, { agent: "old", session, place }, "supervisor");
+        recordSession(seed, { session, role: "worker", agent: "old" });
+        seed.close();
+        await new Promise((r) => setTimeout(r, 1100));
+        const loop = 'setInterval(() => require("node:fs").appendFileSync("out.txt", "x"), 50)';
+        const writer = await start(dir, loop);
+        const outside = await start(tempDir(), loop);
+        const out = path.join(dir, "out.txt");
+        expect(await until(() => existsSync(out))).toBe(true);
+        await new Promise((r) => setTimeout(r, 1100));
+        const lines: string[] = [];
+        const daemon = await startDaemon({ projects: [project], runner: new FakeSessionRunner(), pollMs: 0, watchMs: 0, log: (l) => lines.push(l) });
+        try {
+          expect(lines.join("\n")).toContain(`Stopped 1 process(es) the earlier daemon's sessions left running (pid ${writer})`);
+          expect(alive(writer)).toBe(false);
+          expect(alive(outside)).toBe(true);
+          expect(alive(older)).toBe(true);
+          const ledger = daemon.projects[0]!.project.ledger;
+          expect(heldWorkerPlace(ledger, place)).toBeUndefined();
+        } finally {
+          await daemon.stop();
+        }
+      } finally {
+        for (const pid of pids) if (alive(pid)) process.kill(pid, "SIGKILL");
+      }
+    },
+    budget(15_000, "two daemon starts and three reparented jobs separated by macOS start-time ticks"),
+  );
 
   it.skipIf(process.platform === "win32")(
     "guard: a start after the daemon was killed hard stops its worker's and orchestrator's processes before any task is given back or a session starts; another project's, the owner's own and unrelated processes run on",

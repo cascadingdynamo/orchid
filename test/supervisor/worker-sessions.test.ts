@@ -196,7 +196,7 @@ describe("a starting daemon settles the worker rows an earlier daemon left claim
     await settle();
     const row = w.ledger.getAgent("w1")!;
     expect(row).toMatchObject({ status: "running", session_id: expect.any(String) });
-    expect(w.ledger.listEvents({ kind: WORKER_STARTING }).map((e) => e.payload)).toEqual([{ agent: "w1", session: row.session_id }]);
+    expect(w.ledger.listEvents({ kind: WORKER_STARTING }).map((e) => e.payload)).toEqual([{ agent: "w1", session: row.session_id, place: row.worktree_path }]);
     expect(inTransaction).toEqual([true]);
     expect(w.ledger.listEvents({ kind: "worker.started" })).toEqual([]);
   });

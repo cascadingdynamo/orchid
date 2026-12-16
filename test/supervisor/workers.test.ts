@@ -1,5 +1,7 @@
+import { holdWorkers } from "../../src/process/mac-worker-orphans.js";
+import { stopSessionOrphans } from "../../src/process/session-orphans.js";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { sessionCacheDir, worktreesRoot } from "../../src/authority/index.js";
@@ -292,6 +294,28 @@ describe("the worker pool (#106)", () => {
     t.ledger.db.prepare("INSERT INTO agents (id, role, worktree_path, status, started_at, updated_at, kind) VALUES (?, 'worker', ?, 'queued', 'x', 'x', 'implementer')").run("../../..", t.place("c"));
     await expect(t.pool.start({ agent: "../../..", type: "orchid:implementer", prompt: "x" })).rejects.toThrow(/is not a name/);
     expect(t.runner.sessions).toHaveLength(0);
+  });
+
+  it.skipIf(process.platform !== "darwin")("holds the old worktree after a failed macOS folder lookup until a successful sweep", async () => {
+    const t = setup();
+    const windows = [{ place: realpathSync(t.a.worktree_path!), from: Date.now() - 10000, until: Date.now() }];
+    const sweep = (fails: boolean) => stopSessionOrphans([{ session: "old", keyHash: "none" }], {
+      table: () => [],
+      windows,
+      folders: () => {
+        if (fails) throw new Error("timed out");
+        return new Map();
+      },
+    });
+    const failed = await sweep(true);
+    expect(failed?.incomplete).toContain("lsof");
+    holdWorkers(t.ledger, windows, failed?.matches);
+    const req = { agent: "wa", type: "orchid:implementer", prompt: "x" };
+    await expect(t.pool.start(req)).rejects.toThrow(/could not check for leftover processes/);
+    expect(t.runner.sessions).toHaveLength(0);
+    holdWorkers(t.ledger, windows, (await sweep(false))?.matches);
+    await t.pool.start(req);
+    expect(t.runner.current!.options.cwd).toBe(t.a.worktree_path);
   });
 
   it("runs one agent per place: a reviewer pointed at a running worker's clone waits", async () => {
