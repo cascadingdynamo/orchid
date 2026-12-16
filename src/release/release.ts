@@ -4,7 +4,7 @@ import { withViaOrchid } from "../attribution/attribution.js";
 import path from "node:path";
 import { shellGit, type Shell } from "../update/update.js";
 import type { ChangelogConfig, ReleaseConfig, VersionFile } from "./config.js";
-import type { ReleasePublisher } from "./publisher.js";
+import { publishAdvice, type ReleasePublisher } from "./publisher.js";
 import { protectedRejection, type PullRequests } from "../forge/pulls.js";
 import type { ForgeSetting } from "../forge/forge.js";
 import type { Ledger } from "../ledger/ledger.js";
@@ -572,7 +572,7 @@ export async function runRelease(o: RunReleaseOptions): Promise<ReleaseResult> {
       url = (await o.publisher.create({ tag: plan.tag, name: plan.tag, notes: withViaOrchid(plan.notes, { orchid: !!o.viaOrchid }), prerelease: plan.prerelease, target })).url;
       step(`Published ${url}${plan.prerelease ? " (prerelease)" : ""}.`);
     } catch (err) {
-      step(`The tag is pushed, but the GitHub release could not be created (${(err as Error).message.split(LINE_BREAK)[0]}). Create it from the tag on GitHub.`);
+      step(publishAdvice(plan.tag, err));
     }
   }
   return { plan, released: true, steps, url };

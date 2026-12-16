@@ -158,6 +158,22 @@ describe("the release gates", () => {
     expect(publisher.created[0]!.notes).not.toContain("via Orchid");
   });
 
+  it("asks the owner to check for the release first when publication succeeds but its reply times out", async () => {
+    const remote = path.join(tempDir(), "remote.git");
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+    const r = repo();
+    git(r, "remote", "add", "origin", remote);
+    git(r, "push", "-q", "origin", "main");
+    commit(r, "feat: a");
+    const publisher = new FakeReleasePublisher();
+    publisher.errorAfterCreate = new Error("gh timed out");
+    const res = await runRelease({ root: r, config: releaseConfig({}), shell: realShell, now: NOW, repo: "o/n", publisher });
+    expect(res.released).toBe(true);
+    expect(res.steps).toContain("Orchid could not confirm publication (gh timed out). Check the releases page for v0.1.0. If no release exists, create one from that tag.");
+    expect(git(remote, "tag", "--list")).toBe("v0.1.0");
+    expect(publisher.created.map((r) => r.tag)).toEqual(["v0.1.0"]);
+  });
+
   it("ends the release commit and notes with \"via Orchid\" while attribution.orchid is on", async () => {
     const remote = path.join(tempDir(), "remote.git");
     execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
