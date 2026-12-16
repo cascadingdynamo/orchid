@@ -1,3 +1,4 @@
+import { dependencyHold } from "../ledger/review.js";
 import { blobAt, changedFiles, commitAt, mergeBase, REFETCH } from "../git/gate-read.js";
 import type { OrchidConfig } from "../config.js";
 import type { DocArea } from "../docs/docs-config.js";
@@ -102,7 +103,7 @@ const reviewShape = (areas: DocArea[]) => JSON.stringify(areas.filter((a) => a.r
  * closed: when the base, the branch point, the changed files or the base's map can't be read,
  * `problem` says why and `fix` what to do.
  */
-export function criticalAreasTouched(root: string, config: OrchidConfig, headSha: string, baseSha: string): { from?: string; areas: string[]; problem?: string; fix?: string } {
+export function criticalAreasTouched(root: string, config: OrchidConfig, headSha: string, baseSha: string): { from?: string; names?: string[]; areas: string[]; problem?: string; fix?: string } {
   if (!baseSha) return { areas: [], problem: `the forge's head of ${baseOf(config)} is not known`, fix: "Check that Orchid can reach the forge; it tries again on its own." };
   const changed = changedAgainstBase(root, config, headSha, baseSha);
   const { base, from, names } = changed;
@@ -116,7 +117,7 @@ export function criticalAreasTouched(root: string, config: OrchidConfig, headSha
     const after = mapAt(root, headSha);
     if (after.problem || before.problem || reviewShape(before.areas) !== reviewShape(after.areas)) areas.push(`the review fields of ${MAP}`);
   }
-  return { from, areas: [...new Set(areas)] };
+  return { from, names, areas: [...new Set(areas)] };
 }
 
 /**
@@ -226,6 +227,8 @@ export function preMergeHold(ledger: Ledger, root: string, config: OrchidConfig,
     const what = !map.problem && !map.areas.some((a) => a.review === "before-merge") ? "what it changes" : "whether it changes a critical area";
     return { kind: "setup", text: `${label} waits: Orchid can't tell ${what}, because ${touched.problem}. ${touched.fix ?? REFETCH}` };
   }
+  const dependency = dependencyHold(ledger, config, stream, root, pr.baseSha, pr.headSha, touched.names!);
+  if (dependency) return { kind: "findings", text: dependency };
   if (!touched.areas.length) return undefined;
   const list = touched.areas.join(", ");
   const known = preMergeReview(ledger, stream);

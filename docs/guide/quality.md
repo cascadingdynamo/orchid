@@ -34,7 +34,13 @@ with `orchid question ask --about dependency:<package>`. A task whose plan lists
 waiting. At done, the gate compares the dependency names in each manifest the branch changes
 (package.json, requirements*.txt, pyproject.toml, Cargo.toml, go.mod; names only) with the merge
 base and refuses a new one you haven't approved, with advice to ask. Your request saying "use X"
-approves X for the task it serves. It blocks by default.
+approves X for that task unless you declined it. A “no dependencies” brief rules out additions.
+The gate blocks by default and checks the proposed commit again before a PR or local merge.
+
+Start the confirmation with “Add the dependency X?” and follow it with the version, licence,
+maintenance status and cost of writing it by hand. Orchid shows that your answer covers this
+project. For Python use `pypi:markdown-it-py` in the plan, question and `--about dependency:pypi:markdown-it-py`.
+That keeps alternate Python spellings together without changing how npm names compare.
 
 The `regression` gate holds a bug's root-cause task until its branch changes a test, and a
 pre-merge finding's fix task until a test its branch changes names it

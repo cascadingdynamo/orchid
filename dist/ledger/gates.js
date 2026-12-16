@@ -2,7 +2,8 @@ import { isYes, latestOwnerDecision } from "./answers.js";
 import { identityGate } from "../identity/identity.js";
 import { acceptanceGate, approvalTag, planApproval, specGate } from "./spec.js";
 import { dependencyAnswer, reviewGates } from "./review.js";
-import { dependencyTag, plannedDependencies } from "../checks/dependencies.js";
+import { dependencyTag } from "./dependency-question.js";
+import { plannedDependencies } from "../checks/dependencies.js";
 import { selfCheckGate, selfcheckTag, unreadPlanDoneWhen } from "./selfcheck.js";
 import { ownerOverride } from "./override.js";
 import { needsReproduction } from "../streams/verify.js";
@@ -199,11 +200,12 @@ function judgeMove(ctx, task, to, options) {
                 const said = answer(name);
                 if (said.kind === "approved")
                     continue;
-                const why = said.kind === "waiting"
-                    ? `question #${said.question} is waiting`
-                    : said.kind === "declined"
-                        ? `the owner declined it in question #${said.question}: take it out of the plan and do without it`
-                        : `ask once: \`orchid question ask "Add the dependency ${name}? <version range, licence, maintenance status, what writing it by hand would cost>" --type confirm --about ${dependencyTag(name)} --recommend <approve|reject> --why "<one line>"\``;
+                const why = said.kind === "forbidden" ? "the owner asked for no dependencies. Take it out of the plan" :
+                    said.kind === "waiting"
+                        ? `question #${said.question} is waiting`
+                        : said.kind === "declined"
+                            ? `the owner declined it in question #${said.question}: take it out of the plan and do without it`
+                            : `ask once: \`orchid question ask "Add the dependency ${name}? <version range, licence, maintenance status, what writing it by hand would cost>" --type confirm --about ${dependencyTag(name)} --recommend <approve|reject> --why "<one line>"\``;
                 return { ok: false, reason: `${task.id}'s plan adds the dependency ${name}, which the owner hasn't approved (${why}).`, patch, gate: "dependency" };
             }
             // Features, foundations and large tasks carry a spec in the plan.

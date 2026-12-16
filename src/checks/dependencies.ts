@@ -1,3 +1,4 @@
+import { dependencyTag, pyName } from "../ledger/dependency-question.js";
 import path from "node:path";
 import { baseRefs } from "../git/refs.js";
 import { blobAt, changes, mergeBase } from "../git/gate-read.js";
@@ -12,11 +13,6 @@ import { LINE_BREAK } from "../text/lines.js";
  * pyproject.toml, Cargo.toml and go.mod, wherever they sit in the tree.
  */
 
-/** The question subject that records the owner's answer for a package. */
-export const dependencyTag = (name: string) => `dependency:${name}`;
-
-/** Python package names compare case-insensitively, with `-`, `_` and `.` the same (PEP 503). */
-const pyName = (n: string) => n.toLowerCase().replace(/[-_.]+/g, "-");
 const PY_REQUIREMENT = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)/;
 
 function packageJson(text: string): string[] | undefined {
@@ -51,7 +47,7 @@ function tomlSections(text: string): { section: string; line: string }[] {
   let section = "";
   const out: { section: string; line: string }[] = [];
   for (const raw of text.split(LINE_BREAK)) {
-    const line = raw.replace(/\s#.*$/, "").trim();
+    const line = raw.replace(/"(?:\\.|[^"\\])*"|'[^']*'|#.*/g, (part) => part.startsWith("#") ? "" : part).trim();
     const header = /^\[\[?\s*([^\]]+?)\s*\]\]?$/.exec(line);
     if (header) section = header[1]!.replace(/["']/g, "");
     else if (line) out.push({ section, line });
@@ -76,11 +72,17 @@ function pyproject(text: string): string[] {
     const opens = (section === "project" && /^dependencies\s*=\s*\[/.test(line)) || (listSection && /^[^=]+=\s*\[/.test(line));
     if (opens) inList = true;
     if (!inList) continue;
-    for (const m of line.matchAll(/["']([^"']+)["']/g)) {
-      const name = PY_REQUIREMENT.exec(m[1]!)?.[1];
+    const items = opens ? line.slice(line.indexOf("[") + 1) : line;
+    // Quoted extras like "requests[socks]" and inline include-group tables are single tokens.
+    for (const [token] of items.matchAll(/"(?:\\.|[^"\\])*"|'[^']*'|\{[^}]*\}|\]/g)) {
+      if (token === "]") {
+        inList = false;
+        break;
+      }
+      if (token.startsWith("{")) continue;
+      const name = PY_REQUIREMENT.exec(token.slice(1, -1))?.[1];
       if (name) names.add(pyName(name));
     }
-    if (line.includes("]")) inList = false;
   }
   return [...names];
 }
@@ -135,13 +137,17 @@ const isManifest = (file: string) => /^(package\.json|requirements.*\.txt|pyproj
  */
 export function plannedDependencies(planText: string): string[] {
   const section = /^#{1,3}\s+dependencies\s*$([\s\S]*?)(?=^#{1,3}\s|(?![\s\S]))/im.exec(planText)?.[1] ?? "";
-  const names = [...section.matchAll(/^\s*[-*]\s+`?([A-Za-z0-9@][\w@./-]*)`?/gm)].map((m) => m[1]!);
+  const names = [...section.matchAll(/^\s*[-*]\s+`?((?:pypi:)?[A-Za-z0-9@][\w@./-]*)`?/gm)].map((m) => m[1]!);
   return [...new Set(names.filter((n) => !/^none$/i.test(n)))];
 }
 
-/** Whether the owner's own words already approve a package: "use X" or "using X" in the request a task serves. */
-export const requestApproves = (request: string | undefined, name: string) =>
-  !!request && new RegExp(`\\b(use|using)\\s+\`?${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\`?(?![\\w./-])`, "i").test(request);
+/** Infer only a direct instruction in the owner's brief. An example or a negation is no yes. */
+export function requestApproves(request: string | undefined, name: string, python = false): boolean {
+  if (!request || /\b(?:no (?:new )?dependencies|avoid|never|not|without|instead of|don['’]t)\b/i.test(request)) return false;
+  const match = /(?:^|[.!]\s+)(?:please\s+)?use\s+`?([A-Za-z0-9@][\w@./-]*?)`?(?: for [^?.!]+)?(?:[.!]|$)\s*$/i.exec(request.trim());
+  if (!match) return false;
+  return python ? pyName(match[1]!) === pyName(name) : match[1] === name;
+}
 
 export interface DependencyFinding {
   file: string;
@@ -152,23 +158,27 @@ export interface DependencyFinding {
 }
 
 /** What the owner said about a package: approved, declined (with the question), waiting (open question), or never asked. */
-export type DependencyAnswer = { kind: "approved" } | { kind: "declined" | "waiting"; question: number } | { kind: "unasked" };
+export type DependencyAnswer = { kind: "approved" } | { kind: "declined" | "waiting"; question: number } | { kind: "unasked" } | { kind: "forbidden" };
 
 /**
  * Each dependency the branch at `cwd` (its HEAD) adds since it left `base` that the owner hasn't
  * approved. A manifest git can't read, or one at the head that no longer parses, is a finding too:
  * the gate can't tell, so it says so rather than passing (#307).
  */
-export function dependencyFindings(cwd: string, base: string, answer: (name: string) => DependencyAnswer, cmd = "orchid"): DependencyFinding[] {
+export function dependencyFindings(cwd: string, base: string, answer: (name: string, python?: boolean) => DependencyAnswer, cmd = "orchid"): DependencyFinding[] {
   const from = mergeBase(cwd, baseRefs(base));
   if (!from.ok) return [unreadableFinding("Orchid can't tell which dependencies this branch adds", from)];
   if (!from.out) return [];
   const listed = changes(cwd, from.out, "HEAD");
   if (!listed.ok) return [unreadableFinding("Orchid can't tell which dependencies this branch adds", listed)];
+  return manifestFindings(cwd, from.out, "HEAD", listed.out, answer, cmd);
+}
+
+export function manifestFindings(cwd: string, base: string, commit: string, files: string[], answer: (name: string, python?: boolean) => DependencyAnswer, cmd: string): DependencyFinding[] {
   const out: DependencyFinding[] = [];
-  for (const file of listed.out.filter(isManifest)) {
-    const head = blobAt(cwd, "HEAD", file);
-    const was = blobAt(cwd, from.out, file, "base");
+  for (const file of files.filter(isManifest)) {
+    const head = blobAt(cwd, commit, file);
+    const was = blobAt(cwd, base, file, "base");
     if (!head.ok || !was.ok) {
       out.push(unreadableFinding(`Orchid can't read ${file} to see which dependencies it adds`, head.ok ? (was as { why: string; fix: string }) : head));
       continue;
@@ -181,15 +191,18 @@ export function dependencyFindings(cwd: string, base: string, answer: (name: str
     }
     const before = new Set(was.out.kind === "file" ? manifestNames(file, was.out.text) ?? [] : []);
     const lines = head.out.text.split(LINE_BREAK);
+    const python = /^(?:pyproject\.toml|requirements.*\.txt)$/.test(path.posix.basename(file));
     for (const name of new Set(now)) {
       if (before.has(name)) continue;
-      const said = answer(name);
+      const said = answer(name, python);
       if (said.kind === "approved") continue;
       const line = lines.findIndex((l) => l.toLowerCase().includes(name.toLowerCase())) + 1;
+      const pkg = python ? "pypi:" + name : name;
       const ask =
-        `ask the owner once: \`${cmd} question ask "Add the dependency ${name}? <version range, licence, maintenance status, what writing it by hand would cost>" ` +
-        `--type confirm --about ${dependencyTag(name)} --recommend <approve|reject> --why "<one line>"\`, and don't write it by hand to get around this.`;
+        `ask the owner once: \`${cmd} question ask "Add the dependency ${pkg}? <version range, licence, maintenance status, what writing it by hand would cost>" ` +
+        `--type confirm --about ${dependencyTag(pkg)} --recommend <approve|reject> --why "<one line>"\`, and don't write it by hand to get around this.`;
       const fix =
+        said.kind === "forbidden" ? "the owner asked for no dependencies. Remove it." :
         said.kind === "waiting"
           ? `wait for the owner's answer to question #${said.question}; don't write it by hand to get around this.`
           : said.kind === "declined"

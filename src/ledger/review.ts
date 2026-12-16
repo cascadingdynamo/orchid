@@ -1,3 +1,4 @@
+import { confirmedPackage, pyName } from "./dependency-question.js";
 import { existsSync, readdirSync } from "node:fs";
 import type { GateName } from "./gate-names.js";
 import path from "node:path";
@@ -9,9 +10,9 @@ import { commentFindings } from "../maintenance/comments.js";
 import { unreadableFinding } from "../maintenance/diff.js";
 import { modularityFindings } from "../maintenance/modularity.js";
 import type { Ledger, Task } from "./ledger.js";
-import { effectiveMode } from "./modes.js";
+import { effectiveMode, RANK } from "./modes.js";
 import { raiseWarning, settleWarnings, warningId, type WarningInput } from "./warnings.js";
-import { dependencyFindings, dependencyTag, requestApproves, type DependencyAnswer } from "../checks/dependencies.js";
+import { dependencyFindings, manifestFindings, requestApproves, type DependencyAnswer } from "../checks/dependencies.js";
 import { ownerRequest } from "../direction/record.js";
 import { consumeAnswer, isYes } from "./answers.js";
 import { ownerAnswered } from "../authority/index.js";
@@ -91,17 +92,30 @@ function attributionFindings(cwd: string, config: OrchidConfig): Finding[] {
  * or that the owner answered. One answer covers the package for the project, whoever asked. The
  * owner's own request the task serves saying "use X" is the answer for that task: no question.
  */
-export function dependencyAnswer(ledger: Ledger, task: Task): (name: string) => DependencyAnswer {
-  const asked = ledger.listQuestions();
-  const request = ownerRequest(ledger, task.id)?.text;
-  return (name) => {
-    if (requestApproves(request, name)) return { kind: "approved" };
-    const tag = dependencyTag(name).toLowerCase();
-    const q = consumeAnswer(ledger, asked.filter((x) => x.subject?.toLowerCase() === tag && (x.status === "open" || ownerAnswered(x))).at(-1));
-    if (!q) return { kind: "unasked" };
+export function dependencyAnswer(ledger: Ledger, task: Task | Task[]): (name: string, python?: boolean) => DependencyAnswer {
+  const asked = ledger.listQuestions().filter((x) => confirmedPackage(x) && (x.status === "open" || ownerAnswered(x)));
+  const requests = (Array.isArray(task) ? task : [task]).map((t) => ownerRequest(ledger, t.id)?.text);
+  return (pkg, python = pkg.startsWith("pypi:")) => {
+    const name = python ? pyName(pkg.replace(/^pypi:/, "")) : pkg;
+    if (requests.some((r) => r && /\bno (?:new )?dependencies\b/i.test(r))) return { kind: "forbidden" };
+    // A Python-specific decision wins over an earlier unqualified plan. Outside Python,
+    // punctuation is significant (two npm packages can differ by a single hyphen).
+    const exact = asked.filter((x) => confirmedPackage(x) === (python ? "pypi:" + name : name)).at(-1);
+    const generic = python && !exact ? asked.filter((x) => pyName(confirmedPackage(x)!) === name).at(-1) : undefined;
+    const q = consumeAnswer(ledger, exact ?? generic);
+    if (!q) return requests.some((r) => requestApproves(r, name, python)) ? { kind: "approved" } : { kind: "unasked" };
     if (q.status !== "answered") return { kind: "waiting", question: q.id };
     return isYes(q) ? { kind: "approved" } : { kind: "declined", question: q.id };
   };
+}
+
+/** Recheck the actual landing diff even when the last done gate saw an earlier commit. */
+export function dependencyHold(ledger: Ledger, config: OrchidConfig, stream: string, root: string, base: string, head: string, names: string[]): string | undefined {
+  const tasks = ledger.streamTasks(stream).filter((t) => t.status !== "dropped");
+  const mode = effectiveMode(ledger, config, "dependency", undefined, stream);
+  if (RANK[mode] < RANK.block && !tasks.some((t) => RANK[effectiveMode(ledger, config, "dependency", t)] >= RANK.block)) return undefined;
+  const [first] = manifestFindings(root, base, head, names, dependencyAnswer(ledger, tasks), config.hookCommand);
+  return first ? `${first.message} Fix: ${first.fix}` : undefined;
 }
 
 /** Modularity, then comment hygiene, then credit lines, then dependencies on what the branch in `cwd` adds; `head` is the commit judged. */

@@ -62,6 +62,18 @@ async function built(files: Record<string, string> = { "web.txt": "web\n" }) {
 /** The owner's own command, with the commit it named. */
 const yes = (t: { repo: string; sha: string }) => orchid(t.repo, ["stream", "merge", "web", "--commit", t.sha.slice(0, 10)]);
 
+it("local landing still checks dependencies when the owner forced done", async () => {
+  const t = await built({ "requirements.txt": "requests\n" });
+  const before = t.main();
+  expect(landLocally(t.env, "web", t.sha)).toMatchObject({ merged: false, hold: { who: "stream", text: expect.stringContaining("dependency:pypi:requests") } });
+  expect(t.main()).toBe(before);
+  await orchid(t.repo, ["question", "ask", "Add the dependency pypi:requests? ^2, Apache, maintained. Saves a day.", "--about", "dependency:pypi:requests", "--recommend", "approve", "--why", "Standard client."]);
+  const q = t.ledger.listQuestions().find((x) => x.subject === "dependency:pypi:requests")!;
+  await orchid(t.repo, ["question", "answer", String(q.id), "Approve"]);
+  expect(landLocally(t.env, "web", t.sha)).toMatchObject({ merged: true });
+  expect(t.main()).toBe(t.sha);
+});
+
 describe("the owner's yes merges a finished stream into local main (#609)", () => {
   it("from their terminal: the work is on main, the stream merged, its task waits for a verifier; run again it changes nothing", async () => {
     const t = await built();

@@ -7,7 +7,7 @@ import { checksState, FakePullRequests } from "../../src/forge/pulls.js";
 import type { CheckRun, CiSource } from "../../src/github/ci.js";
 import { landedProblem, missingLinks, prBody, prRequired } from "../../src/streams/merge.js";
 import { git, tempDir, tempRepo } from "../helpers.js";
-import { UBUNTU, world, finish } from "./merge-world.js";
+import { UBUNTU, world, finish, onBranch } from "./merge-world.js";
 
 /**
  * Streams land on main only through a PR with green CI (issue #45): stream pr, stream merge,
@@ -73,6 +73,30 @@ describe("orchid stream pr", () => {
 });
 
 describe("orchid stream merge", () => {
+  it("rechecks the actual green PR head for new dependencies after done, allowing a version bump", async () => {
+    const w = await world();
+    writeFileSync(path.join(w.repo, "requirements.txt"), "click==8.0\n");
+    git(w.repo, "add", "requirements.txt");
+    git(w.repo, "commit", "-qm", "base");
+    git(w.repo, "push", "-q", "origin", "main");
+    git(w.repo, "checkout", "-q", "orchid/parser");
+    git(w.repo, "merge", "-q", "--no-edit", "main");
+    git(w.repo, "checkout", "-q", "main");
+    finish(w);
+    const attempt = async (text: string) => {
+      onBranch(w, "requirements.txt", text);
+      await w.orchid("stream", "pr", "parser");
+      w.ci.set(w.head(), "success");
+      return w.orchid("stream", "merge", "parser");
+    };
+    const blocked = await attempt("click==8.1\nrequests\n");
+    expect(blocked.err).toContain("requirements.txt adds the dependency requests");
+    expect(w.pulls.prs[0]!.merged).toBe(false);
+    const bumped = await attempt("click==8.1\n");
+    expect(bumped.code, bumped.err).toBe(0);
+    expect(w.pulls.prs[0]!.merged).toBe(true);
+  });
+
   it("AC2: merges through the PR only when the tasks are done and the required checks are green", async () => {
     const w = await world();
     let r = await w.orchid("stream", "merge", "parser");

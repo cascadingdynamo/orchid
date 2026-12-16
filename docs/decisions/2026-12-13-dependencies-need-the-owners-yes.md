@@ -20,7 +20,7 @@ must come early enough that no worker builds around a package still awaiting app
   asked, it covers the package for the whole project, and the question store already refuses asking
   an answered subject again, so it is asked once. No new setting or table.
 - **The owner's words.** The request a task serves (the relayed message, `ownerRequest`) saying
-  "use X" or "using X" approves X for that task with no question. "No dependencies" approves nothing,
+  a direct "Use X." approves X for that task with no question. "No dependencies" approves nothing,
   so any package is refused. Agent text never counts: only the owner's relayed message or answer.
 - **At planning** the orchestrator's prompt says to list a package under the plan's
   `## Dependencies` and ask, naming the library, version range, licence, maintenance status, the cost

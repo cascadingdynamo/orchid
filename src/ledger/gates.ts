@@ -3,7 +3,8 @@ import type { GateName } from "./gate-names.js";
 import { identityGate } from "../identity/identity.js";
 import { acceptanceGate, approvalTag, planApproval, specGate } from "./spec.js";
 import { dependencyAnswer, reviewGates } from "./review.js";
-import { dependencyTag, plannedDependencies } from "../checks/dependencies.js";
+import { dependencyTag } from "./dependency-question.js";
+import { plannedDependencies } from "../checks/dependencies.js";
 import { selfCheckGate, selfcheckTag, unreadPlanDoneWhen } from "./selfcheck.js";
 import { ownerOverride } from "./override.js";
 import { needsReproduction } from "../streams/verify.js";
@@ -236,6 +237,7 @@ function judgeMove(ctx: GateContext, task: Task, to: TaskStatus, options: { prom
         const said = answer(name);
         if (said.kind === "approved") continue;
         const why =
+          said.kind === "forbidden" ? "the owner asked for no dependencies. Take it out of the plan" :
           said.kind === "waiting"
             ? `question #${said.question} is waiting`
             : said.kind === "declined"
