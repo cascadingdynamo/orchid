@@ -23,13 +23,12 @@ import { kindFor, recordPlanAsked, setTaskKind, SPEC_TEMPLATE, specTag, TASK_KIN
 import { decisionTopic, writeDecision } from "../docs/lean.js";
 import { reachLines } from "../docs/hits.js";
 import { forgeProblem, projectForge, requireForge } from "../forge/forge.js";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { checkWorktree } from "../git/check-worktree.js";
 import { activeReview, bindReviewer, blindReview, evidenceLines, isPreMergeFix, markCorrection } from "../streams/blind-review.js";
 import { classRoundBrief } from "../streams/pre-merge.js";
-import { fileURLToPath } from "node:url";
 import { Command, CommanderError, Option } from "commander";
 import { normalizePath, repoRelative, type WorktreeSource } from "../git/worktrees.js";
 import { gitState, readGitState, type GitStateReader } from "../git/git-state.js";
@@ -124,8 +123,9 @@ import { formatFinding, refusalAdvice } from "../maintenance/health.js";
 import { formatShare, maintenanceShare } from "../maintenance/sweep.js";
 import { ALL, describeStreamModes, effectiveMode, RANK, setStreamMode, setTaskMode, type GateOrAll, type StreamLevel } from "../ledger/modes.js";
 import { pluginHookDuplicate } from "../plugin/plugin.js";
-import { RESTART_CODE, type Shell } from "../update/update.js";
+import { installedVersion, installKind, orchidRoot, RESTART_CODE, type Shell } from "../update/update.js";
 import { LINE_BREAK, readText, rewriteText } from "../text/lines.js";
+import { refusalText } from "../text/refusal.js";
 import { spawnProblem } from "../supervisor/spawn.js";
 import { refuseWorker, WorkerRefused, type WorkerSessionInfo, type WorkerStart } from "../supervisor/workers.js";
 import { ownerStateOutside } from "../owner/snapshot.js";
@@ -459,7 +459,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   const program = new Command()
     .name("orchid")
-    .version(orchidVersion(), "-V, --version", "print Orchid's version (and its commit, in a git checkout)")
+    .version(orchidVersion(deps.orchidRoot), "-V, --version", "print Orchid's version (and its commit, in a git checkout)")
     .enablePositionalOptions()
     .description("Supervisor ledger for a long-running Claude Code orchestrator.")
     .exitOverride()
@@ -683,7 +683,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const problem = spawnProblem({ project: p, config }, id, caller.kind === "owner" ? "cli" : "agent", "agent start", opts.type);
       if (problem) {
         refuseWorker(p.ledger, { agent: id, type: opts.type }, problem);
-        deps.err(`Refused: ${problem}`);
+        deps.err(refusalText(problem));
         taskExit = 1;
         return;
       }
@@ -696,7 +696,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         // Nothing started: the task goes back to where it was before the gate moved it.
         if (taskBefore && p.ledger.getTask(taskBefore.id)?.status !== taskBefore.status) p.ledger.updateTask(taskBefore.id, { status: taskBefore.status });
         // A refusal says why; anything else (a stop midway, a socket that would not serve) did not start it.
-        deps.err(`${err instanceof WorkerRefused ? "Refused" : "Not started"}: ${(err as Error).message}`);
+        deps.err(err instanceof WorkerRefused ? refusalText(err.message) : `Not started: ${(err as Error).message}`);
         taskExit = 1;
       }
     });
@@ -3197,19 +3197,15 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 }
 
 /** The package version, plus the commit when Orchid runs from a git checkout (npm link). */
-export function orchidVersion(): string {
-  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-  let version = "unknown";
-  try {
-    version = (JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as { version: string }).version;
-  } catch {
-    // Not next to its package.json.
-  }
+export function orchidVersion(root = orchidRoot()): string {
+  const version = installedVersion(root) ?? "unknown";
+  // Git would otherwise walk up to an enclosing repository, such as Homebrew's (#677).
+  if (installKind(root) !== "checkout") return version;
   try {
     const sha = execGit(["rev-parse", "--short", "HEAD"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    if (sha) version += ` (${sha})`;
+    if (sha) return `${version} (${sha})`;
   } catch {
-    // Installed from a package, not a checkout.
+    // The checkout may have no commits yet.
   }
   return version;
 }

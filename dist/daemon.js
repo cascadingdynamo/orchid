@@ -34,6 +34,8 @@ import { OwnerWatch } from "./authority/watch.js";
 import { enterIdle, fixesAllowed } from "./actors/index.js";
 import { checkRoadmapDone, roadmapDoneLine } from "./streams/roadmap-done.js";
 import { plainTimestamps, Supervisor } from "./supervisor/supervisor.js";
+import { workerWindows, holdWorkers } from "./process/mac-worker-orphans.js";
+import { isWorkerPlace } from "./supervisor/workers.js";
 import { formatRecordResult, recordOptions, syncGitHub } from "./github/record.js";
 import { checkForUpdate, installIdentity, installedVersion, orchidRoot, planInstallUpdate, realShell, shellGit, writeUpdateState } from "./update/update.js";
 import { currentUpdateRecord } from "./update/record.js";
@@ -147,6 +149,7 @@ function projectFilesProblem(root) {
     return undefined;
 }
 export async function startDaemon(options) {
+    const startedAt = Date.now();
     const out = options.log ?? ((t) => console.log(t));
     /**
      * Every terminal line goes through terminalSafe: agents write much of what is printed (questions,
@@ -477,7 +480,8 @@ export async function startDaemon(options) {
             let keep = false;
             if (sessions.length) {
                 const look = `look for processes the earlier daemon's ${sessions.length} session(s) may have left running`;
-                const swept = await stopSessionOrphans(sessions).catch((err) => {
+                const windows = workerWindows(project.ledger, sessions, startedAt, (place) => isWorkerPlace(project.paths.root, place));
+                const swept = await stopSessionOrphans(sessions, { windows }).catch((err) => {
                     keep = true;
                     log(`[${entry.name}] Could not ${look} (${err.message}); their tasks are given back anyway, and the next start looks again. End any leftover claude process of this project yourself.`);
                     return null;
@@ -489,6 +493,8 @@ export async function startDaemon(options) {
                         log(line);
                 if (swept?.incomplete)
                     keep = true;
+                for (const line of holdWorkers(project.ledger, windows, swept?.matches))
+                    log(`[${entry.name}] ${line}`);
             }
             const forgotten = settles && !keep ? forgetAllSessions(project.ledger) : 0;
             if (forgotten)
@@ -1429,13 +1435,24 @@ export function forgedIdleLabel(found) {
 }
 /** The alert for a forgery: what was undone, that Idle is on, and how the owner goes on with the way Orchid runs now (`discord`). */
 export function forgedAlert(found, running, discord) {
-    const list = found.map((f) => `${f.what} (${f.at.slice(11, 19)} UTC)`).join("; ");
+    const describe = (f) => `${f.what} (${f.at.slice(11, 19)} UTC)`;
     const { text, one } = forgedSubject(found);
+    const idle = `Idle is on, so no new work starts${running.length ? `; running: ${running.join(", ")}` : ""}.`;
+    const settings = found.find((f) => f.restoredConfig);
+    if (settings) {
+        // Idle controls work now. Neither Discord nor the CLI edits idle.hours or the other file settings.
+        const resume = discord
+            ? "Restart Orchid, then send /orchid resume to turn Idle off."
+            : "Run `orchid idle off` while stopped, then restart with `orchid supervise --no-discord`.";
+        const other = found.filter((f) => f !== settings);
+        const details = other.length ? ` Other changes outside Orchid's own process: ${other.map(describe).join("; ")}.` : "";
+        return `Orchid restored protected settings in ${describe(settings)}. Orchid cannot tell who edited the file.${details} ${idle} To change these settings, stop Orchid before editing \`orchid.config.json\`. ${resume}`;
+    }
     const recovery = discord
         ? "If it was you, do it again from Discord, or stop Orchid first; then send /orchid resume to turn Idle off."
         : "If it was you: stop Orchid (Ctrl+C where `orchid supervise` runs; its agents stop with it), do it again in your terminal, run `orchid idle off`, then start Orchid again with `orchid supervise --no-discord`.";
-    return (`${text} ${OUTSIDE}, so Orchid undid ${one ? "it" : "them"}: ${list}. ` +
-        `Idle is on, so no new work starts${running.length ? `; running: ${running.join(", ")}` : ""}. ` +
+    return (`${text} ${OUTSIDE}, so Orchid undid ${one ? "it" : "them"}: ${found.map(describe).join("; ")}. ` +
+        `${idle} ` +
         `An agent may have written the ledger or the config directly. ${recovery}`);
 }
 /** The supervisor lock was deleted or changed: it is back; say so once, in #alerts. */
