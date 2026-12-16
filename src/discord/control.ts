@@ -13,7 +13,7 @@ import { changeable, noteable, pollAnswer, recommendationLine, tasksWithOpenQues
 import type { HumanTicket } from "../supervisor/supervisor.js";
 import { OwnerQueue } from "./owner-queue.js";
 import { MessageAcks, DONE, FAILED } from "./acks.js";
-import { taskWaitsFor, workerLine, workerStatuses } from "../streams/worker-status.js";
+import { taskWaitsFor, workerLine, workerStatuses, type WorkerStatus } from "../streams/worker-status.js";
 import { progressLine, statusLabel } from "../streams/work-state.js";
 import { taskHold } from "../streams/env-hold.js";
 import { endedByEnvironment } from "../streams/heal.js";
@@ -1272,8 +1272,9 @@ export class ControlBot {
 
   /**
    * One short line in #orchestrator per event that matters to the owner, written by Orchid from
-   * the ledger, never by the model: a task started, finished, got blocked or paused, or a stream
-   * finished and waits to be merged.
+   * the ledger, never by the model: a task started, finished, got blocked or paused. Each start
+   * gets exactly this one line, pointing at the board for what the worker is doing, also while
+   * the orchestrator answers an owner message: that answer is about the owner's message (#635).
    */
   private async feedLine(task: Task, status: string): Promise<void> {
     // A task blocked with its own open question has one notice: that question's card (#285 F6).
@@ -1281,22 +1282,23 @@ export class ControlBot {
     // A task a cause in the machine holds has one notice for the cause (its question) and shows the
     // cause on its own thread and the board: no feed line, and no 🔁 that would start into it (#500).
     if (taskHold(this.ledger, task.id)) return;
-    const where = task.stream_id ? ` in ${this.ledger.getStream(task.stream_id)?.display_name ?? task.stream_id}` : "";
+    const spike = isSpikeTask(this.ledger, task.id);
+    // The last open task of a stream that lands: the stream's merge post is the one notice (offerMerges).
+    if (status === "done" && !spike && task.stream_id && this.ledger.streamTasks(task.stream_id).every((t) => t.id === task.id || t.status === "done" || t.status === "dropped")) return;
+    const stream = task.stream_id ? (this.ledger.getStream(task.stream_id)?.display_name ?? task.stream_id) : undefined;
+    // A stream named as its task is said once.
+    const where = stream && stream !== task.id && stream !== task.title ? ` in ${stream}` : "";
     const line: Partial<Record<string, string>> = {
-      running: `Started ${this.taskName(task)}${where}.`,
-      done: isSpikeTask(this.ledger, task.id) ? `Explored: ${this.taskName(task)}${where}. It is a spike: nothing lands, and its finding is in the stream notes.` : `Built: ${this.taskName(task)}${where}, not landed yet.`,
+      running: `Started ${this.taskName(task)}${where}. ${this.boardLink("The board")} shows what its worker is doing.`,
+      done: spike ? `Explored: ${this.taskName(task)}${where}. It is a spike: nothing lands, and its finding is in the stream notes.` : `Built: ${this.taskName(task)}${where}, not landed yet.`,
       // Nothing is posted to #alerts for a blocked task, so the line does not point there (#500).
       blocked: `Blocked: ${this.taskName(task)}${where}.`,
       paused: `Paused: ${this.taskName(task)}${where}.`,
     };
     const said = line[status];
     if (!said) return;
-    // A stream's first mention here opens with why it exists (#86), once.
-    const firstMention = task.stream_id && !this.ledger.getSetting(`why:said:${task.stream_id}`);
-    if (firstMention) this.ledger.setSetting(`why:said:${task.stream_id}`, "1");
-    const text = firstMention ? `${whyLine(this.ledger, task.stream_id!)}\n${said}` : said;
-    if (status === "blocked" || status === "paused") await this.postWithShortcut(`${text} React 🔁 to retry it.`, "🔁", { action: "retry", task: task.id });
-    else await this.post("orchestrator", text);
+    if (status === "blocked" || status === "paused") await this.postWithShortcut(`${said} React 🔁 to retry it.`, "🔁", { action: "retry", task: task.id });
+    else await this.post("orchestrator", said);
   }
 
   /**
@@ -1466,6 +1468,16 @@ export class ControlBot {
    * The board: one message in #orchestrator, edited in place (and pinned when the bot may).
    * `live` false leaves out what each worker is doing this minute.
    */
+  /** A worker's line in Discord: its time a relative timestamp (or none), its questions jump links. */
+  private workerText(w: WorkerStatus, time = true): string {
+    return workerLine(w, (at) => (time ? `<t:${Math.floor(Date.parse(at) / 1000)}:R>` : ""), (id) => this.links.message(`#${id}`, this.ids.inbox, this.ledger.getQuestion(id)?.discord_message_id));
+  }
+
+  /** A jump link to the board, the pinned message in #orchestrator that says what each worker does. */
+  private boardLink(label: string): string {
+    return this.links.message(label, this.ids.orchestrator, this.ledger.getSetting("discord.boardMessage"));
+  }
+
   boardText(live = true): string {
     const config = loadConfig(this.options.project.paths.root);
     const tasks = this.ledger.listTasks();
@@ -1479,7 +1491,7 @@ export class ControlBot {
     const workers = workerStatuses(this.ledger);
     const worker = (w: (typeof workers)[number]) => {
       const said = live ? w : { ...w, detail: w.state === "working" ? undefined : w.detail };
-      return `- ${workerLine(said, (at) => (live || w.state !== "working" ? `<t:${Math.floor(Date.parse(at) / 1000)}:R>` : ""), (id) => this.links.message(`#${id}`, this.ids.inbox, this.ledger.getQuestion(id)?.discord_message_id))}`;
+      return `- ${this.workerText(said, live || w.state !== "working")}`;
     };
     for (const x of streams) {
       const mine = tasks.filter((t) => t.stream_id === x.id && t.status !== "dropped");
@@ -2603,6 +2615,9 @@ export class ControlBot {
     lines.push(questions.length ? `Open questions: ${questions.map((q) => this.links.message(`#${q.id}`, this.ids.inbox, q.discord_message_id)).join(", ")}.` : "No open questions.");
     const cp = this.ledger.latestCheckpoint();
     if (cp) lines.push(`Last checkpoint ${cp.ts}: ${cp.note.split(LINE_BREAK)[0]!.slice(0, 200)}`);
+    // What each worker does, here and on the board, which the owner's chat pushes out of sight (#635); last, so a long list cut at 2000 characters loses only workers.
+    const workers = workerStatuses(this.ledger);
+    lines.push(`${this.boardLink("The board")} shows each stream and what its worker is doing${workers.length ? ":" : "; no worker is running."}`, ...workers.map((w) => `- ${this.workerText(w)}.`));
     return lines.join("\n");
   }
 

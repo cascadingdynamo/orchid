@@ -6,7 +6,7 @@ import { FakeIssueSource } from "../../src/github/issues.js";
 import { syncGitHub } from "../../src/github/record.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { wrappedRun } from "../../src/jobs/kinds.js";
-import { blindBrief, blindReview, finishBlindReview, pendingBlindReviews, recordFinding } from "../../src/streams/blind-review.js";
+import { blindBrief, blindReview, evidenceKey, finishBlindReview, pendingBlindReviews, recordFinding } from "../../src/streams/blind-review.js";
 import { afterMerged } from "../../src/streams/merge.js";
 import { git, tempRepo } from "../helpers.js";
 
@@ -46,6 +46,24 @@ describe("blind review of a landed stream", () => {
     expect(brief).toContain("Is the rule this diff changes made in one place?");
     // Guard (#636): the reviewer is told the wrapped test command, so it does not run tests bare.
     expect(brief).toContain(wrappedRun("orchid", "test", null));
+  });
+
+  it("records a repeated finding once: the same finding sent again changes nothing; another with the same cause still joins (#635)", () => {
+    const { ledger } = landed();
+    const at = { root: ".", config: DEFAULT_CONFIG };
+    const finding = { title: "Tabs at the start are dropped", scenario: "A file that starts with a tab loses its first column.", evidence: "$ node -e 'lex(\"\\tx\")'\n[ 'x' ]", relevance: "improvement", impact: "the first column is lost", cause: "split on space only" };
+    const rows = () => ledger.listEvents({ kind: "stream.blind_finding" });
+    const first = recordFinding(ledger, "lex", finding, "r1", undefined, at);
+    // The reviewer re-runs the same command: one row, one task, nothing joined.
+    expect(recordFinding(ledger, "lex", finding, "r1", undefined, at).id).toBe(first.id);
+    expect(rows()).toHaveLength(1);
+    expect(JSON.parse(ledger.getSetting(evidenceKey(first.id)) ?? "{}").also).toBeUndefined();
+    // A different finding with the same root cause is still its own row, joined to the task, once.
+    const other = { ...finding, title: "Tabs in the middle are dropped", scenario: "a\tb lexes as one token." };
+    recordFinding(ledger, "lex", other, "r1", undefined, at);
+    recordFinding(ledger, "lex", other, "r1", undefined, at);
+    expect(rows()).toHaveLength(2);
+    expect(rows().at(-1)!.payload).toMatchObject({ task: first.id, same_cause: true });
   });
 
   it("turns each reproduced finding into an inbox task with its evidence, filed as an issue", async () => {

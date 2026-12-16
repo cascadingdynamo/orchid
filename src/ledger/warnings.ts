@@ -1,3 +1,4 @@
+import { redactSecrets } from "./redact.js";
 import { createHash } from "node:crypto";
 import type { Ledger } from "./ledger.js";
 import { LINE_BREAK } from "../text/lines.js";
@@ -111,7 +112,9 @@ export function raiseWarning(ledger: Ledger, w: WarningInput, options: { agent?:
   // A resolved finding that is back is a new warning: its old reason was about code that changed since.
   if (!known || known.resolvedAt) {
     const stored: StoredWarning = { ...w, id, at: new Date().toISOString() };
-    ledger.setSetting(KEY(id), JSON.stringify(stored));
+    // The agent needs its exact rerun line. The warning id already identifies the command.
+    const saved = w.rule === "unwrapped_run" ? { ...stored, spot: undefined, fix: redactSecrets(stored.fix) } : stored;
+    ledger.setSetting(KEY(id), JSON.stringify(saved));
     if (!known) ledger.setSetting(INDEX, JSON.stringify([...index(ledger), id]));
     ledger.logEvent("warning.raised", { id, rule: w.rule, task: w.task ?? null, file: w.file ?? null, line: w.line ?? null }, options.agent ?? "hook");
     if (options.agent) ledger.setSetting(`warning.seen:${options.agent}:${id}`, "1");

@@ -136,7 +136,7 @@ describe("repeated test failures", () => {
     git(repo, "add", ".");
     git(repo, "commit", "-q", "-m", "script");
     await orchid(repo, ["task", "add", "T1", "Parser", "--status", "verifying"]);
-    const run = () => orchid(repo, ["run", "test", "--task", "T1", "--", "sh fail.sh"]);
+    const run = () => orchid(repo, ["run", "test", "--task", "T1", "--", "sh fail.sh --token=sampleValue"]);
     await run();
     let l = testLedger(path.join(repo, ".orchid", "orchid.db"));
     expect(l.getTask("T1")!.status).toBe("running");
@@ -146,6 +146,14 @@ describe("repeated test failures", () => {
     expect(third.err).toMatch(/T1 failed the same way 3 times in a row\. It is paused and the owner is asked \(question #1\)/);
     l = testLedger(path.join(repo, ".orchid", "orchid.db"));
     expect(l.getTask("T1")!.status).toBe("blocked");
+    expect(l.getQuestion(1)!.text).toContain("sh fail.sh --token=[redacted]");
+    expect(l.listRuns({ task_id: "T1" })[0]!.command).toContain("sampleValue");
+    expect(JSON.stringify(l.listEvents({ kind: "run.started" }))).not.toContain("sampleValue");
+    for (const flags of [[], ["--json"]]) {
+      const shown = await orchid(repo, ["task", "show", "T1", ...flags]);
+      expect(shown.out).toContain("sh fail.sh --token=[redacted]");
+      expect(shown.out).not.toContain("sampleValue");
+    }
     expect(l.listEvents({ kind: "task.escalated" })[0]!.payload).toMatchObject({ reason: "same failure repeated" });
     l.close();
   });

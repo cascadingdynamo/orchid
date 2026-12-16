@@ -1,6 +1,8 @@
+import { DISCORD_SKIPPED_KEY } from "../process/deadline.js";
 import { apiStatusLines } from "../streams/spend.js";
 import { modelsLine } from "../models/label.js";
 import { modelsInUse } from "../models/record.js";
+import { redactSecrets } from "../ledger/redact.js";
 import { isGateName, GATE_NAMES } from "../ledger/gate-names.js";
 import { execGit, spawnGit } from "../git/daemon-git.js";
 import { addStreamWorktree, removeFreshStreamWorktree, streamPlaceName } from "../git/admin.js";
@@ -445,7 +447,9 @@ export async function runCli(argv, deps) {
         // Unreadable rows (#299), told to the owner once. --no-reconcile changes nothing, so it leaves them.
         const malformed = opts.reconcile && who().kind === "owner" ? p.ledger.takeMalformedNotes() : [];
         const models = modelsLine(modelsInUse(p.ledger));
-        const notes = [...(models ? [models] : []), ...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...workerStatuses(p.ledger, supervised).map((w) => `${workerLine(w, ago)}.`), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...pressureLines(integrationPressure(p.ledger, loadConfig(p.paths.root))), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
+        // A running daemon that started without Discord because its login did not answer (#526).
+        const skipped = supervised ? p.ledger.getSetting(DISCORD_SKIPPED_KEY) : undefined;
+        const notes = [...(skipped ? [`Orchid is running without Discord: ${skipped}.`] : []), ...(models ? [models] : []), ...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...workerStatuses(p.ledger, supervised).map((w) => `${workerLine(w, ago)}.`), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...pressureLines(integrationPressure(p.ledger, loadConfig(p.paths.root))), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
         deps.out(`State: ${owner.line}\n`);
         if (notes.length)
             deps.out(notes.join("\n") + "\n");
@@ -1257,7 +1261,7 @@ export async function runCli(argv, deps) {
         if (!t)
             throw new Error(`No task with id ${id}`);
         const mode = effectiveMode(p.ledger, config, undefined, t);
-        const runs = p.ledger.listRuns({ task_id: id, limit: 5 });
+        const runs = p.ledger.listRuns({ task_id: id, limit: 5 }).map((r) => ({ ...r, command: redactSecrets(r.command) }));
         const reviews = p.ledger.listEvents({ kind: "task.reviewed", task: id, limit: 3 });
         const check = selfCheck(p.ledger, id);
         if (opts.json)
@@ -2235,7 +2239,7 @@ export async function runCli(argv, deps) {
         const queue = deps.jobs ?? new JobQueue(defaultJobsDbPath(deps.env));
         try {
             if (opts.queue) {
-                const rows = queue.list();
+                const rows = queue.list().map((j) => ({ ...j, command: redactSecrets(j.command) }));
                 if (opts.json)
                     return json(rows);
                 if (!rows.length)
@@ -3207,6 +3211,9 @@ export async function runCli(argv, deps) {
             await (await import("../dashboard-host.js")).closeNow(server);
         await follower?.stop();
         await daemon.stop();
+        // A Discord login given up on may still hold the process open (src/daemon.ts): it ends as a failed start does (src/cli/main.ts).
+        if (daemon.discordSkipped)
+            setTimeout(() => process.exit(hookExit), 1000).unref();
     });
     // `list` is question's default, so a mistyped subcommand would land there and read "too many
     // arguments for 'list'": name the mistake and the commands instead.

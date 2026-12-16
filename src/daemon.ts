@@ -1,7 +1,9 @@
 import { billingKind, type LoginKind } from "./supervisor/auth.js";
 import { SetupProblem } from "./setup/setup-problem.js";
 import { forgeProblem, projectForge, requireForge } from "./forge/forge.js";
+import { timedRunner } from "./forge/cli.js";
 import { verifiedBase } from "./authority/real-base.js";
+import { DeadlineError, DISCORD_SKIPPED_KEY, passDeadlineMs, startDeadlineMs, within } from "./process/deadline.js";
 import type { PullRequests } from "./forge/pulls.js";
 import type { CiSource } from "./github/ci.js";
 import { baseOf, landsLocally, releaseGates, remoteOf } from "./streams/merge.js";
@@ -221,6 +223,8 @@ export interface Daemon {
   tellState(now?: number): void;
   /** True while the daemon holds its process open: from start until stop() (#515). */
   held(): boolean;
+  /** Why this start went on without Discord, when its login did not answer in time (#526). */
+  discordSkipped?: string;
   /** Settles once stop() has finished: the daemon's lifetime, whatever its projects run. */
   stopped: Promise<void>;
   stop(): Promise<void>;
@@ -408,7 +412,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   // Git this process runs (status, diffs, landing, pushes) runs no hooks or monitors from a worktree.
   makeProcessGitSafe(ownerGlobalConfig());
   const checks: (() => void)[] = [];
-  const startCommand = options.startCommand ?? START_NO_DISCORD;
+  let startCommand = options.startCommand ?? START_NO_DISCORD;
+  /** Why this start went on without Discord (#526), and the client it gave up on, closed at stop too. */
+  let discordSkipped: string | undefined;
+  let lateDiscord: ChatClient | undefined;
   /** Without Discord: per project, the last ledger event whose question the terminal has shown. */
   const told = new Map<Project, number>();
   /** The project whose start is under way, with what of it has started: stopped with the rest when the start fails. */
@@ -447,10 +454,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       await quietly(() => r.project.ledger.isOpen && keepOwnerState(r.project.ledger, undefined));
       if (failed) await quietly(() => r.project.ledger.isOpen && r.project.ledger.logEvent("orchid.start_failed", { error: failed }, "supervisor"));
       releaseHeldBase(r.entry.root);
+      if (discordSkipped) await quietly(() => r.project.ledger.isOpen && r.project.ledger.setSetting(DISCORD_SKIPPED_KEY, undefined));
       await quietly(() => r.project.close());
     }
     for (const dbFile of [...daemonClaims.keys()]) await quietly(() => releaseClaim(dbFile));
     if (multi) await quietly(() => options.chat?.client.disconnect());
+    await quietly(() => lateDiscord?.disconnect());
     // A record the daemon opened itself is closed with it; one passed in belongs to the caller.
     if (discordProjects && !options.discordProjects) await quietly(() => discordProjects.close());
   };
@@ -509,6 +518,28 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       keepBase(entry.root, base);
       holdBase(entry.root, base.branch);
     }
+    // Discord first, with a deadline (#526): a login or ready event that never comes starts Orchid
+    // without Discord, as --no-discord would, and says why, never a hang. Any other failure stops
+    // the start as before. The client is idempotent, so each bot's connect below finds it done.
+    if (options.chat) {
+      const chat = options.chat;
+      const connecting = chat.client.connect();
+      try {
+        await within(connecting, startDeadlineMs(), "Discord (login and ready)");
+      } catch (err) {
+        if (!(err instanceof DeadlineError)) throw err;
+        discordSkipped = `${err.message}. Alerts and questions come to this terminal; stop Orchid and start it again (orchid supervise) to try Discord again`;
+        log(`Starting without Discord: ${discordSkipped}.`);
+        // discord.js's destroy() during a login still under way does not stop it: the login goes on to
+        // the gateway when Discord answers. So the client is closed once the connect settles; one that
+        // never settles is ended with the process (src/cli/app.ts).
+        lateDiscord = chat.client;
+        void connecting.then(() => chat.client.disconnect(), () => undefined).catch(() => undefined);
+        if (options.notifier) void options.notifier.push("Orchid started without Discord", `Starting without Discord: ${discordSkipped}.`, "high").catch((e: Error) => log(`Could not send the push notice: ${e.message}`));
+        startCommand = startCommand.replace(/ --no-discord\b/, "");
+        options = { ...options, chat: undefined };
+      }
+    }
     for (const [i, entry] of options.projects.entries()) {
       if (skipped.has(entry.root)) continue;
       const project = new Project(projectPaths(entry.root, { ORCHID_ROOT: entry.root }), new PidSessionProbe(), { actor: "supervisor" });
@@ -516,6 +547,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       // No session of an earlier daemon runs under this one: their records name no one (src/authority/session-record.ts).
       // A watch-only project beside a live daemon (by its claim, or by supervisor.json for a claim under an old host name) forgets none of its sessions (#274).
       const settles = !(claimHolder(project.ledger) || (entry.supervise === false && supervision(project.paths.dir).running));
+      // For `orchid status` while this daemon runs; cleared at stop (#526). Not beside a live daemon, whose it is.
+      if (settles) project.ledger.setSetting(DISCORD_SKIPPED_KEY, discordSkipped);
+      if (discordSkipped) project.ledger.logEvent("orchid.discord_skipped", { reason: discordSkipped }, "supervisor");
       // Their processes first (#661): an earlier daemon killed hard left them running, and nothing below
       // (its tasks given back, a new worker in the same place) may happen while they still edit.
       const sessions = settles ? recordedSessions(project.ledger) : [];
@@ -654,8 +688,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // Main's head from the forge, verified before the orchestrator's place is made from it (#89).
         if (config.github?.repo || config.forge) {
           try {
-            const forge = options.forge ? options.forge(entry.root) : projectForge(entry.root, config);
-            if (forge) await verifiedBase(entry.root, config, forge.pulls(), project.ledger);
+            // With a deadline (#526): a forge that does not answer leaves main unverified, and the start goes on.
+            const forge = options.forge ? options.forge(entry.root) : projectForge(entry.root, config, timedRunner(startDeadlineMs()));
+            const base = forge ? await verifiedBase(entry.root, config, forge.pulls(), project.ledger) : undefined;
+            if (base && "problem" in base) log(`[${entry.name}] ${base.problem}`);
           } catch (err) {
             log(`[${entry.name}] could not verify main with the forge: ${(err as Error).message}`);
           }
@@ -668,7 +704,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       } else if (config.github && !options.issues && !projectForge(entry.root, config)) {
         log(`[${entry.name}] Issue sync is off: ${forgeProblem(entry.root, config)}.`);
       } else if (config.github) {
-        const source = options.issues ? options.issues(config.github.repo) : projectForge(entry.root, config)!.issues();
+        const source = options.issues ? options.issues(config.github.repo) : projectForge(entry.root, config, timedRunner(passDeadlineMs()))!.issues();
         let lastSkipped = "";
         let busy = false;
         sync = async () => {
@@ -678,7 +714,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             // Re-read the config and roadmap each pass, so edits apply without a restart.
             const cfg = configOf({ entry, project, bot });
             if (!cfg || !actorRuns(project.ledger, cfg, "githubSync")) return;
-            const r = await syncGitHub(project.ledger, cfg, source, recordOptions(project.paths.root, cfg, options.board));
+            const r = await syncGitHub(project.ledger, cfg, source, recordOptions(project.paths.root, cfg, options.board, timedRunner(passDeadlineMs())));
             // A step that keeps failing (no project scope, say) is logged once, not every pass.
             const skipped = r.skipped.join("\n");
             const changed = r.added.length + r.dropped.length + r.promoted.length + r.closed.length + r.created.length + r.closedIssues.length + r.reopened.length + r.milestones.length + r.epics.length + r.prLinks.length;
@@ -827,10 +863,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
                 viaOrchid: cfg.attribution.orchid,
                 setup: cfg.worktreeSetup,
                 compare: projectForge(root, cfg)?.compareUrl,
-                publisher: options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg)?.releases(),
+                publisher: options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg, timedRunner(passDeadlineMs()))?.releases(),
                 docs: () => blockingDocFindings(checkDocs(root, cfg.docs, { base: baseOf(cfg) })).map((f) => ({ file: f.file, message: f.message })),
                 ...releaseGates(root, cfg, () => {
-                  const forge = options.forge?.(root) ?? requireForge(root, cfg);
+                  const forge = options.forge?.(root) ?? requireForge(root, cfg, timedRunner(passDeadlineMs()));
                   return { pulls: forge.pulls(), ci: forge.ci() };
                 }),
                 ledger: r.project.ledger,
@@ -1108,7 +1144,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             const landOn = actorRuns(r.project.ledger, cfg, "autoLand");
             const releasesOn = actorRuns(r.project.ledger, cfg, "releases") && pendingReleases(r.project.ledger).some((p) => p.status === "open" || p.status === "merged");
             if (!landOn && !releasesOn) continue;
-            const forge = options.forge ? options.forge(root) : projectForge(root, cfg);
+            // Each forge call with a deadline (#686): a hung gh fails this pass, and the next one tries again.
+            const forge = options.forge ? options.forge(root) : projectForge(root, cfg, timedRunner(passDeadlineMs()));
             if (!forge) continue;
             // One check for the whole pass (#89): while main here is past the forge's main, nothing
             // lands or releases, said once per problem rather than once per waiting stream.
@@ -1131,7 +1168,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             if (releasesOn) {
               // Merged when green, then tagged and published.
               const repo = cfg.github?.repo;
-              const publisher = options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg)?.releases();
+              const publisher = options.releases ? (repo ? options.releases(repo) : undefined) : projectForge(root, cfg, timedRunner(passDeadlineMs()))?.releases();
               for (const line of await completeReleases({ ledger: r.project.ledger, root, shell: options.shell ?? realShell, config: cfg, pulls: forge.pulls(), ci: forge.ci(), publisher })) {
                 act(r, "releases", line);
                 void r.bot?.alert(line);
@@ -1167,7 +1204,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           r.project.ledger.setSetting("branches.tidied", new Date(now).toISOString());
           const root = r.project.paths.root;
           const owned = orchidBranches(r.project.ledger);
-          const forge = options.forge ? options.forge(root) : projectForge(root, cfg);
+          const forge = options.forge ? options.forge(root) : projectForge(root, cfg, timedRunner(passDeadlineMs()));
           const openPr = forge ? await openPrBranches(forge.pulls(), owned.keys()) : undefined;
           const report = tidyBranches({ root, remote: remoteOf(cfg), base: baseOf(cfg), inUse: placesInUse(r.project.ledger) }, { days: cfg.branches.archiveAfterDays, owned, openPr, keep: liveBranches(r.project.ledger), localOnly: spikeBranches(r.project.ledger), now, record: ledgerRecorder(r.project.ledger) });
           if (report.done.length || report.left.length) {
@@ -1214,7 +1251,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // Where issues sync, the sync's own pass asks, with the forge's answers.
         if (!cfg || (r.syncIssues && actorRuns(r.project.ledger, cfg, "githubSync"))) continue;
         try {
-          const issues = options.issues && cfg.github ? options.issues(cfg.github.repo) : projectForge(r.project.paths.root, cfg)?.issues();
+          const issues = options.issues && cfg.github ? options.issues(cfg.github.repo) : projectForge(r.project.paths.root, cfg, timedRunner(passDeadlineMs()))?.issues();
           await roadmapPass(r, cfg, issues ? (n) => issues.get(n, { strict: true }) : undefined);
         } catch (err) {
           log(`[${r.entry.name}] could not check whether the roadmap is done: ${(err as Error).message}`);
@@ -1276,6 +1313,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       tellOwner,
       tellState: (now?: number) => running.forEach((r) => tellState(r, now)),
       held: () => alive.held,
+      discordSkipped,
       stopped: done,
       async stop() {
         try {

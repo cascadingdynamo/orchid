@@ -1,3 +1,4 @@
+import { commandPreview } from "../ledger/redact.js";
 import { sessionRecord } from "../authority/session-record.js";
 import type { Agent, Ledger, Question, Task } from "../ledger/ledger.js";
 import { quotedCommand, renderQuestionText } from "../ledger/questions.js";
@@ -41,7 +42,7 @@ export function taskWaitsFor(ledger: Ledger, task: Task, open = ledger.listQuest
 /** Why a blocked task's worker stopped, in its own words, inert: a code span on one line. */
 export function blockedReason(agent: Agent): string {
   const said = agent.last_summary?.trim();
-  return said ? `: ${renderQuestionText([quotedCommand(said.slice(0, 160), true)])}` : "";
+  return said ? `: ${renderQuestionText([quotedCommand(commandPreview(said, 160), true)])}` : "";
 }
 
 /** "question #3", "questions #3 and #4". */
@@ -98,7 +99,7 @@ export interface WorkerStatus {
   detail?: string;
   /** The questions it waits on. */
   questions: number[];
-  /** When it last did something. */
+  /** When it last did something: while it works, when its current tool call began. */
   last: string;
 }
 
@@ -133,8 +134,12 @@ export function runByOrchid(ledger: Ledger, agent: Agent): boolean {
   return !!agent.session_id && !!sessionRecord(ledger, agent.session_id);
 }
 
-/** One worker in one line; the surface says how a time and a question look there. */
+/**
+ * One worker in one line; the surface says how a time and a question look there. A working
+ * worker's time is when its current call began (the heartbeat is written before each call), so a
+ * long `npm test` reads "since", not "last active" (#635).
+ */
 export function workerLine(w: WorkerStatus, when: (iso: string) => string, question: (id: number) => string = (id) => `#${id}`): string {
   const what = w.state === "waiting" ? `waiting for your answer to ${questionRefs(w.questions.map(question))}` : w.state === "stopped" ? `stopped: ${w.detail}` : w.detail && w.detail !== "working" ? `working, ${w.detail}` : "working";
-  return `\`${w.agent.id.replace(/`/g, "")}\`${w.agent.task_id ? ` (${w.agent.task_id})` : ""}: ${what}, ${w.state === "working" ? "" : "last active "}${when(w.last)}`;
+  return `\`${w.agent.id.replace(/`/g, "")}\`${w.agent.task_id ? ` (${w.agent.task_id})` : ""}: ${what}, ${w.state === "working" ? "since" : "last active"} ${when(w.last)}`;
 }

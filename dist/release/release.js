@@ -3,6 +3,7 @@ import { PROJECT_FILE_MAX, readRegularBytes } from "../fs/regular-file.js";
 import { withViaOrchid } from "../attribution/attribution.js";
 import path from "node:path";
 import { shellGit } from "../update/update.js";
+import { publishAdvice } from "./publisher.js";
 import { protectedRejection } from "../forge/pulls.js";
 import { inFlightProblem, openReleasePr } from "./through-pr.js";
 import { inReleaseTree, runChecks } from "./tree.js";
@@ -486,7 +487,7 @@ export async function runRelease(o) {
             step(`Published ${url}${plan.prerelease ? " (prerelease)" : ""}.`);
         }
         catch (err) {
-            step(`The tag is pushed, but the GitHub release could not be created (${err.message.split(LINE_BREAK)[0]}). Create it from the tag on GitHub.`);
+            step(publishAdvice(plan.tag, err));
         }
     }
     return { plan, released: true, steps, url };

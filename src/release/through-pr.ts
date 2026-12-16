@@ -11,7 +11,7 @@ import { verifiedBase } from "../authority/real-base.js";
 import { shellGit, type Shell } from "../update/update.js";
 import type { ReleaseConfig } from "./config.js";
 import { settleProposal } from "./propose.js";
-import type { ReleasePublisher } from "./publisher.js";
+import { publishAdvice, type ReleasePublisher } from "./publisher.js";
 import { inReleaseTree } from "./tree.js";
 import { GIT_OUTPUT, LINE_BREAK } from "../text/lines.js";
 
@@ -338,7 +338,7 @@ async function tagAndPublish(env: CompleteEnv, p: PendingRelease): Promise<strin
     try {
       url = (await env.publisher.create({ tag: p.tag, name: p.tag, notes: p.notes, prerelease: p.prerelease, target })).url;
     } catch (err) {
-      note = ` The forge release could not be created (${(err as Error).message.split(LINE_BREAK)[0]}); create it from the tag.`;
+      note = ` ${publishAdvice(p.tag, err)}`;
     }
   }
   p.status = "released";

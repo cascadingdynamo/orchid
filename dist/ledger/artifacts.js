@@ -3,6 +3,7 @@ import { readRegularBytes } from "../fs/regular-file.js";
 import path from "node:path";
 import { crc32, gzipSync } from "node:zlib";
 import { credentialPath } from "./agent-images.js";
+import { secretIn } from "./redact.js";
 import { readInsideOnce } from "./images.js";
 import { embeddedStreams } from "./embedded.js";
 import { SCAN_LIMITS, ScanBudget } from "./scan-budget.js";
@@ -28,20 +29,8 @@ import { inScanTurn } from "./artifact-scan.js";
 export const ARTIFACT_POSTED = "artifact.posted";
 /** Read and checked whole up to this size; a bigger file stays on this machine, posted by path and size. */
 export const ARTIFACT_READ_MAX = 100 * 1024 * 1024;
-const SECRETS = [
-    [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/, "a private key"],
-    [/\bgh[pousr]_[A-Za-z0-9]{30,}/, "a GitHub token (gh*_)"],
-    [/\bgithub_pat_[A-Za-z0-9_]{20,}/, "a GitHub token (github_pat_)"],
-    [/\bsk-[A-Za-z0-9_-]{20,}/, "an API key (sk-)"],
-    [/\b[sr]k_live_[A-Za-z0-9]{20,}/, "an API key (sk_live_)"],
-    [/\bxox[abposr]-[A-Za-z0-9-]{10,}/, "a Slack token (xox)"],
-    [/\bglpat-[A-Za-z0-9_-]{20,}/, "a GitLab token (glpat-)"],
-    [/\bAKIA[0-9A-Z]{16}\b/, "an AWS access key"],
-];
-/** What secret the text holds, if any. */
-export function secretIn(text) {
-    return SECRETS.find(([re]) => re.test(text))?.[1];
-}
+/** What secret the text holds, if any: the key prefixes redactSecrets also covers (src/ledger/redact.ts). */
+export { secretIn };
 const SCHEME = String.raw `(?:[a-z][a-z0-9+.-]*:)?//`;
 const EXTERNAL = [
     [new RegExp(String.raw `\b(?:src|href|action|formaction|poster|data|srcset|background|xlink:href|ping|manifest)\s*=\s*["']?\s*${SCHEME}`, "i"), "a link or source on another host"],

@@ -369,6 +369,18 @@ describe("a release through a PR where main is protected", () => {
     expect((await w.orchid("release", "check")).out).toContain("agree");
   });
 
+  it("asks the owner to check for the release after a lost reply and never publishes twice", async () => {
+    const w = world();
+    await w.orchid("release");
+    const tip = git(w.remote, "rev-parse", "refs/heads/release/v0.1.0");
+    w.ci.set(tip, "success");
+    w.publisher.errorAfterCreate = new Error("gh timed out");
+    expect(await w.complete()).toEqual([expect.stringContaining("Orchid could not confirm publication (gh timed out). Check the releases page for v0.1.0. If no release exists, create one from that tag.")]);
+    expect(git(w.remote, "rev-parse", "v0.1.0^{commit}")).toBe(tip);
+    expect(await w.complete()).toEqual([]);
+    expect(w.publisher.created.map((r) => r.tag)).toEqual(["v0.1.0"]);
+  });
+
   it("does not merge or tag while the checks are red, and says so once", async () => {
     const w = world();
     await w.orchid("release");

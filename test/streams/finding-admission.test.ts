@@ -105,6 +105,40 @@ describe("review findings go through admission (#623)", () => {
     ledger.close();
   });
 
+  it("the same finding sent again at a graver relevance takes it, and a later review that meets it again is not clean (#635)", () => {
+    const ledger = new Ledger(":memory:");
+    linkChecker(ledger, "lc", "running");
+    requestPreMergeReview(ledger, "lc", { head: "a".repeat(40), areas: ["authority"] });
+    const a = recordFinding(ledger, "lc", { ...json, relevance: "improvement" }, "rev-1", undefined, at);
+    expect(a).toMatchObject({ status: "inbox", stream_id: null });
+    expect(finishBlindReview(ledger, "lc", "rev-1")).toMatchObject({ findings: [a.id], verdict: "clean" });
+    // Round 2 meets the open improvement and re-sends it, word for word, as a request.
+    requestPreMergeReview(ledger, "lc", { head: "b".repeat(40), areas: ["authority"] });
+    expect(recordFinding(ledger, "lc", json, "rev-2", undefined, at)).toMatchObject({ id: a.id, status: "ready", stream_id: "lc" });
+    expect(findingEvidence(ledger, a.id)).toMatchObject({ relevance: "request" });
+    expect(findingEvidence(ledger, a.id)!.also).toBeUndefined();
+    expect(ledger.listEvents({ kind: "stream.blind_finding" })).toHaveLength(1);
+    expect(finishBlindReview(ledger, "lc", "rev-2")).toMatchObject({ findings: [a.id], verdict: "issues" });
+    ledger.close();
+  });
+
+  it("a repeat that turns a finding into a correction in round 3 is in the owner's round notice at once (#635)", () => {
+    const ledger = new Ledger(":memory:");
+    linkChecker(ledger, "lc", "running");
+    const told = () => ledger.listEvents({ kind: "stream.premerge_rounds" });
+    for (const [round, head] of ["a", "b"].entries()) {
+      requestPreMergeReview(ledger, "lc", { head: head.repeat(40), areas: ["authority"] });
+      if (round === 0) recordFinding(ledger, "lc", { ...json, relevance: "improvement" }, "rev-1", undefined, at);
+      finishBlindReview(ledger, "lc", `rev-${round + 1}`);
+    }
+    requestPreMergeReview(ledger, "lc", { head: "c".repeat(40), areas: ["authority"] });
+    expect(told()).toHaveLength(0);
+    const a = recordFinding(ledger, "lc", json, "rev-3", undefined, at);
+    expect(told()).toHaveLength(1);
+    expect(String(told()[0]!.payload.text)).toContain(`round 3 for lc still has ${a.id}`);
+    ledger.close();
+  });
+
   it("the follow-up cap applies to findings: the parent pauses and the owner is asked", () => {
     const ledger = new Ledger(":memory:");
     linkChecker(ledger, "lc", "running");

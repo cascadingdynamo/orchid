@@ -1,3 +1,4 @@
+import { commandPreview } from "../ledger/redact.js";
 import { agentConfig as readConfig, agentConfigValues as readConfigValues, agentGitOut, agentGitWhere, agentGitWords } from "../git/agent-git.js";
 import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
@@ -21,7 +22,7 @@ function destination(spec, head) {
 }
 /** Ends the answer when the walker gave up, so the hook can say why it refuses. */
 export const TOO_DEEP = "(nested too deep for Orchid to check)";
-const tooDeep = (command) => `${command.slice(0, 120)} ${TOO_DEEP}`;
+const tooDeep = (command) => `${commandPreview(command, 120)} ${TOO_DEEP}`;
 /** Ends the answer when the git call runs in a directory the walker could not resolve. */
 export const UNRESOLVED = "(in a directory Orchid could not resolve)";
 /** Ends the answer when a ref, a branch or the git subcommand is only known when it runs ($VAR, $( ), {a,b}, xargs). */
@@ -105,7 +106,7 @@ function gitLanding(words, where, base, remote, depth, walk, dynamic = []) {
     catch (err) {
         // A setting git can't read is never "not set": the command can't be judged, so it is refused.
         if (err instanceof ConfigUnreadable)
-            return `git ${words.join(" ").slice(0, 120)} (${err.message})`;
+            return `git ${commandPreview(words.join(" "), 120)} (${err.message})`;
         throw err;
     }
 }
@@ -271,9 +272,9 @@ function landing(command, cwd, base, remote, depth, walk) {
         if (why === "deep")
             return tooDeep(command);
         if (why === "unknown")
-            return `${command.slice(0, 120)} ${UNKNOWN_VALUE}`;
+            return `${commandPreview(command, 120)} ${UNKNOWN_VALUE}`;
         // Shell the reader cannot parse (case, an unclosed quote) is refused only where git may be in it.
-        return /git/.test(flat(command)) ? `${command.slice(0, 120)} ${UNREADABLE}` : undefined;
+        return /git/.test(flat(command)) ? `${commandPreview(command, 120)} ${UNREADABLE}` : undefined;
     };
     return walkCommands(command, cwd, (words, at, d, dynamic) => {
         // A command whose name is only known when it runs could be git.

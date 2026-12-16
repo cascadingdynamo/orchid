@@ -1,3 +1,4 @@
+import { redactSecrets } from "./redact.js";
 import { existsSync } from "node:fs";
 import { branchFiles } from "../bugs/bugs.js";
 import { emptyTree, isAncestor, mergedTree, treeOf } from "../git/gate-read.js";
@@ -310,7 +311,7 @@ function syncSelfCheck(ledger, task, cwd, judge, doneWhen, changed) {
         return wanted.length ? `no passing run of the project's test command (${wanted.map((c) => `\`${c}\``).join(" or ")}) on ${at}: run it with orchid run test --task ${task.id} -- ${wanted[0]}` : "the project names no test command (release.checks), so Orchid has no checks of its own to vouch with";
     return {
         record: () => recordSelfCheck(ledger, task.id, {
-            doneWhen: [{ text: SYNC_DONE_WHEN, proof: `${at} is git's own clean merge of main (${main}) into ${head}, and run #${run.id} (${run.command}) passed on it` }],
+            doneWhen: [{ text: SYNC_DONE_WHEN, proof: `${at} is git's own clean merge of main (${main}) into ${head}, and run #${run.id} (${redactSecrets(run.command)}) passed on it` }],
             failureModes: [{ text: "none credible: the commit is exactly git's own merge of main, and the project's tests passed on it", proof: "" }],
             docPromises: changed.docs.map((doc) => ({ doc, text: "no promise changed: merging main in adds none; the stream's own tasks pin theirs", proof: "" })),
             commit,

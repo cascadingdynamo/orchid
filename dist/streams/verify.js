@@ -1,3 +1,4 @@
+import { redactSecrets } from "../ledger/redact.js";
 import { ownerAnswered } from "../authority/index.js";
 import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { askOwnerOverride } from "../ledger/override.js";
@@ -124,9 +125,9 @@ export function independenceProblem(ledger, task, who) {
     return undefined;
 }
 export function recordReproduction(ledger, task, r, who) {
-    const full = { ...r, at: new Date().toISOString() };
+    const full = { ...r, command: redactSecrets(r.command), output: redactSecrets(r.output), at: new Date().toISOString() };
     writeCheckRecord(ledger, task, who, "reproduce", reproKey(task.id), JSON.stringify(full));
-    ledger.logEvent("task.reproduced", { task: task.id, issue: task.issue, command: r.command, test: r.test ?? null }, r.actor);
+    ledger.logEvent("task.reproduced", { task: task.id, issue: task.issue, command: redactSecrets(r.command), test: r.test ?? null }, r.actor);
     return full;
 }
 /**
@@ -275,6 +276,10 @@ export function closeQuestion(ledger, task) {
     const q = id === undefined ? undefined : ledger.getQuestion(Number(id));
     return q?.agent_id === closecheckTag(task.id) && (q.status === "open" || ownerAnswered(q)) ? q : undefined;
 }
+// Both a missing proof and a failure leave a point unchecked. Only the latter calls for a fix.
+function failedPoints(v) {
+    return v.points.filter((p) => !p.ok && (p.evidence || p.unticked));
+}
 /**
  * The verifier found landed work that does not hold (a point it left unticked): the task is planned
  * again, as after a CI regression or a revert, so the orchestrator has it fixed without a question.
@@ -282,7 +287,7 @@ export function closeQuestion(ledger, task) {
  * stays done and the owner is asked, so no task is tried forever.
  */
 function failedCheck(ledger, task, v) {
-    const wrong = v.points.filter((p) => !p.ok && (p.evidence || p.unticked)).map((p) => `${p.text}: ${p.evidence || "unticked, with no reason given"}`);
+    const wrong = failedPoints(v).map((p) => `${p.text}: ${p.evidence || "unticked, with no reason given"}`);
     if (!wrong.length || workState(ledger, task) !== "landed")
         return;
     // A yes to closing it ended the count: what landed since starts its own.
@@ -318,7 +323,14 @@ export function retryUnclosed(ledger) {
 export function recordVerification(ledger, task, v, who) {
     const full = { ...v, at: new Date().toISOString() };
     writeCheckRecord(ledger, task, who, "verify", verifiedKey(task.id), JSON.stringify(full));
-    ledger.logEvent("task.verified", { task: task.id, commit: v.commit, ok: v.points.every((p) => p.ok), unchecked: v.points.filter((p) => !p.ok).map((p) => p.text) }, v.actor);
+    const payload = { task: task.id, commit: v.commit, ok: v.points.every((p) => p.ok), unchecked: v.points.filter((p) => !p.ok).map((p) => p.text), failed: failedPoints(full).map((p) => p.text) };
+    // The same verdict on the same commit, with no landing and no done since (a verifier that re-ran
+    // the command, which exits 1 while a point is left), is one check: recorded and counted once (#635).
+    const last = ledger.listEvents({ kind: "task.verified", task: task.id, limit: 1 })[0];
+    const redone = (e) => (e.kind === "task.landed" && e.payload.task === task.id) || (e.kind === "task.updated" && e.payload.id === task.id && e.payload.to?.status === "done");
+    if (last && JSON.stringify(last.payload) === JSON.stringify(payload) && !ledger.eventsSince(last.id).some(redone))
+        return full;
+    ledger.logEvent("task.verified", payload, v.actor);
     failedCheck(ledger, ledger.getTask(task.id), full);
     return full;
 }
