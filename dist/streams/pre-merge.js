@@ -1,3 +1,4 @@
+import { dependencyHold } from "../ledger/review.js";
 import { blobAt, changedFiles, commitAt, mergeBase, REFETCH } from "../git/gate-read.js";
 import { ownsPath } from "./next.js";
 import { baseOf, remoteOf } from "./merge.js";
@@ -120,7 +121,7 @@ export function criticalAreasTouched(root, config, headSha, baseSha) {
         if (after.problem || before.problem || reviewShape(before.areas) !== reviewShape(after.areas))
             areas.push(`the review fields of ${MAP}`);
     }
-    return { from, areas: [...new Set(areas)] };
+    return { from, names, areas: [...new Set(areas)] };
 }
 /**
  * From this pre-merge review round of one stream, the orchestrator reassesses (#623): a finding's
@@ -227,6 +228,9 @@ export function preMergeHold(ledger, root, config, stream, pr) {
         const what = !map.problem && !map.areas.some((a) => a.review === "before-merge") ? "what it changes" : "whether it changes a critical area";
         return { kind: "setup", text: `${label} waits: Orchid can't tell ${what}, because ${touched.problem}. ${touched.fix ?? REFETCH}` };
     }
+    const dependency = dependencyHold(ledger, config, stream, root, touched.from, pr.headSha, touched.names);
+    if (dependency)
+        return { kind: "findings", text: dependency };
     if (!touched.areas.length)
         return undefined;
     const list = touched.areas.join(", ");

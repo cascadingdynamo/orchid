@@ -1,3 +1,4 @@
+import { confirmedPackage, dependencyConfirmation, dependencyName } from "./dependency-question.js";
 import { commandPreview, redactSecrets } from "./redact.js";
 import { ownerAction } from "./owner-actions.js";
 import { LINE_BREAK } from "../text/lines.js";
@@ -188,14 +189,13 @@ export function normalizeQuestion(raw: QuestionInput, now: number): NormalizedQu
   }
   const rec = normalizeRecommendation(kind, options, input);
   return {
-    text: stripRestatement(input.text.trim()),
+    ...dependencyConfirmation(input.subject?.trim() || null, stripRestatement(input.text.trim()), kind),
     agent_id: input.agent_id,
     options,
     kind,
     default_answer: null,
     expires_at: expires,
     multi: kind === "poll" && !!input.multi,
-    subject: input.subject?.trim() || null,
     action,
     unblocks: input.unblocks?.trim() || null,
     recommended: rec?.recommended ?? null,
@@ -587,7 +587,9 @@ export class RepeatRefused extends Error {
     readonly subject: string | null,
   ) {
     super(
-      how === "restates"
+      dependencyName(subject)
+        ? `Refused: #${id} already settled this (${subject}): "${answer.slice(0, 120)}". Act on that answer.`
+        : how === "restates"
         ? `Refused: question #${id} is already answered ("${answer.slice(0, 120)}"). Act on that answer. If something changed since, ask a new question that says what changed, without restating #${id}.`
         : `Refused: #${id} already settled this (${subject}): "${answer.slice(0, 120)}". If your question differs in scope (an amount, file, commit, command or target), ask again starting with \`Changed since #${id}:\`. If it is the same question, act on #${id}'s answer.`,
     );
@@ -714,6 +716,14 @@ export function planAsk(
   rawText = q.text,
   boundTask: (agentId: string) => string | null | undefined = () => undefined,
 ): AskPlan {
+  // A package is one project decision, across agents and wording changes. Restating another
+  // question never changes the meaning of an existing Approve button.
+  if (dependencyName(q.subject)) {
+    const known = existing.find((x) => x.subject === q.subject && confirmedPackage(x) && x.status !== "cancelled" && (x.status === "open" || x.answered_by === "owner"));
+    if (known?.status === "answered") throw new RepeatRefused(known.id, known.answer ?? "", "subject", known.subject);
+    return known ? { do: "same", id: known.id } : { do: "new" };
+  }
+  existing = existing.filter((x) => !dependencyName(x.subject));
   // Only the asker's own questions are updated: an agent restating or reusing the subject of one
   // of Orchid's questions ("selfcheck:T1") must not rewrite what the owner is asked to approve.
   const mine = (x: AskedQuestion) => asker(x.agent_id) === asker(q.agent_id);

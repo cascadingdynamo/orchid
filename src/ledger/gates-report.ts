@@ -56,6 +56,7 @@ export const GATES: Record<GateName, { protects: string; neverOffer?: NeverOffer
   modularity: { protects: "files and functions growing past the project's size limits" },
   comments: { protects: "code drowned in comments that restate it" },
   attribution: { protects: "a PR description carrying credit lines the project's attribution settings turned off" },
+  dependency: { protects: "a library dependency added without the owner's yes (supply chain, licence, install size, upkeep)" },
   pr_links: { protects: "a stream PR that doesn't link its tasks' issues" },
   ratchet: { protects: "code health numbers getting worse with no reason or plan" },
   ratchet_vanity: { protects: "vanity health numbers (counts that don't change behaviour) getting worse" },

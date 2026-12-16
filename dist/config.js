@@ -507,10 +507,11 @@ export const WARN_BY_DEFAULT = new Set(["ratchet_vanity", "redo_better", "docs",
 /**
  * Gates that block unless a project turns them down itself: deleting files needs the owner (Marc,
  * 2026-12-05); so does calling work done with an incomplete self-check, or closing an issue with
- * points the verifier has not checked (the first self-run went past 1,199 warn-mode warnings).
+ * points the verifier has not checked (the first self-run went past 1,199 warn-mode warnings), or
+adding a library dependency the owner hasn't approved (#641).
  * Past these, only the owner decides, through a question; an agent's reason does not count.
  */
-export const BLOCK_BY_DEFAULT = new Set(["delete", "selfcheck", "close_verify"]);
+export const BLOCK_BY_DEFAULT = new Set(["delete", "selfcheck", "close_verify", "dependency"]);
 /** Gates that are off unless a project turns them on: the plan's "Redo-better candidates" section is optional (#140). Checked before WARN_BY_DEFAULT, so one a project turns on still stays advisory. */
 export const OFF_BY_DEFAULT = new Set(["redo_better"]);
 /** The enforcement mode for one gate: its own setting in `gates`, else `enforcement`. */

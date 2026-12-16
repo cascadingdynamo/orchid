@@ -1,3 +1,4 @@
+import { confirmedPackage, packageKey } from "./dependency-question.js";
 import { existsSync, readdirSync } from "node:fs";
 import type { GateName } from "./gate-names.js";
 import path from "node:path";
@@ -9,8 +10,12 @@ import { commentFindings } from "../maintenance/comments.js";
 import { unreadableFinding } from "../maintenance/diff.js";
 import { modularityFindings } from "../maintenance/modularity.js";
 import type { Ledger, Task } from "./ledger.js";
-import { effectiveMode } from "./modes.js";
+import { effectiveMode, RANK } from "./modes.js";
 import { raiseWarning, settleWarnings, warningId, type WarningInput } from "./warnings.js";
+import { dependencyFindings, manifestFindings, requestApproves, type DependencyAnswer } from "../checks/dependencies.js";
+import { ownerRequest } from "../direction/record.js";
+import { consumeAnswer, isYes } from "./answers.js";
+import { ownerAnswered } from "../authority/index.js";
 import { readText } from "../text/lines.js";
 
 /**
@@ -82,14 +87,42 @@ function attributionFindings(cwd: string, config: OrchidConfig): Finding[] {
   }));
 }
 
-/** Modularity, then comment hygiene, then credit lines, on what the branch in `cwd` adds; `head` is the commit judged. */
+/**
+ * The owner's answer about a package: the latest question about \`dependency:<name>\` that is open
+ * or that the owner answered. One answer covers the package for the project, whoever asked. The
+ * owner's own request the task serves saying "use X" is the answer for that task: no question.
+ */
+export function dependencyAnswer(ledger: Ledger, task: Task | Task[]): (name: string) => DependencyAnswer {
+  const asked = ledger.listQuestions().filter((x) => confirmedPackage(x) && (x.status === "open" || ownerAnswered(x)));
+  const requests = (Array.isArray(task) ? task : [task]).map((t) => ownerRequest(ledger, t.id)?.text);
+  return (pkg) => {
+    if (requests.some((r) => r && /\bno (?:new )?dependencies\b/i.test(r))) return { kind: "forbidden" };
+    const key = packageKey(pkg);
+    const q = consumeAnswer(ledger, asked.filter((x) => confirmedPackage(x) === key).at(-1));
+    if (!q) return requests.some((r) => requestApproves(r, key)) ? { kind: "approved" } : { kind: "unasked" };
+    if (q.status !== "answered") return { kind: "waiting", question: q.id };
+    return isYes(q) ? { kind: "approved" } : { kind: "declined", question: q.id };
+  };
+}
+
+/** Recheck the actual landing diff even when the last done gate saw an earlier commit. */
+export function dependencyHold(ledger: Ledger, config: OrchidConfig, stream: string, root: string, base: string, head: string, names: string[]): string | undefined {
+  const tasks = ledger.streamTasks(stream).filter((t) => t.status !== "dropped");
+  const mode = effectiveMode(ledger, config, "dependency", undefined, stream);
+  if (RANK[mode] < RANK.block && !tasks.some((t) => RANK[effectiveMode(ledger, config, "dependency", t)] >= RANK.block)) return undefined;
+  const [first] = manifestFindings(root, base, head, names, dependencyAnswer(ledger, tasks), config.hookCommand);
+  return first ? `${first.message} Fix: ${first.fix}` : undefined;
+}
+
+/** Modularity, then comment hygiene, then credit lines, then dependencies on what the branch in `cwd` adds; `head` is the commit judged. */
 export function reviewGates(ledger: Ledger, config: OrchidConfig, task: Task, cwd: string, head?: string): GateResult {
   if (head) ledger.setSetting(REVIEWED(task.id), head);
   const mod = modularityFindings(cwd, { areas: docAreas(cwd, config.docs), window: config.modularity.window, decided: decided(ledger, cwd, config), base: baseOf(config) });
   const m = findingsGate(ledger, config, task, "modularity", mod);
   const c = findingsGate(ledger, config, task, "comments", commentFindings(cwd, config.comments.maxRatio, baseOf(config)));
   const a = findingsGate(ledger, config, task, "attribution", attributionFindings(cwd, config));
-  return m ?? c ?? a;
+  const d = findingsGate(ledger, config, task, "dependency", dependencyFindings(cwd, baseOf(config), dependencyAnswer(ledger, task), config.hookCommand));
+  return m ?? c ?? a ?? d;
 }
 
 /**

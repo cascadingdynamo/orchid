@@ -199,3 +199,15 @@ describe("conversation is not a request (#285 F8)", () => {
     expect(text).not.toContain("- A request for a feature is a need");
   });
 });
+
+describe("the orchestrator prompt carries the dependency rule (#641)", () => {
+  it("asks once at planning time, naming what the owner needs, and takes the owner's brief as the answer", () => {
+    const text = prompt(tempRepo());
+    expect(text).toContain("A library dependency is the owner's call (#641)");
+    expect(text).toContain("--type confirm --about dependency:<package>");
+    expect(text).toContain("library, its version range, licence and maintenance status, what writing it by hand would cost, and your recommendation");
+    expect(text).toContain("one answer covers the package for the project, so never ask again");
+    expect(text).toContain("owner's request already says \"no dependencies\" or \"use <package>\", that is the answer: ask nothing");
+    expect(text).toContain("never write it by hand to get around it");
+  });
+});
