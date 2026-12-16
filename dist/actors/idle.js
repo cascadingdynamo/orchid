@@ -1,5 +1,6 @@
 import { servesOf } from "../direction/record.js";
 import { cantReproduce, isBugTask, reproduction } from "../streams/verify.js";
+import { refusalText } from "../text/refusal.js";
 import { hoursAt, hoursConfig, whenText } from "./hours.js";
 /**
  * Idle mode (Marc, 2026-12-05): the orchestrator stays on as a chatbot with its context, and
@@ -177,10 +178,10 @@ export function roadmapDoneBrief(cmd = "orchid", discord) {
 /** Why a development move is refused in Idle, and what to do instead. `idle` names the variant, so each says when work starts again. */
 export function idleRefusal(what, cmd = "orchid", roadmapDone = false, until) {
     if (roadmapDone)
-        return `Refused: Orchid is in Maintenance (the roadmap is done), so ${what} waits. Only reproduced bug and security fixes run until a new ROADMAP task is merged or ${idleLiftText(undefined, cmd)}. File it with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for the owner.`;
+        return refusalText(`Orchid is in Maintenance (the roadmap is done), so ${what} waits. Only reproduced bug and security fixes run until a new ROADMAP task is merged or ${idleLiftText(undefined, cmd)}. File it with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for the owner.`);
     if (until)
-        return `Refused: Orchid is idle outside working hours, so ${what} waits until working hours start at ${until}, or ${idleLiftText(undefined, cmd)}. File what the owner asks for with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for later.`;
-    return `Refused: Orchid is idle, so ${what} waits until ${idleLiftText(undefined, cmd)}. File what the owner asks for with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for later.`;
+        return refusalText(`Orchid is idle outside working hours, so ${what} waits until working hours start at ${until}, or ${idleLiftText(undefined, cmd)}. File what the owner asks for with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for later.`);
+    return refusalText(`Orchid is idle, so ${what} waits until ${idleLiftText(undefined, cmd)}. File what the owner asks for with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for later.`);
 }
 export function idleConfig(raw, file) {
     if (raw === undefined)

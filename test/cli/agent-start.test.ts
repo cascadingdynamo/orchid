@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { enterIdle } from "../../src/actors/index.js";
 import { worktreesRoot } from "../../src/authority/index.js";
 import { runCli, type CliDeps } from "../../src/cli/app.js";
 import { WorkerRefused, WorkerStartStopped, type WorkerStart } from "../../src/supervisor/workers.js";
@@ -67,6 +68,18 @@ describe("orchid agent start (#106)", () => {
     expect(r.err).toBe("Refused: agent w1 is running, not queued. Register a new worker for a new start.");
     expect(t.started).toEqual([]);
     expect(t.ledger.listEvents({ kind: "worker.refused" }).map((e) => e.payload)).toEqual([{ agent: "w1", type: "orchid:implementer", reason: "agent w1 is running, not queued. Register a new worker for a new start." }]);
+  });
+
+  it.each(["Idle", "worker pool"])("never prints Refused: Refused when %s holds a start (#334)", async (source) => {
+    const t = setup();
+    t.ledger.registerAgent({ id: "w1", role: "worker", worktree_path: t.place, status: "queued" });
+    if (source === "Idle") enterIdle(t.ledger, "owner");
+    else t.failWith(new WorkerRefused("Refused: No worker available."));
+    const r = await t.orchid(ORCHESTRATOR, ["agent", "start", "w1", "--type", "orchid:implementer", "--prompt", "go"]);
+    expect(r.code).toBe(1);
+    expect(r.err).not.toContain("Refused: Refused");
+    expect(r.err).toMatch(source === "Idle" ? /^Refused: Orchid is idle, so starting a worker waits/ : /^Refused: No worker available\.$/);
+    expect(t.started).toEqual([]);
   });
 
   it("refuses an empty brief", async () => {
