@@ -2,7 +2,7 @@ import { commandPreview } from "../ledger/redact.js";
 import { existsSync, statSync, lstatSync } from "node:fs";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
-import { asFileAdvice, braceWords, globEscape, globUnescape, hasGlob, LIT, mayExpand, mayExpandPastTilde, mayStartWith, meetName, unmarked } from "../shell/glob.js";
+import { asFileAdvice, braceWords, globEscape, globUnescape, hasGlob, LIT, mayExpand, mayExpandPastTilde, mayStartWith, meetName, textSource, unmarked } from "../shell/glob.js";
 import { parseShell } from "../shell/shell.js";
 import { UNRESOLVED_BASE } from "../git/base-branch.js";
 import { ANY_VARIABLE, assignedVariables, driveRelativeWord, expandPath, expandWord, UNKNOWN, walkCommands } from "../shell/walk.js";
@@ -10,7 +10,7 @@ import { AGENT_MARKERS, OWNER_LABEL_VAR, SESSION_KEY_VAR } from "./actor.js";
 import { configWrites, upstreamWriteProblem } from "./base-source.js";
 import { execOption, GIT_COMMANDS, gitSubcommand, lfsKind, parseGitArgs } from "./git-args.js";
 import { gitLineProblems, isGit, mayRunGit, sandboxedMayRunGit, shellOfTmpScript, UNREADABLE } from "./git-line.js";
-import { inSessionTmp, sessionTmp } from "./destructive.js";
+import { inSessionTmp, lineTargets, sourceOf, writeTarget } from "../shell/write-target.js";
 import { discoveredRepoProblem, namedRepoProblem, ownGitPlaces, PLANTED_ADVICE } from "./git-repo.js";
 import { protectedNames, protectedTopFiles, SETTINGS_NAME, shellWriteProblem } from "./paths.js";
 import { ownerDirection } from "./owner-files.js";
@@ -760,8 +760,9 @@ function writtenProblem(word, dir, scope, asTree = false, plantedIn) {
             return refuse("is written from a folder Orchid can't place (a cd to a glob, a variable or braces before it)");
         return writeProblem(text, dir, scope, asTree);
     };
+    // A quoted or escaped leading `~` is a folder named `~` here, not the home folder (expandPath reads text, cut review 2 P4).
     if (!mayExpand(word.source))
-        return plain(word.text);
+        return plain(word.text.startsWith("~") ? `./${word.text}` : word.text);
     const alts = braceWords(word.source);
     if (alts === undefined)
         return refuse("makes too many names once bash expands its braces");
@@ -773,7 +774,7 @@ function writtenProblem(word, dir, scope, asTree = false, plantedIn) {
         const parts = alt.split("/");
         const k = parts.findIndex((p, i) => (i === 0 ? mayExpandPastTilde(p) : mayExpand(p)));
         if (k < 0) {
-            const problem = plain(globUnescape(alt));
+            const problem = plain(alt.startsWith(`${LIT}~`) ? `./${globUnescape(alt)}` : globUnescape(alt));
             if (problem)
                 return problem;
             continue;
@@ -842,7 +843,7 @@ const ARCHIVERS = new Set(["tar", "gtar", "bsdtar", "zip"]);
 function folderNow(word, dir, scope) {
     if (word.made || mayExpand(word.source))
         return undefined;
-    const p = expandPath(dir, word.text);
+    const p = expandPath(dir, word.text.startsWith("~") ? `./${word.text}` : word.text);
     if (p === UNKNOWN)
         return undefined;
     // Another command on the line may make it a folder, or take one away, before this runs (round 15).
@@ -931,7 +932,7 @@ function optionMayHide(name, args) {
 /** Shell builtins that export a variable with `-x` (and un-export it with `+x`). */
 const DECLARES = new Set(["declare", "typeset", "local"]);
 /** One command as the walk sees it; `dynamic` marks the words that hold an expansion, `sources` are their glob sources. */
-function commandProblem(words, at, scope, dynamic, sources) {
+function commandProblem(words, at, scope, dynamic, sources, singles) {
     const env = Object.keys(at.env);
     const marker = env.find((k) => AGENT_MARKERS.includes(k) || k === OWNER_LABEL_VAR || k === SESSION_KEY_VAR);
     if (marker)
@@ -940,8 +941,8 @@ function commandProblem(words, at, scope, dynamic, sources) {
     const args = words.slice(1);
     // A word Orchid made (xargs' input) may be any name: a glob that is never matched on disk.
     const argWords = args.map((text, k) => {
-        const source = sources?.[k + 1] ?? text;
-        return dynamic?.[k + 1] && !mayExpand(source) ? { text, source: "*", made: true } : { text, source };
+        const source = sources?.[k + 1] ?? textSource(text);
+        return dynamic?.[k + 1] && !mayExpand(source) ? { text, source: "*", made: true } : { text, source, ...(singles?.[k + 1] ? { single: true } : {}) };
     });
     const hidden = optionMayHide(name, argWords);
     if (hidden && ARCHIVERS.has(name))
@@ -1004,9 +1005,11 @@ function commandProblem(words, at, scope, dynamic, sources) {
     // A word that names another host (`host:file`) is no file here, on any host: the callback refuses it (round 20, remote.ts).
     // A write on another host (`rsync src/ host:x`) is the callback's to refuse; a remote source lands here as its remote path's name (writes.ts).
     const local = localPathWords(words, [words[0] ?? "", ...argWords.map((a) => a.source)]);
-    for (const written of writes) {
-        if (scope.unseen && written.text === "<stdin>")
+    let cause;
+    for (const each of writes) {
+        if (scope.unseen && each.text === "<stdin>")
             continue;
+        const written = each.lands || each.contents || !scope.targets ? each : readOut(each, at.dir, scope.targets);
         if (!local(written.text) || (written.lands && !local(written.lands.target.text)))
             continue;
         // A move is written whole where what it moves may be a folder (writes.ts treeIf).
@@ -1017,12 +1020,15 @@ function commandProblem(words, at, scope, dynamic, sources) {
             return `\`${name}\` writes ${file.text} from the folder of each file find finds, which Orchid can't place. Use -exec from a known folder, or absolute paths.`;
         const problem = file.lands ? landedProblem(file, at.dir, scope) : file.contents ? contentsProblem(file, at.dir, scope) : writtenProblem(file, at.dir, scope, file.tree === true);
         const into = file.lands ? ` (where it lands in ${file.lands.target.text})` : "";
-        if (problem)
-            return `\`${name}\` writes ${file.text}${into}: ${problem}`;
+        // A perl read as in place only where Orchid can't be sure (writes.ts `why`) says so first, then any write that holds on every reading.
+        if (problem && file.why)
+            cause ??= file.why;
+        else if (problem)
+            return `${cause ? `${cause} Judged that way: ` : ""}\`${name}\` writes ${file.text}${into}: ${problem}`;
         if (file.link?.how === "link" && underOrchid(file.text, at.dir, scope.root))
             return `\`ln\` makes a link under .orchid/ (${file.text}); agents make no links in Orchid's state. Write the file itself.`;
     }
-    return undefined;
+    return cause;
 }
 const WRITE_OPS = new Set([">", ">>", ">|", "&>", "&>>"]);
 /**
@@ -1073,13 +1079,24 @@ function namesProtected(command, scope) {
 function namesLink(command, dir) {
     return command.split(/[\s;&|()<>'"]+/).some((w) => /^(ln|rsync)$/.test(w) || (dir !== UNKNOWN && w !== "" && lstatSync(path.resolve(dir, w), { throwIfNoEntry: false })?.isSymbolicLink()));
 }
+/**
+ * A word a command writes, its variables read by the one write-target reader (#634): where the reader
+ * says one path, judged as that path written out; otherwise as written (a word holding a variable
+ * names a file Orchid can't see).
+ */
+function readOut(word, dir, line) {
+    const t = mayExpand(word.source) ? writeTarget(word, dir, line) : undefined;
+    return t?.paths.length === 1 ? { ...word, text: t.paths[0], source: globEscape(t.paths[0]) } : word;
+}
 function shellDecision(command, given) {
     const out = [];
     const start = given.cwd ?? (given.kind === "worker" ? (given.worktree ?? UNKNOWN) : given.root);
     const unseen = given.sandboxed && given.kind === "worker" && !namesProtected(command, given);
     const scope = { ...given, unseen, linkFree: unseen && !namesLink(command, start) };
     const parsed = parseShell(command);
-    const tmp = given.sandboxed && given.kind === "worker" ? sessionTmp(command, start) : undefined;
+    const targets = lineTargets(command, start);
+    scope.targets = targets;
+    const tmp = given.sandboxed && given.kind === "worker" ? targets : undefined;
     const git = tmp ? sandboxedMayRunGit(command, parsed, start, (w) => inSessionTmp(w, tmp)) : mayRunGit(command, parsed, start);
     if (git)
         out.push(...gitLineProblems(parsed, git, scope.sandboxed));
@@ -1089,12 +1106,12 @@ function shellDecision(command, given) {
     const line = new LineDisk(command, start).tracker();
     // A sandboxed worker's script in its temp folder runs as `bash ./run.sh` does (#617): the walk can't follow it, and needn't.
     let tmpScript = false;
-    const unsure = walkCommands(command, start, (words, at, _depth, dynamic, _patterns, sources) => {
+    const unsure = walkCommands(command, start, (words, at, _depth, dynamic, _patterns, sources, singles) => {
         tmpScript = !!tmp && shellOfTmpScript(words, dynamic, (w) => inSessionTmp(w, tmp));
         const view = line.visit(at);
-        const problem = commandProblem(words, at, { ...scope, disk: view }, dynamic, sources);
+        const problem = commandProblem(words, at, { ...scope, disk: view }, dynamic, sources, singles);
         if (problem)
-            out.push(view !== STEADY ? becauseOfLine(problem, view, words.join(" "), commandProblem(words, at, { ...scope, disk: STEADY }, dynamic, sources)) : problem);
+            out.push(view !== STEADY ? becauseOfLine(problem, view, words.join(" "), commandProblem(words, at, { ...scope, disk: STEADY }, dynamic, sources, singles)) : problem);
         return undefined;
     }, 
     // A line Orchid cannot read may write anything: refused here as by the permission callback (round 13).
@@ -1103,7 +1120,7 @@ function shellDecision(command, given) {
         if (!WRITE_OPS.has(r.op) || /^\/dev\/(null|stdout|stderr)$/.test(r.target.text))
             return undefined;
         // bash writes a redirect to the one name its glob matches (`> R*` with only ROADMAP.md there): judged as every name it may be.
-        const target = { text: r.target.text, source: r.target.source ?? r.target.text };
+        const target = readOut({ text: r.target.text, source: sourceOf(r.target) }, at.dir, targets);
         const problem = writtenProblem(target, at.dir, { ...scope, disk: view });
         const said = problem ? `\`${r.op} ${r.target.text}\` writes a protected file: ${problem}` : undefined;
         if (said)

@@ -7,8 +7,8 @@ import { agentCacheDir, agentReach, expandHome, projectWritable, READ_TOOLS, rea
 import { homedir } from "node:os";
 import path from "node:path";
 import { credentialJudge, everyProblem, writeDeniedPath, destructiveCommand, destructiveRisk, editProblem, shellAuthorityProblems, unreadableLine, type ApprovalAsk, type WorkState } from "../authority/index.js";
-import { BRACE_CAP, braceWords, driveRelative, driveRelativeWord, expandWord, PlaceRule, UNKNOWN, assignedVariables, walkCommands, windowsPath, workingDirs } from "../shell/walk.js";
-import { DIR_CAP, globEscape, globUnescape, hasGlob, LIT, MATCH_CAP, mayExpand, mayStartWith, toolPattern } from "../shell/glob.js";
+import { BRACE_CAP, braceWords, driveRelativeWord, expandWord, PlaceRule, UNKNOWN, assignedVariables, walkCommands, windowsPath, workingDirs } from "../shell/walk.js";
+import { DIR_CAP, globEscape, globUnescape, hasGlob, LIT, MATCH_CAP, mayExpand, mayStartWith, textSource, toolPattern } from "../shell/glob.js";
 import { expandingOption, mayFollowLinks, maySet, optionText, mayHave, namesFromList, optionTables, programName, readings, surelyHas, unallowedOption, type OptionWord } from "../shell/options.js";
 import { restrictedTier } from "./restricted.js";
 import { statSync } from "node:fs";
@@ -23,6 +23,8 @@ import { gitSubcommand, parseGitArgs } from "../authority/git-args.js";
 import { localPathWords, rsyncRemote, tarRemote } from "../authority/remote.js";
 import { commandName } from "../shell/command-name.js";
 import { parseShell, type Command, type Redirect } from "../shell/shell.js";
+import { namedCauses } from "../shell/advice.js";
+import { writeTarget } from "../shell/write-target.js";
 import { appMenuDirs, orchidStateDirs } from "../setup/user-paths.js";
 import { spawnModelRefusal } from "../models/pick.js";
 
@@ -111,13 +113,9 @@ const startsWith = (words: string[], prefix: string) => {
   return p.length <= words.length && p.every((w, i) => words[i] === w);
 };
 
-/** A path a redirect writes to, made absolute (`..` kept for real()), or undefined when Orchid cannot tell where it is. */
-function resolveTarget(target: string, cwd: string | undefined): string | undefined {
-  if (/[*?[\]{}$`]/.test(target)) return undefined;
-  if (driveRelative(target)) return undefined;
-  const t = windowsPath(target === "~" || target.startsWith("~/") ? homedir() + target.slice(1) : target);
-  if (path.isAbsolute(t)) return t;
-  return cwd ? cwd + path.sep + t : undefined;
+/** A path a redirect writes to, made absolute (`..` kept for real()), or undefined when Orchid cannot tell where it is: the one write-target reader's answer, reading no variable. */
+function resolveTarget(target: { text: string; source?: string }, cwd: string | undefined): string | undefined {
+  return writeTarget(target, cwd ?? UNKNOWN)?.paths[0];
 }
 
 /** Whether a write to `file` stays in the worktree (not its .git), links followed as the OS walks them. */
@@ -141,14 +139,14 @@ function namedInside(worktree: string, file: string): boolean {
 function redirectProblem(r: Redirect, scope: BashScope, cwd: string | undefined, disk: DiskView): string | undefined {
   const target = r.target.text;
   if (!WRITES.has(r.op) || DEVICES.has(target)) return undefined;
-  const file = resolveTarget(target, cwd);
+  const file = resolveTarget(r.target, cwd);
   // Where a command of the line may change the links on the way, they are no proof: inside as every spelling is written too
   // (round 15, round 19); at or under a link the line makes, nowhere Orchid can tell (as the hook refuses it).
   const line = file ? disk.at(file) : undefined;
   if (scope.worktree && file && line && !line.linked && writesInside(scope.worktree, file) && (!line.relinked || line.spellings.every((s) => namedInside(scope.worktree!, s)))) return undefined;
   if (scope.worktree && line?.linked) return `\`${r.op} ${target}\` may write through a link another command on this line makes, which Orchid can't follow before it is there. Run the command that makes the link on a line of its own first.`;
   return scope.worktree
-    ? `\`${r.op} ${target}\` writes ${file ? "outside your worktree" : "where Orchid cannot tell (use \"$TMPDIR/<name>\", an absolute path, or join a cd into your worktree to it with &&)"}. Write files inside ${scope.worktree}, or drop the redirect and read the output.`
+    ? `\`${r.op} ${target}\` writes ${file ? "outside your worktree" : "where Orchid cannot tell"}.${file ? "" : namedCauses({ target: r.target, redirect: true, dirKnown: cwd !== undefined, tmpOk: false, ...(scope.worktree ? { worktree: scope.worktree } : {}) })} Write files inside ${scope.worktree}, or drop the redirect and read the output.`
     : `\`${r.op} ${target}\` writes a file. Drop the redirect and read the output, or write the file with the Write tool.`;
 }
 
@@ -224,8 +222,8 @@ export function judgeBash(command: string, scope: BashScope, worker = true): Bas
     const before = cwd ?? UNKNOWN;
     if (first.words[0]?.text === "cd" && commands.length === 1 && !first.redirects.length) {
       if (first.words.length > 2) say("`cd` takes one directory.");
-      const to = first.words[1]?.text;
-      const after = (to === undefined ? homedir() : to === "-" ? undefined : resolveTarget(to, cwd)) ?? UNKNOWN;
+      const to = first.words[1];
+      const after = (to === undefined ? homedir() : to.text === "-" ? undefined : resolveTarget(to, cwd)) ?? UNKNOWN;
       const placed = places.leave(pipeline, before, after);
       cwd = placed === UNKNOWN ? undefined : placed;
       continue;
@@ -257,17 +255,19 @@ const OWNERS = new Set([...INSTEAD[0]![0], "sudo", "doas", "su", "pkexec"]);
  * a program named in plain text, not the owner's; and no write written outside the worktree.
  */
 function sandboxedLine(command: string, scope: BashScope, say: (problem: string, program?: string) => void): void {
-  const stray = (what: string, text: string, dir: string) => {
-    const file = resolveTarget(text, dir === UNKNOWN ? undefined : dir);
+  // `words`: the program that writes, where it isn't a redirect (a move becomes a copy in the advice).
+  const stray = (what: string, word: { text: string; source?: string; why?: string }, dir: string, words?: string[]) => {
+    const text = word.text;
+    const file = resolveTarget(word, dir === UNKNOWN ? undefined : dir);
     // A name only known when it runs: the sandbox decides.
     if (!scope.worktree || !file || DEVICES.has(text) || tryReal(file) === tryReal(scope.worktree) || writesInside(scope.worktree, file)) return;
     if (scope.writable?.some((w) => within(tryReal(file) ?? file, tryReal(w) ?? w))) return;
-    say(`\`${what}\` writes outside your worktree (${scope.worktree}). Write inside it, or to "$TMPDIR/<name>".`);
+    say(word.why ?? `\`${what}\` writes outside your worktree (${scope.worktree}). Write it inside your worktree${words ? "" : ', or under "$TMPDIR/"'}.`);
   };
   const unsure = walkCommands<true>(
     command,
     scope.cwd ?? UNKNOWN,
-    (words, at, _depth, dynamic, _patterns, sources) => {
+    (words, at, _depth, dynamic, _patterns, sources, singles) => {
       const name = commandName(words[0]!);
       const base = globUnescape(sources[0]!).split("/").at(-1)!;
       if ((dynamic[0] || mayExpand(sources[0]!)) && /[$`*?[\]{}]/.test(base)) {
@@ -276,16 +276,16 @@ function sandboxedLine(command: string, scope: BashScope, say: (problem: string,
       }
       if (OWNERS.has(name)) say(`\`${name}\` is not allowed. ${instead(name) ?? ""}`.trim(), name);
       if (scope.worktree) {
-        const writes = programWrites(name, words.slice(1).map((text, k) => ({ text, source: sources[k + 1] ?? globEscape(text), ...(dynamic[k + 1] ? { made: true } : {}) })));
+        const writes = programWrites(name, words.slice(1).map((text, k) => ({ text, source: sources[k + 1] ?? globEscape(text), ...(dynamic[k + 1] ? { made: true } : {}), ...(singles[k + 1] ? { single: true } : {}) })));
         const local = localPathWords(words, sources);
-        if (typeof writes !== "string") for (const w of writes) if (!w.made && !w.unplaced && local(w.text)) stray(`${name} ... ${w.text}`, w.text, at.dir);
+        if (typeof writes !== "string") for (const w of writes) if (!w.made && !w.unplaced && local(w.text)) stray(`${name} ... ${w.text}`, w, at.dir, words);
       }
       return undefined;
     },
     () => true,
     0,
     (r, at) => {
-      if (WRITES.has(r.op as Redirect["op"])) stray(`${r.op} ${r.target.text}`, r.target.text, at.dir);
+      if (WRITES.has(r.op as Redirect["op"])) stray(`${r.op} ${r.target.text}`, r.target, at.dir);
       return undefined;
     },
   );
@@ -943,7 +943,7 @@ export function pathHitInCommand(command: string, cwd: string, judge: (p: string
         view = line.visit(at);
         current = words.join(" ").slice(0, 80);
         // Each word's glob source for the option reader: a word Orchid made (xargs' input) may be anything.
-        const srcs = words.map((w, k) => (dynamic[k] && !mayExpand(sources[k] ?? w) ? "*" : (sources[k] ?? globEscape(w))));
+        const srcs = words.map((w, k) => (dynamic[k] && !mayExpand(sources[k] ?? textSource(w)) ? "*" : (sources[k] ?? globEscape(w))));
         const reach = reachOf(words, srcs);
         const dirs = workingDirs(words, at.dir, srcs);
         const skip = patternWords(words, srcs);
@@ -1037,7 +1037,7 @@ export function pathHitInCommand(command: string, cwd: string, judge: (p: string
       (r, at) => {
         view = line.redirect();
         current = `${r.op} ${r.target.text}`.slice(0, 80);
-        judgeWord(at.dir, expandDirs(r.target.source ?? r.target.text), plain);
+        judgeWord(at.dir, expandDirs(r.target.source ?? textSource(r.target.text)), plain);
         return undefined;
       },
       undefined,

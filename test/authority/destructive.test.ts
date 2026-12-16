@@ -49,14 +49,16 @@ describe("destructive commands: permanent deletion", () => {
     const scope = { root: repo, worktree: place, cwd: place, base: "main", state: s, tmp: "/tmp", ownTmp: tempDir() };
     const judge = (command: string, unlisted: ((p: string) => boolean) | undefined = () => true) => destructiveCommand(command, { ...scope, unlisted });
     for (const command of ['rm "$f"', "rm *.log", "rm ./*.log", "ls | xargs rm", "find . -name '*.orig' -delete", 'mv "$f" out/', 'cp "$f" work/', 'cp "$f" keys/', 'cp "$f" .', 'cp out/a.txt "$d"'])
-      expect(judge(command), command).toMatchObject({ class: "never", problem: expect.stringMatching(/name them: `rm a\.log b\.log`|Name each file from your worktree/) });
+      expect(judge(command), command).toMatchObject({ class: "never", problem: expect.stringMatching(/name them: `rm a\.log b\.log`|`\$[fd]` in `[^`]*` is known only when the line runs/) });
     // Moved first, so the check can't see what goes; programs it can't read; names known only when the line runs.
     for (const command of ["mv sub other && rm -rf other", "mv work/new.txt out/ && rm -rf out", "ln -s work l && rm -rf l/", "mv work/new.txt t; mv out/a.txt t", "mv work/new.txt out/ && echo x > out/new.txt",
       "busybox rm x", "dd if=/dev/null of=x", "install x y", "ln -sf x out/a.txt", "unzip x.zip", "patch -p1 -i p", "truncate -s 0 x", "shred x", "tee out/a.txt", 'tee "$f"', 'f=a.ts; > "$f"', "sed -i s/a/b/ .env*", "mv -t out x"])
       expect(judge(command), command).toMatchObject({ class: "never" });
     // A file mktemp made on the line is the temp folder's (#617); a variable set any other way is not known.
     expect(judge('tmp=$(mktemp); npm test > "$tmp"')).toBeUndefined();
-    expect(judge('tmp=$(mktemp); tmp=x; npm test > "$tmp"')).toMatchObject({ class: "never", problem: expect.stringContaining('`"$TMPDIR/"`') });
+    expect(judge('tmp=$(mktemp); tmp=x; npm test > "$tmp"')).toMatchObject({ class: "never", problem: expect.stringContaining("`$tmp` in `$tmp` is known only when the line runs:") });
+    // Each cause comes with a fixed instruction, never a rewritten command (advice.ts).
+    expect(judge('tmp=$(mktemp); tmp=x; npm test > "$tmp"')).toMatchObject({ problem: expect.stringContaining('write the name out, under "$TMPDIR/" or in your worktree') });
     expect(judge('npm test > "$TMPDIR/out.txt"')).toBeUndefined();
     expect(judge("mv sub other && rm -rf other")).toMatchObject({ problem: expect.stringContaining("Run it as its own command") });
     expect(judge("rm -rf out/*")).toMatchObject({ problem: expect.stringContaining("`rm -rf out`") });

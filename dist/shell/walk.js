@@ -4,10 +4,11 @@ import path from "node:path";
 import { LINE_BREAK } from "../text/lines.js";
 import { globStart, tryReal } from "../authority/real-path.js";
 import { parseGitArgs } from "../authority/git-args.js";
-import { braceWords, globEscape, globMatches, globUnescape, hasGlob, LIT, mayExpand, unmarked } from "./glob.js";
+import { braceWords, globEscape, globMatches, globUnescape, hasGlob, LIT, mayExpand, textSource, unmarked } from "./glob.js";
 import { commandName, isOrchid } from "./command-name.js";
 import { programName, readings } from "./options.js";
 import { parseShell } from "./shell.js";
+import { tmpdirPlace } from "./write-target.js";
 /**
  * Walks every simple command a shell command runs, for guards that look for one kind of command
  * (git calls that land on main, deletes, `orchid stream merge`). It follows where each runs:
@@ -255,10 +256,10 @@ const KEYWORDS = new Set(["{", "!", "if", "then", "else", "elif", "do", "while",
 const WRAPPERS = new Set(["command", "exec", "nohup", "builtin", "noglob", "stdbuf", "ionice", "sudo", "doas", "nice", "timeout"]);
 /** Arguments xargs adds from its input: unknown, so a git call under xargs is judged as one with unknown values. */
 const FROM_STDIN = { text: "<stdin>", dynamic: true };
-const arg = (w) => ({ text: w.text, dynamic: w.expands || w.braces, pattern: w.pattern, source: w.source });
+const arg = (w) => ({ text: w.text, dynamic: w.expands || w.braces, pattern: w.pattern, source: w.source, ...(w.single ? { single: true } : {}) });
 /** A word's glob source; a word Orchid made (xargs' input) is read as written, its globs live. */
-const sourceOf = (a) => a.source ?? a.text;
-const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}), ...(at.tmpdir ? { tmpdir: at.tmpdir } : {}) });
+const sourceOf = (a) => a.source ?? textSource(a.text);
+const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}), ...(at.targets ? { targets: at.targets } : {}), ...(at.lastCd ? { lastCd: at.lastCd } : {}) });
 /**
  * Calls `visit` on every view of every simple command in `command`: as written, then with each
  * wrapper peeled off (`env`, `timeout 60`, `xargs`, `flock`, `orchid run ... --`), and inside
@@ -268,7 +269,7 @@ const clone = (at) => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: 
 export function walkCommands(command, cwd, visit, unsure, depth = 0, redirect, assign, options = {}) {
     // A command that names CDPATH anywhere (`CDPATH=~ cd .ssh`, `export CDPATH`) may set it.
     const cdpath = options.cdpath === true || command.includes("CDPATH");
-    return walkScript(command, { dir: cwd, env: {}, stack: [], ...(cdpath ? { cdpath } : {}), ...(options.tmpdir ? { tmpdir: options.tmpdir } : {}) }, { visit, unsure, redirect, assign }, depth);
+    return walkScript(command, { dir: cwd, env: {}, stack: [], ...(cdpath ? { cdpath } : {}), ...(options.targets ? { targets: options.targets } : {}) }, { visit, unsure, redirect, assign }, depth);
 }
 function walkScript(command, at, w, depth) {
     if (depth >= LIMIT)
@@ -347,7 +348,7 @@ function walkList(list, at, w, depth, loop = false) {
                     return found;
             }
             // `(( ... ))` is arithmetic in this shell: seen as the command `((` with its text.
-            const arith = item.kind === "subshell" && item.arith !== undefined ? w.visit(["((", item.arith], here, depth, [false, true], [false, false], ["((", globEscape(item.arith)]) : undefined;
+            const arith = item.kind === "subshell" && item.arith !== undefined ? w.visit(["((", item.arith], here, depth, [false, true], [false, false], ["((", globEscape(item.arith)], [false, false]) : undefined;
             if (arith)
                 return arith;
             if (item.kind === "case") {
@@ -480,11 +481,17 @@ function wrappedAt(name, words) {
 const a0 = (args) => cdOperands(args)?.[0];
 /** A `cd`, `pushd` or `popd`: moves `at`; true when it was one. */
 function moveDir(name, args, at) {
-    const tmp = a0(args) && at.tmpdir ? /^\$\{?TMPDIR\}?((?:\/[\w.@+-]+)*)\/?$/.exec(a0(args).text) : null;
+    if (["cd", "pushd", "popd"].includes(name)) {
+        const folder = a0(args);
+        // `to`: where a literal folder leads by name, from a known place (advice.ts joins a write to the cd only inside the worktree).
+        const to = folder && !folder.dynamic && !folder.pattern && at.dir !== UNKNOWN && !/^[-+~]/.test(folder.text) ? path.resolve(at.dir, folder.text) : undefined;
+        at.lastCd = { shown: [name, ...args.map((a) => a.text)].join(" ").slice(0, 60), ...(folder?.dynamic ? { folder: { text: folder.text, source: sourceOf(folder) } } : {}), ...(to ? { to } : {}) };
+    }
+    const tmp = a0(args) && at.targets ? tmpdirPlace(a0(args), at.targets) : undefined;
     const named = (a) => a === undefined
         ? homedir()
-        : tmp && a === a0(args) && !tmp[1].split("/").includes("..")
-            ? path.join(at.tmpdir, tmp[1])
+        : tmp && a === a0(args)
+            ? tmp
             : a.dynamic && !/^(~|\$HOME|\$\{HOME\})/.test(a.text)
                 ? UNKNOWN
                 : at.cdpath && searchesCdpath(a.text)
@@ -586,7 +593,7 @@ function walkCommandIn(cmd, at, w, depth) {
         }
         const found = w.visit(words.map((x) => x.text), local, depth, words.map((x) => x.dynamic), 
         // A word Orchid made (xargs' input) may be anything: counted as a glob.
-        words.map((x) => x.pattern ?? true), words.map(sourceOf));
+        words.map((x) => x.pattern ?? true), words.map(sourceOf), words.map((x) => x.single === true));
         if (found)
             return found;
         const name = commandName(words[0].text);

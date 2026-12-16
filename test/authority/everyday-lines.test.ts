@@ -278,16 +278,19 @@ describe("everyday lines through both checks, sandboxed (#598, #599)", () => {
     };
     // The refused line, words its advice says, and the line that advice gives.
     const cases: [string, string, string][] = [
-      ['f=a.ts; printf x > "$f"', 'write under `"$TMPDIR/"`', 'printf x > "$TMPDIR/m/a.ts"'],
-      ["mkdir -p sub/d && cd sub/d && cat > a.md <<'E'\nx\nE\ncat > b.md <<'E'\ny\nE", "Name it from your worktree (`> sub/name`)", "mkdir -p sub/d && cat > sub/d/b.md <<'E'\ny\nE"],
-      ['cd "$TMPDIR"; printf x > u.txt', "join it to its `cd` with &&", 'cd "$TMPDIR" && printf x > u.txt'],
-      ['cd "$(echo sub)" && cp a.ts b.ts', 'or as `"$TMPDIR/<name>"`', 'cp a.ts "$TMPDIR/b.ts"'],
-      ['f=a.ts; printf x > "$f"', "a folder `d=$(mktemp -d)` made on this line", 'd=$(mktemp -d); printf x > "$d/a.ts"'],
+      // advice.ts: each cause a refusal names comes with a fixed instruction; the line it means runs (cut review 3).
+      ['f=a.ts; printf x > "$f"', '`$f` in `$f` is known only when the line runs: write the name out, under "$TMPDIR/" or in your worktree', 'f=a.ts; printf x > "$TMPDIR/a.ts"'],
+      ["mkdir -p sub/d && cd sub/d && cat > a.md <<'E'\nx\nE\ncat > b.md <<'E'\ny\nE", "`cd sub/d` before it may fail, and the shell then stays where it was: join the cd to the write with &&", "mkdir -p sub/d && cd sub/d && cat > b.md <<'E'\ny\nE"],
+      ['cd sub; printf x > u.txt', "join the cd to the write with &&", "cd sub && printf x > u.txt"],
+      // A cd into the temp folder isn't joined to (#675): the file is named without it.
+      ['cd "$TMPDIR"; printf x > u.txt', 'name the file by its full path in your worktree, or as "$TMPDIR/<name>", not through the cd', 'printf x > "$TMPDIR/u.txt"'],
+      ['cd "$(echo sub)" && cp a.ts b.ts', "write the cd's folder out", "cd sub && cp a.ts b.ts"],
+      ['export PATH="$PWD/bin:$PATH"; printf x > "$TMPDIR/a"', "a separate command wouldn't keep what it sets, so drop the redirect and read the output", 'export PATH="$PWD/bin:$PATH"; printf x'],
       ["rm -f *.log", "name them: `rm a.log b.log`", "rm a.log b.log"],
       ["cp -t out a.ts", "with the folder last", "cp a.ts out/"],
       ["echo x | tee a.ts", "`tee -a`", "echo x | tee -a a.ts"],
       ["mv a.ts c.ts && rm c.ts", "Run it as its own command", "rm c.ts"],
-      ["echo x > ~/x", '"$TMPDIR/<name>"', 'echo x > "$TMPDIR/x"'],
+      ["echo x > ~/x", 'Write it inside your worktree, or under "$TMPDIR/"', 'echo x > "$TMPDIR/x"'],
     ];
     for (const [line, advice, form] of cases) {
       expect(verdict(line), line).toContain(advice);

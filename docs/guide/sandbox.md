@@ -493,11 +493,24 @@ What happens depends on the files:
 
 | Files | What happens |
 | --- | --- |
-| Ignored files, and the temp folder | Free, apart from `.env` files. For a sandboxed worker this covers anything under `"$TMPDIR/..."`, after `cd "$TMPDIR" &&`, and under a variable the line sets once to `$TMPDIR/...` or `$(mktemp -d)`; only while nothing on the line sets TMPDIR or PATH or may define mktemp another way |
+| Ignored files, and the temp folder | Free, apart from `.env` files. For a sandboxed worker this covers anything under `"$TMPDIR/..."`, after `cd "$TMPDIR" &&`, and, for a redirect or a delete, under a variable the line sets once to `$TMPDIR/...` or `$(mktemp -d)`; only while nothing on the line sets TMPDIR or PATH, may make or move a link, or may define mktemp another way. Copying a backup from there over a file runs, or asks you where the file holds uncommitted work |
 | Tracked files in the main checkout | The archive flow, as before |
 | Uncommitted or untracked files (anything a snapshot shows changed) | Asks you |
 | A sandboxed worker's command whose loss Orchid can't see: files named only when the line runs (`rm "$f"`, `rm *.log`, `> "$f"`), a delete after an `mv`, or a program like `dd`, `patch` or `unzip` | Refused, with what to do instead. A program you listed in `workerBash` asks as before |
 | Anything outside the agent's worktree, the worktree itself, the project, or `.git` | Never |
+
+Every check reads a word holding a variable, where a write lands, through one reader
+(`src/shell/write-target.ts`), with quotes mixed as bash mixes them; a literal name the hook and the
+line's disk view still read with every name a glob may match. A refusal names what in the target is
+unknown (a variable, `..`, a link out of the temp folder, a `cd` that may fail), and every command on
+the line that stops Orchid trusting `$TMPDIR` (`export PATH=...`, a move that may put a link there, an
+in-place edit's backup of a link). Each cause comes with a short fixed instruction that fits it (write the
+name out; join the cd to the write with `&&` where the cd leads into the worktree; drop the redirect or
+give a full path after `source`, or run an rm, cp or mv as its own command; copy then delete rather
+than move out of the temp folder). A refusal names the causes of the write it refuses (the first on the
+line); restricted mode is never pointed at `"$TMPDIR/…"`, never a
+rewritten command
+(`src/shell/advice.ts`, `test/authority/refusal-advice.test.ts`).
 
 A `.env` under `node_modules` or `.git` isn't looked for. Orchid can't see what a script or an
 interpreter (`node`, `python`) deletes or writes; snapshots are what covers that.

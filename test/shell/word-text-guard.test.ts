@@ -38,7 +38,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   // before the operand skip (permissions.ts), and a remote source's landing here is judged (writes.ts remotePath).
   ...([
     ["supervisor/permissions.ts", "if (!local(word)) continue;"],
-    ["supervisor/restricted.ts", "for (const target of targets) if (local(target)) never ??= outside(at.dir, target);"],
+    ["supervisor/restricted.ts", "for (const target of targets) if (local(target)) never ??= outside(at.dir, { text: target });"],
     ["authority/destructive.ts", "if (!local(w)) return;"],
     ["authority/bash.ts", "if (!local(written.text) || (written.lands && !local(written.lands.target.text))) continue;"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "skips a word on another host (remote.ts localPathWords), which counts one only when bash leaves it as written (mayExpand)" })),
@@ -127,11 +127,33 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   { file: "authority/writes.ts", holds: "if (before.some((a) => /^--(base-directory|search-path)/.test(a.text)))", why: "fd's words before its command: fdExecAt stops at the first word bash may rewrite, which fdRead refuses" },
   { file: "authority/writes.ts", holds: 'const words = before.filter((a) => !a.text.startsWith("-"));', why: "fd's words before its command: fdExecAt stops at the first word bash may rewrite, which fdRead refuses" },
   { file: "authority/line-disk.ts", holds: 'return (process.platform === "win32" ? /[~$*?[{]/ : /[~$*?[{\\\\]/).test(text)', why: "a symbolic link's text read from disk (readlink), never a word bash expands: a letter Orchid would read otherwise makes it unknown" },
-  {
-    file: "supervisor/permissions.ts",
-    holds: 'target.startsWith("~/")',
-    why: "resolveTarget refuses a redirect target with any glob, brace, $ or backtick first (/[*?[\\]{}$`]/), so the text is what bash writes to",
-  },
+  // The one write-target reader (#634): it reads a word's glob source, whose marks say what bash expands.
+  ...([
+    ["shell/write-target.ts", "if (/[*?[\\]{}$`]/.test(text) || driveRelative(text)) return undefined;"],
+    ["shell/write-target.ts", "const p = placeText(source.startsWith(\"~\") ? homedir()"],
+  ] as const).map(([file, holds]) => ({ file, holds, why: "a glob source, or the text it names once mayExpandPastTilde said bash rewrites nothing in it but a leading ~ (an unmarked one is the home folder)" })),
+  { file: "shell/write-target.ts", holds: 'return rel !== "" && !rel.startsWith("..")', why: "a resolved relative path" },
+  { file: "shell/write-target.ts", holds: 'if (typeof word === "string" && /[*?[\\]{}~]/.test(word)) return false;', why: "text whose quoting is lost: any glob or ~ letter, quoted or not, is read as bash's, so the word is refused as a temp name (stricter than the source)" },
+  // Cut review 4: what kind of command stops Orchid trusting $TMPDIR, for the instruction a refusal gives (advice only; the distrust itself is mayLink's).
+  { file: "shell/write-target.ts", holds: 'const makes = name === "ln" || (name === "cp" && words.slice(1).some((w) => /^-[a-zA-Z]*[sl]|^--(?:symbolic-)?link$/.test(w)))', why: "advice only: whether the cause makes a link (its instruction: copy instead)" },
+  { file: "shell/write-target.ts", holds: 'const fromTmp = name === "mv" && sources.slice(1, -1).some((s, k) => !words[k + 1]!.startsWith("-")', why: "advice only: whether an mv moves out of the temp folder (its instruction: cp, then rm); the source is read by namesTmpdir" },
+  // Cut review 5: a leading `~` the line may have set to anything ends perl's switches only as the last word.
+  { file: "authority/writes.ts", holds: 'a.source.startsWith("~")', why: "advice only: a perl word whose glob source starts with an unmarked ~ gets its own cause" },
+  { file: "authority/writes.ts", holds: "const quoted = (t: string) => (/^~[^/\"]*\\//.test(t)", why: "advice only: the instruction's example quotes a word past its leading ~…/" },
+  { file: "authority/writes.ts", holds: "const quotable = (a: Arg) => !/[\"\\\\]/.test(a.text)", why: "advice only: whether the instruction may offer the word in double quotes (a quote, backslash or quoted `$` in it would change it)" },
+  { file: "authority/writes.ts", holds: "!hasGlob(a.source) && !MAY_NAME_AT.test(a.text) && braceWords(a.source)?.length === 1 ? [`has an unquoted", why: "advice only: whether the cause may call the word's `$` unquoted (a glob, brace or `$@` hides that)" },
+  { file: "authority/writes.ts", holds: "return kind && /^~[^/\"]*\\//.test(a.text)", why: "advice only: a ~ word that also splits gets both causes and the written-out path with the rest quoted" },
+  { file: "authority/writes.ts", holds: 'if (a.source.startsWith("~") || braceWords(a.source)?.some((w) => w.startsWith("~")) !== false) return k === args.length - 1 && braceWords(a.source)?.length === 1;', why: "perl's reader: a word whose glob source starts with an unmarked ~ (the source, not the text, is read)" },
+  { file: "authority/writes.ts", holds: 'files: args.slice(from).filter((a) => !literal(a) || !a.text.startsWith("-"))', why: "perl read as in place where Orchid can't be sure: every word that may be a file is one (a word bash works out counts)" },
+  { file: "authority/writes.ts", holds: 'if (c === "V" ? rest.startsWith(":") : /^t?[:=]/.test(rest)) break;', why: "perl's switch letters, in a word already checked literal (perlSwitches)" },
+  // Cut review 2, P4: a word whose source says no expansion, starting with a literal ~, is a relative name: `./` keeps the next reader from taking it as home.
+  { file: "authority/bash.ts", holds: "const problem = plain(alt.startsWith(`${LIT}~`) ? `./${globUnescape(alt)}` : globUnescape(alt));", why: "a glob source: a ~ marked literal is a folder named ~" },
+  { file: "authority/bash.ts", holds: 'const p = expandPath(dir, word.text.startsWith("~") ? `./${word.text}` : word.text);', why: "reached only where mayExpand(word.source) said bash rewrites nothing: a leading ~ there is literal" },
+  // Cut review 2, item 2: perl's switches as perlrun reads them; bash rewrites none of these (a word that may expand is read as in place, by the caller).
+  ...([
+    'if (a.text === "--" && literal(a)) {',
+    'if (!a.text.startsWith("-") || a.text === "-") break;',
+  ] as const).map((holds) => ({ file: "authority/writes.ts", holds, why: "perl's switch words, after a made word (one bash works out) is read as maybe -i: the rest are literal; any i in an unknown bundle is read as in place" })),
   { file: "supervisor/permissions.ts", holds: 'const absolute = (w: string) => w.startsWith("~")', why: "a glob source: an unmarked leading ~ is the home folder" },
   {
     file: "supervisor/permissions.ts",
@@ -324,7 +346,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["shell/walk.ts", ": a.dynamic && !/^(~|\\$HOME|\\$\\{HOME\\})/.test(a.text)"],
     ["shell/walk.ts", "const to = rest === undefined || rest.length > 1 ? UNKNOWN : rest[0]?.te"],
     ["shell/walk.ts", "const after = c > 0 && words[c + 1]?.text === \"--\" ? c + 2 : c + 1;"],
-    ["supervisor/permissions.ts", "const after = (to === undefined ? homedir() : to === \"-\" ? undefined : r"],
+    ["supervisor/permissions.ts", "const after = (to === undefined ? homedir() : to.text === \"-\" ? undefined"],
     ["authority/bash.ts", "const target = to === \"-\" ? UNKNOWN : expandPath(dir, to);"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "cdOperands: an operand bash may rewrite is placed UNKNOWN by literalPlace, and an option word with an expansion fails /^-[LPe@]+$/" })),
   ...([
@@ -384,7 +406,6 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["authority/writes.ts", "const could = all.includes(name) ? [name] : name.length >= 3 ? all.filter((l) => l.startsWith(name))"],
     ["authority/writes.ts", "const end = args.findIndex((a) => a.text === \"--\" && !a.made);"],
     ["authority/writes.ts", "return [...before.filter((a) => a.made || a.text === \"-\" || !a.text.startsWith(\"-\")),"],
-    ["authority/writes.ts", "perl: (a) => (a.some((x) => /^-[a-zA-Z]*i/.test(x.text)) ? plainOperands(a) : []),"],
     ["authority/writes.ts", "ex: (a) => readSimple(a, { valued: \"cSTuwWi\", long: [] }).operands.filter((o) => !o.text.startsWith(\"+\")),"],
     ["authority/writes.ts", "runs.push({ primary: t, program, args: inner.slice(1), words: inner.map((x) => x.text).join(\" \"), cwd: t === \"-execdir\" || t === \"-okdir\" ? \"found\" : \"runner\" });"],
     ["authority/writes.ts", "if (writing) out.push(...given(read.options, [\"-f\", \"--file\"]).map(valueArg).filter((v) => v.text !== \"-\"));"],
@@ -398,7 +419,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["authority/writes.ts", "const always = rsync && (/\\/$/.test(t.text) || sources.length > 1 || relative || mkpath);"],
     ["authority/writes.ts", "return args.filter((x) => x.text.startsWith(\"of=\")).map((x) => ({ text: x.text.slice(3)"],
     ["authority/writes.ts", "if (named === undefined && /[wWe]/.test(script)) return"],
-    ["authority/writes.ts", "if (!suffix.text.includes(\"*\")) {"],
+    ["authority/writes.ts", "if (!suffix.text.includes(\"*\")) return [{ text: file.text + suffix.text"],
     ["authority/bash.ts", "if (name === \"env\" && args.some((a) => /^-[a-zA-Z]*[ui]|^--unset|^--igno"],
     ["authority/bash.ts", "for (let i = 0; name === \"env\" && i < args.length && /^-|^\\w+=/.test(arg"],
     ["authority/bash.ts", "const to = a === \"-C\" || a === \"--chdir\" ? args[++i] : /^(?:-C|--chdir=)"],

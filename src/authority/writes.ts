@@ -1,6 +1,9 @@
+import { homedir } from "node:os";
 import path from "node:path";
+import { quote } from "../sandbox/sandbox.js";
 import { commandName } from "../shell/command-name.js";
-import { braceWords, extglobAt, globEscape, globUnescape, mayExpand, mayStartWith, unmarked } from "../shell/glob.js";
+import { braceWords, extglobAt, globEscape, globUnescape, hasGlob, LIT, mayExpand, mayExpandPastTilde, mayStartWith, unmarked } from "../shell/glob.js";
+import { MAY_NAME_AT } from "../shell/shell.js";
 import { mayHave, readings, settingValues, surelyHas, type ReadOption } from "../shell/options.js";
 import { flagOnlyWord, readOnlyProblem, sedOnlyPrints } from "../supervisor/readonly.js";
 import { remotePath, remoteWords } from "./remote.js";
@@ -27,6 +30,8 @@ export interface Arg {
   text: string;
   source: string;
   made?: boolean;
+  /** bash makes exactly one word of it, whatever it expands to: every expansion double-quoted (shell.ts Word.single). */
+  single?: boolean;
 }
 
 /**
@@ -68,6 +73,8 @@ export interface Written extends Arg {
   unplaced?: boolean;
   /** A link may be made at this name (round 20): the one answer to "does this command make links", for every checker. */
   link?: LinkMade;
+  /** Why Orchid reads this as written at all, shown in place of a checker's own text (perl read as in place where it can't be sure). */
+  why?: string;
 }
 
 /**
@@ -96,6 +103,8 @@ export interface LinkMade {
   relocates?: true;
   /** A mv whose options are all on NO_LINK_OPTIONS: a link here only by moving one of these sources. */
   ifMoved?: Arg[];
+  /** An in-place edit's backup (backups): a link only where the file edited is one when the edit runs. */
+  backup?: true;
 }
 
 /** A file or folder a command hard-links (round 20): a hard link to a protected file is that file. */
@@ -219,7 +228,7 @@ export const WRITERS: Record<string, (args: Arg[]) => Writes> = {
   mkdir: (a) => readSimple(a, { valued: "m", long: ["--mode"], optional: ["--context"], flags: ["--parents", "--verbose", "--help", "--version"] }).operands,
   dd: (a) => ddWrites(a),
   sed: (a) => sedWrites(a),
-  perl: (a) => (a.some((x) => /^-[a-zA-Z]*i/.test(x.text)) ? plainOperands(a) : []),
+  perl: (a) => perlInPlace(a),
   // ed and ex write the file they edit with `w`, from commands on stdin Orchid doesn't read.
   ed: (a) => readSimple(a, { valued: "p", long: ["--prompt"] }).operands,
   ex: (a) => readSimple(a, { valued: "cSTuwWi", long: [] }).operands.filter((o) => !o.text.startsWith("+")),
@@ -900,6 +909,171 @@ export function sedReads(args: Arg[]): string[] | string {
   return out;
 }
 
+/**
+ * The backup an in-place edit keeps (sed -i SUFFIX, perl -iSUFFIX): the original is RENAMED there, so
+ * a link being edited becomes a link at the backup's name (#648 review: `sed -i.bak s/a/a/ al; echo x >
+ * al.bak` wrote through it). Marked as moving a link, like mv. GNU sed and perl put the file's name for
+ * each `*`; with a `/` the backup goes to that folder, read from here and from the file's.
+ */
+function backups(file: Arg, suffix: Arg): Written[] {
+  const link: LinkMade = { how: "copy", relocates: true, ifMoved: [file], backup: true };
+  if (!suffix.text.includes("*")) return [{ text: file.text + suffix.text, source: file.source + suffix.source, link }];
+  const named = suffix.text.split("*").join(path.posix.basename(file.text));
+  return [named, path.posix.join(path.posix.dirname(file.text), named)].map((text) => ({ text, source: mayExpand(file.source) ? `${globEscape(path.posix.dirname(text))}/*` : globEscape(text), link }));
+}
+
+/** How a perl refusal's cause (Written.why) joins its fixed instruction. */
+export const PERL_UNSURE = ", so Orchid reads perl as editing every later word in place. ";
+
+/** A backup suffix that may be anything: a perl in-place edit Orchid can't read (perlSwitches). */
+const UNSURE_SUFFIX: Arg = { text: "$S", source: "$S" };
+
+/** Perl's switches that take nothing (perl.c moreswitches; -g is -0777 since 5.36). */
+const PERL_FLAGS = new Set([..."acfgnpsStTuUvwWXh"]);
+
+/**
+ * perl's switches read only where Orchid can be sure (perl.c moreswitches; cut reviews 4 and 5, the
+ * controller's class fix). Every letter must be one whose reading of the rest of its word is confirmed:
+ * flags; `-0` and `-l` with their digits; `-i` with the rest as the suffix; `-x` takes the rest; `-C`,
+ * `-D`, `-F` take it only up to whitespace, so only a literal rest without any is read (`-F' -pi'` is in
+ * place); `-V` only with `:`, `-d` only with `[t]:` or `[t]=` (else the bundle goes on: `-Vpi`, `-dpi` are
+ * in place); `-e`, `-E`, `-I` the rest or the next word, whatever it is, so a literal or double-quoted one
+ * (`-pe "s/a/$V/"`: one word, never split or dropped) is the value; `-M`, `-m` the rest. A word up to the
+ * script is literal, double-quoted with a literal `-` head, or one that ends the switches whatever bash
+ * makes of it (plainWord). Anything else may be in place, as main read any `-i`: every later word that
+ * isn't plainly a switch is then an edited file, with a backup whose place can't be read (UNSURE).
+ * `files`: the words after the switches and the script.
+ */
+function perlSwitches(args: Arg[]): { inPlace?: Arg; files: Arg[]; why?: string; sure?: { inPlace: Arg; files: Arg[] } } {
+  const literal = (a: Arg | undefined) => a !== undefined && !a.made && !mayExpand(a.source);
+  // A word bash works out ends the switches only if every word it may become can't start with `-` and it
+  // can't vanish, or vanishing leaves a word that ends them too: braces with an empty choice (`{,}`) and
+  // globs (nullglob) may vanish; a leading `~` may be anything the line set HOME, PWD or OLDPWD to, even
+  // nothing, so it counts only as the last word (whatever it becomes, nothing after it is a file to edit).
+  const plainWord = (k: number): boolean => {
+    const a = args[k]!;
+    if (a.made || mayStartWith(a.source, "-") || braceWords(a.source)?.some((w) => w === "") !== false) return false;
+    if (splits(a)) return false;
+    // A brace makes several words, each with its own tilde (`~{,+/hk}` is `$HOME $PWD/hk`, `{~,hk}` is `$HOME hk`).
+    if (a.source.startsWith("~") || braceWords(a.source)?.some((w) => w.startsWith("~")) !== false) return k === args.length - 1 && braceWords(a.source)?.length === 1;
+    const next = args[k + 1];
+    return !hasGlob(a.source) || next === undefined || (literal(next) ? !mayStartWith(next.source, "-") : plainWord(k + 1));
+  };
+  // A value word (after a bare -e, -E, -I) led by a tilde with a `/` after it and nothing else bash works out:
+  // one word that never vanishes (`~/lib` is at least `/lib`), whatever HOME holds (`perl -I ~/perl5/lib/perl5 x.pl`).
+  const tildeValue = (a: Arg | undefined) => a !== undefined && !a.made && /^~[^/]*\//.test(a.source) && !mayExpandPastTilde(a.source);
+  // A double-quoted word whose literal head is a switch: one word, read letter by letter up to its first expansion.
+  const quotedSwitch = (a: Arg) => a.single === true && !a.made && /^\u0001?-/.test(a.source);
+  // An unquoted expansion's fields split, and a glob before them may vanish (nullglob): `zz*$X` may be `-pi hk`.
+  const splits = (a: Arg) => a.single !== true && unmarked(a.source, "$`") >= 0;
+  // `why`: what Orchid can't read; the checks judge the files, and show it in place of their own text.
+  const unsure = (why: string, from = k, fix = "Write perl's switches and script out plainly.") => ({
+    inPlace: UNSURE_SUFFIX,
+    files: args.slice(from).filter((a) => !literal(a) || !a.text.startsWith("-")),
+    why: `${why}${PERL_UNSURE}${fix}`,
+  });
+  // The word in double quotes, past a leading `~…/`, which quotes would make a letter.
+  const quoted = (t: string) => (/^~[^/"]*\//.test(t) ? t.replace(/^(~[^/]*\/)(.*)$/, '$1"$2"') : `"${t}"`);
+  // Double quotes give back the word bash reads: none of its `$` or backticks quoted already, no quote or backslash,
+  // nothing that names `@` (still several words), and no glob or brace (quotes would turn it off).
+  const quotable = (a: Arg) => !/["\\]/.test(a.text) && !a.source.includes(LIT + "$") && !a.source.includes(LIT + "`") && !MAY_NAME_AT.test(a.text) && !hasGlob(a.source) && braceWords(a.source)?.length === 1;
+  // A glob, a brace or `$@` keeps Word.single false even where the `$` is quoted (`"./$d"/*.pl`): only without them is it surely unquoted.
+  const splitWhy = (a: Arg, kind: string) =>
+    !hasGlob(a.source) && !MAY_NAME_AT.test(a.text) && braceWords(a.source)?.length === 1 ? [`has an unquoted ${kind}`, "bash may split it into switches"] : [`has a ${kind}`, "Orchid can't tell which words bash makes of it"];
+  // A word bash works out where perl still reads switches; a leading `~` has its own cause and fix. Read as the
+  // path it most likely is, an in-place switch before it still edits the later words (`sure`): their own refusals hold.
+  const unknownWord = (a: Arg) => {
+    const sure = inPlace !== undefined ? { sure: { inPlace, files: args.slice(script ? k : k + 1) } } : {};
+    const kind = splits(a) ? (a.source[unmarked(a.source, "$`")] === "$" ? "`$`" : "backtick") : "";
+    const [has, then] = splitWhy(a, kind);
+    // Where quotes would change the word, only -- (before a file word) is a fixed form that works; a script word has none.
+    const unquotable = script ? "Put -- before it." : undefined;
+    // Double quotes keep it one word; past a leading `~…/` (a tilde word counts only as the last word).
+    if (kind && !a.made && (a.source.startsWith("~") ? k === args.length - 1 && /^~[^/"]*\//.test(a.text) : !mayStartWith(a.source, "-")))
+      return { ...unsure(`\`${a.text}\` ${has} where perl still reads switches, and ${then}`, k, quotable(a) ? `Put it in double quotes (${quoted(a.text)})${script ? " or put -- before it" : ""}.` : unquotable), ...sure };
+    if (a.source.startsWith("~")) {
+      const why = `\`${a.text}\` stands where perl still reads switches, and bash makes it from HOME, PWD or OLDPWD, which the line may set to a switch or to nothing`;
+      const home = /^~[^/"]*/.exec(a.text)![0];
+      // `~` is the home folder the hook reads it as; another user's (`~name`) or `~+`/`~-` Orchid doesn't show.
+      return kind && /^~[^/"]*\//.test(a.text)
+        ? { ...unsure(`${why}; it also ${has}, and ${then}`, k, quotable(a) ? `Write the path out in place of \`${home}\`, with the rest in double quotes (${quoted(a.text).replace(home, () => home === "~" ? quote(homedir()) : "…")}).` : unquotable), ...sure }
+        : { ...unsure(why, k, "Write the path out."), ...sure };
+    }
+    if (script && !a.made && a.single === true) return { ...unsure(`\`${a.text}\` is known only when the line runs, and may start with \`-\`, which perl reads as a switch`, k, "Put -- before it."), ...sure };
+    const what = a.text === "<stdin>" ? "the files xargs adds are" : `\`${a.text}\` is`;
+    const why = `${what} known only when the line runs, and may be or hide one of perl's switches`;
+    // A file word ends the switches after --; the script word (where -- isn't read as ending them) after a leading ./.
+    if (script) return { ...unsure(why, k, a.made ? "Put -- at the end of perl's words (xargs adds the files after it)." : "Put -- before it."), ...sure };
+    const dotted = a.made ? undefined : hasGlob(a.source) ? (kind ? undefined : `./${a.text}`) : quotable(a) ? `"./${a.text}"` : undefined;
+    return { ...unsure(why, k, dotted ? `For a relative script path, put ./ at its start (${dotted}). For an absolute path, write out the full path in quotes.` : undefined), ...sure };
+  };
+  let inPlace: Arg | undefined;
+  let script = false;
+  let k = 0;
+  for (; k < args.length; k++) {
+    const a = args[k]!;
+    if (!literal(a) && !quotedSwitch(a)) {
+      if (plainWord(k)) break;
+      return unknownWord(a);
+    }
+    if (a.text === "--" && literal(a)) {
+      k++;
+      break;
+    }
+    if (!a.text.startsWith("-") || a.text === "-") break;
+    const t = a.text;
+    for (let j = 1; j < t.length; j++) {
+      const c = t[j]!;
+      const rest = t.slice(j + 1);
+      if (c === "0") j += /^(?:x[0-9a-fA-F]*|[0-7]*)/.exec(rest)![0].length;
+      else if (c === "l") j += /^[0-7]*/.exec(rest)![0].length;
+      else if (c === "i") {
+        // The suffix's glob source: past the source characters of `-...i`, each a letter or a marked one.
+        let at = 0;
+        for (let n = 0; n <= j; n++) at += a.source[at] === LIT ? 2 : 1;
+        const source = a.source.slice(at);
+        if (mayExpand(source)) return unsure(`\`${t}\` holds perl's backup suffix, and bash may rewrite it`);
+        inPlace = { text: rest, source };
+        break;
+      } else if (c === "V" || c === "d") {
+        if (c === "V" ? rest.startsWith(":") : /^t?[:=]/.test(rest)) break;
+      } else if (c === "x") break;
+      else if ("CDF".includes(c)) {
+        if (!literal(a) || /\s/.test(rest)) return unsure(`\`-${c}\` takes its word only up to whitespace, and perl reads the rest as switches`);
+        break;
+      } else if (c === "M" || c === "m") {
+        if (rest === "") return unsure(`\`-${c}\` takes its module from its own word`);
+        break;
+      } else if (c === "e" || c === "E" || c === "I") {
+        if (c !== "I") script = true;
+        if (rest === "") {
+          const value = args[++k];
+          if (!literal(value) && !(value?.single === true && !value.made && braceWords(value.source)?.length === 1) && !tildeValue(value)) return unsure(`the word after \`${t}\` is known only when the line runs`, k + 1);
+        }
+        break;
+      } else if (!PERL_FLAGS.has(c)) return unsure(`Orchid doesn't read perl's switch \`-${c}\` in \`${t}\``);
+    }
+  }
+  // Without -e, the next word is the script: one bash works out may be a switch too.
+  if (!script && k < args.length && !literal(args[k]) && !plainWord(k)) return unknownWord(args[k]!);
+  return { ...(inPlace !== undefined ? { inPlace } : {}), files: args.slice(script ? k : k + 1) };
+}
+
+/** perl -i[SUFFIX]: the files it edits in place, and the backup each keeps (backups). */
+function perlInPlace(args: Arg[]): Writes {
+  const { inPlace, files, why, sure } = perlSwitches(args);
+  if (inPlace === undefined) return [];
+  const edits = (suffix: Arg, edited: Arg[]): Written[] => (suffix.text === "" ? edited : edited.flatMap((f) => [f, ...backups(f, suffix)]));
+  const written = edits(inPlace, files);
+  return why ? [...written.map((w) => ({ ...w, why })), ...(sure ? edits(sure.inPlace, sure.files) : [])] : written;
+}
+
+/** Whether a command edits files in place (sed -i, perl -i): its backups may move a link (line-disk.ts). */
+export function inPlaceEdit(name: string, args: Arg[]): boolean {
+  if (name === "perl") return perlSwitches(args).inPlace !== undefined;
+  return name === "sed" && readings("sed", args).some((r) => given(r.options, ["-i", "-I", "--in-place"]).length > 0);
+}
+
 function sedWrites(args: Arg[]): Writes {
   const out: Written[] = [];
   for (const read of readings("sed", args)) {
@@ -930,15 +1104,7 @@ function sedWrites(args: Arg[]): Writes {
         const suffix = valueArg(o);
         if (mayExpand(suffix.source)) return `\`${suffix.text}\` is sed's backup suffix, and bash may rewrite it, so Orchid can't tell where sed writes the backup. Write the suffix out in quotes.`;
         if (suffix.text === "") continue;
-        if (!suffix.text.includes("*")) {
-          out.push({ text: file.text + suffix.text, source: file.source + suffix.source });
-          continue;
-        }
-        // GNU sed puts the file's name for each `*`; with a `/` the backup goes to that folder, read from here and from the file's.
-        const base = path.posix.basename(file.text);
-        const named = suffix.text.split("*").join(base);
-        const dir = path.posix.dirname(file.text);
-        for (const text of [named, path.posix.join(dir, named)]) out.push({ text, source: mayExpand(file.source) ? `${globEscape(path.posix.dirname(text))}/*` : globEscape(text) });
+        out.push(...backups(file, suffix));
       }
     }
   }

@@ -13,20 +13,26 @@
  * an error.
  */
 import { globEscape, LIT } from "./glob.js";
+/** An expansion that may name `@` (`"$@"`, `"${a[@]}"`, `"${!a}"`): several words even in double quotes. */
+export const MAY_NAME_AT = /\$(?:[@]|\{[^}]*@|\{!)/;
 class ShellError extends Error {
 }
+/** Whether a `~` after this much of a word is where bash expands it: after the first `=` of `NAME=`, or a `:` after it. */
+export const afterAssignment = (before) => /^[A-Za-z_]\w*=(?:[^=]*:)?$/.test(before);
 const BREAK = " \t\n;&|()<>";
 const isBreak = (c) => c === undefined || BREAK.includes(c);
 const newWord = () => ({ text: "", quoted: false, expands: false, braces: false, pattern: false, source: "", substitutions: [] });
 /** Appends text bash takes literally (quoted or escaped) to a word: marked in its glob source. */
 function literal(w, text) {
+    // A quoted letter right after `$NAME` (`"$TMPDIR"'b'`) is no part of the name: marked, so a reader of the source (write-target.ts) ends the name there (#634).
+    const ends = /[A-Za-z0-9_]/.test(text[0] ?? "") && /(?:^|[^\u0001])\$[A-Za-z_]\w*$/.test(w.source);
     w.text += text;
-    w.source += globEscape(text);
+    w.source += (ends ? LIT : "") + globEscape(text);
 }
-/** Appends unquoted text to a word, which bash may expand: as it is in both. */
+/** Appends unquoted text to a word, which bash may expand: as it is in both, a literal U+0001 (the glob mark) marked as literal itself (#648 review). */
 function bare(w, text) {
     w.text += text;
-    w.source += text;
+    w.source += text.replaceAll(LIT, LIT + LIT);
 }
 class Parser {
     s;
@@ -320,6 +326,7 @@ class Parser {
         // Where the first unquoted `[` is in the word's source: a glob if any `]` follows it in the word.
         let bracket = -1;
         let bareExpansion = false;
+        let globbed = false;
         while (!this.done()) {
             const c = this.peek();
             if (isBreak(c))
@@ -356,13 +363,18 @@ class Parser {
                 // unquoted `[` counts when any `]` follows it in the word, quoted or not, whatever lies
                 // between (a quoted space or `;`, round 7); a lone `[` or `[[` is no glob.
                 if (c === "*" || c === "?")
-                    w.pattern = true;
+                    w.pattern = globbed = true;
                 if (c === "[" && bracket < 0)
                     bracket = w.source.length;
-                if (c === "~" && (this.pos === start || /[=:]/.test(this.s[this.pos - 1])))
+                // Bash expands a leading `~` only when its whole prefix up to the first `/` is unquoted: `~""/x`,
+                // `~"/x"`, `~\/x` and `~$U/x` keep it a letter (cut review 3, P1); bash drops `\⏎` first, so `~\⏎/x`
+                // is home (cut review 4). After `=` or `:` only in a word shaped like an assignment (`a=~/x`, not `sub/a:~b`).
+                // Braces expand first and each alternative's tilde on its own (`~{"q",+/hk}` holds `$PWD/hk`): such a prefix stays a pattern.
+                const quotedPrefix = c === "~" && this.pos === start && ((p) => /['"\\$`]/.test(p) && !p.includes("{"))(/^[^\s;&|()<>/]*/.exec(this.s.slice(this.pos + 1).replace(/\\\n/g, ""))[0]);
+                if (c === "~" && !quotedPrefix && (this.pos === start || afterAssignment(this.s.slice(start, this.pos))))
                     w.pattern = true;
                 // LIT itself in the command is text, never a mark.
-                if (c === LIT)
+                if (c === LIT || quotedPrefix)
                     literal(w, c);
                 else
                     bare(w, c);
@@ -370,8 +382,9 @@ class Parser {
             }
         }
         if (bracket >= 0 && w.source.indexOf("]", bracket) >= 0)
-            w.pattern = true;
-        if (w.expands && !bareExpansion && !w.braces && !w.pattern && !/\$(?:[@]|\{[^}]*@)/.test(w.text))
+            w.pattern = globbed = true;
+        // A tilde makes one word too (`~/"$f"`): only a glob may make several.
+        if (w.expands && !bareExpansion && !w.braces && !globbed && !MAY_NAME_AT.test(w.text))
             w.single = true;
         return w;
     }

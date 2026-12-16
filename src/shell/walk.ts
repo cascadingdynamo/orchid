@@ -4,10 +4,11 @@ import path from "node:path";
 import { LINE_BREAK } from "../text/lines.js";
 import { globStart, tryReal } from "../authority/real-path.js";
 import { parseGitArgs } from "../authority/git-args.js";
-import { braceWords, globEscape, globMatches, globUnescape, hasGlob, LIT, mayExpand, unmarked } from "./glob.js";
+import { braceWords, globEscape, globMatches, globUnescape, hasGlob, LIT, mayExpand, textSource, unmarked } from "./glob.js";
 import { commandName, isOrchid } from "./command-name.js";
 import { programName, readings } from "./options.js";
 import { parseShell, type Case, type Command, type List, type Pipeline, type Word } from "./shell.js";
+import { tmpdirPlace, type LineTargets } from "./write-target.js";
 
 /**
  * Walks every simple command a shell command runs, for guards that look for one kind of command
@@ -38,8 +39,10 @@ export interface Where {
    * CDPATH (round 10), or a caller asks.
    */
   cdpath?: boolean;
-  /** The session's own temp folder, where the caller knows `$TMPDIR` is it on this line (#617): `cd "$TMPDIR/x"` lands there. */
-  tmpdir?: string;
+  /** What the line makes known about its variables (write-target.ts lineTargets, #617, #634): `cd "$TMPDIR/x"` lands where the reader says. */
+  targets?: LineTargets;
+  /** The last cd, pushd or popd before here, as written, and its folder's word where bash works it out (a refusal names both, advice.ts). */
+  lastCd?: { shown: string; folder?: { text: string; source: string }; to?: string };
 }
 
 /** One word as the visitor sees it: its text, and whether it holds an expansion (its value is unknown). */
@@ -50,6 +53,8 @@ export interface Arg {
   pattern?: boolean;
   /** The word as a glob source, its quoted characters marked literal (shell.ts Word.source); absent for a word Orchid made. */
   source?: string;
+  /** Every expansion in it is double-quoted (shell.ts Word.single): bash makes exactly one word of it. */
+  single?: boolean;
 }
 
 /** Why the walk could not be sure: nesting past the limit, shell it cannot read, or a value it cannot know. */
@@ -280,18 +285,19 @@ const WRAPPERS = new Set(["command", "exec", "nohup", "builtin", "noglob", "stdb
 /** Arguments xargs adds from its input: unknown, so a git call under xargs is judged as one with unknown values. */
 const FROM_STDIN: Arg = { text: "<stdin>", dynamic: true };
 
-const arg = (w: Word): Arg => ({ text: w.text, dynamic: w.expands || w.braces, pattern: w.pattern, source: w.source });
+const arg = (w: Word): Arg => ({ text: w.text, dynamic: w.expands || w.braces, pattern: w.pattern, source: w.source, ...(w.single ? { single: true } : {}) });
 
 /** A word's glob source; a word Orchid made (xargs' input) is read as written, its globs live. */
-const sourceOf = (a: Arg) => a.source ?? a.text;
-const clone = (at: Where): Where => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}), ...(at.tmpdir ? { tmpdir: at.tmpdir } : {}) });
+const sourceOf = (a: Arg) => a.source ?? textSource(a.text);
+const clone = (at: Where): Where => ({ dir: at.dir, env: { ...at.env }, prev: at.prev, stack: [...at.stack], ...(at.cdpath ? { cdpath: true } : {}), ...(at.targets ? { targets: at.targets } : {}), ...(at.lastCd ? { lastCd: at.lastCd } : {}) });
 
 /**
  * `patterns`: per word, whether bash expands a glob or `~` in it (unquoted); a word from a script
  * re-read (`sh -c`) as written there. `sources`: per word, its glob source (src/shell/glob.ts), the
  * characters it quotes marked literal.
  */
-type Visit<T> = (words: string[], at: Where, depth: number, dynamic: boolean[], patterns: boolean[], sources: string[]) => T | undefined;
+/** `singles`: which words bash makes exactly one word of, whatever they expand to (shell.ts Word.single). */
+type Visit<T> = (words: string[], at: Where, depth: number, dynamic: boolean[], patterns: boolean[], sources: string[], singles: boolean[]) => T | undefined;
 
 /** A file a command writes or reads through a redirect, with the directory it runs in. */
 export type VisitRedirect<T> = (r: { op: string; target: Arg; fd?: string }, at: Where) => T | undefined;
@@ -320,11 +326,11 @@ export function walkCommands<T>(
   depth = 0,
   redirect?: VisitRedirect<T>,
   assign?: VisitAssign<T>,
-  options: { cdpath?: boolean; tmpdir?: string } = {},
+  options: { cdpath?: boolean; targets?: LineTargets } = {},
 ): T | undefined {
   // A command that names CDPATH anywhere (`CDPATH=~ cd .ssh`, `export CDPATH`) may set it.
   const cdpath = options.cdpath === true || command.includes("CDPATH");
-  return walkScript(command, { dir: cwd, env: {}, stack: [], ...(cdpath ? { cdpath } : {}), ...(options.tmpdir ? { tmpdir: options.tmpdir } : {}) }, { visit, unsure, redirect, assign }, depth);
+  return walkScript(command, { dir: cwd, env: {}, stack: [], ...(cdpath ? { cdpath } : {}), ...(options.targets ? { targets: options.targets } : {}) }, { visit, unsure, redirect, assign }, depth);
 }
 
 function walkScript<T>(command: string, at: Where, w: Walk<T>, depth: number): T | undefined {
@@ -405,7 +411,7 @@ function walkList<T>(list: List, at: Where, w: Walk<T>, depth: number, loop = fa
         if (found) return found;
       }
       // `(( ... ))` is arithmetic in this shell: seen as the command `((` with its text.
-      const arith = item.kind === "subshell" && item.arith !== undefined ? w.visit(["((", item.arith], here, depth, [false, true], [false, false], ["((", globEscape(item.arith)]) : undefined;
+      const arith = item.kind === "subshell" && item.arith !== undefined ? w.visit(["((", item.arith], here, depth, [false, true], [false, false], ["((", globEscape(item.arith)], [false, false]) : undefined;
       if (arith) return arith;
       if (item.kind === "case") {
         const found = walkCase(item, here, w, depth, rule.loop);
@@ -532,12 +538,18 @@ const a0 = (args: Arg[]) => cdOperands(args)?.[0];
 
 /** A `cd`, `pushd` or `popd`: moves `at`; true when it was one. */
 function moveDir(name: string, args: Arg[], at: Where): boolean {
-  const tmp = a0(args) && at.tmpdir ? /^\$\{?TMPDIR\}?((?:\/[\w.@+-]+)*)\/?$/.exec(a0(args)!.text) : null;
+  if (["cd", "pushd", "popd"].includes(name)) {
+    const folder = a0(args);
+    // `to`: where a literal folder leads by name, from a known place (advice.ts joins a write to the cd only inside the worktree).
+    const to = folder && !folder.dynamic && !folder.pattern && at.dir !== UNKNOWN && !/^[-+~]/.test(folder.text) ? path.resolve(at.dir, folder.text) : undefined;
+    at.lastCd = { shown: [name, ...args.map((a) => a.text)].join(" ").slice(0, 60), ...(folder?.dynamic ? { folder: { text: folder.text, source: sourceOf(folder) } } : {}), ...(to ? { to } : {}) };
+  }
+  const tmp = a0(args) && at.targets ? tmpdirPlace(a0(args)!, at.targets) : undefined;
   const named = (a: Arg | undefined) =>
     a === undefined
       ? homedir()
-      : tmp && a === a0(args) && !tmp[1]!.split("/").includes("..")
-        ? path.join(at.tmpdir!, tmp[1]!)
+      : tmp && a === a0(args)
+        ? tmp
       : a.dynamic && !/^(~|\$HOME|\$\{HOME\})/.test(a.text)
         ? UNKNOWN
         : at.cdpath && searchesCdpath(a.text)
@@ -641,6 +653,7 @@ function walkCommandIn<T>(cmd: Command, at: Where, w: Walk<T>, depth: number): T
       // A word Orchid made (xargs' input) may be anything: counted as a glob.
       words.map((x) => x.pattern ?? true),
       words.map(sourceOf),
+      words.map((x) => x.single === true),
     );
     if (found) return found;
     const name = commandName(words[0]!.text);
