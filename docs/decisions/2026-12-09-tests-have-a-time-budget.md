@@ -1,5 +1,5 @@
 ---
-description: Read before changing vitest.config.ts, test/time-budget.ts, test/setup-env.ts or the CI test jobs. Every test has a time budget and fails past 75% of it; the suite caps its workers by free cores; CI jobs fail past 75% of their timeout, and Windows runs in three parts. On Windows CI the hard timeout adds up to 120 s of room for runner slowdowns (#412).
+description: Read before changing vitest.config.ts, test/time-budget.ts, test/setup-env.ts or the CI test jobs. Every test has a time budget and fails past 75% of it; the suite caps its workers by free cores; CI jobs fail past 75% of their timeout, and Windows and macOS split the suite across runners. On Windows CI the hard timeout adds up to 120 s of room for runner slowdowns (#412).
 topic: test time budget timeouts flaky load ci windows shards
 areas: test, vitest.config.ts, .github/workflows
 status: active
@@ -48,6 +48,13 @@ one cancelled at the old 20-minute limit with every test passing.
   past the 75% guard with every test passing (PR #519, run 48518000208). It is split like Windows,
   and the same joining job reports `macos-latest · Node N`. This doubles macOS runner jobs, which
   #260 counts as scarce; the landing-candidate deferral (#339) keeps them to ready heads.
+
+- **Split the runs that crossed the guard (2026-12-16).** Windows Node 22 part 3 took 1,429 s
+  against a 1,350 s limit (run 49750154998). It now runs in four parts. Windows Node 24 and 26
+  stayed below the limit across six PRs, so they keep three parts. On macOS, Node 22 took 1,013 s
+  (49750253946) and Node 26 took 979 s (49750919685) against 900 s. Each now runs in three parts.
+  This adds three runner starts to a full run. Every part must pass under the same time limits
+  before the existing required check passes.
 
 **Rejected.** Raising timeouts or retrying failed tests: both hide the cost instead of showing it.
 A per-file budget table: vitest's own per-test timeout already states a budget beside the test,
