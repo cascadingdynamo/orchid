@@ -24,7 +24,11 @@ function packageJson(text: string): string[] | undefined {
   }
   return ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"].flatMap((k) => {
     const v = json?.[k];
-    return v && typeof v === "object" ? Object.keys(v) : [];
+    if (!v || typeof v !== "object") return [];
+    return Object.entries(v).map(([alias, spec]) => {
+      const actual = typeof spec === "string" && /^npm:((?:@[^/@]+\/)?[^/@]+)(?:@|$)/.exec(spec);
+      return actual ? actual[1]! : alias;
+    });
   });
 }
 
@@ -88,19 +92,22 @@ function pyproject(text: string): string[] {
 }
 
 function cargo(text: string): string[] {
-  const names = new Set<string>();
-  const table = /^(?:target\..+\.)?(dependencies|dev-dependencies|build-dependencies)(?:\.(.+))?$/;
+  // A Cargo package rename changes the package being installed even if its local key stays.
+  const names = new Map<string, string>();
+  const table = /^(?:(?:target\..+|workspace)\.)?(dependencies|dev-dependencies|build-dependencies)(?:\.(.+))?$/;
   for (const { section, line } of tomlSections(text)) {
     const m = table.exec(section);
     if (!m) continue;
-    // [dependencies.serde] names the package in the header.
-    if (m[2]) names.add(m[2]);
-    else {
-      const k = tomlKey(line);
-      if (k) names.add(k);
-    }
+    const key = tomlKey(line);
+    const alias = m[2] ?? key;
+    if (!alias) continue;
+    const slot = m[2] ? section : section + "." + alias;
+    const actual = m[2]
+      ? /^["']?package["']?\s*=\s*["']([\w-]+)["']/.exec(line)
+      : /[{,]\s*["']?package["']?\s*=\s*["']([\w-]+)["']/.exec(line);
+    names.set(slot, actual?.[1] ?? names.get(slot) ?? alias);
   }
-  return [...names];
+  return [...new Set(names.values())];
 }
 
 function goMod(text: string): string[] {

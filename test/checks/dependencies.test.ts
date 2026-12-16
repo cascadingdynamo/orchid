@@ -149,6 +149,14 @@ describe("the ready gate asks about a plan's dependencies before a worker starts
     expect(p.ready().ok).toBe(true);
   });
 
+  it("an npm approval never approves a similarly named Python dependency", async () => {
+    const p = await planned("- pypi:parser_lib");
+    p.ledger.answerQuestion(askAbout(p.ledger, "parser-lib").id, "Approve", OWNER);
+    expect(p.ready().reason).toContain("--about dependency:pypi:parser_lib");
+    p.ledger.answerQuestion(askAbout(p.ledger, "pypi:parser.lib").id, "Approve", OWNER);
+    expect(p.ready().ok).toBe(true);
+  });
+
   it("one parser approval at planning covers Python spellings in the manifest, never a different npm name", async () => {
     const p = await planned("- pypi:Markdown_It.Py >=3");
     expect(p.ready().reason).toContain("--about dependency:pypi:Markdown_It.Py");
@@ -196,6 +204,19 @@ describe("the ready gate asks about a plan's dependencies before a worker starts
 });
 
 describe("manifest readers: names only (#641)", () => {
+  it("compares actual npm and Cargo alias targets when the target or version changes", () => {
+    for (const [file, format] of [
+      ["package.json", (target: string, version: string) => PKG({ parser: `npm:${target}@${version}` })],
+      ["Cargo.toml", (target: string, version: string) => `[dependencies]\nparser = { package = "${target}", version = "${version}" }`],
+      ["Cargo.toml", (target: string, version: string) => `[dependencies.parser]\nversion = "${version}"\npackage = "${target}"`],
+    ] as const) {
+      expect(manifestNames(file, format("old-lib", "1"))).toEqual(["old-lib"]);
+      expect(manifestNames(file, format("old-lib", "2"))).toEqual(["old-lib"]);
+      expect(manifestNames(file, format("new-lib", "2"))).toEqual(["new-lib"]);
+    }
+    expect(manifestNames("package.json", PKG({ parser: "npm:@scope/parser@^1" }))).toEqual(["@scope/parser"]);
+  });
+
   it("keeps reading after Python extras, ignores inline group references and quoted group keys", () => {
     const manifest = [
       "[project]", "dependencies = [", '  "requests[socks]", # ]', '  "click",', "]",

@@ -227,7 +227,7 @@ export function preMergeHold(ledger: Ledger, root: string, config: OrchidConfig,
     const what = !map.problem && !map.areas.some((a) => a.review === "before-merge") ? "what it changes" : "whether it changes a critical area";
     return { kind: "setup", text: `${label} waits: Orchid can't tell ${what}, because ${touched.problem}. ${touched.fix ?? REFETCH}` };
   }
-  const dependency = dependencyHold(ledger, config, stream, root, pr.baseSha, pr.headSha, touched.names!);
+  const dependency = dependencyHold(ledger, config, stream, root, touched.from!, pr.headSha, touched.names!);
   if (dependency) return { kind: "findings", text: dependency };
   if (!touched.areas.length) return undefined;
   const list = touched.areas.join(", ");

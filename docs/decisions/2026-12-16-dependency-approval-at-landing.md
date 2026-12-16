@@ -15,8 +15,8 @@ change after done. A yes to removing a library could have allowed an addition.
 - A direct “Use X.” in the owner's request can stand in for a question. A decline takes precedence.
   A no-dependencies brief rules out additions. Ambiguous wording leaves the decision to the owner.
 - Use `pypi:` before Python names in plans and questions. Python normalizes punctuation and case.
-  Other names stay literal. An unqualified project decision also covers that Python name when
-  there is no Python-specific decision.
+  Other names stay literal. An unqualified decision never approves a Python dependency.
+  npm and Cargo aliases use the package they install so retargeting an alias needs a new decision.
 - The PR and local landing checks share the diff against the verified base. Both check changed
   manifests at the commit that would land, even when all tasks are done. A version change or
   removal alone still needs no approval.

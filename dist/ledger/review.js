@@ -77,11 +77,9 @@ export function dependencyAnswer(ledger, task) {
         const name = python ? pyName(pkg.replace(/^pypi:/, "")) : pkg;
         if (requests.some((r) => r && /\bno (?:new )?dependencies\b/i.test(r)))
             return { kind: "forbidden" };
-        // A Python-specific decision wins over an earlier unqualified plan. Outside Python,
-        // punctuation is significant (two npm packages can differ by a single hyphen).
-        const exact = asked.filter((x) => confirmedPackage(x) === (python ? "pypi:" + name : name)).at(-1);
-        const generic = python && !exact ? asked.filter((x) => pyName(confirmedPackage(x)) === name).at(-1) : undefined;
-        const q = consumeAnswer(ledger, exact ?? generic);
+        // Never let an answer about an npm name also approve a Python package.
+        const key = python ? "pypi:" + name : name;
+        const q = consumeAnswer(ledger, asked.filter((x) => confirmedPackage(x) === key).at(-1));
         if (!q)
             return requests.some((r) => requestApproves(r, name, python)) ? { kind: "approved" } : { kind: "unasked" };
         if (q.status !== "answered")
