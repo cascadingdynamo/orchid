@@ -50,6 +50,13 @@ async function world(worker: Script, config: OrchidConfig = DEFAULT_CONFIG) {
     const agent = s.options.env.ORCHID_AGENT_ID ?? ledger.listAgents().find((a) => a.session_id === s.options.sessionId)?.id;
     if (s.options.env.ORCHID_ROLE === "worker") return worker(s, agent!);
     if (m.includes("start a new one with `orchid next`")) return startNext();
+    // The owner asks for work in #orchestrator: the orchestrator starts it and says so.
+    if (m.includes("Start the parser.")) return startNext().then(() => s.emit({ type: "text", text: "Started the parser: w1 is on it." }));
+    // An answer about something else, a crash right after the start, and a slow turn of Orchid's own that starts one (#635 review 2).
+    if (m.includes("How is it going?")) return startNext().then(() => s.emit({ type: "text", text: "Nothing new on the parser." }));
+    if (m.includes("Start and crash.")) return startNext().then(() => s.crash());
+    if (m.includes("Orchid: slow turn")) return slowTurn.then(() => startNext());
+    if (m.includes("Hello.")) return void s.emit({ type: "text", text: "Hi." });
   });
   const supervisor = testSupervisor({ project, config, runner, idleCheckMs: 10, pluginDir: path.resolve("plugin") });
   // The supervisor the orchestrator's `orchid next` reaches: the one running now, after a restart too.
@@ -78,6 +85,8 @@ async function world(worker: Script, config: OrchidConfig = DEFAULT_CONFIG) {
 }
 
 const forever = () => new Promise<void>(() => {});
+let endSlowTurn!: () => void;
+let slowTurn = new Promise<void>((r) => (endSlowTurn = r));
 
 describe("a worker that stops to wait for the owner (#615)", () => {
   it("asks, ends, the owner answers in Discord, and another worker finishes the task with no other message from the owner", async () => {
@@ -267,6 +276,81 @@ describe("a worker that stops to wait for the owner (#615)", () => {
   });
 });
 
+describe("one notice for a worker's start (#635)", () => {
+  /** What reaches the owner's channels, the board aside: #activity and a stream's thread are its log. */
+  const notices = (t: Awaited<ReturnType<typeof world>>) => t.client.sent.filter((m) => ["c-inbox", "c-orch", "c-alerts"].includes(m.channelId) && !m.content.startsWith("**Orchid board**")).map((m) => m.content);
+
+  it("guard: a start the orchestrator makes alone has one notice, Orchid's, linking the board; /orchid status shows the worker and the board too", async () => {
+    const t = await world(forever);
+    await t.board();
+    const before = notices(t).length;
+    await t.startNext();
+    await t.board();
+    await t.bot.sync();
+    const link = `[The board](<${t.client.messageUrl("c-orch", t.ledger.getSetting("discord.boardMessage")!)}>)`;
+    expect(notices(t).slice(before)).toEqual([`Started **Parse it** (T1) in Parser. ${link} shows what its worker is doing.`]);
+    const status = (await t.client.command("status", OWNER))[0]!;
+    expect(status).toContain(`${link} shows each stream and what its worker is doing:\n- \`w1\` (T1): working, starting, since <t:`);
+    // Workers last: a reply cut at 2000 characters keeps the questions line.
+    expect(status.indexOf("open questions")).toBeLessThan(status.indexOf(link));
+  });
+
+  const started = `Started **Parse it** (T1) in Parser.`;
+  const startLines = (t: Awaited<ReturnType<typeof world>>, before: number) => notices(t).slice(before).filter((c) => c.startsWith(started));
+  /** Past the feed's read of the start, so a second line would have shown. */
+  const settle = async (t: Awaited<ReturnType<typeof world>>) => {
+    await t.bot.sync();
+    await t.bot.sync();
+  };
+
+  it("guard: a start made while the orchestrator answers the owner has the answer and exactly one Started line", async () => {
+    const t = await world(forever);
+    await t.board();
+    const before = notices(t).length;
+    await t.client.deliver({ authorId: OWNER, channelId: "c-orch", content: "Start the parser." });
+    await waitFor(() => notices(t).includes("Started the parser: w1 is on it."), "the answer");
+    await settle(t);
+    expect(t.ledger.getTask("T1")!.status).toBe("running");
+    expect(notices(t).slice(before)).toContain("Started the parser: w1 is on it.");
+    expect(startLines(t, before)).toHaveLength(1);
+  });
+
+  it("guard: a start in an owner's turn whose answer is about something else has exactly one Started line", async () => {
+    const t = await world(forever);
+    await t.board();
+    const before = notices(t).length;
+    await t.client.deliver({ authorId: OWNER, channelId: "c-orch", content: "How is it going?" });
+    await waitFor(() => notices(t).includes("Nothing new on the parser."), "the answer");
+    await settle(t);
+    expect(startLines(t, before)).toHaveLength(1);
+  });
+
+  it("guard: a start in an owner's turn where the orchestrator then crashes has exactly one Started line", async () => {
+    const t = await world(forever);
+    await t.board();
+    const before = notices(t).length;
+    await t.client.deliver({ authorId: OWNER, channelId: "c-orch", content: "Start and crash." });
+    await waitFor(() => t.ledger.getTask("T1")!.status === "running", "the start");
+    await waitFor(() => notices(t).some((c) => c.startsWith("Orchestrator crashed")), "the crash notice");
+    await settle(t);
+    expect(startLines(t, before)).toHaveLength(1);
+  });
+
+  it("guard: a start in the turn an owner's message waits behind has exactly one Started line", async () => {
+    const t = await world(forever);
+    await t.board();
+    const before = notices(t).length;
+    t.supervisor.sendFromHuman("Orchid: slow turn");
+    await waitFor(() => t.supervisor.status().turnActive, "the slow turn");
+    await t.client.deliver({ authorId: OWNER, channelId: "c-orch", content: "Hello." });
+    endSlowTurn();
+    await waitFor(() => notices(t).includes("Hi."), "the answer");
+    await settle(t);
+    expect(t.ledger.getTask("T1")!.status).toBe("running");
+    expect(startLines(t, before)).toHaveLength(1);
+  });
+});
+
 describe("what each worker is doing (#600)", () => {
   const tool = (t: Awaited<ReturnType<typeof world>>, tool_name: string, tool_input: Record<string, unknown>) =>
     preToolUse({ hook_event_name: "PreToolUse", tool_name, tool_input, session_id: t.ledger.getAgent("w1")!.session_id! } as never, {
@@ -280,12 +364,12 @@ describe("what each worker is doing (#600)", () => {
   it("shows one line on the board, edited in place: working, waiting, stopped", async () => {
     const t = await world(forever);
     await t.startNext();
-    expect(await t.board()).toMatch(/\n {2}- `w1` \(T1\): working, starting, <t:\d+:R>\n/);
+    expect(await t.board()).toMatch(/\n {2}- `w1` \(T1\): working, starting, since <t:\d+:R>\n/);
     tool(t, "Edit", { file_path: path.join(t.place, "src", "sum.js") });
     // What it does alone edits the board only now and then; a change of state shows at once.
     expect(await t.board()).toContain("working, starting");
     t.bot["boardSettled"] = undefined;
-    expect(await t.board()).toMatch(/`w1` \(T1\): working, editing `sum\.js`, <t:\d+:R>/);
+    expect(await t.board()).toMatch(/`w1` \(T1\): working, editing `sum\.js`, since <t:\d+:R>/);
 
     t.ledger.askQuestion({ text: "Which format?", agent_id: "w1", recommend: "approve", why: "Test reason." });
     expect(await t.board()).toMatch(/`w1` \(T1\): waiting for your answer to question \[?#1.*, last active <t:\d+:R>/);
@@ -357,9 +441,14 @@ describe("what each worker is doing (#600)", () => {
       await runCli(["status"], { cwd: t.repo, env: testEnv(), out: (x) => out.push(x), err: (x) => out.push(x), supervision: () => ({ running }) as never });
       return out.join("\n");
     };
-    expect(await status(true)).toContain("`w1` (T1): working, starting, just now.");
+    expect(await status(true)).toContain("`w1` (T1): working, starting, since just now.");
     expect(await status(true)).not.toContain("Could not check sessions");
     // Left marked running by an Orchid that died.
     expect(await status(false)).toContain("`w1` (T1): stopped: Orchid is not running, last active just now.");
+    // One long call: the time is when it began, so 12 minutes into `npm test` it does not read as idle (#635).
+    tool(t, "Bash", { command: "npm test" });
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 12 * 60_000);
+    expect(await status(true)).toContain("`w1` (T1): working, running `npm test`, since 12 min ago.");
+    vi.restoreAllMocks();
   });
 });

@@ -171,8 +171,7 @@ task waits in the inbox under Next release and you decide.
 
 ## Why this, why now, and Not now
 
-Each stream's forum post, and its first line in #orchestrator, opens with one line: **Why
-this, why now:** and the chain from its tasks to what they serve, and on to the purpose:
+Each stream's forum post opens with one line: **Why this, why now:** and the chain from its tasks to what they serve, and on to the purpose:
 "Parser → release goal M3 → purpose: Make a video editor app anyone can script". Under the post, a **Not now** button:
 
 - moves the stream's open tasks back to the inbox under Next release;

@@ -112,6 +112,47 @@ describe("close: every point checked on the default branch", () => {
     expect(check("D", "- [x] tabs count as one column => seen")).toBe("done");
   });
 
+  it("counts the first explicit failure after missing evidence on the same point and commit (#635)", () => {
+    const ledger = testLedger(path.join(tempRepo(), ".orchid", "orchid.db"));
+    ledger.addTask({ id: "A", title: "Tabs", status: "done" });
+    recordLanding(ledger, "A", { commit: "c1" });
+    const check = (line: string) => recordVerification(ledger, ledger.getTask("A")!, { commit: "c1", ...parseVerification(`## Proof\n- npm test => ran\n## Checklist\n${line}\n`), actor: "v1" }, { id: "owner", kind: "owner" });
+
+    check("- [x] Tabs =>");
+    expect(ledger.getTask("A")!.status).toBe("done");
+    expect(ledger.listEvents({ kind: "task.verify_failed" })).toHaveLength(0);
+    check("- [ ] Tabs => they count as two");
+    expect(ledger.getTask("A")!.status).toBe("planned");
+    expect(ledger.listEvents({ kind: "task.verify_failed" })).toHaveLength(1);
+    expect(ledger.listEvents({ kind: "task.verified" })).toHaveLength(2);
+  });
+
+  it("records a repeated check of the same commit once, and counts it once; a new landing is checked again (#635)", () => {
+    const repo = tempRepo();
+    const ledger = testLedger(path.join(repo, ".orchid", "orchid.db"));
+    const owner = { id: "owner", kind: "owner" as const };
+    ledger.addTask({ id: "A", title: "Tabs", status: "done" });
+    recordLanding(ledger, "A", { commit: "c1" });
+    const check = (commit: string, evidence = "they count as two") => recordVerification(ledger, ledger.getTask("A")!, { commit, ...parseVerification(`## Proof\n- npm test => ran\n## Checklist\n- [ ] Tabs => ${evidence}\n`), actor: "v1" }, owner);
+    const rows = () => ledger.listEvents({ kind: "task.verified" });
+    check("c1");
+    expect(ledger.getTask("A")!.status).toBe("planned");
+    // The verifier re-runs the command (it exits 1 while a point is left) with other wording: one row, one failed check.
+    check("c1", "still two");
+    expect(rows()).toHaveLength(1);
+    expect(ledger.listEvents({ kind: "task.verify_failed" })).toHaveLength(1);
+    // Done again, or landed again, the same commit is a new check.
+    ledger.updateTask("A", { status: "done" });
+    check("c1");
+    expect(rows()).toHaveLength(2);
+    clearLanding(ledger, "A");
+    recordLanding(ledger, "A", { commit: "c1" });
+    check("c1");
+    expect(rows()).toHaveLength(3);
+    check("c2");
+    expect(rows()).toHaveLength(4);
+  });
+
   it("the third failed check asks the owner instead of planning the task again; their answer settles it, and other work goes on (#613 review)", () => {
     const repo = tempRepo();
     const ledger = testLedger(path.join(repo, ".orchid", "orchid.db"));
@@ -270,7 +311,7 @@ describe("the verifier's commands", () => {
     writeFileSync(report, "## Proof\n- npm test => 3 passed\n## Checklist\n- [x] tabs count as one column => tab width test\n");
     const partial = await orchid(repo, ["task", "verify", "GH-7", "--file", report]);
     expect(partial.code).toBe(1);
-    expect(partial.out).toMatch(/1 point\(s\) left, so the issue stays open: "errors name the column"/);
+    expect(partial.out).toMatch(/^GH-7: report recorded, checked on [0-9a-f]{10} \(exit 1 means a point is left. Rerun only with a corrected report\); 1 point\(s\) left, so the issue stays open: "errors name the column"/);
     writeFileSync(report, "## Proof\n- npm test => 3 passed\n## Checklist\n- [x] tabs count as one column => tab width test\n- [x] errors name the column => column test\n");
     // On stdin too: a verifier leaves no file behind (#610).
     expect((await orchid(repo, ["task", "verify", "GH-7", "--file", "-"], {}, readFileSync(report, "utf8"))).out).toMatch(/^GH-7: every point checked on [0-9a-f]{10}\.$/);
