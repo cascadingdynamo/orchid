@@ -2,13 +2,14 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { shellAuthorityProblem, worktreesRoot, type WorkState } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
 import { workerTmpDir } from "../../src/authority/worker-tmp.js";
 import { INSTRUCTIONS } from "../../src/shell/advice.js";
-import { tempRepo } from "../helpers.js";
+import { quote } from "../../src/sandbox/sandbox.js";
+import { stubHome, tempRepo } from "../helpers.js";
 import { budget } from "../time-budget.js";
 
 /** The causes a refusal names (advice.ts namedCauses): the text after "Orchid can't place it.", or "" for none. */
@@ -55,6 +56,36 @@ function setup() {
 const dirty: WorkState = { ...clean, changed: [{ path: "src/pkg/parse.py", status: "M" }, { path: "a.ts", status: "M" }] };
 
 describe("one write-target reader (#634)", () => {
+  it.skipIf(process.platform === "win32")("Perl advice keeps relative, absolute and home-based script paths pointing at the same file", () => {
+    const { place, tmp, verdict, hook } = setup();
+    const script = path.join(place, "report.pl");
+    writeFileSync(script, 'print "report";');
+    const run = (word: string, SCRIPT: string) =>
+      execFileSync("bash", ["-c", `perl ${word} a.ts`], { cwd: place, env: { ...process.env, SCRIPT, tool: "report" }, encoding: "utf8" });
+    const advice = verdict('perl $SCRIPT a.ts > "$TMPDIR/o.txt"');
+    expect(advice).toContain("for a relative script path, put ./ at its start");
+    expect(advice).toContain("For an absolute path, write out the full path in quotes");
+    const relative = /put \.\/ at its start \(([^)]+)\)/.exec(advice!)![1]!;
+    for (const [word, value] of [[relative, "report.pl"], [quote(script), script]] as const) {
+      expect(verdict(`perl ${word} a.ts > "$TMPDIR/o.txt"`)).toBeUndefined();
+      expect(run(word, value)).toBe("report");
+    }
+
+    const home = path.join(tmp, "Pat Lee's home");
+    mkdirSync(path.join(home, "bin"), { recursive: true });
+    writeFileSync(path.join(home, "bin/report.pl"), 'print "home report";');
+    stubHome(home);
+    try {
+      const message = hook("perl ~/bin/$tool.pl a.ts");
+      const word = /rest in double quotes \(([^)]+)\)/.exec(message!)![1]!;
+      expect(hook(`perl ${word} a.ts`)).toBeUndefined();
+      expect(verdict(`perl ${word} a.ts`)).toBeUndefined();
+      expect(run(word, "")).toBe("home report");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.skipIf(process.platform === "win32")("runs mixed quoting and a restored backup (#634 rows 2 and 4), and still refuses the same shape where it is unsafe", () => {
     const { verdict } = setup();
     // [line that must run, the same shape that must still be refused (or asked)]
@@ -443,8 +474,8 @@ describe("one write-target reader (#634)", () => {
     // SHOULD 2: a `~` word that also splits names both causes; written out with the rest quoted, it runs (cut review 11, SHOULD 3: the home folder shown).
     {
       const line = "perl ~/bin/$tool.pl a.ts";
-      if (!hook(line)?.includes("it also has an unquoted `$`, and bash may split it into switches") || !hook(line)?.includes(`Write the path out in place of \`~\`, with the rest in double quotes (${homedir()}/"bin/$tool.pl").`)) wrong.push(`${line}: not both causes -> ${hook(line)}`);
-      const f = `perl ${homedir()}/"bin/$tool.pl" a.ts`;
+      if (!hook(line)?.includes("it also has an unquoted `$`, and bash may split it into switches") || !hook(line)?.includes(`Write the path out in place of \`~\`, with the rest in double quotes (${quote(homedir())}/"bin/$tool.pl").`)) wrong.push(`${line}: not both causes -> ${hook(line)}`);
+      const f = `perl ${quote(homedir())}/"bin/$tool.pl" a.ts`;
       for (const got of [hook(f), verdict(f), verdict(f, dirty)]) if (got !== undefined) wrong.push(`followed, refused: ${f} -> ${got}`);
     }
     // SHOULD 3: with an explicit -i the write's own refusal follows the cause, so the instruction never promises a run.

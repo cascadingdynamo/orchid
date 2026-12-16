@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import path from "node:path";
+import { quote } from "../sandbox/sandbox.js";
 import { commandName } from "../shell/command-name.js";
 import { braceWords, extglobAt, globEscape, globUnescape, hasGlob, LIT, mayExpand, mayExpandPastTilde, mayStartWith, unmarked } from "../shell/glob.js";
 import { MAY_NAME_AT } from "../shell/shell.js";
@@ -995,7 +996,7 @@ function perlSwitches(args: Arg[]): { inPlace?: Arg; files: Arg[]; why?: string;
       const home = /^~[^/"]*/.exec(a.text)![0];
       // `~` is the home folder the hook reads it as; another user's (`~name`) or `~+`/`~-` Orchid doesn't show.
       return kind && /^~[^/"]*\//.test(a.text)
-        ? { ...unsure(`${why}; it also ${has}, and ${then}`, k, quotable(a) ? `Write the path out in place of \`${home}\`, with the rest in double quotes (${quoted(a.text).replace(home, home === "~" ? homedir() : "…")}).` : unquotable), ...sure }
+        ? { ...unsure(`${why}; it also ${has}, and ${then}`, k, quotable(a) ? `Write the path out in place of \`${home}\`, with the rest in double quotes (${quoted(a.text).replace(home, () => home === "~" ? quote(homedir()) : "…")}).` : unquotable), ...sure }
         : { ...unsure(why, k, "Write the path out."), ...sure };
     }
     if (script && !a.made && a.single === true) return { ...unsure(`\`${a.text}\` is known only when the line runs, and may start with \`-\`, which perl reads as a switch`, k, "Put -- before it."), ...sure };
@@ -1004,7 +1005,7 @@ function perlSwitches(args: Arg[]): { inPlace?: Arg; files: Arg[]; why?: string;
     // A file word ends the switches after --; the script word (where -- isn't read as ending them) after a leading ./.
     if (script) return { ...unsure(why, k, a.made ? "Put -- at the end of perl's words (xargs adds the files after it)." : "Put -- before it."), ...sure };
     const dotted = a.made ? undefined : hasGlob(a.source) ? (kind ? undefined : `./${a.text}`) : quotable(a) ? `"./${a.text}"` : undefined;
-    return { ...unsure(why, k, dotted ? `Put ./ at its start (${dotted}).` : undefined), ...sure };
+    return { ...unsure(why, k, dotted ? `For a relative script path, put ./ at its start (${dotted}). For an absolute path, write out the full path in quotes.` : undefined), ...sure };
   };
   let inPlace: Arg | undefined;
   let script = false;
