@@ -73,23 +73,26 @@ export const timedRunner =
       const err: Buffer[] = [];
       let size = 0;
       let stopped: string | undefined;
-      const stop = (why: string) => {
-        if (stopped) return;
-        stopped = why;
-        child.kill("SIGKILL");
-      };
-      // What it started goes too, once the CLI itself is reaped (before that, its group still has it):
-      // without this, a child holding its output open keeps the call waiting.
-      child.on("exit", () => {
-        if (!stopped) return;
+      const closePipes = () => {
         const left = stopLeftovers(child.pid, startedAt, group);
         if (!left.gone) stopped = `${stopped} (${left.note})`;
         // A child left running may hold the output open: the call answers now, not when it ends.
         child.stdout.destroy();
         child.stderr.destroy();
-      });
+      };
+      const stop = (why: string) => {
+        if (stopped) return;
+        stopped = why;
+        // A wrapper may already have exited while a descendant holds its output open. In
+        // that case there is no second exit event to wait for. Otherwise reap it first so
+        // stopLeftovers can check that the whole group is gone.
+        if (child.exitCode !== null || child.signalCode !== null) return closePipes();
+        child.once("exit", closePipes);
+        child.kill("SIGKILL");
+      };
       const timer = setTimeout(() => stop(`${noAnswer(`${path.basename(bin)} ${args.join(" ")}`, ms)}; Orchid stopped it`), ms);
       const take = (into: Buffer[]) => (d: Buffer) => {
+        if (stopped) return;
         into.push(d);
         size += d.length;
         if (size > 20 * 1024 * 1024) stop(`${path.basename(bin)} ${args.join(" ")} wrote more than 20 MB; Orchid stopped it`);

@@ -236,9 +236,9 @@ describe("every call the start waits on outside the process has a deadline (#526
       await expect(timedRunner(10_000)("gh", ["fast"])).resolves.toBe("hello\n");
     });
 
-    it("timedRunner stops what a wrapper gh started too: its sleeping child is gone after the deadline", async () => {
+    it.each(["wait", "exit 0"])("timedRunner stops a child holding pipes open whether the gh wrapper waits or exits first (%s)", async (end) => {
       const pidFile = path.join(tempDir(), "child.pid");
-      githubProject(() => `#!/bin/sh\ntrap "" TERM\nsleep 600 &\necho $! > '${pidFile}'\nwait\n`);
+      githubProject(() => `#!/bin/sh\ntrap "" TERM\nsleep 4 &\necho $! > '${pidFile}'\n${end}\n`);
       const started = Date.now();
       // Exactly this: no note that what it started may still run.
       await expect(timedRunner(SHORT)("gh", ["api"])).rejects.toThrow(new RegExp(`^gh api did not answer within ${SHORT / 1000}s; Orchid stopped it$`));
@@ -257,9 +257,9 @@ describe("every call the start waits on outside the process has a deadline (#526
       expect(alive()).toBe(false);
     });
 
-    it("timedRunner in a terminal answers at the deadline though a wrapper gh's child holds its output, and says the child may still run", async () => {
+    it.each(["wait", "exit 0"])("timedRunner in a terminal bounds inherited pipes and reports the surviving child whether the wrapper waits or exits first (%s)", async (end) => {
       const pidFile = path.join(tempDir(), "child.pid");
-      githubProject(() => `#!/bin/sh\ntrap "" TERM\nsleep 600 &\necho $! > '${pidFile}'\nwait\n`);
+      githubProject(() => `#!/bin/sh\ntrap "" TERM\nsleep 4 &\necho $! > '${pidFile}'\n${end}\n`);
       // In a terminal gh stays in Orchid's group, so a Ctrl+C reaches it; its group is not Orchid's to kill.
       const back = setTerminalForTests(true);
       const started = Date.now();
