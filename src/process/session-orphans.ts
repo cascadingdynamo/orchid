@@ -1,3 +1,4 @@
+import { macOrphans, type WorkerHold, type WorkerWindow } from "./mac-worker-orphans.js";
 import { createHash } from "node:crypto";
 import { readdirSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -14,7 +15,7 @@ import { processStart, PS_ENV, runPs } from "../fs/process-holder.js";
  * A daemon killed hard (kill -9, OOM, its terminal gone) leaves its session processes (the
  * orchestrator's and the workers' Claude Code, and what they started) running under pid 1. The next
  * start gives their tasks back (#660), so before that it stops them. A process is one of them only
- * by proof read from the process itself, never by a pid on record:
+ * by evidence read from the process itself, never by a pid on record:
  *
  * - on Linux, its starting environment carries the key of a session this project's ledger recorded
  *   (SESSION_KEY_VAR, kept in the ledger only as a hash);
@@ -22,6 +23,7 @@ import { processStart, PS_ENV, runPs } from "../fs/process-holder.js";
  *   `--session-id=<id>` for such a session beside the SDK's stream-json arguments: a live process
  *   with that text in its arguments (the owner resuming by hand, a grep), or the owner's job left
  *   to init, is never one;
+ * - or on macOS, a launchd job in a recorded worker folder within its start window (#685);
  * - or it descends from one of those, by parent pid, started after its parent.
  *
  * Each is signalled only while its pid still names the process read, by start (processStart), so a
@@ -36,6 +38,8 @@ export interface ProcRow {
   /** As processStart reads it. */
   start: string;
   args: string[];
+  uid?: number;
+  tty?: string;
   /** The starting environment, where readable (Linux). */
   env?: string[];
 }
@@ -57,10 +61,10 @@ export function processTable(platform: NodeJS.Platform = process.platform): Proc
   }
   if (platform === "darwin") {
     // lstart prints as processStart's `ps -o lstart=` does, in the same fixed environment.
-    const out = runPs(["-ax", "-ww", "-o", "pid=,ppid=,lstart=,command="], { env: { ...PS_ENV } });
+    const out = runPs(["-ax", "-ww", "-o", "pid=,ppid=,uid=,tty=,lstart=,command="], { env: { ...PS_ENV } });
     return out.split(LINE_BREAK).flatMap((line) => {
-      const m = /^\s*(\d+)\s+(\d+)\s+(\w{3} \w{3} [ \d]\d \d\d:\d\d:\d\d \d{4})\s+(.*)$/.exec(line);
-      return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), start: `darwin:${m[3]}`, args: m[4]!.split(/\s+/) }] : [];
+      const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\w{3} \w{3} [ \d]\d \d\d:\d\d:\d\d \d{4})\s+(.*)$/.exec(line);
+      return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), uid: Number(m[3]), tty: m[4], start: `darwin:${m[5]}`, args: m[6]!.split(/\s+/) }] : [];
     });
   }
   return undefined;
@@ -145,6 +149,7 @@ export interface Sweep {
   refused: number[];
   /** Why a read of the process table after the first failed, so descendants may have been missed. */
   incomplete?: string;
+  matches?: WorkerHold[];
 }
 
 /**
@@ -157,7 +162,7 @@ export interface Sweep {
  */
 export async function stopSessionOrphans(
   sessions: { session: string; keyHash: string }[],
-  o: { graceMs?: number; table?: () => ProcRow[] | undefined; kill?: Kill } = {},
+  o: { graceMs?: number; table?: () => ProcRow[] | undefined; kill?: Kill; windows?: WorkerWindow[]; folders?: Parameters<typeof macOrphans>[2] } = {},
 ): Promise<Sweep | undefined> {
   const graceMs = o.graceMs ?? 3000;
   const table = o.table ?? processTable;
@@ -191,7 +196,18 @@ export async function stopSessionOrphans(
       if (!round) return undefined;
       break;
     }
-    const fresh = orphanTargets(rows, sessions, process.pid, [...seen.values()]).filter((r) => !seen.has(`${r.pid}:${r.start}`));
+    const known = [...seen.values()];
+    if (!round && o.windows?.length) {
+      try {
+        const mac = macOrphans(rows, o.windows, o.folders);
+        known.push(...mac.roots);
+        sweep.matches = mac.matches;
+      } catch {
+        // Still stop Claude Code and its known descendants when the folder lookup fails.
+        sweep.incomplete = "lsof could not read working folders";
+      }
+    }
+    const fresh = orphanTargets(rows, sessions, process.pid, known).filter((r) => !seen.has(`${r.pid}:${r.start}`));
     if (!fresh.length) break;
     for (const r of fresh) seen.set(`${r.pid}:${r.start}`, r);
     send(fresh, "SIGTERM");

@@ -45,6 +45,14 @@ you started yourself, even one naming such a session, is left alone. It prints `
 daemon's sessions left running (pid ...)`. On Windows it cannot tell those processes apart and says
 so; end any leftover `claude` process of the project yourself.
 
+On macOS the next start also checks background jobs left to launchd in a recorded worker’s
+folder or below it. A job without a controlling terminal that started while the worker could
+have been running is treated as the worker’s, even if you started it yourself. Keep your
+background jobs outside worker folders. Orchid leaves terminal jobs, tmux and screen servers,
+and jobs outside that time window alone. If the start is ambiguous to the second or a
+protected job is in that window, Orchid names the pid and holds the folder until the process
+leaves or ends. If the folder check fails, restart Orchid to retry it.
+
 ## Stopping
 
 Ctrl+C (SIGINT) or SIGTERM stops Orchid once: it stops its agents, saves their work and the

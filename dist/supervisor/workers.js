@@ -1,3 +1,4 @@
+import { heldWorkerPlace } from "../process/mac-worker-orphans.js";
 import { carriedApprovals } from "../authority/approval.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -159,6 +160,9 @@ export class WorkerPool {
         const place = agent.worktree_path;
         if (!place || !isWorkerPlace(root, place))
             throw refuse(`${agent.id} has ${place ? `${place}, which is not a place Orchid made` : "no worktree"}. A worker runs in its stream's worktree or a checking place Orchid made: register it with --task, --stream, --review, --verify or --reproduce.`, place);
+        const leftover = heldWorkerPlace(ledger, place);
+        if (leftover)
+            throw refuse(leftover, place);
         // One running agent per place: a second would write where the first works (a reviewer pointed at
         // a running stream's worktree, say), and one editor per stream is the rule. A session still open
         // counts, whatever its agent's row says (#615).
@@ -239,7 +243,7 @@ export class WorkerPool {
             // Marked as the pool's in the same write: a daemon killed before worker.started still leaves a row the next start knows it ran (#274).
             ledger.transaction(() => {
                 ledger.updateAgent(agent.id, { session_id: session, status: "running" }, "supervisor");
-                ledger.logEvent(WORKER_STARTING, { agent: agent.id, session }, "supervisor");
+                ledger.logEvent(WORKER_STARTING, { agent: agent.id, session, place }, "supervisor");
             });
             const key = recordSession(ledger, { session, role: "worker", agent: agent.id });
             // A stopped start of this agent may still be serving its socket: its path is free once it has ended.
@@ -491,7 +495,7 @@ export class WorkerPool {
     }
 }
 /** A place a worker may have: a stream's worktree or a checking place Orchid made, never the orchestrator's. */
-function isWorkerPlace(root, place) {
+export function isWorkerPlace(root, place) {
     if (samePlace(place, orchestratorPlace(root)))
         return false;
     return [...placesIn(root, "worktrees"), ...placesIn(root, "checks")].some((p) => samePlace(p, place));
