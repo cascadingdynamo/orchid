@@ -12,7 +12,9 @@ same place. Its parent had exited, so #661 could no longer follow it. This exten
 on macOS only.
 
 The first process snapshot after a crash gets one five-second lsof lookup for this user's
-launchd children. Only folders Orchid recognizes as worker places count. The supervisor logs
+launchd children whose start second could overlap a worker window. Filtering before the lookup
+keeps an unrelated job outside those windows from spoiling the whole batch if it exits
+between ps and lsof. Only folders Orchid recognizes as worker places count. The supervisor logs
 the place at worker.starting, before the session runs. For older sessions the worker.started
 event supplies the place. A retry keeps the original restart time as the cutoff.
 

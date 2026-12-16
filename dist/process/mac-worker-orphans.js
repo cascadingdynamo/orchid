@@ -58,22 +58,26 @@ function folders(pids) {
 const inside = (place, cwd) => cwd === place || cwd.startsWith(place + path.sep);
 /** First snapshot only. Launchd also owns terminals' former jobs. Hold ambiguous matches for the owner. */
 export function macOrphans(rows, windows, read = folders) {
-    const candidates = rows.filter((r) => r.ppid === 1 && r.uid === process.getuid?.());
-    const found = read(candidates.map((r) => r.pid));
+    // lsof can fail the whole batch for one vanished pid. Only ask about jobs whose
+    // start second could overlap a worker window. An unreadable start stays ambiguous.
+    const candidates = rows.flatMap((row) => {
+        if (row.ppid !== 1 || row.uid !== process.getuid?.())
+            return [];
+        const at = Date.parse(row.start.slice("darwin:".length) + " UTC");
+        const possible = windows.filter(({ from, until }) => !(at + 1000 <= from || at > until));
+        return possible.length ? [{ row, at, possible }] : [];
+    });
+    const found = read(candidates.map(({ row }) => row.pid));
     const roots = [];
     const matches = [];
-    for (const row of candidates) {
+    for (const { row, at, possible } of candidates) {
         const info = found.get(row.pid);
         if (!info)
             continue;
-        const at = Date.parse(row.start.slice("darwin:".length) + " UTC");
-        for (const { place, from, until } of windows) {
+        for (const { place, from, until } of possible) {
             if (!inside(place, info.cwd))
                 continue;
-            // ps reports whole seconds. Exclude jobs definitely outside the window; at either
-            // boundary the job might belong to the owner, so hold the place without signalling.
-            if (at + 1000 <= from || at > until)
-                continue;
+            // A boundary second could belong to the owner. Hold without signalling.
             matches.push({ place, process: { pid: row.pid, start: row.start, host: os.hostname(), token: "" } });
             if (at >= from && at + 1000 <= until && row.tty === "??" && info.command && !/^(tmux|screen|claude)/i.test(info.command))
                 roots.push(row);
