@@ -1429,13 +1429,24 @@ export function forgedIdleLabel(found) {
 }
 /** The alert for a forgery: what was undone, that Idle is on, and how the owner goes on with the way Orchid runs now (`discord`). */
 export function forgedAlert(found, running, discord) {
-    const list = found.map((f) => `${f.what} (${f.at.slice(11, 19)} UTC)`).join("; ");
+    const describe = (f) => `${f.what} (${f.at.slice(11, 19)} UTC)`;
     const { text, one } = forgedSubject(found);
+    const idle = `Idle is on, so no new work starts${running.length ? `; running: ${running.join(", ")}` : ""}.`;
+    const settings = found.find((f) => f.restoredConfig);
+    if (settings) {
+        // Idle controls work now. Neither Discord nor the CLI edits idle.hours or the other file settings.
+        const resume = discord
+            ? "Restart Orchid, then send /orchid resume to turn Idle off."
+            : "Run `orchid idle off` while stopped, then restart with `orchid supervise --no-discord`.";
+        const other = found.filter((f) => f !== settings);
+        const details = other.length ? ` Other changes outside Orchid's own process: ${other.map(describe).join("; ")}.` : "";
+        return `Orchid restored protected settings in ${describe(settings)}. Orchid cannot tell who edited the file.${details} ${idle} To change these settings, stop Orchid before editing \`orchid.config.json\`. ${resume}`;
+    }
     const recovery = discord
         ? "If it was you, do it again from Discord, or stop Orchid first; then send /orchid resume to turn Idle off."
         : "If it was you: stop Orchid (Ctrl+C where `orchid supervise` runs; its agents stop with it), do it again in your terminal, run `orchid idle off`, then start Orchid again with `orchid supervise --no-discord`.";
-    return (`${text} ${OUTSIDE}, so Orchid undid ${one ? "it" : "them"}: ${list}. ` +
-        `Idle is on, so no new work starts${running.length ? `; running: ${running.join(", ")}` : ""}. ` +
+    return (`${text} ${OUTSIDE}, so Orchid undid ${one ? "it" : "them"}: ${found.map(describe).join("; ")}. ` +
+        `${idle} ` +
         `An agent may have written the ledger or the config directly. ${recovery}`);
 }
 /** The supervisor lock was deleted or changed: it is back; say so once, in #alerts. */

@@ -156,6 +156,42 @@ describe("B: forged owner writes are detected, put back and reported", () => {
     }
   });
 
+  it.each([true, false])("one notice names every restored owner key and the actual editing route (Discord %s, #563)", async (discord) => {
+    const repo = tempRepo();
+    const file = path.join(repo, "orchid.config.json");
+    const save = (data: object) => writeFileSync(file, JSON.stringify(data));
+    save({ stallMinutes: 20 });
+    const client = new FakeChatClient({ inbox: "i", orchestrator: "o", alerts: "a", activity: "ac" }, ["tasks"]);
+    const lines: string[] = [];
+    const daemon = await startDaemon({
+      projects: [{ name: "app", root: repo }], runner: new FakeSessionRunner(),
+      chat: discord ? { client, ownerId: "owner-1" } : undefined, pollMs: 0, watchMs: 0, log: (line) => lines.push(line),
+    });
+    try {
+      const ledger = daemon.projects[0]!.project.ledger;
+      const notices = () => (discord ? client.inChannel("alerts").map((m) => m.content) : lines).filter((line) => line.includes("orchid.config.json"));
+      save({ stallMinutes: 30 });
+      daemon.checkOwners();
+      expect(notices()).toEqual([]);
+      expect(ledger.getSetting("idle")).toBeUndefined();
+
+      save({ stallMinutes: 40, idle: { after: "v2.0.0" }, merge: { base: "other" }, roadmap: "other.md" });
+      daemon.checkOwners();
+      daemon.checkOwners();
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ stallMinutes: 40, merge: {} });
+      expect(ledger.getSetting("idle")).toBeDefined();
+      expect(notices()).toHaveLength(1);
+      const notice = notices()[0]!;
+      for (const key of ["idle", "merge.base", "roadmap"]) expect(notice).toContain(key);
+      expect(notice).toMatch(/stop Orchid before editing .?orchid.config.json/i);
+      expect(notice).toContain(discord ? "/orchid resume" : "orchid idle off");
+      expect(notice).not.toContain("do it again from Discord");
+      expect(notice).not.toContain("other.md");
+    } finally {
+      await daemon.stop();
+    }
+  });
+
   it("the daemon alerts once in #alerts, logs authority.forgery_detected and turns Idle on", async () => {
     const repo = tempRepo();
     const client = new FakeChatClient({ inbox: "i", orchestrator: "o", alerts: "a", activity: "ac" }, ["tasks"]);
