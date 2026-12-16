@@ -30,7 +30,6 @@ const ALLOWED: Record<string, { calls: number; why: string }> = {
   "backup/snapshot.ts": { calls: 1, why: "the saved tips file in .orchid/backup.git, Orchid's own state" },
   "update/record.ts": { calls: 1, why: "a stale update record Orchid itself just renamed into update-stale/ in its own state folder" },
   "update/update.ts": { calls: 4, why: "Orchid's own state files in its home folder and its install's package.json" },
-  "cli/app.ts": { calls: 1, why: "the package.json of Orchid's own install, for its version" },
   "plugin/plugin.ts": { calls: 1, why: "hashes the files of Orchid's own plugin folder" },
   "supervisor/workers.ts": { calls: 1, why: "worker types from Orchid's own plugin folder" },
   "measure/run.ts": { calls: 1, why: "the measure harness's own run record, offline tooling" },
