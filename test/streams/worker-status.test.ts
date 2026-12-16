@@ -123,6 +123,16 @@ describe("a worker that stops to wait for the owner (#615)", () => {
     expect(nextWork(t.ledger, t.config, t.project.paths.dir, t.repo)).toMatchObject({ action: "continue", task: { id: "T1" } });
   });
 
+  it("redacts a blocked worker's URL before shortening its summary for Discord", async () => {
+    const last_summary = "https://" + "a".repeat(144) + ":sensitivevalue@host/repo";
+    const t = await world((s, agent) => void t.ledger.updateAgent(agent, { status: "blocked", last_summary }, agent));
+    await t.startNext();
+    await waitFor(() => t.ledger.getTask("T1")!.status === "blocked", "T1 blocked");
+    const board = await t.board();
+    expect(board).toContain(":[redact");
+    expect(board).not.toContain("sensiti");
+  });
+
   it("shows a blocked task nobody acted on, on the board and in Waiting on you, in the worker's words, inert", async () => {
     const t = await world((s, agent) => void t.ledger.updateAgent(agent, { status: "blocked", last_summary: "needs an `API` key" }, agent));
     await t.startNext();

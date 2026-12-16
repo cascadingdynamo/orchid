@@ -1,3 +1,4 @@
+import { commandPreview, redactSecrets } from "./redact.js";
 import { ownerAction } from "./owner-actions.js";
 import { LINE_BREAK } from "../text/lines.js";
 import { isReservedTag } from "../authority/actor.js";
@@ -404,7 +405,7 @@ export function own(strings: TemplateStringsArray, ...values: readonly (OwnText 
 
 /** An agent's command, to be shown in a fence for the owner to Allow or Deny; nothing else in it is exempt. */
 export function quotedCommand(command: string, inline = false): QuotedCommand {
-  return Object.freeze({ [QUOTED]: command, inline });
+  return Object.freeze({ [QUOTED]: redactSecrets(command), inline });
 }
 
 const isOwnText = (p: unknown): p is OwnText => typeof p === "object" && p !== null && typeof (p as OwnText)[OWN] === "string";
@@ -440,7 +441,7 @@ export function renderQuestionText(parts: readonly QuestionPart[], inline = fals
 function refuseCommand(command: string, field = "text"): string {
   const where = field === "text" ? "the question" : field === "options" ? "an option" : `--${field}`;
   return (
-    `Refused: ${where} asks the owner to run a command (${command.slice(0, 80)}). Questions never do that, whichever interface the owner uses. ` +
+    `Refused: ${where} asks the owner to run a command (${commandPreview(command, 80)}). Questions never do that, whichever interface the owner uses. ` +
     'If it is owner-only, ask for it as an owner action: orchid question ask "<why, and what it unblocks>" --type action --run "<orchid command>". Otherwise run it yourself.'
   );
 }

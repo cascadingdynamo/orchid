@@ -2,6 +2,7 @@ import { DISCORD_SKIPPED_KEY } from "../process/deadline.js";
 import { apiStatusLines } from "../streams/spend.js";
 import { modelsLine } from "../models/label.js";
 import { modelsInUse } from "../models/record.js";
+import { redactSecrets } from "../ledger/redact.js";
 import { isGateName, GATE_NAMES, type GateEventPayload } from "../ledger/gate-names.js";
 import { execGit, spawnGit } from "../git/daemon-git.js";
 import { addStreamWorktree, removeFreshStreamWorktree, streamPlaceName } from "../git/admin.js";
@@ -1285,7 +1286,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const t = p.ledger.getTask(id);
       if (!t) throw new Error(`No task with id ${id}`);
       const mode = effectiveMode(p.ledger, config, undefined, t);
-      const runs = p.ledger.listRuns({ task_id: id, limit: 5 });
+      const runs = p.ledger.listRuns({ task_id: id, limit: 5 }).map((r) => ({ ...r, command: redactSecrets(r.command) }));
       const reviews = p.ledger.listEvents({ kind: "task.reviewed", task: id, limit: 3 });
       const check = selfCheck(p.ledger, id);
       if (opts.json) return json({ ...t, state: statusLabel(p.ledger, t), mode, runs, reviews: reviews.map((e) => e.payload), selfcheck: check ?? null });
@@ -2237,7 +2238,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const queue = deps.jobs ?? new JobQueue(defaultJobsDbPath(deps.env));
       try {
         if (opts.queue) {
-          const rows = queue.list();
+          const rows = queue.list().map((j) => ({ ...j, command: redactSecrets(j.command) }));
           if (opts.json) return json(rows);
           if (!rows.length) return deps.out("No jobs running or waiting.");
           deps.out(

@@ -1,3 +1,4 @@
+import { redactSecrets } from "./redact.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { confirmTarget } from "./answer-how.js";
 import { openLedgerDb } from "./open.js";
@@ -894,7 +895,7 @@ export class Ledger {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
                 .run(input.task_id ?? null, input.stream_id ?? null, input.kind, input.command, input.cwd, input.branch ?? null, input.commit_sha ?? null, input.clean === undefined ? null : input.clean ? 1 : 0, input.clean === undefined ? (input.tree_problem ?? null) : null, this.ts(), input.log_path ?? null);
             const run = this.getRun(Number(info.lastInsertRowid));
-            this.event("run.started", { id: run.id, task_id: run.task_id, kind: run.kind, command: run.command, commit: run.commit_sha });
+            this.event("run.started", { id: run.id, task_id: run.task_id, kind: run.kind, command: redactSecrets(run.command), commit: run.commit_sha });
             return run;
         })();
     }

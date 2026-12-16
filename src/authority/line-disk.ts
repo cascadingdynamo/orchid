@@ -1,3 +1,4 @@
+import { commandPreview } from "../ledger/redact.js";
 import { lstatSync } from "node:fs";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
@@ -389,7 +390,7 @@ export class LineDisk {
         command,
         cwd,
         (words, at, _depth, dynamic, _patterns, sources) => {
-          add(diskEffect(words, at.dir, dynamic, sources), at, words.join(" ").slice(0, 80));
+          add(diskEffect(words, at.dir, dynamic, sources), at, commandPreview(words.join(" "), 80));
           return undefined;
         },
         () => undefined as unknown as true,

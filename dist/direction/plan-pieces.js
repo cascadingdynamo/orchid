@@ -1,3 +1,4 @@
+import { commandPreview } from "../ledger/redact.js";
 import { requireOwnerDecision } from "../authority/owner-only.js";
 import { reservedIdReason } from "../ledger/task-ids.js";
 import { consumeAnswer } from "../ledger/answers.js";
@@ -66,7 +67,7 @@ function refuseCommandWording(p) {
     for (const text of [pieceQuestionText(p), changeQuestionText(p)]) {
         const command = asksToRunCommand(text);
         if (command)
-            throw new Error(`Refused: the piece's wording asks the owner to run a command (${command.slice(0, 80)}). The owner runs none; reword it without the command.`);
+            throw new Error(`Refused: the piece's wording asks the owner to run a command (${commandPreview(command, 80)}). The owner runs none; reword it without the command.`);
     }
 }
 /**

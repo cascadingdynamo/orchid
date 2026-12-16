@@ -10,6 +10,21 @@ import { git, onCleanup, runPassed, tempDir, tempRepo, testEnv } from "../helper
 const W = { rule: "comments", task: "T1", file: "src/a.ts", line: 3, message: "says what changed, not why.", fix: "say why, or delete it.", spot: "// updated to fix the bug" };
 
 describe("the warn-mode standard", () => {
+  it("keeps exact rerun advice for the agent without storing the command in the warning", () => {
+    const l = new Ledger(path.join(tempDir(), "orchid.db"));
+    for (const value of ["firstSecret", "otherSecret"]) {
+      const spot = `API_TOKEN=${value} npm test`;
+      const w = { rule: "unwrapped_run", message: "outside queue", spot, fix: `orchid run test -- ${spot}` };
+      expect(raiseWarning(l, w, { agent: "a" }).show).toContain(spot);
+      expect(raiseWarning(l, w, { agent: "b" }).show).toContain(spot);
+    }
+    const saved = listWarnings(l);
+    expect(saved).toHaveLength(2);
+    expect(JSON.stringify(saved)).not.toContain("Secret");
+    expect(saved[0]!.fix).toContain("API_TOKEN=[redacted] npm test");
+    l.close();
+  });
+
   it("warns once per task, rule and spot, again when the spot changes, and shows a fresh agent the earlier reason", () => {
     const l = new Ledger(path.join(tempDir(), "orchid.db"));
     const first = raiseWarning(l, W, { agent: "a1" });

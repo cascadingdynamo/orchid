@@ -256,6 +256,9 @@ describe("refusing local landings on main", () => {
     expect(landsOnBase("git y", repo, "main", "origin")).toMatch(/nested too deep/);
     expect(Date.now() - started).toBeLessThan(5000);
     expect(landsOnBase("eval eval eval eval eval eval eval git status", repo, "main", "origin")).toMatch(/nested too deep/);
+    const prefix = "eval ".repeat(8) + "git push https://";
+    const deep = prefix + "a".repeat(112 - prefix.length) + ":sensitivevalue@host/repo";
+    expect(landsOnBase(deep, repo, "main", "origin")).toContain(":[redact");
     expect(landsOnBase("eval eval git status", repo, "main", "origin")).toBeUndefined();
     const ci = repoWithCi();
     git(ci, "config", "alias.x", "!git x");

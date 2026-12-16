@@ -1,3 +1,4 @@
+import { redactSecrets } from "../ledger/redact.js";
 import { existsSync } from "node:fs";
 import { checkWorktreePath } from "../git/check-worktree.js";
 import type { Command } from "commander";
@@ -121,7 +122,7 @@ export function registerHonestyCommands(program: Command, task: Command, ctx: Ct
       if (!opts.command || !opts.output) throw new Error("Give --command and --output (what is wrong), or --cant <why>.");
       recordReproduction(p.ledger, t, { command: opts.command, output: opts.output, test: opts.test, actor }, callerHere(deps, p));
       ctx.refresh();
-      deps.out(`${id}: ${t.issue ? `issue #${t.issue}` : "the problem"} reproduced with \`${opts.command}\`${opts.test ? `; ${opts.test} stays in the suite` : ""}.`);
+      deps.out(`${id}: ${t.issue ? `issue #${t.issue}` : "the problem"} reproduced with \`${redactSecrets(opts.command)}\`${opts.test ? `; ${opts.test} stays in the suite` : ""}.`);
     });
 
   task
@@ -140,7 +141,7 @@ export function registerHonestyCommands(program: Command, task: Command, ctx: Ct
           `${id}: ${t.title}${t.issue ? ` (issue #${t.issue})` : ""}, ${statusLabel(p.ledger, t)}.`,
           ...(request ? requestNote(p, t, request) : []),
           ...decided.map((q) => `The owner decided in question #${q.id} ("${q.text}"): "${q.answer ?? ""}". That answer changes the request where they differ.`),
-          r ? `Proof to re-run on the default branch: ${r.command}${r.test ? ` (test ${r.test})` : ""}; it showed: ${r.output}` : "No reproduction recorded: re-run the task's tests on the default branch.",
+          r ? `Proof to re-run on the default branch: ${redactSecrets(r.command)}${r.test ? ` (test ${r.test})` : ""}; it showed: ${redactSecrets(r.output)}` : "No reproduction recorded: re-run the task's tests on the default branch.",
           "## Proof",
           "- <the command you re-ran on the default branch> => <what it printed>",
           "## Checklist",
