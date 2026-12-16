@@ -653,7 +653,7 @@ describe("why this, why now, and Not now (#86)", () => {
     return { project, client, runner, bot: b, ledger: project.ledger };
   }
 
-  it("opens every stream's post and first #orchestrator line with what it serves; Not now moves its tasks and keeps its branch", async () => {
+  it("opens every stream's post with what it serves, which #orchestrator does not repeat; Not now moves its tasks and keeps its branch", async () => {
     const repo = repoWithRoadmap();
     await orchid(repo, ["purpose", "set", "Make a video editor app anyone can script."]);
     await orchid(repo, ["goal", "set", "M3", "--serves-purpose", "scripts need a parser"]);
@@ -674,8 +674,9 @@ describe("why this, why now, and Not now (#86)", () => {
     expect(whyLine(t.ledger, "parser")).toBe("Why this, why now: Parser → release goal M3 → purpose: Make a video editor app anyone can script; Parser errors → owner request #12");
     const post = t.client.posts.find((p) => p.title === "Parser")!;
     expect(post.messages[0]!.split("\n")[0]).toBe("Why this, why now: Parser → release goal M3 → purpose: Make a video editor app anyone can script; Parser errors → owner request #12");
-    const first = t.client.inChannel("orchestrator").find((m) => m.content.includes("Started **Parser**"))!;
-    expect(first.content.split("\n")[0]).toBe("Why this, why now: Parser → release goal M3 → purpose: Make a video editor app anyone can script; Parser errors → owner request #12");
+    // The start's notice is one line with no why line (#635): the why line is the stream post's.
+    expect(t.client.inChannel("orchestrator").filter((m) => /Why this, why now/.test(m.content))).toEqual([]);
+    expect(t.client.inChannel("orchestrator").filter((m) => m.content.startsWith("Started **Parser**"))).toHaveLength(1);
 
     // Git commits on the branch, so there is work to keep.
     git(repo, "checkout", "-q", "feat/parser");

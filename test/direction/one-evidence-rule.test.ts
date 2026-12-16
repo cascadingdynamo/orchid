@@ -183,8 +183,8 @@ describe("a task's stream is set in one place (#286 D2, #317 class 5)", () => {
     expect(body(record, "assignStream")).toMatch(/ledger\.transaction\(\(\) => \{\s*const why = streamLock\([\s\S]*updateTask\(taskId, \{ stream_id: to \}\)/);
     // No raw SQL writes a task's stream either.
     expect(files(SRC).filter((f) => /UPDATE tasks SET[^"`]*stream_id/.test(readFileSync(f, "utf8"))).map(rel)).toEqual([]);
-    // And the CLI's paths (stream open --task, next's adoption) call it.
-    expect([...text("cli/app.ts").matchAll(/\bassignStream\(/g)]).toHaveLength(2);
+    // And the CLI's paths (stream open --task, next's adoption, next's same-file queue from #638) call it.
+    expect([...text("cli/app.ts").matchAll(/\bassignStream\(/g)]).toHaveLength(3);
   });
 
   /**

@@ -1,3 +1,4 @@
+import { commandPreview } from "../ledger/redact.js";
 import { requireOwnerDecision } from "../authority/owner-only.js";
 import { reservedIdReason } from "../ledger/task-ids.js";
 import { consumeAnswer } from "../ledger/answers.js";
@@ -8,6 +9,7 @@ import { getIntent } from "./intent.js";
 import { getPurpose, shortPurpose } from "./purpose.js";
 import { checkLane, laneFor } from "../streams/lane.js";
 import { recordServes, setFoundBy } from "./record.js";
+import { sentence } from "../text/sentence.js";
 /** A task piece's title at most, in characters: the goal's question lists titles in full. */
 export const TITLE_MAX = 100;
 /** Task drafts a goal's question lists at most; more are asked on their own once it is accepted. */
@@ -65,7 +67,7 @@ function refuseCommandWording(p) {
     for (const text of [pieceQuestionText(p), changeQuestionText(p)]) {
         const command = asksToRunCommand(text);
         if (command)
-            throw new Error(`Refused: the piece's wording asks the owner to run a command (${command.slice(0, 80)}). The owner runs none; reword it without the command.`);
+            throw new Error(`Refused: the piece's wording asks the owner to run a command (${commandPreview(command, 80)}). The owner runs none; reword it without the command.`);
     }
 }
 /**
@@ -194,7 +196,7 @@ export function pieceQuestionText(p) {
 }
 function pieceAsk(p) {
     if (p.kind === "goal") {
-        const head = `Accept the goal "${p.name}"${p.text ? `: ${p.text}` : ""}?${p.serves_purpose ? ` It serves the purpose by: ${p.serves_purpose}.` : ""}`;
+        const head = `Accept the goal "${p.name}"${p.text ? `: ${sentence(p.text, "?")}` : "?"}${p.serves_purpose ? ` It serves the purpose by: ${sentence(p.serves_purpose)}` : ""}`;
         if (!p.listed?.length)
             return [head, "Accept makes it a release goal; its tasks come next, each asked on its own. Change lets you reword it. Drop discards it."].join("\n");
         const more = p.more ? [`${p.more} more drafted task${p.more === 1 ? "" : "s"} will be asked on ${p.more === 1 ? "its" : "their"} own once the goal is accepted.`] : [];
@@ -207,7 +209,7 @@ function pieceAsk(p) {
         ].join("\n");
     }
     return [
-        `Accept the task ${p.task} "${p.name}" for the goal "${p.goal}"${p.text ? `: ${p.text}` : ""}?`,
+        `Accept the task ${p.task} "${p.name}" for the goal "${p.goal}"${p.text ? `: ${sentence(p.text, "?")}` : "?"}`,
         "Accept adds it as planned work for that goal. Change lets you reword it. Drop discards it.",
     ].join("\n");
 }

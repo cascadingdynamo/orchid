@@ -9,6 +9,8 @@ import { callDaemon, serveAgents, SOCKET_VAR, type CallIdentity } from "../../sr
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { agentEnded, WorkerPool, workerType, workerTypes, type WorkerEnd } from "../../src/supervisor/workers.js";
 import { failedAttempts, handoffPath } from "../../src/streams/heal.js";
+import { SYNC_DONE_WHEN } from "../../src/ledger/selfcheck.js";
+import { syncMadeKey } from "../../src/ledger/task-ids.js";
 import { setSkillOverride } from "../../src/skills/manage.js";
 import { bindReviewer, claimReviewerSession } from "../../src/streams/blind-review.js";
 import { legacyStream, onCleanup, tempRepo, testProject, writeGitFile } from "../helpers.js";
@@ -78,6 +80,23 @@ describe("the worker pool (#106)", () => {
     expect(existsSync(workerTmpDir(t.repo, "wa"))).toBe(true);
     expect(t.ledger.getAgent("wa")).toMatchObject({ status: "running", session_id: info.session });
     expect(t.pool.list().map((w) => w.agent)).toEqual(["wa"]);
+  });
+
+  it("briefs the worker on Orchid's own merge-main task with its built-in Done when line and its self-check step, beside an ordinary task with neither (#638)", async () => {
+    const t = setup({ release: { ...DEFAULT_CONFIG.release, checks: ["npm test"] } });
+    await t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "Do T1." });
+    expect(t.runner.current!.options.systemPromptAppend).not.toContain(SYNC_DONE_WHEN);
+    await t.pool.stop("wa");
+    // As Orchid makes it (src/streams/merge.ts mainFirst), with its note.
+    t.ledger.addTask({ id: "s-sync-0123456789ab", title: "Merge main (0123456) into s and run its checks again", status: "running" });
+    t.ledger.setSetting(syncMadeKey("s-sync-0123456789ab"), "{}");
+    t.ledger.registerAgent({ id: "wc", role: "worker", task_id: "s-sync-0123456789ab", worktree_path: t.place("c"), status: "queued" });
+    await t.pool.start({ agent: "wc", type: "orchid:implementer", prompt: "Merge main in." });
+    const brief = t.runner.current!.options.systemPromptAppend!;
+    expect(brief).toContain(`Its one Done when line is built in: "${SYNC_DONE_WHEN}"`);
+    expect(brief).toContain("orchid run test --task s-sync-0123456789ab -- npm test");
+    expect(brief).toContain("If you resolved a conflict or changed anything else, record the self-check yourself");
+    expect(brief).toContain("orchid task selfcheck s-sync-0123456789ab --file -");
   });
 
   it("serves the worker's socket as that worker, whatever a call claims, and only while its session runs", async () => {

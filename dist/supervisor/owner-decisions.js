@@ -80,7 +80,7 @@ export function ownerDecisions(ledger, cmd, since, now) {
                 // The worker that asked has ended, and its task can go on now (#615).
                 const waited = ledger.getTask(askedAbout(ledger, q) ?? questionAgent(ledger, q)?.task_id ?? "");
                 const goesOn = waited?.status === "paused" && !taskWaitsFor(ledger, waited).length ? ` ${waited.id} waited for this and its worker has ended: start a new one with \`${cmd} next\`.` : "";
-                lines.push(`The human answered question #${q.id} ("${q.text}"): ${q.answer}.${notes}${applies}${goesOn}`);
+                lines.push(`The human answered question #${q.id} ("${q.text}"): "${q.answer ?? ""}".${notes}${applies}${goesOn}`);
                 answered.push(q);
                 break;
             }

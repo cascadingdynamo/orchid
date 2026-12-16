@@ -2,7 +2,7 @@ import { isYes, latestOwnerDecision } from "./answers.js";
 import { identityGate } from "../identity/identity.js";
 import { acceptanceGate, approvalTag, planApproval, specGate } from "./spec.js";
 import { reviewGates } from "./review.js";
-import { selfCheckGate, selfcheckTag } from "./selfcheck.js";
+import { selfCheckGate, selfcheckTag, unreadPlanDoneWhen } from "./selfcheck.js";
 import { ownerOverride } from "./override.js";
 import { needsReproduction } from "../streams/verify.js";
 import { hasFinding, isSpikeTask } from "../streams/spike.js";
@@ -18,6 +18,7 @@ import path from "node:path";
 import { findingTestTag, regressionTestCheck } from "../bugs/bugs.js";
 import { evidenceCommandGate } from "./evidence-command.js";
 import { readGitState } from "../git/git-state.js";
+import { sharedReads } from "../git/gate-read.js";
 import { UNREADABLE_DEPENDENCY } from "./ledger.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 /**
@@ -62,10 +63,15 @@ export const HIGH_RISK_MEANS = "High risk means it touches security, permissions
     "or it can lose data; or it is a consequential architecture change that is hard to reverse, " +
     "or a compatibility break or data migration that is hard to undo for users or their data. " +
     "Ordinary engineering (refactors, internal changes, tests) is not high risk.";
+/** The plan's Done when section guide: the template and the draft share it, so the format is one shape (#650). */
+export const DONE_WHEN_GUIDE = "<!-- One bullet per thing that must be true when the task is done. Each bullet is required at the done gate, with the test or command that proves it. -->";
 export const PLAN_TEMPLATE = `# <task id>: <title>
 
 ## Scope
 What changes, and what is deliberately left out.
+
+## Done when
+${DONE_WHEN_GUIDE}
 
 ## Risk
 low | medium | high, and why. High-risk plans wait for the owner's approval.
@@ -111,6 +117,10 @@ export function adversarialReview(ledger, taskId) {
     return e ? { verdict: String(e.payload.verdict), commit: e.payload.commit ?? null } : undefined;
 }
 export function checkMove(ctx, task, to, options = {}) {
+    // Every gate asks git for the branch's base and changes: one answer each for the whole judgment (#662).
+    return sharedReads(() => judgeMove(ctx, task, to, options));
+}
+function judgeMove(ctx, task, to, options) {
     const from = task.status;
     if (from === to)
         return { ok: true };
@@ -160,6 +170,9 @@ export function checkMove(ctx, task, to, options = {}) {
                 return { ok: false, reason: `The plan for ${task.id} is missing: ${plan.missing.join(", ")}.`, gate: "plan" };
             const patch = { plan_path: file, risk: plan.risk };
             const text = readText(file);
+            const unread = unreadPlanDoneWhen(task.id, file, text);
+            if (unread)
+                return { ok: false, reason: unread, patch, gate: "plan" };
             if (plan.risk === "high") {
                 // Where the spec gate holds the task, its spec is written first, so the one approval the
                 // owner gives covers both (#286 D3). Where it only warns, the approval is asked as before.
@@ -294,18 +307,25 @@ export function checkMove(ctx, task, to, options = {}) {
                 add(identityGate(ctx.ledger, config, task, cwd, state.commit, Boolean(options.strict)));
                 // The worker's self-check (selfcheck.ts).
                 if (effectiveMode(ctx.ledger, config, "selfcheck", task) !== "off") {
-                    const checked = selfCheckGate(ctx.ledger, task, cwd, baseOf(config));
+                    const checked = selfCheckGate(ctx.ledger, task, cwd, baseOf(config), { root: ctx.root, config, commit: state.commit });
                     // Past an incomplete self-check only on the owner's yes for this exact commit.
                     if (checked && !ownerOverride(ctx.ledger, selfcheckTag(task.id), state.commit.slice(0, 10)))
                         add(checked);
                 }
                 // The first blocking finding refuses; else the first warning (off-mode findings go last).
                 const rank = (r) => RANK[effectiveMode(ctx.ledger, config, r.gate, task)];
+                // Orchid's own record settles its finding once nothing else blocks; it goes back to the caller unmade.
+                const own = findings.find((r) => r.record);
+                const record = own && !findings.some((r) => r !== own && rank(r) >= RANK.block) ? own.record : undefined;
+                if (record)
+                    findings.splice(findings.indexOf(own), 1);
                 const first = findings.find((r) => rank(r) >= RANK.block) ?? findings.find((r) => rank(r) === RANK.warn) ?? findings[0];
                 if (first) {
                     const warned = findings.filter((r) => r !== first && rank(r) === RANK.warn).map((r) => r.gate);
-                    return warned.length && rank(first) >= RANK.block ? { ...first, reason: `${first.reason} (Also warned: ${warned.join(", ")}.)` } : first;
+                    return warned.length && rank(first) >= RANK.block ? { ...first, reason: `${first.reason} (Also warned: ${warned.join(", ")}.)` } : { ...first, record };
                 }
+                if (record)
+                    return { ok: true, record };
             }
             return { ok: true };
         }
@@ -335,9 +355,12 @@ export function enforce(ledger, mode, task, to, result, options = {}) {
         // The warn-mode standard: a specific warning with an id; an agent goes ahead only with a reason.
         const raised = raiseWarning(ledger, input, { hookCommand: options.hookCommand });
         const stored = getWarning(ledger, raised.id);
-        if (!stored.reason && options.reason)
+        if (stored && !stored.reason && options.reason)
             acknowledge(ledger, raised.id, options.reason, options.actor ?? "agent");
-        const known = getWarning(ledger, raised.id);
+        // Nothing stored: a reason accepted on another task of the stream covers it (raiseWarning's `covered`).
+        const known = getWarning(ledger, raised.id) ?? raised.covered;
+        if (!known)
+            throw new Error(`Orchid stored no warning ${raised.id} for this move and found no reason that covers it.`);
         if (options.requireReason && !known.reason) {
             ledger.logEvent("gate.would_block", { ...payload, warning: raised.id, held: true }, options.actor);
             return { ...result, applied: false, warning: `${formatWarning(known, options.hookCommand)} Or rerun this move with --reason "<reason>".` };

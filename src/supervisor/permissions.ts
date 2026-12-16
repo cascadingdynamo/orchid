@@ -1,3 +1,4 @@
+import { redactSecrets } from "../ledger/redact.js";
 import { existsSync } from "node:fs";
 import { linksUnder, linkText, oneLook, PROCESS_WHY, processPath, spellings, standardStream, tryReal, within } from "../authority/real-path.js";
 import { foundFolderWord, handed, programWrites, runnerCommands, sedReads, type Written } from "../authority/writes.js";
@@ -300,6 +301,8 @@ export function bashAllowed(command: string, prefixes: string[], scope: Omit<Bas
 /** Context for one tool call: who, where, and (when Orchid has them) the snapshot state and the mode. */
 export interface PermissionContext {
   agentId?: string;
+  /** The agent's task, for advice that names it: null for an agent with no task (a blind reviewer), unset when the caller is not known. */
+  task?: string | null;
   skill?: string;
   worktree?: string;
   cwd?: string;
@@ -1331,7 +1334,7 @@ function beyondPolicy(command: string, worker: boolean, context: PermissionConte
       const recommend = d.ownWork ? "Allow" : "Deny";
       return {
         allow: false,
-        reason: `\`${command.slice(0, 200)}\` ${d.what}; it needs the owner's yes.`,
+        reason: `\`${commandExcerpt(command, 200)}\` ${d.what}; it needs the owner's yes.`,
         ask: {
           kind: "destructive",
           command,
@@ -1354,7 +1357,7 @@ function beyondPolicy(command: string, worker: boolean, context: PermissionConte
       const option = unjudged.replace(/ \(.*$/s, "");
       return {
         allow: false,
-        reason: `In restricted mode \`${command.slice(0, 200)}\` needs the owner's yes: it uses ${unjudged}.`,
+        reason: `In restricted mode \`${commandExcerpt(command, 200)}\` needs the owner's yes: it uses ${unjudged}.`,
         ask: {
           kind: "restricted",
           command,
@@ -1369,7 +1372,7 @@ function beyondPolicy(command: string, worker: boolean, context: PermissionConte
     if (t.tier === "ask") {
       return {
         allow: false,
-        reason: `In restricted mode \`${command.slice(0, 200)}\` needs the owner's yes.`,
+        reason: `In restricted mode \`${commandExcerpt(command, 200)}\` needs the owner's yes.`,
         ask: { kind: "restricted", command, what: t.what, risk: t.risk, recommend: t.recommend, why: t.why, place },
       };
     }
@@ -1405,7 +1408,7 @@ function bashDecision(command: string, context: PermissionContext, config: Orchi
   const worker = Boolean(context.agentId);
   // Same rule as the PreToolUse hook, in case the project's hooks are not installed.
   const kind = gateMode(config, "unwrapped_run") === "block" ? unwrappedKind(command, config) : undefined;
-  if (kind) return { allow: false, reason: wrapAdvice(command, kind, config.hookCommand) };
+  if (kind) return { allow: false, reason: wrapAdvice(command, kind, config.hookCommand, context.task) };
   const prefixes = bashPrograms(config, worker ? "worker" : "orchestrator", !!context.skill);
   // Only a worker writes with redirects, and only in its own worktree; the orchestrator writes through the hook-guarded tools.
   const anyProgram = Boolean(context.sandboxed && worker && context.worktree);
@@ -1422,11 +1425,12 @@ function bashDecision(command: string, context: PermissionContext, config: Orchi
     // config list that fixes it; a refused argument or redirect keeps its own short problem, which says what to change.
     const ran = verdict.program ? `Orchid refused \`${verdict.program}\`, so none of this line ran` : "Orchid refused this line, so none of it ran";
     const hint = verdict.program && !anyProgram ? ` The owner can add programs in orchid.config.json (${lists}).` : "";
-    const shown = `${command.slice(0, 80)}${command.length > 80 ? "..." : ""}`;
+    const safe = redactSecrets(command);
+    const shown = `${safe.slice(0, 80)}${safe.length > 80 ? "..." : ""}`;
     return {
       allow: false,
       reason:
-        `${ran} (${role}): \`${command.slice(0, 200)}\`. ${verdict.problem}` +
+        `${ran} (${role}): \`${commandExcerpt(command, 200)}\`. ${verdict.problem}` +
         (anyProgram ? "" : ` Allowed: ${prefixes.join(", ")}, and the read-only ${READ_ONLY_NAMES.join(", ")}; joined with &&, || or ;, and piped into read-only programs.${hint}`),
       alert: verdict.program ? `${ran} (${role}: \`${shown}\`).${hint}` : `${ran} (${role}: \`${shown}\`). ${verdict.problem}`,
     };
@@ -1493,14 +1497,19 @@ function runnerDecision(command: string, context: PermissionContext, config: Orc
   for (const run of runs) {
     const d = bashDecision(run.text, { ...context, cwd: run.dir === UNKNOWN ? undefined : run.dir }, config);
     if (d.allow) continue;
-    if (d.ask) return { allow: false, reason: `Orchid denied this command: it runs \`${run.text.slice(0, 120)}\` once for each file it finds, and that command needs the owner's yes, which Orchid can't ask for each run. Run \`${run.text.slice(0, 120)}\` on its own, so the owner can be asked.` };
-    return { allow: false, reason: `Orchid denied this command: it runs \`${run.text.slice(0, 120)}\`, which Orchid refuses on its own. ${d.reason}` };
+    if (d.ask) return { allow: false, reason: `Orchid denied this command: it runs \`${commandExcerpt(run.text, 120)}\` once for each file it finds, and that command needs the owner's yes, which Orchid can't ask for each run. Run \`${commandExcerpt(run.text, 120)}\` on its own, so the owner can be asked.` };
+    return { allow: false, reason: `Orchid denied this command: it runs \`${commandExcerpt(run.text, 120)}\`, which Orchid refuses on its own. ${d.reason}` };
   }
   return undefined;
 }
 
 /** The refused input for the ledger: whole up to 2000 characters, so the reason never quotes a part the record cut off (#617), and a cut is marked. */
 export function summarizeInput(input: Record<string, unknown>): string {
-  const text = typeof input.command === "string" ? input.command : JSON.stringify(input);
+  const text = redactSecrets(typeof input.command === "string" ? input.command : JSON.stringify(input));
   return text.length > 2000 ? `${text.slice(0, 2000)}… (${text.length - 2000} more characters)` : text;
+}
+
+// Keep the agent's own line intact when it fits. A cut can hide the @ that identifies a URL password.
+function commandExcerpt(command: string, limit: number): string {
+  return command.length <= limit ? command : redactSecrets(command).slice(0, limit);
 }

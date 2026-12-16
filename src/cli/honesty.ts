@@ -1,3 +1,4 @@
+import { redactSecrets } from "../ledger/redact.js";
 import { existsSync } from "node:fs";
 import { checkWorktreePath } from "../git/check-worktree.js";
 import type { Command } from "commander";
@@ -13,7 +14,7 @@ import { loadConfig } from "../config.js";
 import { gitState } from "../git/git-state.js";
 import { taskWorktree } from "../ledger/gates.js";
 import type { Project } from "../ledger/project.js";
-import { changedPromiseDocs, parseSelfCheck, recordSelfCheck, selfCheckProblemsAt, selfCheckTemplate, taskDoneWhen } from "../ledger/selfcheck.js";
+import { changedPromiseDocs, parseSelfCheck, recordSelfCheck, selfCheckProblemsAt, selfCheckTemplate, taskDoneWhen, unreadDoneWhen } from "../ledger/selfcheck.js";
 import { blindBrief, finishBlindReview, reviewedFiles, pendingBlindReviews, recordFinding, reviewCaller, type FindingInput } from "../streams/blind-review.js";
 import { baseOf, landedRef } from "../streams/landed.js";
 import { prRequired } from "../streams/merge.js";
@@ -89,6 +90,8 @@ export function registerHonestyCommands(program: Command, task: Command, ctx: Ct
       const check = { ...parseSelfCheck(await fileText(p, opts.file)), commit: gitState(cwd).commit ?? undefined };
       recordSelfCheck(p.ledger, id, check, actorOf(deps));
       const problems = selfCheckProblemsAt(check, doneWhen, changed);
+      const note = unreadDoneWhen(p.ledger, t);
+      if (note) deps.err(note);
       ctx.refresh();
       deps.out(problems.length ? `${id}: self-check recorded, still incomplete: ${problems.join("; ")}.` : `${id}: self-check recorded, complete.`);
       if (problems.length) ctx.fail();
@@ -119,7 +122,7 @@ export function registerHonestyCommands(program: Command, task: Command, ctx: Ct
       if (!opts.command || !opts.output) throw new Error("Give --command and --output (what is wrong), or --cant <why>.");
       recordReproduction(p.ledger, t, { command: opts.command, output: opts.output, test: opts.test, actor }, callerHere(deps, p));
       ctx.refresh();
-      deps.out(`${id}: ${t.issue ? `issue #${t.issue}` : "the problem"} reproduced with \`${opts.command}\`${opts.test ? `; ${opts.test} stays in the suite` : ""}.`);
+      deps.out(`${id}: ${t.issue ? `issue #${t.issue}` : "the problem"} reproduced with \`${redactSecrets(opts.command)}\`${opts.test ? `; ${opts.test} stays in the suite` : ""}.`);
     });
 
   task
@@ -137,8 +140,8 @@ export function registerHonestyCommands(program: Command, task: Command, ctx: Ct
         [
           `${id}: ${t.title}${t.issue ? ` (issue #${t.issue})` : ""}, ${statusLabel(p.ledger, t)}.`,
           ...(request ? requestNote(p, t, request) : []),
-          ...decided.map((q) => `The owner decided in question #${q.id} ("${q.text}"): ${q.answer}. That answer changes the request where they differ.`),
-          r ? `Proof to re-run on the default branch: ${r.command}${r.test ? ` (test ${r.test})` : ""}; it showed: ${r.output}` : "No reproduction recorded: re-run the task's tests on the default branch.",
+          ...decided.map((q) => `The owner decided in question #${q.id} ("${q.text}"): "${q.answer ?? ""}". That answer changes the request where they differ.`),
+          r ? `Proof to re-run on the default branch: ${redactSecrets(r.command)}${r.test ? ` (test ${r.test})` : ""}; it showed: ${redactSecrets(r.output)}` : "No reproduction recorded: re-run the task's tests on the default branch.",
           "## Proof",
           "- <the command you re-ran on the default branch> => <what it printed>",
           "## Checklist",
@@ -167,7 +170,7 @@ export function registerHonestyCommands(program: Command, task: Command, ctx: Ct
       recordVerification(p.ledger, t, { commit, proof: report.proof, points: report.points, actor: actorOf(deps, p) }, callerHere(deps, p));
       const left = uncheckedPoints(p.ledger, t, taskChecklist(p.ledger, t));
       ctx.refresh();
-      deps.out(left.length ? `${id}: checked on ${commit.slice(0, 10)}; ${left.length} point(s) left${t.issue ? ", so the issue stays open" : ""}: ${left.map((x) => `"${x}"`).join(", ")}.${p.ledger.getTask(id)!.status === "planned" ? " It is planned again, and the orchestrator has it fixed." : closeQuestion(p.ledger, p.ledger.getTask(id)!)?.status === "open" ? " Its check failed too often to try again unasked: the owner is asked whether to close it anyway." : ""}` : `${id}: every point checked on ${commit.slice(0, 10)}.`);
+      deps.out(left.length ? `${id}: report recorded, checked on ${commit.slice(0, 10)} (exit 1 means a point is left. Rerun only with a corrected report); ${left.length} point(s) left${t.issue ? ", so the issue stays open" : ""}: ${left.map((x) => `"${x}"`).join(", ")}.${p.ledger.getTask(id)!.status === "planned" ? " It is planned again, and the orchestrator has it fixed." : closeQuestion(p.ledger, p.ledger.getTask(id)!)?.status === "open" ? " Its check failed too often to try again unasked: the owner is asked whether to close it anyway." : ""}` : `${id}: every point checked on ${commit.slice(0, 10)}.`);
       if (left.length) ctx.fail();
     });
 

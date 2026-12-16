@@ -64,7 +64,7 @@ export function setTerminalForTests(next) {
 }
 const GONE = { gone: true };
 /** A POSIX process in Orchid's own group (a terminal): only it was stopped, so what it started is unknown. */
-const SHARED_GROUP = { gone: false, note: "what it started may still be running (Orchid runs in a terminal, so it stops only git)" };
+const SHARED_GROUP = { gone: false, note: "what it started may still be running (Orchid runs in a terminal, so it stops only the program itself)" };
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 /** Whether `pid` (a negative one: a process group) still has a live process. */
 function alive(pid) {

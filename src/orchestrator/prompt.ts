@@ -8,7 +8,7 @@ import { renderStateMarkdown } from "../ledger/state.js";
 import { roadmapRefs } from "../ledger/context.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { landsLocally } from "../streams/merge.js";
-import { HOURS, idleState, idleStatus, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
+import { HOURS, idleLiftText, idleState, idleStatus, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
 import { listGoals } from "../direction/goals.js";
 import { awaitedIntents, getIntent, intentTag, openSections, type IntentKind } from "../direction/intent.js";
 import { ownerAnswered, supervision } from "../authority/index.js";
@@ -21,6 +21,7 @@ import { LINE_BREAK, readText } from "../text/lines.js";
 import { bashPrograms } from "../supervisor/permissions.js";
 import { READ_ONLY_NAMES } from "../supervisor/readonly.js";
 import { roadmapPath } from "../authority/owner-files.js";
+import { wrappedRun } from "../jobs/kinds.js";
 
 export const AGENT_TAG_PATTERN = /\[orchid:([A-Za-z0-9_.-]+)\]/;
 
@@ -146,7 +147,7 @@ function bashLines(cmd: string, config: OrchidConfig): string[] {
     `- Bash runs only ${bashPrograms(config, "orchestrator").join(", ")} (orchestratorBash in orchid.config.json) and the read-only`,
     `  ${READ_ONLY_NAMES.join(", ")} (with safe arguments; find without -exec), joined with \`&&\` or \`;\` and piped into read-only`,
     "  programs. Orchid refuses a whole line for one word, and then none of it runs: run a command on its own when it might be refused.",
-    `  Check for a tool with \`which <tool>\`; versions, builds and installs are a worker's job (\`${cmd} run <kind> --task <id> -- <command>\`).`,
+    `  Check for a tool with \`which <tool>\`; versions, builds and installs are a worker's job (\`${wrappedRun(cmd)}\`).`,
     "  No `$VAR`, `$( )`, subshells or loops (a sandboxed worker may use them); `node --version` runs. Put text that holds backticks or `$` in single quotes",
     "  (`stream note s 'use `name(args)`'`); in double quotes bash would run it.",
     "  Write file globs as `./*`, not `*`, and put `--` before file names (`grep -n foo -- ./*.ts`): bash puts each file a glob",
@@ -210,7 +211,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
     "  from you proposes the next goal to them. Orchid drafts each planned task's plan from",
     "  the roadmap; when `next` says to plan a task, check the draft, delete its draft line, and mark it ready:",
     `  \`${cmd} task ready <id>\` needs .orchid/plans/<id>.md`,
-    "  (Scope, Risk, Test plan, Files). Its Done when lines are fixed at ready: a worker can't change them; to change one, move the task",
+    "  (Scope, Risk, Test plan, Files, and each Done when item as a bullet under `## Done when`). Its Done when lines are fixed at ready: a worker can't change them; to change one, move the task",
     "  back to planned, edit the plan, and ready it again. A worker is spawned only for a ready task whose dependencies are done;",
     `  \`${cmd} task done <id>\` needs a passing \`${cmd} run\` on the task branch's head commit from a clean tree.`,
     "- Say how far work has got with three words, never a bare \"done\": built (on its branch, checks pass), landed (on the",
@@ -271,7 +272,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
     `- \`${cmd} status\` shows the current state at any time.`,
     ...bashLines(cmd, config),
     `- Read an issue with \`${cmd} issues show <n>\` and a pull request with \`${cmd} pr show <n>\`; agents never run gh, glab or tea.`,
-    `- Tests, builds and checks go through \`${cmd} run <kind> --task <id> -- <command>\` (kinds: ${Object.keys(config.jobKinds).join(", ")}),`,
+    `- Tests, builds and checks go through \`${wrappedRun(cmd)}\` (kinds: ${Object.keys(config.jobKinds).join(", ")}),`,
     "  which waits for a free slot on this machine and records the result as the task's evidence. Tell every",
     "  worker this, and to start it with the Bash tool's background option: a busy queue outlasts a Bash call.",
   );
@@ -288,16 +289,16 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
   }
   if (config.roleNote) parts.push("", config.roleNote);
   const idle = idleState(project.ledger);
-  if (idle?.by === ROADMAP_DONE) parts.push("", "## Orchid is in Maintenance: the roadmap is done", "", `Since ${idle.since}. ${roadmapDoneBrief(cmd)}`);
+  if (idle?.by === ROADMAP_DONE) parts.push("", "## Orchid is in Maintenance: the roadmap is done", "", `Since ${idle.since}. ${roadmapDoneBrief(cmd, options.discord)}`);
   else if (idle) {
     const until = idle.by === HOURS ? idleStatus(project.ledger, config).untilText : undefined;
     parts.push(
       "",
       idle.by === HOURS ? "## Orchid is idle outside working hours" : "## Orchid is idle",
       "",
-      `${idle.by === HOURS ? `Since ${idle.since}, until working hours start${until ? ` at ${until}` : ""}, or the owner resumes.` : `Turned on by ${idle.by} at ${idle.since}.`} Answer the owner as usual; start no development. Orchid refuses new`,
+      `${idle.by === HOURS ? `Since ${idle.since}, until working hours start${until ? ` at ${until}` : ""}, or ${idleLiftText(options.discord, cmd)}.` : `Turned on by ${idle.by} at ${idle.since}.`} Answer the owner as usual; start no development. Orchid refuses new`,
       "streams, workers and task starts, and holds landing, releases, sweeps and scheduled development jobs; running work",
-      `finishes. Once the owner's intent to act is clear, file what they ask for with \`${cmd} task add --serves request:<link>\` (it goes to the inbox) and say it waits for resume.`,
+      `finishes. Once the owner's intent to act is clear, file what they ask for with \`${cmd} task add --serves request:<link>\` (it goes to the inbox) and say it waits until ${idleLiftText(options.discord, cmd)}.`,
     );
   }
 
@@ -402,9 +403,9 @@ export function firstPlanSection(ledger: Ledger, cmd: string, openSections: numb
     const q = awaited.find((x) => x.agent_id === intentTag(kind) && ownerAnswered(x));
     return q ? `answered (question #${q.id}), Orchid applies it shortly` : undefined;
   };
-  lines.push(`- Purpose: ${purpose ? purpose.sentence : (pending("purpose") ?? "not set yet")}.`);
-  lines.push(`- The owner's answer about the next release: ${release ? release.text : (pending("release") ?? "not given yet")}.`);
-  if (out) lines.push(`- Out of scope (plan no work for it): ${out.text}.`);
+  lines.push(`- Purpose: ${purpose ? purpose.sentence : (pending("purpose") ?? "not set yet")}`);
+  lines.push(`- The owner's answer about the next release: ${release ? release.text : (pending("release") ?? "not given yet")}`);
+  if (out) lines.push(`- Out of scope (plan no work for it): ${out.text}`);
   else {
     const given = pending("out-of-scope");
     if (given) lines.push(`- Out of scope: ${given}, and it shows here then.`);

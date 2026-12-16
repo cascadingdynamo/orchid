@@ -11,6 +11,7 @@ import { fileTask } from "../direction/admit.js";
 import { roundNotice } from "./pre-merge.js";
 import { assignStream, ownerRequest } from "../direction/record.js";
 import { LINE_BREAK } from "../text/lines.js";
+import { wrappedRun } from "../jobs/kinds.js";
 import type { OrchidConfig } from "../config.js";
 
 /**
@@ -298,6 +299,8 @@ export function blindBrief(ledger: Ledger, stream: string, cmd = "orchid", dir?:
     "## Your job",
     "Break it. Run the code with inputs it does not expect, follow the undo and error paths, and check every goal point against what the diff really does.",
     "Is the rule this diff changes made in one place? Search for every other place that makes the same judgment: two that disagree, shown by a command, are a finding; two that agree for now are a --flagged note.",
+    // No --task: a reviewer's failing run is a finding, not the task's failed run (#636).
+    `Run tests, builds and checks through the queue, \`${wrappedRun(cmd, "test", null)}\` (another kind in place of test as needed), started in the background: a bare test command leaves no record and is flagged.`,
     "Report only what you reproduced, each with the failure scenario and the exact command and output that shows it. Run these from your worktree: Orchid takes them as yours only there.",
     `  ${cmd} review finding ${stream} --title "<short>" --scenario "<what a user does and what goes wrong>" --evidence "<command and its output>" --relevance <kind> --impact "<one line>" --cause "<one line>"`,
     `--relevance: request (${request ? "the owner's request above" : "what was asked"} is not met), plan (the goal above is broken), security (a security defect): these are fixed. improvement (not asked for) or outside (functionality the request excludes or never asked for): the owner decides; they never hold the work. --cause names the root cause: findings naming the same one become one task.`,
@@ -417,13 +420,19 @@ export function recordFinding(ledger: Ledger, stream: string, f: FindingInput, a
   });
   if (same) {
     const e = findingEvidence(ledger, same.id)!;
+    // The same finding sent again (a reviewer that re-ran the command) is not a second finding: no copy, no event (#635).
+    const repeat = (x: { scenario: string; evidence: string }) => x.scenario === f.scenario && x.evidence === f.evidence;
+    const again = repeat(e) || (e.also ?? []).some(repeat);
     // The joined task takes the more serious relevance; a correction found before merge is fixed in the stream.
     const relevance = graver(e.relevance, f.relevance as FindingRelevance);
     ledger.transaction(() => {
-      ledger.setSetting(evidenceKey(same.id), JSON.stringify({ ...e, relevance, also: [...(e.also ?? []), { title: f.title, scenario: f.scenario, evidence: f.evidence }] }));
+      ledger.setSetting(evidenceKey(same.id), JSON.stringify({ ...e, relevance, also: again ? e.also : [...(e.also ?? []), { title: f.title, scenario: f.scenario, evidence: f.evidence }] }));
       if (pre && e.when === "before-merge" && isCorrectionRelevance(relevance) && fixesInStream(ledger, stream)) intoStream(ledger, same.id, stream);
     });
     save(ledger, { ...r, findings: [...new Set([...r.findings, same.id])] });
+    // A repeat that made it a correction counts in the owner's round notice now (it tells once per change).
+    if (again && pre && relevance !== e.relevance) roundNotice(ledger, at.root, stream, r.round ?? 1, savedPr(ledger, stream)?.number);
+    if (again) return ledger.getTask(same.id)!;
     ledger.logEvent("stream.blind_finding", { stream, task: same.id, title: f.title, same_cause: true, ...(pre ? { before_merge: true } : {}), ...(by?.byOwner ? { by_owner: true } : {}) }, actor);
     if (pre) roundNotice(ledger, at.root, stream, r.round ?? 1, savedPr(ledger, stream)?.number);
     return ledger.getTask(same.id)!;

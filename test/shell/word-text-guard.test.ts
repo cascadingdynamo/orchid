@@ -480,6 +480,8 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["authority/bash.ts", 'const base = prefix === "" ? (source.source.startsWith("/") ? "/" : dir) : expandPath(dir, prefix);'],
     ["authority/line-disk.ts", 'if (k === 0 && !alt.startsWith("/")) {'],
   ] as const).map(([file, holds]) => ({ file, holds, why: "a glob source whose first part bash may rewrite: a leading / is never rewritten" })),
+  // #274: whether another daemon's parent is inside its systemd unit, for the stop advice.
+  { file: "authority/daemon-claim.ts", holds: "!up.startsWith(`${cgroup}/`)", why: "a cgroup path read from /proc, compared with a unit's: never a command word" },
 ];
 
 function lines(): { file: string; n: number; text: string }[] {

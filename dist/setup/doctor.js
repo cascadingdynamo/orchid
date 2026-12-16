@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { CONFIG_FILE, ConfigError, loadConfig, narrowedWorkerBash } from "../config.js";
 import { claudeAttributionProblem } from "../attribution/attribution.js";
-import { ORCHID_PLUGIN } from "../plugin/plugin.js";
+import { ORCHID_PLUGIN, ownerCommand, pluginInstallCommands, visibleText } from "../plugin/plugin.js";
 import { groupLabel, missingHookGroups, settingsRunOrchid } from "../hooks/hook-set.js";
 import { listSkills } from "../skills/skills.js";
 import { authProblem, billingKind, loginKind, parseAuthStatus } from "../supervisor/auth.js";
@@ -23,7 +23,6 @@ import { Ledger } from "../ledger/ledger.js";
 import { emptyDir } from "./empty-dir.js";
 import { envDir, holds, orchidUserDir, ownerUserDir, readRunningRecord, readRunningRecords, runningUserDirRecord, secretsFolderProblem } from "./user-paths.js";
 import { agentReach, agentWriteAreas, defaultDomains, installHelp, projectWritable, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
-import { quote } from "../sandbox/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
 import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
@@ -561,18 +560,21 @@ export function projectSteps(o) {
     return [
         { name: "Project", run: () => project().line ?? { name: "Project", level: "ok", detail: `${CONFIG_FILE} is valid` } },
         // What stops `orchid supervise` on a first run (#489): no commits yet, or no git name and email. Silent when neither.
-        withConfig("Commits", () => {
-            const state = firstRun(root);
-            const problem = firstRunProblem(root, state);
-            if (!problem)
-                return undefined;
-            const [detail, fix] = state.unborn && state.existing
-                ? [`this checkout's branch ${shortBranch(state.branch ?? "HEAD")} has no commits: Orchid needs one with commits to start`, `git switch ${shortBranch(state.existing)}`]
-                : state.unborn
-                    ? ["no commits yet: Orchid needs one to start", state.noIdentity ? `${IDENTITY_FIX} Then run: ${FIRST_COMMIT}` : `Run: ${FIRST_COMMIT}`]
-                    : ["git has no name and email to commit with, so agents' commits fail", IDENTITY_FIX];
-            return { name: "Commits", level: "fail", blocking: false, detail, fix };
-        }),
+        // Needs no config (#556): a project that setup could not finish still hears what git lacks.
+        { name: "Commits", run: () => {
+                if (!existsSync(path.join(root, ".git")))
+                    return undefined;
+                const state = firstRun(root);
+                const problem = firstRunProblem(root, state);
+                if (!problem)
+                    return undefined;
+                const [detail, fix] = state.unborn && state.existing
+                    ? [`this checkout's branch ${shortBranch(state.branch ?? "HEAD")} has no commits: Orchid needs one with commits to start`, `git switch ${shortBranch(state.existing)}`]
+                    : state.unborn
+                        ? ["no commits yet: Orchid needs one to start", state.noIdentity ? `${IDENTITY_FIX} Then run: ${FIRST_COMMIT}` : `Run: ${FIRST_COMMIT}`]
+                        : ["git has no name and email to commit with, so agents' commits fail", IDENTITY_FIX];
+                return { name: "Commits", level: "fail", blocking: false, detail, fix };
+            } },
         withConfig("Usage pacing", usagePacingCheck),
         withConfig(".gitignore", () => {
             const ignore = existsSync(path.join(root, ".gitignore")) ? readRegularFile(path.join(root, ".gitignore"), PROJECT_FILE_MAX) : "";
@@ -601,7 +603,7 @@ export function projectSteps(o) {
         withConfig("Plugins", (config) => {
             const report = listSkills({ root, home: o.home, orchidPlugin: o.orchidPlugin, required: [...config.requiredPlugins, ...(settings().includes(ORCHID_PLUGIN) ? [ORCHID_PLUGIN] : [])] });
             return report.missing.length
-                ? { name: "Plugins", level: "warn", detail: `not installed or not enabled: ${report.missing.join(", ")}`, fix: report.missing.map((p) => `claude plugin install ${p} --scope project`).join("; ") }
+                ? { name: "Plugins", level: "warn", detail: `not installed or not enabled: ${report.missing.map(visibleText).join(", ")}`, fix: ["run these, in order:", ...pluginInstallCommands(report.missing, report.orchidMarketplace)].join("\n    ") }
                 : { name: "Plugins", level: "ok", detail: `${report.plugins.length} plugin(s), ${report.skills.length} skill(s)` };
         }),
         withConfig("Last session", () => loadedChecks(o.loaded)),
@@ -618,8 +620,8 @@ export function loadedChecks(loaded) {
     return [
         ...loaded.mcpServers
             .filter((m) => m.status === "failed")
-            .map((m) => ({ name: `MCP server ${m.name}`, level: "warn", detail: `failed to start in the last session (${when}), so skills that use it do not work fully`, fix: `Check the server with \`claude mcp get ${quote(m.name)}\`, or \`/mcp\` in a claude session.` })),
-        ...loaded.pluginErrors.map((e) => ({ name: `Plugin ${e.plugin}`, level: "warn", detail: `did not load cleanly in the last session (${when}): ${e.message || e.type}`, fix: "Run `claude plugin list`, then reinstall or turn off the plugin." })),
+            .map((m) => ({ name: `MCP server ${visibleText(m.name)}`, level: "warn", detail: `failed to start in the last session (${when}), so skills that use it do not work fully`, fix: `Check the server with ${ownerCommand({ words: ["claude", "mcp", "get", "NAME"], values: { NAME: m.name } }, true)} or with \`/mcp\` in a claude session.` })),
+        ...loaded.pluginErrors.map((e) => ({ name: `Plugin ${visibleText(e.plugin)}`, level: "warn", detail: `did not load cleanly in the last session (${when}): ${visibleText(e.message || e.type)}`, fix: "Run `claude plugin list`, then reinstall or turn off the plugin." })),
     ];
 }
 /**
@@ -716,9 +718,11 @@ function networkCheck(o, root, config) {
         return [];
     return [{ name: "Network", level: "warn", detail: "no package registry Orchid recognises is here yet; agents reach one once a worker writes package.json, pyproject.toml, Cargo.toml or go.mod", fix: `Nothing to do for those. Agents ask you before they reach any other host, or list hosts in ${CONFIG_FILE}: "agentSandbox": { "allowedDomains": ["<host>"] }.` }];
 }
+/** Outside any git repository there is no project to check, and doctor says so with the fix (#556). */
+const NOT_A_REPOSITORY = { name: "Project", run: () => ({ name: "Project", level: "fail", detail: "this folder is not in a git repository", fix: "orchid setup (it offers to make this folder one), or cd into your project" }) };
 /** Every step `orchid doctor` runs: the machine's, then the project's when there is one. */
 export function doctorSteps(o) {
-    return { machine: machineSteps(o), project: o.root ? projectSteps({ ...o, root: o.root }) : [] };
+    return { machine: machineSteps(o), project: o.root ? projectSteps({ ...o, root: o.root }) : [NOT_A_REPOSITORY] };
 }
 /** Run doctorSteps' steps (runSteps), the bad config shown once. */
 export function runDoctorSteps(steps) {
@@ -730,11 +734,13 @@ export function runDoctorSteps(steps) {
 export function runDoctor(o) {
     return runDoctorSteps(doctorSteps(o));
 }
-export function formatChecks(checks) {
+/** `summary: false` leaves out the closing count, for a caller that ends with its own list of what is left. */
+export function formatChecks(checks, summary = true) {
     const mark = { ok: "✓", warn: "!", fail: "✗" };
     const lines = checks.map((c) => `${mark[c.level]} ${c.name}: ${c.detail}${c.level !== "ok" && c.fix ? `\n    fix: ${c.fix}` : ""}`);
     const fails = checks.filter((c) => c.level === "fail").length;
     const warns = checks.filter((c) => c.level === "warn").length;
-    lines.push(fails ? `${fails} problem(s) to fix${warns ? `, ${warns} optional` : ""}.` : warns ? `Ready. ${warns} optional item(s).` : "Ready.");
+    if (summary)
+        lines.push(fails ? `${fails} problem(s) to fix${warns ? `, ${warns} optional` : ""}.` : warns ? `Ready. ${warns} optional item(s).` : "Ready.");
     return lines.join("\n");
 }

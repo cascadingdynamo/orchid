@@ -36,6 +36,12 @@ describe("the done gate and the evidence command (#250)", () => {
     expect(gateMode({ ...DEFAULT_CONFIG, enforcement: "block" }, "evidence_command")).toBe("warn");
   });
 
+  it("distinguishes test commands even when their previews hide the only difference", () => {
+    const checks = ["npm test -- --token=firstValue"];
+    expect(judged(checks[0]!, checks)).toBe(true);
+    expect(judged("npm test -- --token=otherValue", checks)).toBe(false);
+  });
+
   it("notes a passing run whose command is not the configured test command", async () => {
     const repo = project({ release: { enabled: false, checks: ["npm run typecheck", "npm test"] } });
     await runPassed(orchid(repo, ["run", "test", "--task", "T1", "--", "true"]));

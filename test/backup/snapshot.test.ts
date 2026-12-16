@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { backupDir, backupNow, failureCategory, forgetGitCaches, refuseEmptySnapshot, WRITE_TREE_RETRIES, currentTips, latestSnapshot, latestSnapshots, pruneBackups, restoreFiles, restoreRef, savedTips, saveTips, snapshotChanges, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
@@ -477,6 +477,64 @@ exec "${realGit}" "$@"
     expect(git(repo, "--git-dir", bd, "cat-file", "-t", blob)).toBe("blob");
     expect(git(repo, "--git-dir", bd, "ls-tree", "-r", "--name-only", again.commit).split("\n")).toContain("keep.txt");
     expect(latestSnapshot(repo, "w14")!.commit).toBe(again.commit);
+  });
+
+  // Guard for the class "a snapshot that trusts a tree git only says it has" (#667): Apple Git 2.54's
+  // write-tree prints a cached tree's id and exits 0 when that tree's object is gone. Upstream git
+  // checks the object itself, so a `git` on PATH that answers the way Apple's does makes this fail
+  // on any git when Orchid stops checking.
+  it.skipIf(process.platform === "win32")("stores a place again when write-tree prints a tree backup.git no longer holds, as Apple Git 2.54 does", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w18");
+    writeFileSync(path.join(wt, "keep.txt"), "kept\n");
+    const first = snapshotWorktree(rootLedger(repo), repo, wt)!;
+    const bd = backupDir(repo);
+    const blob = git(repo, "--git-dir", bd, "rev-parse", `${first.commit}:keep.txt`);
+    for (const o of [blob, first.tree]) rmSync(path.join(bd, "objects", o.slice(0, 2), o.slice(2)));
+    forgetGitCaches();
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    const bin = tempDir();
+    writeFileSync(
+      path.join(bin, "git"),
+      `#!/bin/sh
+case " $* " in *" --ignore-cache-tree"*) ;; *" write-tree"*) echo ${first.tree}; exit 0;; esac
+exec "${realGit}" "$@"
+`,
+      { mode: 0o755 },
+    );
+    const saved = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${saved}`;
+    try {
+      expect(snapshotWorktree(rootLedger(repo), repo, wt)!.tree).toBe(first.tree);
+    } finally {
+      process.env.PATH = saved;
+    }
+    // The lost objects are written again: the latest snapshot can be restored.
+    expect(git(repo, "--git-dir", bd, "cat-file", "-t", first.tree)).toBe("tree");
+    expect(git(repo, "--git-dir", bd, "cat-file", "-t", blob)).toBe("blob");
+  });
+
+  // Guard for the class "a snapshot index git cannot read is never made again" (#667 review): an
+  // older Orchid under the owner's core.splitIndex left a split index whose shared half went with
+  // its scratch folder, and every read of it (the gitlink check first) failed, snapshot after snapshot.
+  it("makes a snapshot index git cannot read again: a split index whose shared half is gone, as an older Orchid left it under core.splitIndex", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w19");
+    writeFileSync(path.join(wt, "a.txt"), "a\n");
+    snapshotWorktree(rootLedger(repo), repo, wt);
+    const dir = path.join(backupDir(repo), "orchid-index");
+    execFileSync("git", ["--git-dir", backupDir(repo), "update-index", "--split-index"], { env: { ...process.env, GIT_INDEX_FILE: path.join(dir, "w19") } });
+    // git writes the shared half into its git folder: for Orchid's add, the scratch folder it then deleted.
+    const shared = readdirSync(backupDir(repo)).filter((f) => f.startsWith("sharedindex."));
+    expect(shared).toHaveLength(1);
+    rmSync(path.join(backupDir(repo), shared[0]!));
+    forgetGitCaches();
+    writeFileSync(path.join(wt, "b.txt"), "b\n");
+    const snap = snapshotWorktree(rootLedger(repo), repo, wt)!;
+    expect(snap.stored).toBe(true);
+    expect(git(repo, "--git-dir", backupDir(repo), "ls-tree", "--name-only", snap.commit).split("\n")).toEqual(expect.arrayContaining(["a.txt", "b.txt"]));
+    // A readable index again: the next snapshot of an unchanged place stores nothing new.
+    expect(snapshotWorktree(rootLedger(repo), repo, wt)!.stored).toBe(false);
   });
 
   it("refuses an empty tree for a place that has files", () => {

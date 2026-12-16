@@ -38,7 +38,8 @@ export function parseHolder(text: string | undefined): Holder | undefined {
 
 /** Runs ps with `args` in `env` and gives its output (tests replace it). */
 export type RunPs = (args: string[], options: { env: NodeJS.ProcessEnv }) => string;
-const runPs: RunPs = (args, options) => execFileSync("/bin/ps", args, { ...options, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+// A whole process table with full command lines can pass Node's 1 MB default (src/process/session-orphans.ts).
+export const runPs: RunPs = (args, options) => execFileSync("/bin/ps", args, { ...options, encoding: "utf8", timeout: 5000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
 
 /** The environment `ps` runs in: fixed, so its text does not depend on who asks (locale, time zone). */
 export const PS_ENV: NodeJS.ProcessEnv = { LC_ALL: "C", LANG: "C", TZ: "UTC0", PATH: "/usr/bin:/bin" };

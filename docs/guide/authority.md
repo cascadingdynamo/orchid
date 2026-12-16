@@ -220,6 +220,13 @@ and `env cd` are programs that move nothing (#180).
   sandboxed command that fails on one of these paths is recorded in the ledger and posted to
   #alerts once per folder, across restarts; a skill's own scripts in `~/.claude` stay readable.
   How the list is matched is below ([How a command's paths are judged](#how-a-commands-paths-are-judged)).
+- Secrets in an agent's command line are kept out of what you see and what the ledger stores: an
+  alert (Discord, the terminal, `supervise.log`), a question that quotes the command (Discord, the
+  dashboard, `orchid status`) and every ledger event with a command in it show `[redacted]` for an
+  `Authorization`/`Bearer`/`Basic` value, a `token=`, `password=`, `secret=` or `api_key=` value (in
+  a query string, a flag or a `VAR=` assignment), a URL's password (`user:pass@`) and a known key
+  (`ghp_`, `github_pat_`, `sk-`, `xoxb-`, `AKIA`...). A variable's name (`$TOKEN`) and a flag such as
+  `--token-file` stay as written. What is refused, and what the agent is told, does not change.
 - Writing Orchid's own folder (wherever it is, and the one the running Orchid recorded) or the
   secrets file, through Write, Edit or a Bash command that names it, whatever
   `agentSandbox.extraWrite` says.

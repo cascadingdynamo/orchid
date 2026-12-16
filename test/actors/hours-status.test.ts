@@ -58,7 +58,7 @@ describe("one formatter: the reason and the next change", () => {
     const { config } = neverNow();
     const l = new Ledger(":memory:");
     enterIdle(l, HOURS);
-    expect(idleRefusalNow(l, "starting T1", config)).toMatch(new RegExp(`^Refused: Orchid is idle outside working hours, so starting T1 waits until working hours start at ${NEXT.source}, or the owner resumes\\.`));
+    expect(idleRefusalNow(l, "starting T1", config)).toMatch(new RegExp(`^Refused: Orchid is idle outside working hours, so starting T1 waits until working hours start at ${NEXT.source}, or the owner lifts Idle with \`orchid idle off\` \\(or /orchid resume on Discord\\)\\.`));
     l.setSetting("idle", undefined);
     enterIdle(l, ROADMAP_DONE);
     expect(idleRefusalNow(l, "starting T1", config)).toMatch(/^Refused: Orchid is in Maintenance \(the roadmap is done\), so starting T1 waits\. Only reproduced bug and security fixes run/);
@@ -80,7 +80,7 @@ describe("each display shows the reason and the next change", () => {
     writeFileSync(path.join(repo, F), JSON.stringify(raw));
     const p = testProject(repo);
     enterIdle(p.ledger, HOURS);
-    expect((await orchid(repo, "idle", "status")).out).toMatch(new RegExp(`^Idle outside working hours; work starts again ${NEXT.source}\\.$`));
+    expect((await orchid(repo, "idle", "status")).out).toMatch(new RegExp(`^Idle outside working hours; work starts again ${NEXT.source}\\. \`orchid idle off\` starts work now\\.$`));
     p.ledger.setSetting("idle", undefined);
     enterIdle(p.ledger, ROADMAP_DONE);
     expect((await orchid(repo, "idle", "status")).out).toMatch(/^Maintenance since .*: the roadmap is done\. Orchid fixes reproduced bugs and security issues, and starts no new features\. `orchid idle off` starts development again\.$/);
@@ -194,17 +194,17 @@ describe("each display shows the reason and the next change", () => {
       enterIdle(project.ledger, HOURS);
       supervisor.noticeIdle();
       const told = (re: RegExp) => waitFor(() => session.received.some((m) => re.test(m)));
-      await told(new RegExp(`^Orchid: Idle is on outside working hours, until working hours start at ${NEXT.source}, or the owner resumes\\.`));
+      await told(new RegExp(`^Orchid: Idle is on outside working hours, until working hours start at ${NEXT.source}, or the owner sends /orchid resume\\.`));
       // The owner's Idle replacing it is a change the orchestrator hears of.
       enterIdle(project.ledger, "owner");
       supervisor.noticeIdle();
       await told(/^Orchid: Idle is on \(turned on by owner\)/);
       project.ledger.setSetting("idle", undefined);
       enterIdle(project.ledger, HOURS);
-      expect(buildOrchestratorPrompt(project, config, { discord: true })).toMatch(new RegExp(`## Orchid is idle outside working hours\\n\\nSince .*, until working hours start at ${NEXT.source}, or the owner resumes\\.`));
+      expect(buildOrchestratorPrompt(project, config, { discord: true })).toMatch(new RegExp(`## Orchid is idle outside working hours\\n\\nSince .*, until working hours start at ${NEXT.source}, or the owner sends /orchid resume\\.`));
       const next = nextWork(project.ledger, config, project.paths.dir, repo);
       expect(next).toMatchObject({ action: "wait" });
-      expect((next as { reason: string }).reason).toMatch(new RegExp(`^Orchid is idle outside working hours: no new development until working hours start at ${NEXT.source}, or the owner resumes\\.`));
+      expect((next as { reason: string }).reason).toMatch(new RegExp(`^Orchid is idle outside working hours, so no new development starts until working hours start at ${NEXT.source}, or the owner lifts Idle with \`orchid idle off\` \\(or /orchid resume on Discord\\)\\.`));
       project.ledger.setSetting("idle", undefined);
       enterIdle(project.ledger, ROADMAP_DONE);
       expect(buildOrchestratorPrompt(project, config, { discord: true })).toContain("## Orchid is in Maintenance: the roadmap is done");

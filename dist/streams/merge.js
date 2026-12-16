@@ -9,6 +9,7 @@ import { effectiveMode } from "../ledger/modes.js";
 import { checksState, describeChecks, OPEN_THREADS } from "../forge/pulls.js";
 import { latestRuns, UnreadableChecks } from "../github/ci.js";
 import { openWarnings } from "../ledger/warnings.js";
+import { syncMadeKey } from "../ledger/task-ids.js";
 import { awaitingMerge, holdsSlot } from "./next.js";
 import { isSpikeStream, spikeNeverLands } from "./spike.js";
 import { afterRevertLanded, baseOf, gitWorkProbe, remoteOf, tasksInBranch } from "./landed.js";
@@ -19,7 +20,7 @@ import { clearWait } from "./pressure.js";
 import { verifiedBase } from "../authority/real-base.js";
 import { GIT_OUTPUT, readText } from "../text/lines.js";
 /** Files that mean the repository runs CI on its forge. */
-const CI_PATHS = [".github/workflows", ".gitlab-ci.yml", ".forgejo/workflows", ".gitea/workflows", ".woodpecker.yml", ".woodpecker"];
+export const CI_PATHS = [".github/workflows", ".gitlab-ci.yml", ".forgejo/workflows", ".gitea/workflows", ".woodpecker.yml", ".woodpecker"];
 /**
  * A git write (fetch, update-ref, a fast-forward): whether it worked. Reads go through
  * src/git/gate-read.ts, where a failure is never an answer (#322).
@@ -49,6 +50,7 @@ export { baseOf, remoteOf };
  * Whether streams must land through a PR: `merge.requirePr` when set, else on when the
  * repository has a remote, a forge and CI, since only then is there CI a local merge skips.
  */
+/** `unsure`: git could not be read, so the answer is the safe guess, not git's (never keep it). */
 export function prRequired(root, config) {
     const set = config.merge?.requirePr;
     if (typeof set === "boolean")
@@ -57,7 +59,7 @@ export function prRequired(root, config) {
     const url = remoteUrl(root, remote);
     // A remote git can't read is not "no remote": that would land work without the CI a PR runs (#322).
     if (!url.ok)
-        return { on: true, why: `${url.why}, so Orchid can't tell whether it runs CI` };
+        return { on: true, why: `${url.why}, so Orchid can't tell whether it runs CI`, unsure: true };
     if (!url.out)
         return { on: false, why: `no ${remote} remote` };
     if (!config.github?.repo && !config.forge)
@@ -518,6 +520,7 @@ function queueSync(ledger, stream, after) {
     if (ledger.getTask(id))
         return undefined;
     ledger.addTask({ id, title: `Merge main into ${stream.id} (after ${after} merged) and run its checks again`, status: "ready", lane: stream.lane, stream_id: stream.id, priority: 1 });
+    ledger.setSetting(syncMadeKey(id), "{}");
     return id;
 }
 /**
@@ -535,8 +538,10 @@ export function mainFirst(ledger, root, stream, head, main) {
         return undefined;
     const s = ledger.getStream(stream);
     const id = `${stream}-sync-${main.slice(0, 12)}`;
-    if (s && !ledger.getTask(id))
+    if (s && !ledger.getTask(id)) {
         ledger.addTask({ id, title: `Merge main (${main.slice(0, 7)}) into ${stream} and run its checks again`, status: "ready", lane: s.lane, stream_id: stream, priority: 1 });
+        ledger.setSetting(syncMadeKey(id), JSON.stringify({ main, head }));
+    }
     // Done, yet main is still not in: someone has to look (a worker that did not merge it).
     if (ledger.getTask(id)?.status === "done")
         return { text: `Main has moved on since its checks ran, and ${id} finished without merging it in, so main has to be merged in and its checks run again before it lands.` };

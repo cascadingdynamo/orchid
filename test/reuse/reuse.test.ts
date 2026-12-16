@@ -96,13 +96,47 @@ describe("search before create", () => {
 });
 
 describe("orchid init and the language server", () => {
-  it("enables the TypeScript LSP plugin for a node project, unless told not to", async () => {
-    const a = tempRepo();
-    const r = await orchid(a, ["init", "--template", "node"]);
-    expect(r.out).toContain("Enabled the typescript-lsp@claude-plugins-official plugin");
-    expect(JSON.parse(readFileSync(path.join(a, ".claude", "settings.json"), "utf8")).enabledPlugins).toEqual({ "typescript-lsp@claude-plugins-official": true, "orchid@orchid": true });
+  const LSP = "typescript-lsp@claude-plugins-official";
+  const plugins = (root: string) => JSON.parse(readFileSync(path.join(root, ".claude", "settings.json"), "utf8")).enabledPlugins;
+  const commit = (root: string, files: Record<string, string>) => {
+    for (const [f, t] of Object.entries(files)) write(root, f, t);
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "files");
+  };
+
+  // Guard for the class "project kind decided by a too-broad signal" (#567): a package.json or the
+  // node template is JavaScript; only real TypeScript signals enable the plugin.
+  it("a plain JavaScript project gets neither the TypeScript plugin nor the global npm install request", async () => {
+    const js = tempRepo();
+    commit(js, { "package.json": '{"name":"p","dependencies":{"express":"^4"}}', "index.js": "console.log(1);\n", "types/index.d.ts": "export {};\n", "jsconfig.json": '{"compilerOptions":{}}' });
+    const r = await orchid(js, ["init"]);
+    expect(r.out).not.toContain(LSP);
+    expect(r.out).not.toContain("npm install -g typescript-language-server");
+    expect(plugins(js)).toEqual({ "orchid@orchid": true });
+    const node = tempRepo();
+    expect((await orchid(node, ["init", "--template", "node"])).out).not.toContain(LSP);
+    expect(plugins(node)).toEqual({ "orchid@orchid": true });
+  });
+
+  it.each([
+    ["a tsconfig.json", { "package.json": '{"name":"p"}', "tsconfig.json": "{}" }],
+    ["typescript in devDependencies", { "package.json": '{"name":"p","devDependencies":{"typescript":"^5"}}' }],
+    ["typescript in dependencies", { "package.json": '{"name":"p","dependencies":{"typescript":"^5"}}' }],
+    ["a tracked .ts file", { "package.json": '{"name":"p"}', "src/main.ts": "export {};\n" }],
+    ["a tracked .tsx file without a package.json", { "web/App.tsx": "export {};\n" }],
+    ["a jsconfig.json with checkJs on", { "jsconfig.json": '{ // types\n "compilerOptions": { "checkJs": true } }', "index.js": "1;\n" }],
+  ])("a TypeScript project gets the plugin and the language server request: %s", async (_signal, files) => {
+    const ts = tempRepo();
+    commit(ts, files);
+    const r = await orchid(ts, ["init"]);
+    expect(r.out).toContain(`Enabled the ${LSP} plugin. It needs the language server on PATH: npm install -g typescript-language-server typescript`);
+    expect(plugins(ts)).toEqual({ [LSP]: true, "orchid@orchid": true });
+  });
+
+  it("--no-lsp leaves the plugin off in a TypeScript project", async () => {
     const b = tempRepo();
-    await orchid(b, ["init", "--template", "node", "--no-lsp"]);
-    expect(JSON.parse(readFileSync(path.join(b, ".claude", "settings.json"), "utf8")).enabledPlugins).toEqual({ "orchid@orchid": true });
+    commit(b, { "tsconfig.json": "{}" });
+    await orchid(b, ["init", "--no-lsp"]);
+    expect(plugins(b)).toEqual({ "orchid@orchid": true });
   });
 });

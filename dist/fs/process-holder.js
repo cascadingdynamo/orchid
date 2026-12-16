@@ -15,7 +15,8 @@ export function parseHolder(text) {
         return undefined;
     }
 }
-const runPs = (args, options) => execFileSync("/bin/ps", args, { ...options, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+// A whole process table with full command lines can pass Node's 1 MB default (src/process/session-orphans.ts).
+export const runPs = (args, options) => execFileSync("/bin/ps", args, { ...options, encoding: "utf8", timeout: 5000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
 /** The environment `ps` runs in: fixed, so its text does not depend on who asks (locale, time zone). */
 export const PS_ENV = { LC_ALL: "C", LANG: "C", TZ: "UTC0", PATH: "/usr/bin:/bin" };
 /**

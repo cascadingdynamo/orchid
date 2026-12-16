@@ -1,3 +1,4 @@
+import { redactSecrets } from "../ledger/redact.js";
 import { own, questionTaskId, reminderPings } from "../ledger/questions.js";
 import { checking } from "../streams/blind-review.js";
 import { treeFiles } from "../git/gate-read.js";
@@ -16,12 +17,13 @@ import { accountFor } from "../streams/account.js";
 import { apiLine, BILLING_KEY, foldPendingSpend, monthOf, nextMonthStart, pendingSpendFile, pendingSpent, recordSpend } from "../streams/spend.js";
 import { spentKey } from "../ledger/ledger.js";
 import { loadConfig } from "../config.js";
-import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
+import { PidSessionProbe } from "../ledger/reconcile.js";
+import { AGENT_STATUS_HOLDS_SESSION, TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { questionRefs, taskWaitsFor, workerStatuses } from "../streams/worker-status.js";
 import { DELIVERED_KEY, DRAFT_NOTICE_KEY, ownerDecisions, tellingActs } from "./owner-decisions.js";
 import { SandboxStillWider, SessionLife, sessionStartOptions } from "./session-start.js";
-import { giveTaskBack, refuseWorker, supervisedSpawnProblem, WorkerPool } from "./workers.js";
+import { giveTaskBack, refuseWorker, supervisedSpawnProblem, WORKER_STARTING, WorkerPool } from "./workers.js";
 import { SOCKET_VAR } from "../daemon/rpc.js";
 import { endedByEnvironment, healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission, sandboxIsControl, summarizeInput } from "./permissions.js";
@@ -30,7 +32,7 @@ import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
 import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
-import { actorRuns, HOURS, idleState, idleStatus, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, workerStartHeld } from "../actors/index.js";
+import { actorRuns, HOURS, idleLiftText, idleState, idleStatus, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, workerStartHeld } from "../actors/index.js";
 import { loadProblems, readLoaded, saveLoaded, skillNameOf, skillRunsCode } from "../skills/skills.js";
 import { CHECK_AGAIN, clearEnvHold, ENV_CAUSES, envCauseText, envResolvedText, envHolds, envFixParts, envTag, isCheckAgain, probePassed, probeUnresolved, setHoldQuestion, deferHeal, takeDeferredHeal, sinceText, startEnvCheck } from "../streams/env-hold.js";
 import { approve, backupTick, before, isSandboxFailure, planSandbox, prepareSandbox, sandboxStartFailure, WRITING_TOOLS } from "./sandboxing.js";
@@ -62,6 +64,7 @@ export const ALERT_KINDS = {
     mainCheckoutChanged: "needs-you",
     // Information: Orchid carries on by itself.
     crashedSessions: "information",
+    workersGivenBack: "information",
     waitingForReset: "information",
     usageLimitReached: "information",
     usageWarning: "information",
@@ -100,6 +103,19 @@ export function checkpointInstruction(cmd) {
  * ends with its turn; a worker's lasts the window, since a worker can outlive the turn that started it.
  */
 const SKILL_WINDOW_MS = 10 * 60_000;
+/** No task-boundary clear below this many tokens, in a window where that is still under the clear threshold (#637). */
+export const BOUNDARY_FLOOR_TOKENS = 150_000;
+/**
+ * The task-boundary clear as a fraction of the window: `fraction`, raised to BOUNDARY_FLOOR_TOKENS
+ * when the floor sits below the clear threshold. A large window (400k, 1M) is not cleared at a few
+ * percent; a small one (200k), where the floor would pass the threshold, keeps `fraction` as set.
+ */
+export function boundaryFraction(fraction, threshold, maxTokens) {
+    if (!maxTokens)
+        return fraction;
+    const floor = BOUNDARY_FLOOR_TOKENS / maxTokens;
+    return floor < threshold ? Math.max(fraction, floor) : fraction;
+}
 const FORCED = new Set(["compaction", "manual", "update"]);
 /** When Claude Code gives no reset time, wait 15, then 30, then 60 minutes between tries. */
 /** Waits before what Orchid sent is sent again after its turn failed; then the owner is told. */
@@ -111,6 +127,8 @@ export const RESUME_NOW = "Resume now (uses extra usage if your plan has it)";
 export const WAIT_FOR_RESET = "Wait for the reset";
 /** Ledger kv keys for the usage-limit pause. The pause survives a restart of Orchid. */
 const LIMIT_KEY = "usage.limit";
+/** Why a worker row an earlier daemon left running was ended (#274). */
+export const LOST_REASON = "the daemon that ran it stopped";
 /** The last halt chat was told, so a restart does not post it again. Replaces sandbox.alerted (#111). */
 const HALT_KEY = "halt.alerted";
 /** The MCP and plugin problems last recorded, so the next session with the same ones records nothing (#266). */
@@ -250,9 +268,12 @@ export class Supervisor {
         const root = this.options.project.paths.root;
         return plan?.mode === "sandboxed" && existsSync(orchestratorPlace(root)) ? orchestratorPlace(root) : root;
     }
-    /** The one way an alert leaves the supervisor: its kind decides whether the owner is marked as needed (ALERT_KINDS). */
+    /**
+     * The one way an alert leaves the supervisor: its kind decides whether the owner is marked as needed (ALERT_KINDS).
+     * Alerts quote agents' commands, so Discord, the terminal and supervise.log get them without secrets (#508).
+     */
     alert(kind, text, o = {}) {
-        this.emit("alert", text, { ...o, kind, ...(ALERT_KINDS[kind] === "needs-you" ? { needsYou: true } : {}) });
+        this.emit("alert", redactSecrets(text), { ...o, ...(o.brief ? { brief: redactSecrets(o.brief) } : {}), kind, ...(ALERT_KINDS[kind] === "needs-you" ? { needsYou: true } : {}) });
     }
     alertOnce(key, kind, text) {
         if (this.alerted.has(key))
@@ -344,8 +365,8 @@ export class Supervisor {
      * session running, undefined, and the call is a nameless worker's.
      */
     /** End an orchestrator session in the ledger and forget its record, so its key names no one any more. */
-    endRecordedSession(id, reason, tokens) {
-        this.ledger.endSession(id, reason, tokens);
+    endRecordedSession(id, reason, usage, trigger) {
+        this.ledger.endSession(id, reason, usage?.totalTokens, { windowTokens: usage?.maxTokens, trigger });
         forgetSession(this.ledger, id);
     }
     orchestratorCaller() {
@@ -580,7 +601,10 @@ export class Supervisor {
         }
         if (this.ledger.getSetting(DELIVERED_KEY) === undefined)
             this.ledger.setSetting(DELIVERED_KEY, this.ledger.getSetting("heal.lastEvent"));
-        this.giveBackLost();
+        const given = this.giveBackLost();
+        // The terminal's one line about it; told: Discord already learns nothing from these rows (the "Interrupted by" reason).
+        if (given)
+            this.alert("workersGivenBack", `Gave back ${given} task${given === 1 ? "" : "s"} whose worker the earlier daemon left running.`, { told: true });
         const stale = this.ledger.openSessions();
         for (const s of stale)
             this.endRecordedSession(s.id, "crash");
@@ -594,7 +618,7 @@ export class Supervisor {
         if (isPaused(this.ledger)) {
             this.setState("paused");
             // A restart keeps the pause; the owner lifts it from Discord or, with Orchid stopped, the terminal.
-            this.alert("paused", this.options.terminal ? "Orchid is paused from a previous run: nothing runs until you resume. Stop Orchid, run `orchid resume`, and start it again." : "Orchid is paused from a previous run. Send /orchid resume to start the orchestrator.");
+            this.alert("paused", this.options.terminal ? "Orchid is paused from a previous run. Stop Orchid, run `orchid resume`, and start it again." : "Orchid is paused from a previous run. Send /orchid resume to start the orchestrator.");
             return;
         }
         if (this.limit?.kind === "budget") {
@@ -627,22 +651,40 @@ export class Supervisor {
         // A cause in the machine held work when Orchid last ran (#500): check it again, with one worker.
         this.launch("startup", this.startEnvCheck("start"));
     }
-    /** Workers Orchid ran when it last stopped have no session now: their tasks are offered again, with no retry spent (#615). */
+    /**
+     * Worker rows the pool started (worker.starting, logged with the row marked running, or
+     * worker.started) that still claim a live session this start's pool does not hold: the daemon that
+     * ran them stopped, cleanly or not (#615, #274). Each row ends, abandoned with a reason that spends
+     * no retry, its worker session row ends as crashed, and its task is offered again. A row the pool
+     * never started is left alone: without a supervisor, the subagent-start hook binds the owner's
+     * session's subagents to worker rows, and those still run; so is a row whose recorded pid is alive. The daemon starts this only once no
+     * other live daemon holds the project's claim (src/daemon.ts).
+     */
     giveBackLost() {
         const { ledger } = this;
-        const started = new Set(ledger.eventsSince(0, "worker.started").map((e) => String(e.payload.session)));
-        const ran = (a) => !!a?.session_id && started.has(a.session_id) && !this.workers.get(a.id);
+        const pool = new Set([WORKER_STARTING, "worker.started"].flatMap((kind) => ledger.eventsSince(0, kind).map((e) => String(e.payload.session))));
+        const probe = new PidSessionProbe();
+        const lost = (a) => !!a && a.role === "worker" && !!a.session_id && pool.has(a.session_id) && AGENT_STATUS_HOLDS_SESSION[a.status] && !this.workers.get(a.id) && probe.liveness(a) !== "live";
+        let given = 0;
         ledger.transaction(() => {
             for (const t of ledger.tasksWithStatus(["running"])) {
                 const owner = t.owner_agent ? ledger.getAgent(t.owner_agent) : undefined;
-                if (ran(owner))
+                if (lost(owner))
                     giveTaskBack(ledger, owner);
             }
             for (const a of ledger.listAgents({ active: true })) {
-                if (a.role === "worker" && (a.status === "running" || a.status === "blocked") && ran(a))
-                    ledger.updateAgent(a.id, { status: "abandoned", last_summary: "Interrupted by Orchid restarting." }, "supervisor");
+                if (!lost(a))
+                    continue;
+                giveTaskBack(ledger, a);
+                ledger.updateAgent(a.id, { status: "abandoned", last_summary: `Interrupted by Orchid restarting: ${LOST_REASON}.` }, "supervisor");
+                const row = a.session_id ? ledger.getSession(a.session_id) : undefined;
+                if (row && !row.ended_at)
+                    ledger.endSession(row.id, "crash");
+                ledger.logEvent("worker.ended", { agent: a.id, session: a.session_id, ok: false, error: LOST_REASON, was: a.status }, "supervisor");
+                given++;
             }
         });
+        return given;
     }
     launch(source, firstMessage) {
         const { project, config, runner } = this.options;
@@ -829,7 +871,7 @@ export class Supervisor {
             // Before every agent command, a snapshot of its place (src/backup), taken here in the daemon.
             const watched = WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, this.ledger, (text) => this.alert("backupFailed", text)) : undefined;
             // The policy tells a worker by its agentId: a worker session's is its own session.
-            const d = decidePermission(tool, asked, { ...ctx, agentId: worker?.session ?? ctx.agentId, worktree: agent?.worktree_path ?? undefined, cwd, root: project.paths.root, state: watched?.state, restricted: life.plan.mode === "restricted", // A subagent has no sandbox of its own, so nothing keeps it in its place.
+            const d = decidePermission(tool, asked, { ...ctx, agentId: worker?.session ?? ctx.agentId, worktree: agent?.worktree_path ?? undefined, task: agent ? agent.task_id : undefined, cwd, root: project.paths.root, state: watched?.state, restricted: life.plan.mode === "restricted", // A subagent has no sandbox of its own, so nothing keeps it in its place.
                 sandboxed: (worker !== undefined || !ctx.agentId) && life.plan.mode === "sandboxed" && !input.dangerouslyDisableSandbox && sandboxIsControl(config, [cwd, project.paths.root], this.ownEnv()), env: this.ownEnv(), skill: codeSkill, tmp: worker ? workerTmpDir(project.paths.root, worker.agent) : undefined }, config);
             const allowed = () => (tool === "Bash" && ids ? { allow: true, updatedInput: { ...input, command: tagWorkerCommand(String(input.command ?? ""), ids) } } : { allow: true });
             if (d.allow)
@@ -838,12 +880,12 @@ export class Supervisor {
                 const r = await approve(this.ledger, project.paths.root, { ...d.ask, agent: agent?.id ?? identity.role, stream: agent?.stream_id ?? undefined, cwd, snapshot: watched?.snapshot }, { waitMs: this.options.approvalWaitMs, pollMs: this.options.approvalPollMs, kept: life.approved, ready: () => this.refreshSandbox(life) }); // again: the owner may have taken a host back during the wait
                 return r.allow ? allowed() : { allow: false, message: r.message };
             }
-            this.ledger.logEvent("permission.denied", { tool, input: summarizeInput(input), agent: who, reason: d.reason, ...(skill ? { skill } : {}) }, "supervisor");
+            this.ledger.logEvent("permission.denied", { tool, input: redactSecrets(summarizeInput(input)), agent: who, reason: redactSecrets(d.reason), ...(skill ? { skill } : {}) }, "supervisor");
             const key = `${worker || ctx.agentId ? "worker" : identity.role}:${skill ?? ""}:${tool}:${String(input.command ?? "").trim().split(/\s+/)[0] ?? ""}`;
             if (!this.deniedKeys.has(key)) {
                 this.deniedKeys.add(key);
                 // An agent wrote the command: its first word, flattened and without control characters (answer-how.ts).
-                const program = tool === "Bash" ? oneLine(String(input.command ?? "")).split(/\s+/)[0].slice(0, 40) : "";
+                const program = tool === "Bash" ? oneLine(redactSecrets(String(input.command ?? ""))).split(/\s+/)[0].slice(0, 40) : "";
                 // The settings the full text names, so the owner knows a change of theirs would allow it.
                 const settings = [...new Set(d.reason.match(/\b(?:allowedTools|workerBash|orchestratorBash|skillBash)\b/g) ?? [])];
                 // The terminal gets one line; a skill is named only when it bundles code, the one case skillBash applies to (#495).
@@ -1133,8 +1175,9 @@ export class Supervisor {
         });
     }
     async onCrash(error) {
+        // The last usage seen is the crashed session's size and window; the dead session can't be asked.
         if (this.sessionId)
-            this.endRecordedSession(this.sessionId, "crash");
+            this.endRecordedSession(this.sessionId, "crash", this.lastUsage);
         this.session = undefined;
         // Paused meanwhile: stay paused; no restart, and no word of crash restart being off.
         if (isPaused(this.ledger)) {
@@ -1222,9 +1265,10 @@ export class Supervisor {
     thresholds(usage) {
         const { config } = this.options;
         const max = usage?.maxTokens;
+        const threshold = config.contextThresholdTokens && max ? config.contextThresholdTokens / max : config.contextThreshold;
         return {
-            threshold: config.contextThresholdTokens && max ? config.contextThresholdTokens / max : config.contextThreshold,
-            boundary: config.boundaryMinTokens && max ? config.boundaryMinTokens / max : config.boundaryMinFraction,
+            threshold,
+            boundary: config.boundaryMinTokens && max ? config.boundaryMinTokens / max : boundaryFraction(config.boundaryMinFraction, threshold, max),
         };
     }
     /** Say once what the clear settings mean for this model's context window. */
@@ -1308,7 +1352,7 @@ export class Supervisor {
         const usage = (await session.contextUsage()) ?? this.lastUsage;
         this.intentionalClose.add(session);
         session.close();
-        this.endRecordedSession(from, "clear", usage?.totalTokens);
+        this.endRecordedSession(from, "clear", usage, reason);
         this.launch("clear");
         this.emit("cleared", { reason, from, to: this.sessionId, checkpoint });
         // Messages that arrived during the clear go to the fresh orchestrator after its first turn.
@@ -1607,13 +1651,14 @@ export class Supervisor {
             this.sendFromHuman(t);
         };
         const hold = "Start no development: Orchid refuses new streams, workers and task starts, and holds landing, releases, sweeps and scheduled development jobs. Running work finishes.";
-        const file = `When the owner asks for work, file it with \`${cmd} task add\` (it goes to the inbox) and say it waits for resume.`;
+        const lift = idleLiftText(!this.options.terminal, cmd);
+        const file = `When the owner asks for work, file it with \`${cmd} task add\` (it goes to the inbox) and say it waits until ${lift}.`;
         if (idle?.by === ROADMAP_DONE)
-            return void tell(`Orchid: Maintenance is on. ${roadmapDoneBrief(cmd)}`);
+            return void tell(`Orchid: Maintenance is on. ${roadmapDoneBrief(cmd, !this.options.terminal)}`);
         if (idle?.by === HOURS) {
             const st = idleStatus(this.ledger, this.options.config);
             const landing = this.options.config.idle?.hours?.landing ? " Already-approved work still lands through Orchid's auto-land." : "";
-            return void tell(`Orchid: Idle is on outside working hours, until working hours start${st.untilText ? ` at ${st.untilText}` : ""}, or the owner resumes. Keep answering the owner, with the context you have. ${hold}${landing} ${file}`);
+            return void tell(`Orchid: Idle is on outside working hours, until working hours start${st.untilText ? ` at ${st.untilText}` : ""}, or ${lift}. Keep answering the owner, with the context you have. ${hold}${landing} ${file}`);
         }
         tell(idle
             ? `Orchid: Idle is on (turned on by ${idle.by}). Keep answering the owner, with the context you have. ${hold} ${file}`
@@ -1945,7 +1990,7 @@ export class Supervisor {
                         (this.lastText ? ` The orchestrator's last message was:\n\n${this.lastText.slice(-2000)}` : ""),
                     next_steps: pausedTasks.length ? [`Pick up the interrupted tasks first: ${pausedTasks.join(", ")}`] : [],
                 });
-                this.endRecordedSession(from, end, usage?.totalTokens);
+                this.endRecordedSession(from, end, usage);
             }
             record();
         });
@@ -2040,7 +2085,7 @@ export class Supervisor {
             this.holdWork({ pausedTasks: limit.pausedTasks, pausedAgents: limit.pausedAgents });
             this.pauseSeen = true;
             this.setState("paused");
-            this.alert("limitOverButPaused", `${budget ? "The API budget stop" : "The usage limit"} is over, but Orchid is paused: nothing runs until you resume, and the interrupted tasks come first then.`);
+            this.alert("limitOverButPaused", `${budget ? "The API budget stop" : "The usage limit"} is over, but Orchid is paused: nothing runs until ${this.options.terminal ? "you stop Orchid, run `orchid resume`, and start it again" : "you send /orchid resume"}, and the interrupted tasks come first then.`);
             return;
         }
         this.stopLimitTimer();
@@ -2255,7 +2300,7 @@ export class Supervisor {
             const usage = (await session.contextUsage().catch(() => undefined)) ?? this.lastUsage;
             // Closed already (a shutdown out of order, a test's teardown): nothing to record it in.
             if (this.ledger.isOpen)
-                this.endRecordedSession(this.sessionId, "stop", usage?.totalTokens);
+                this.endRecordedSession(this.sessionId, "stop", usage);
         }
         this.session = undefined;
     }

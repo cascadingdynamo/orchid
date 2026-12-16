@@ -94,7 +94,8 @@ export function registerOpsCommands(program, ctx) {
         .action((opts) => {
         const p = ctx.open();
         const now = Date.now();
-        deps.out(opts.days ? workSummary(p.ledger, now - opts.days * 86_400_000, now) : takeSummary(p.ledger, now));
+        const where = { root: p.paths.root, config: loadConfig(p.paths.root) };
+        deps.out(opts.days ? workSummary(p.ledger, now - opts.days * 86_400_000, now, where) : takeSummary(p.ledger, now, where));
     });
     // ---- network ---------------------------------------------------------------
     const network = program.command("network").description("The hosts agents' commands may reach, on top of the project's package registry.");

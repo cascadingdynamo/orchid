@@ -72,7 +72,7 @@ export type Leftovers = { gone: true } | { gone: false; note: string };
 
 const GONE: Leftovers = { gone: true };
 /** A POSIX process in Orchid's own group (a terminal): only it was stopped, so what it started is unknown. */
-const SHARED_GROUP: Leftovers = { gone: false, note: "what it started may still be running (Orchid runs in a terminal, so it stops only git)" };
+const SHARED_GROUP: Leftovers = { gone: false, note: "what it started may still be running (Orchid runs in a terminal, so it stops only the program itself)" };
 
 const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 

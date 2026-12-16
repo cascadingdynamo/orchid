@@ -106,7 +106,7 @@ describe("what a stop may have left is said (#382 review)", () => {
     try {
       const slow = runGit(["-c", "alias.slow=!sleep 60 & echo $! > child.pid; wait", "slow"], { cwd: r });
       expect(slow).toMatchObject({ ok: false, kind: "timeout" });
-      expect(!slow.ok && slow.why).toMatch(/and was stopped; what it started may still be running \(Orchid runs in a terminal, so it stops only git\)/);
+      expect(!slow.ok && slow.why).toMatch(/and was stopped; what it started may still be running \(Orchid runs in a terminal, so it stops only the program itself\)/);
       // It is: in Orchid's own group, git's child is not stopped.
       pid = Number(readFileSync(path.join(r, "child.pid"), "utf8").trim());
       expect(() => process.kill(pid, 0)).not.toThrow();

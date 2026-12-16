@@ -1,3 +1,4 @@
+import { redactSecrets } from "../ledger/redact.js";
 import { isWorkerTmpOf } from "../authority/worker-tmp.js";
 import { HOOK_EVENTS, type HookName } from "./hook-set.js";
 import { checking } from "../streams/blind-review.js";
@@ -405,7 +406,7 @@ function sandboxed(payload: HookPayload, ctx: HookContext, command: string, run 
   if (!sb || staysLocal(sb.sandbox, command, ctx.config.hookCommand)) return undefined;
   const stream = ctx.project.ledger.getStream(agent.stream_id);
   const worktree = agent.worktree_path ?? stream?.worktree ?? ctx.project.paths.root;
-  ctx.project.ledger.logEvent("sandbox.command", { agent: agent.id, stream: agent.stream_id, sandbox: sb.name, command: command.slice(0, 300) }, "hook");
+  ctx.project.ledger.logEvent("sandbox.command", { agent: agent.id, stream: agent.stream_id, sandbox: sb.name, command: redactSecrets(command).slice(0, 300) }, "hook");
   return { name: sb.name, command: wrapCommand(sb.sandbox, run, { cwd: payload.cwd ?? worktree, worktree, repo: ctx.project.paths.root }) };
 }
 
@@ -433,7 +434,7 @@ function mainLandingGuard(payload: HookPayload, ctx: HookContext, command: strin
   const cmd = ctx.config.hookCommand;
   // Matched on the parsed command, not its text: `gi''t merge` and `g\it push` are git too.
   if (runsStreamMerge(command, payload.cwd ?? root) && hookRole(payload, ctx) === "worker") {
-    ctx.project.ledger.logEvent("guard.denied", { tool: "Bash", rule: "stream_merge", command: command.slice(0, 300) }, "hook");
+    ctx.project.ledger.logEvent("guard.denied", { tool: "Bash", rule: "stream_merge", command: redactSecrets(command).slice(0, 300) }, "hook");
     return deny(`Orchid: workers do not merge streams. Open or update the PR with \`${cmd} stream pr <stream>\`; the orchestrator lands it with \`${cmd} stream merge <stream>\`, which merges once the required checks are green and the review is clean (high-risk work also waits for the owner's yes).`);
   }
   const base = baseOf(ctx.config);
@@ -441,7 +442,7 @@ function mainLandingGuard(payload: HookPayload, ctx: HookContext, command: strin
   if (!prRequired(root, ctx.config).on) return undefined;
   const hit = landsOnBase(command, payload.cwd ?? root, base, remote, { repo: root });
   if (!hit) return undefined;
-  ctx.project.ledger.logEvent("guard.denied", { tool: "Bash", rule: "main_landing", command: hit.slice(0, 300) }, "hook");
+  ctx.project.ledger.logEvent("guard.denied", { tool: "Bash", rule: "main_landing", command: redactSecrets(hit).slice(0, 300) }, "hook");
   if (hit.endsWith(UNRESOLVED))
     return deny(
       `Orchid: \`${hit.slice(0, -UNRESOLVED.length).trim()}\` runs in a directory Orchid could not resolve (a variable or a command substitution), ` +
@@ -610,7 +611,7 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     const watched = before(root, place, ctx.config, ctx.project.ledger, snapshotAlert(ctx));
     const d = destructiveCommand(command, { root, worktree, cwd: payload.cwd ?? place, base: baseOf(ctx.config), state: watched.state });
     if (d?.class === "never") {
-      ctx.project.ledger.logEvent("guard.denied", { tool, rule: "destructive", command: command.slice(0, 300) }, "hook");
+      ctx.project.ledger.logEvent("guard.denied", { tool, rule: "destructive", command: redactSecrets(command).slice(0, 300) }, "hook");
       return deny(`Orchid: ${d.problem}`);
     }
     if (d?.class === "ask") {
@@ -689,7 +690,7 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
         if (!all.ok) problem = all.problem;
       }
       if (problem) {
-        ctx.project.ledger.logEvent("guard.denied", { tool, rule: "shell_authority", command: summarizeInput(input), reason: problem }, "hook");
+        ctx.project.ledger.logEvent("guard.denied", { tool, rule: "shell_authority", command: redactSecrets(summarizeInput(input)), reason: redactSecrets(problem) }, "hook");
         return deny(`Orchid: ${problem}`);
       }
     }
@@ -716,15 +717,15 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
     const kind = unwrappedKind(command, ctx.config);
     if (kind) {
       const agent = hookAgent(payload, ctx);
-      const event = { gate: "unwrapped_run", rule: "unwrapped_run", command: command.slice(0, 300), kind, agent: agent?.id ?? null } satisfies GateEventPayload;
+      const event = { gate: "unwrapped_run", rule: "unwrapped_run", command: redactSecrets(command).slice(0, 300), kind, agent: agent?.id ?? null } satisfies GateEventPayload;
       if (gateMode(ctx.config, "unwrapped_run") === "block") {
         ctx.project.ledger.logEvent("gate.blocked", event, "hook");
-        return deny(wrapAdvice(command, kind, ctx.config.hookCommand, agent?.task_id ?? undefined));
+        return deny(wrapAdvice(command, kind, ctx.config.hookCommand, agent ? agent.task_id : undefined));
       }
       ctx.project.ledger.logEvent("gate.would_block", event, "hook");
       const w = raiseWarning(
         ctx.project.ledger,
-        { rule: "unwrapped_run", task: agent?.task_id, message: `\`${command.slice(0, 120)}\` runs ${kind} outside orchid run, so its result is not evidence.`, fix: wrapAdvice(command, kind, ctx.config.hookCommand, agent?.task_id ?? undefined), spot: command },
+        { rule: "unwrapped_run", task: agent?.task_id, message: `\`${redactSecrets(command).slice(0, 120)}\` runs ${kind} outside orchid run, so its result is not evidence.`, fix: wrapAdvice(command, kind, ctx.config.hookCommand, agent ? agent.task_id : undefined), spot: command },
         { agent: agent?.id ?? payload.agent_id ?? payload.session_id, hookCommand: ctx.config.hookCommand },
       );
       if (w.show) return wrapped ? inSandbox(wrapped, w.show) : tagged(withContext(w.show));

@@ -1,5 +1,9 @@
+import { redactSecrets } from "./redact.js";
 import { existsSync } from "node:fs";
 import { branchFiles } from "../bugs/bugs.js";
+import { emptyTree, isAncestor, mergedTree, treeOf } from "../git/gate-read.js";
+import { configuredTestCommands, testCommandRun } from "./evidence-command.js";
+import { syncMade } from "./task-ids.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 /**
  * The done self-check (owner, 2026-12-05: work was called done when it was not). Before a task is
@@ -55,34 +59,79 @@ export function parseSelfCheck(text) {
     });
     return { doneWhen: m.get("done when") ?? [], failureModes: m.get("failure modes") ?? [], docPromises };
 }
+/** A heading whose text is "Done when", maybe bold or with a note: `## **Done when**`, `### Done when (acceptance)`. */
+const DONE_WHEN_HEADING = /^done when(?:\s*\(.*\))?$/i;
 /**
- * "Done when" lines in a plan or an issue body: the bullets under a "Done when" heading, and
- * sentences that start "Done when". Several "Done when" points in one sentence stay one line.
+ * A line that opens a Done when section without a heading: `Done when:` alone (`**Done when:**`,
+ * `_Done when:_`, also as a bullet), or a lead-in sentence that ends in ":" (`**Done when** the fixture
+ * drafts:`). The lead-in itself is not an item; the bullets under it are (#650). A bullet that ends
+ * in ":" (`- Done when the CLI prints:` over indented code) is an item, not a lead-in.
  */
-export function doneWhenLines(text) {
+const DONE_WHEN_LEAD_IN = /^\s*(?:(?:[-*+]\s+)?[*_]*done when[*_]*:?[*_]*\s*$|[*_]*done when\b.*:[*_]*\s*$)/i;
+/**
+ * "Done when" lines in a plan or an issue body: the bullets under a "Done when" heading or lead-in
+ * line, and sentences that start "Done when". Several "Done when" points in one sentence stay one
+ * line. "for each Done when line" mid-sentence is not one (#639). `unread` is true when a Done when
+ * section has text but no item Orchid can read (a paragraph or a table): that text would be
+ * required by nobody, so the self-check gate names it instead of passing with no lines. Any one such
+ * section sets it, even beside sections that were read; so does a comment still open when the section ends.
+ */
+export function doneWhenSection(text) {
     if (!text)
-        return [];
+        return { lines: [], unread: false };
     const out = [];
+    let unread = false;
     let inSection = false;
-    for (const line of text.replace(/```[\s\S]*?```/g, "").split(LINE_BREAK)) {
-        const h = /^#{1,4}\s+(.+?)\s*:?\s*$/.exec(line);
-        if (h) {
-            inSection = /^done when$/i.test(h[1]);
+    let found = 0;
+    let content = false;
+    let comment = false;
+    const close = () => {
+        // A comment still open at the section's end hid whatever followed it: unread, not empty.
+        if (inSection && (comment || (content && !found)))
+            unread = true;
+        inSection = false;
+    };
+    for (let line of text.replace(/```[\s\S]*?```/g, "").split(LINE_BREAK)) {
+        const h = /^#{1,6}\s+(.+?)\s*:?\s*$/.exec(line);
+        if (h || DONE_WHEN_LEAD_IN.test(line)) {
+            close();
+            inSection = !h || DONE_WHEN_HEADING.test(h[1].replace(/[*_]/g, "").replace(/:$/, "").trim());
+            found = 0;
+            content = false;
+            comment = false;
             continue;
         }
         if (inSection) {
+            // A comment that starts a line is not text, over one line or several (the template's guide);
+            // text after its `-->` is. Only a line that starts with `<!--` opens one, so an item quoting `<!--` in code stays whole.
+            if (comment || /^\s*<!--/.test(line)) {
+                const end = line.indexOf("-->", comment ? 0 : line.indexOf("<!--") + 4);
+                comment = end < 0;
+                line = line.slice(end + 3).trimStart();
+                if (comment || !line.trim())
+                    continue;
+            }
             const b = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.+?)\s*$/.exec(line);
-            if (b)
+            if (b) {
                 out.push(b[1]);
-            else if (line.trim() && !/^\s/.test(line) && out.length)
-                inSection = false;
-            continue;
+                found++;
+            }
+            else if (line.trim() && /^\s/.test(line) && found)
+                out[out.length - 1] += ` ${line.trim()}`;
+            else if (line.trim() && found)
+                close();
+            else if (line.trim())
+                content = true;
+            if (inSection)
+                continue;
         }
-        for (const m of line.matchAll(/\bDone when:?\s+([^.]+(?:\.(?=\S)[^.]*)*)\.?/gi))
+        for (const m of line.matchAll(/(?:^\s*(?:(?:[-*+]|\d+[.)])\s+)?|[.!?]\s+)\**Done when\**:?\**\s+([^.]+(?:\.(?=\S)[^.]*)*)\.?/gi))
             out.push(m[1].trim());
     }
-    return [...new Set(out)];
+    close();
+    return { lines: [...new Set(out)], unread };
 }
+export const doneWhenLines = (text) => doneWhenSection(text).lines;
 /**
  * Lowercase, punctuation gone, and `/`, `-` and dashes splitting words as spaces do (#191). Every
  * look-alike of a quote, apostrophe or dash is folded to the ASCII one first, here and nowhere else,
@@ -183,9 +232,9 @@ const fixedKey = (task) => `task.donewhen:${task}`;
  * orchestrator or the owner (`replace`) changes the fixed set; a worker's ready move keeps it.
  */
 export function fixDoneWhen(ledger, task, replace) {
-    if (!replace && ledger.getSetting(fixedKey(task.id)) !== undefined)
-        return;
-    ledger.setSetting(fixedKey(task.id), JSON.stringify(doneWhenLines(planText(task))));
+    if (replace || ledger.getSetting(fixedKey(task.id)) === undefined)
+        ledger.setSetting(fixedKey(task.id), JSON.stringify(doneWhenLines(planText(task))));
+    return unreadDoneWhen(ledger, task);
 }
 function fixedDoneWhen(ledger, task) {
     try {
@@ -195,10 +244,106 @@ function fixedDoneWhen(ledger, task) {
         return [];
     }
 }
-/** The "Done when" lines a task must map: those fixed at planning, its plan's now, then its issue's (saved by the intake). */
+/** A merge-main task's built-in "Done when" (#638): it has no plan, and Orchid can prove this line itself. */
+export const SYNC_DONE_WHEN = "Main is merged in and the checks pass on the merged commit";
+/** The "Done when" lines a task must map: those fixed at planning, its plan's now, then its issue's (saved by the intake); a merge-main task's built-in one. */
 export function taskDoneWhen(ledger, task) {
     const issue = task.issue ? ledger.getSetting(`github.body:${task.issue}`) : undefined;
-    return [...new Set([...fixedDoneWhen(ledger, task.id), ...doneWhenLines(planText(task)), ...doneWhenLines(issue ?? undefined)])];
+    const own = syncMade(ledger, task.id) ? [SYNC_DONE_WHEN] : [];
+    return [...new Set([...own, ...fixedDoneWhen(ledger, task.id), ...doneWhenLines(planText(task)), ...doneWhenLines(issue ?? undefined)])];
+}
+/**
+ * What a worker on Orchid's own merge-main task is told (#638, gate run 2: a sync whose merge
+ * conflicted sat in verifying, its worker never having written a self-check). Empty for any other task.
+ */
+export function syncBrief(ledger, taskId, config) {
+    if (!syncMade(ledger, taskId))
+        return [];
+    const cmd = config.hookCommand;
+    const tests = configuredTestCommands(config);
+    return [
+        "",
+        `## ${taskId} is Orchid's merge-main task`,
+        "",
+        `It has no plan. Its one Done when line is built in: "${SYNC_DONE_WHEN}".`,
+        `Merge main in, commit, then run the project's test command exactly as configured, with nothing added: \`${cmd} run test --task ${taskId} -- ${tests[0] ?? "<the project's test command>"}\`.`,
+        `If git merged main in with no conflict and you changed nothing else, Orchid records the self-check itself at \`${cmd} task done ${taskId}\`.`,
+        `If you resolved a conflict or changed anything else, record the self-check yourself before \`${cmd} task done ${taskId}\`: \`${cmd} task selfcheck ${taskId} --template\` prints it with the Done when line; map that line to the passing run, name how your conflict resolution could fail and the test that catches it, and pass it on stdin with \`${cmd} task selfcheck ${taskId} --file -\`.`,
+    ];
+}
+/**
+ * Orchid's own self-check for a merge-main task it made (#638, gate run 2: one sat in verifying with
+ * no self-check, since its worker had no plan to check against). Orchid vouches only from facts the
+ * worker can't forge: its own note that it made the task, with main's and the old head's full ids
+ * (syncMade); `commit`'s tree being exactly git's own clean merge of the two, worked out in Orchid's
+ * main checkout; and a passing run of the project's test command on it. `record` when all hold;
+ * else what is missing; undefined when it does not apply (the worker writes the self-check as for
+ * any task): not Orchid's task, other Done when lines, or a self-check an agent recorded already.
+ */
+function syncSelfCheck(ledger, task, cwd, judge, doneWhen, changed) {
+    const made = syncMade(ledger, task.id);
+    const recorded = selfCheck(ledger, task.id);
+    if (!made || (recorded && !recorded.byOrchid) || changed.problem || doneWhen.some((l) => l !== SYNC_DONE_WHEN))
+        return undefined;
+    if (!made.main || !made.head)
+        return undefined;
+    const { root, config, commit } = judge;
+    const [main, head, at] = [made.main.slice(0, 10), made.head.slice(0, 10), commit.slice(0, 10)];
+    const holds = isAncestor(cwd, made.main, commit);
+    if (!holds.ok)
+        return `Orchid can't tell whether main (${main}) is merged in: ${holds.why}`;
+    if (!holds.out)
+        return `main (${main}) is not merged into ${at} yet: merge it in and run the checks again`;
+    const empty = emptyTree(root);
+    const merged = empty.ok ? mergedTree(root, made.head, made.main, empty.out) : empty;
+    if (!merged.ok)
+        return `Orchid can't work out git's own merge of main (${main}) into ${head}: ${merged.why}`;
+    if (merged.out.conflicts.length)
+        return `merging main (${main}) into ${head} conflicts in ${merged.out.conflicts.join(", ")}, and Orchid does not vouch for how a conflict was resolved`;
+    const tree = treeOf(cwd, commit);
+    if (!tree.ok)
+        return `Orchid can't read the tree of ${at}: ${tree.why}`;
+    if (tree.out !== merged.out.tree)
+        return `${at} is not git's own merge of main (${main}) into ${head}: it changes more than that merge does, and Orchid does not vouch for those changes`;
+    const run = testCommandRun(ledger, config, task, commit, cwd);
+    const wanted = configuredTestCommands(config);
+    if (!run)
+        return wanted.length ? `no passing run of the project's test command (${wanted.map((c) => `\`${c}\``).join(" or ")}) on ${at}: run it with orchid run test --task ${task.id} -- ${wanted[0]}` : "the project names no test command (release.checks), so Orchid has no checks of its own to vouch with";
+    return {
+        record: () => recordSelfCheck(ledger, task.id, {
+            doneWhen: [{ text: SYNC_DONE_WHEN, proof: `${at} is git's own clean merge of main (${main}) into ${head}, and run #${run.id} (${redactSecrets(run.command)}) passed on it` }],
+            failureModes: [{ text: "none credible: the commit is exactly git's own merge of main, and the project's tests passed on it", proof: "" }],
+            docPromises: changed.docs.map((doc) => ({ doc, text: "no promise changed: merging main in adds none; the stream's own tasks pin theirs", proof: "" })),
+            commit,
+            byOrchid: true,
+        }, "supervisor"),
+    };
+}
+/**
+ * Why `orchid task ready` refuses a plan: its Done when section has text but no item Orchid can read
+ * (a paragraph, a table, or a comment never closed), so nothing in it would be required. It refuses even
+ * when another section's lines were read. The planner who runs `task ready` can edit the plan, so the
+ * refusal is theirs; undefined when every section is read or there is none (#650).
+ */
+export function unreadPlanDoneWhen(taskId, file, text) {
+    // Any unread section refuses, even beside read lines: its text would otherwise be dropped silently.
+    if (!doneWhenSection(text).unread)
+        return undefined;
+    return `The plan for ${taskId} has a Done when section Orchid read no items from (a paragraph or a table is not read). Write each item as a bullet under "## Done when" in ${file}, then run \`orchid task ready ${taskId}\` again.`;
+}
+/**
+ * A note, never a refusal, when the task's plan or issue has a Done when section whose text Orchid
+ * could not read, even beside lines it did read. The worker who sees it at the done gate can't edit
+ * the plan or the issue, so its self-check maps the lines that were read, or the plan's Scope if none;
+ * `task ready` refuses the plan's case earlier (unreadPlanDoneWhen). Undefined otherwise (#650).
+ */
+export function unreadDoneWhen(ledger, task) {
+    const issue = task.issue ? ledger.getSetting(`github.body:${task.issue}`) : undefined;
+    const where = doneWhenSection(planText(task)).unread ? `the plan ${task.plan_path}` : doneWhenSection(issue ?? undefined).unread ? `issue #${task.issue}` : undefined;
+    if (!where)
+        return undefined;
+    const instead = taskDoneWhen(ledger, task).length ? "the self-check maps only the Done when lines Orchid read" : "the self-check maps the plan's Scope instead";
+    return `Note: ${task.id}: ${where} has a Done when section Orchid read no items from, so nothing in it is required at the done gate; ${instead}.`;
 }
 /** Docs whose promises a self-check must pin: guides and hubs, not decision records or the changelog. */
 export const isPromiseDoc = (file) => /\.md$/i.test(file) && !/^(\.orchid|\.claude|docs\/decisions|plugin)\//.test(file) && !/(^|\/)CHANGELOG\.md$/i.test(file);
@@ -229,12 +374,26 @@ export function changedPromiseDocs(cwd, base) {
 export function selfCheckProblemsAt(check, doneWhen, changed) {
     return [...(changed.problem ? [changed.problem] : []), ...selfCheckProblems(check, doneWhen, changed.docs)];
 }
-/** The done gate's self-check rule. */
-export function selfCheckGate(ledger, task, cwd, base) {
-    const problems = selfCheckProblemsAt(selfCheck(ledger, task.id), taskDoneWhen(ledger, task), changedPromiseDocs(cwd, base));
+/**
+ * The done gate's self-check rule. For Orchid's own merge-main task (`judge` given), the finding may
+ * carry `record`: the done gate makes that record, which settles it, only once no other gate blocks.
+ */
+export function selfCheckGate(ledger, task, cwd, base, judge) {
+    const doneWhen = taskDoneWhen(ledger, task);
+    const changed = changedPromiseDocs(cwd, base);
+    // Orchid's own record vouches for the one commit it names, never a later one (#638).
+    const stored = selfCheck(ledger, task.id);
+    const check = stored?.byOrchid && stored.commit !== judge?.commit ? undefined : stored;
+    const problems = selfCheckProblemsAt(check, doneWhen, changed);
     if (!problems.length)
         return undefined;
-    return { ok: false, gate: "selfcheck", reason: `${task.id}'s self-check is not complete: ${problems.join("; ")}. Write it and record it: orchid task selfcheck ${task.id} --file - (the self-check on stdin; orchid task selfcheck ${task.id} --template prints one to fill in).` };
+    const write = `Write it and record it: orchid task selfcheck ${task.id} --file - (the self-check on stdin; orchid task selfcheck ${task.id} --template prints one to fill in).`;
+    const own = judge ? syncSelfCheck(ledger, task, cwd, judge, doneWhen, changed) : undefined;
+    if (typeof own === "object")
+        return { ok: false, gate: "selfcheck", reason: `${task.id}'s self-check is not complete: Orchid records it itself once no other gate holds the task.`, record: own.record };
+    if (own)
+        return { ok: false, gate: "selfcheck", reason: `${task.id}'s self-check is not complete: ${own}. Orchid records it itself only when the head is git's own clean merge of main and the project's test command passed on it; for anything else the worker writes it. ${write}` };
+    return { ok: false, gate: "selfcheck", reason: `${task.id}'s self-check is not complete: ${problems.join("; ")}. ${write}` };
 }
 /** A self-check to fill in, with the task's "Done when" lines and changed docs already listed. */
 export function selfCheckTemplate(doneWhen, docs) {

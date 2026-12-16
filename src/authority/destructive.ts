@@ -1,3 +1,4 @@
+import { commandPreview } from "../ledger/redact.js";
 import { commitAt, commits, remoteBranchesWith, treeFiles } from "../git/gate-read.js";
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { worktreesRoot } from "../git/admin.js";
@@ -153,7 +154,7 @@ export interface Here {
  * instruction (advice.ts namedCauses).
  */
 const nameThemOn = (shown: string, scope: DestructiveScope, here?: Here, writer?: readonly string[], word?: { text: string; source?: string }, tee = false): DestructiveVerdict => {
-  const head = `Orchid can't tell which files \`${shown.slice(0, 80)}\` deletes or writes over.`;
+  const head = `Orchid can't tell which files \`${commandPreview(shown, 80)}\` deletes or writes over.`;
   const folder = /^rm\b.* ([\w.-][\w./-]*)\/\*$/.exec(shown)?.[1];
   const causes = word && here ? namedCauses({ ...here, target: word, tee, ...(writer ? { writer: writer.join(" ") } : {}), ...(scope.targets ? { line: scope.targets } : {}), ...(scope.worktree ? { worktree: scope.worktree } : {}) }) : "";
   // A delete whose only unknown is a glob, its folder known: the files are listed, or the folder deleted. Anything else names its causes.
@@ -167,7 +168,7 @@ const refuse = (problem: string): DestructiveVerdict => ({ class: "never", kind:
 
 const teeOver = (shown: string) => refuse(`\`${shown}\` may write over a file. Use the Edit tool, or \`tee -a\` to add to it.`);
 
-const runAlone = (shown: string) => refuse(`\`${shown.slice(0, 80)}\` runs after a command that moves files, so Orchid can't tell what it loses. Run it as its own command.`);
+const runAlone = (shown: string) => refuse(`\`${commandPreview(shown, 80)}\` runs after a command that moves files, so Orchid can't tell what it loses. Run it as its own command.`);
 
 /** Programs that overwrite or delete files in ways nothing here reads: a worker runs them only where the owner listed them. */
 const BLIND = new Set(["busybox", "dd", "install", "patch", "shred", "truncate", "unzip"]);
@@ -258,7 +259,7 @@ function commandVerdicts(words: string[], dir: string, scope: DestructiveScope, 
   if (hidden >= 0 && !copies) {
     const word = args[hidden]!;
     if (unlisted) return [nameThem(words.join(" "), word)];
-    return [{ class: "ask", kind: "delete", what: `${name} ${word}: \`${word}\` may become an option once bash expands it, so Orchid can't tell what ${name} deletes`, lost: [`whatever \`${words.join(" ").slice(0, 80)}\` deletes`], ownWork: false }];
+    return [{ class: "ask", kind: "delete", what: `${name} ${word}: \`${word}\` may become an option once bash expands it, so Orchid can't tell what ${name} deletes`, lost: [`whatever \`${commandPreview(words.join(" "), 80)}\` deletes`], ownWork: false }];
   }
   // A word on another host (`rsync --delete src/ host:x`) deletes there, not here (#317).
   const local = localPathWords(words, sources);

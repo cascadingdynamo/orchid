@@ -12,8 +12,9 @@ const FORMS = [
     // `PRE-<stream>-<n>` and `REV-<stream>-<n>`, counted by prefix (src/streams/blind-review.ts).
     { what: "a pre-merge review finding's (src/streams/blind-review.ts)", is: (id) => id.startsWith("PRE-") },
     { what: "a post-merge review finding's (src/streams/blind-review.ts)", is: (id) => id.startsWith("REV-") },
-    // `<open stream>-sync-<merged stream>` (src/streams/merge.ts afterMerged), and `<stream>-sync-<12 hex of main>` (mainFirst).
-    { what: "a merge-main task's (src/streams/merge.ts)", is: (id, streams) => [...streams].some((s) => id.startsWith(`${s}-sync-`) && (streams.has(id.slice(s.length + 6)) || /^[0-9a-f]{12}$/.test(id.slice(s.length + 6)))) },
+    // `<stream>-sync-<12 hex of main>` (mainFirst), whether or not the stream exists yet (#638: a stream
+    // named later would make it one), and `<open stream>-sync-<merged stream>` (src/streams/merge.ts afterMerged).
+    { what: "a merge-main task's (src/streams/merge.ts)", is: (id, streams) => /.-sync-[0-9a-f]{12}$/.test(id) || [...streams].some((s) => id.startsWith(`${s}-sync-`) && streams.has(id.slice(s.length + 6))) },
 ];
 /** Why `id` can't be given by hand, or undefined when it is free to use. */
 export function reservedIdReason(ledger, id) {
@@ -23,3 +24,23 @@ export function reservedIdReason(ledger, id) {
 }
 /** Whether Orchid made the task itself, by its id's form. */
 export const isGeneratedId = (ledger, id) => reservedIdReason(ledger, id) !== undefined;
+/** Where Orchid notes that it made a merge-main task (src/streams/merge.ts), and from what. */
+export const syncMadeKey = (task) => `sync.made:${task}`;
+const FULL_SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+/**
+ * Orchid's own note on a merge-main task it made (#638): undefined for any other task, whatever its
+ * id. `main` and `head` (full ids) when mainFirst made it: the main to merge in and the head it goes
+ * into, so the merge Orchid vouches for is exactly git's own merge of the two.
+ */
+export function syncMade(ledger, task) {
+    const raw = ledger.getSetting(syncMadeKey(task));
+    if (raw === undefined)
+        return undefined;
+    try {
+        const { main, head } = JSON.parse(raw);
+        return typeof main === "string" && typeof head === "string" && FULL_SHA.test(main) && FULL_SHA.test(head) ? { main, head } : {};
+    }
+    catch {
+        return {};
+    }
+}

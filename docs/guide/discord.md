@@ -42,6 +42,14 @@ orchid supervise --no-discord       # terminal only
 orchid supervise --dashboard 7420   # plus the status page on 127.0.0.1:7420 (docs/guide/dashboard.md)
 ```
 
+If Discord does not finish logging in within 30 seconds, Orchid starts without it, as with
+`--no-discord`, and says so in the terminal, by ntfy push when `NTFY_URL` is set, and in
+`orchid status` while it runs; stop it and start it again (`orchid supervise`) to try Discord again. A forge CLI (`gh`)
+that does not answer at start within 30 seconds is stopped the same way: Orchid starts, with main
+not yet verified, and says which command did not answer. After the start, a `gh` call in the issue sync, the land
+pass, releases or branch upkeep gets 5 minutes: past that it is stopped, the pass says which command
+did not answer, and the next pass tries again.
+
 Run it on a machine that stays awake. The supervisor answers the orchestrator's permission
 requests itself (see `orchestratorBash`, `workerBash` and `allowedTools` in
 `orchid.config.json`, and [Agent commands](operations.md#agent-commands)), so the project
@@ -49,9 +57,11 @@ folder does not need to be trusted first, and every refusal shows up in #alerts.
 there ends with one line of warning counts per gate. A stream whose work runs in a session of its own shows its model as a
 badge after its name, and its thread gets one line when its implementer's model changes
 ([Models per role](models.md)). Under each stream, the board has one line per worker, edited in
-place: what it is doing and when it last did something, that it waits for your answer, or why it
-stopped. A line above says when Orchid is idle with approved work waiting. `orchid status` shows the
-same worker lines. In Discord, every command is under `/orchid`, so
+place: what it is doing and since when (the start of its current tool call), that it waits for your
+answer, or why it stopped. A line above says when Orchid is idle with approved work waiting. A worker
+start gets one line in #orchestrator, "Started **X** (x).", with a link to the board, also when the
+orchestrator starts it while it answers your message there.
+`orchid status` and `/orchid status` show the same worker lines, and `/orchid status` links the board. In Discord, every command is under `/orchid`, so
 it never collides with another bot's: `/orchid status`, `agents`, `pause`, `resume`, `idle`, `clear`,
 `answer`, `next`, `streams`, `priority`, `usage`. `/orchid usage` shows how usage pacing is set and
 what holds work back; `/orchid usage set:free` spends freely until the next weekly reset, and
@@ -153,7 +163,11 @@ its entry sets `channels`, and its own category, `Orchid · app`, unless its ent
 `category` (a name, or `false` for none).
 
 One bot serves every project, and each project's commands work in its own channels.
-`/orchid status` shows the project whose channel you are in, then a line for every project.
+`/orchid status` shows the project whose channel you are in, then a line for every project. Each
+starts with the project's state for you, the line the supervise window and `orchid status` print
+(Working, Waiting on you (n), Idle, Paused or Blocked). The bot's status names it in a word or two, with the same count of what waits ("Working · 2 waiting on
+you", "Usage limit until 14:00 UTC", "Blocked: halted"; "Nothing to do" when nothing waits, since its
+"Idle" is /orchid idle's).
 `/orchid status project:site` shows one project in full, from any channel. Used in a channel no
 project owns, it lists every project.
 

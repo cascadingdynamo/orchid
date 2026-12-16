@@ -90,7 +90,7 @@ describe("orchid doctor and the project config", () => {
     expect(code).toBe(1);
     expect(text).toContain("✗ Config: orchid.config.json: maxStreams must be a whole number of 0 or more");
     expect(text).toContain("✓ Claude login");
-    expect(text).toContain("Fix the items marked ✗");
+    expect(text).toContain("Still to do:\n  - Fix Config (marked ✗ above).");
     expect(files()).toEqual(before);
   });
 
@@ -410,9 +410,10 @@ describe("orchid doctor and what the last session loaded (#266)", () => {
     expect(runDoctor({ root: repo, env: env(), shell: fakeShell(), home: tempDir() }).some((c) => c.name.startsWith("MCP server"))).toBe(false);
   });
 
-  it("quotes the MCP server's name in the claude mcp get hint", () => {
+  it("prints claude mcp get as a command for a plain server name, and only an instruction for any other", () => {
     const at = "2026-12-08T10:00:00.000Z";
-    const [check] = loadedChecks({ session: "s1", at, skills: [], plugins: [], mcpServers: [{ name: "my server; rm -rf ~", status: "failed" }], pluginErrors: [] });
-    expect(check!.fix).toContain("`claude mcp get 'my server; rm -rf ~'`");
+    const fix = (name: string) => loadedChecks({ session: "s1", at, skills: [], plugins: [], mcpServers: [{ name, status: "failed" }], pluginErrors: [] })[0]!.fix!;
+    expect(fix("tracker")).toBe("Check the server with `claude mcp get tracker` or with `/mcp` in a claude session.");
+    expect(fix("my server; rm -rf ~")).toBe("Check the server with `claude mcp get NAME` with NAME replaced by \"my server; rm -rf ~\" (quoted the way your shell needs) or with `/mcp` in a claude session.");
   });
 });

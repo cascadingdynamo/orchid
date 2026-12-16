@@ -1,6 +1,8 @@
+import { DISCORD_SKIPPED_KEY } from "../process/deadline.js";
 import { apiStatusLines } from "../streams/spend.js";
 import { modelsLine } from "../models/label.js";
 import { modelsInUse } from "../models/record.js";
+import { redactSecrets } from "../ledger/redact.js";
 import { isGateName, GATE_NAMES, type GateEventPayload } from "../ledger/gate-names.js";
 import { execGit, spawnGit } from "../git/daemon-git.js";
 import { addStreamWorktree, removeFreshStreamWorktree, streamPlaceName } from "../git/admin.js";
@@ -75,7 +77,7 @@ import { afterMerged, baseOf, branchOffBase, currentPr, landedProblem, landsLoca
 import { gitWorkProbe, landedRef, noteRunBase, streamStart } from "../streams/landed.js";
 import { clearLanding, landingProof, progressLine, statusLabel } from "../streams/work-state.js";
 import { landedOutcomes, refreshRework, reworkLine, reworkRatio } from "../streams/rework.js";
-import { fixDoneWhen, formatSelfCheck, selfCheck, selfcheckTag } from "../ledger/selfcheck.js";
+import { fixDoneWhen, formatSelfCheck, selfCheck, selfcheckTag, unreadDoneWhen } from "../ledger/selfcheck.js";
 import { noteFoundationChange } from "../streams/foundations.js";
 import { askOwnerOverride } from "../ledger/override.js";
 import { workerLine, workerStatuses } from "../streams/worker-status.js";
@@ -126,6 +128,8 @@ import { RESTART_CODE, type Shell } from "../update/update.js";
 import { LINE_BREAK, readText, rewriteText } from "../text/lines.js";
 import { spawnProblem } from "../supervisor/spawn.js";
 import { refuseWorker, WorkerRefused, type WorkerSessionInfo, type WorkerStart } from "../supervisor/workers.js";
+import { ownerStateOutside } from "../owner/snapshot.js";
+import { unbuiltText } from "../owner/waiting.js";
 
 export interface CliDeps {
   cwd: string;
@@ -496,8 +500,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (!opts.reconcile && !project && existsSync(projectPaths(deps.cwd, deps.env).db)) project = new Project(projectPaths(deps.cwd, deps.env), deps.sessions ?? new PidSessionProbe(), { worktrees: deps.worktrees, now: deps.now, readOnly: true });
       const p = open();
       const { snapshot, result } = p.snapshot({ reconcile: opts.reconcile, showAll: opts.all });
+      // The owner's state leads (#539): while Orchid runs, the line its window printed last, since only
+      // its process knows a turn, a halt or a limit; otherwise the same builder, from the ledger.
+      const supervised = (deps.supervision ?? supervision)(p.paths.dir).running;
+      const owner = ownerStateOutside({ ledger: p.ledger, root: p.paths.root, config: loadConfig(p.paths.root), running: supervised });
       if (opts.json) {
-        json({ ...snapshot, sandbox: p.ledger.getSetting(MODE_SETTING) ?? null, models: modelsInUse(p.ledger), reconcile: result ?? null });
+        json({ owner, ...snapshot, sandbox: p.ledger.getSetting(MODE_SETTING) ?? null, models: modelsInUse(p.ledger), reconcile: result ?? null });
         return;
       }
       const badge = modeBadge(p.ledger);
@@ -514,7 +522,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // Unreadable rows (#299), told to the owner once. --no-reconcile changes nothing, so it leaves them.
       const malformed = opts.reconcile && who().kind === "owner" ? p.ledger.takeMalformedNotes() : [];
       const models = modelsLine(modelsInUse(p.ledger));
-      const notes = [...(models ? [models] : []), ...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...workerStatuses(p.ledger, (deps.supervision ?? supervision)(p.paths.dir).running).map((w) => `${workerLine(w, ago)}.`), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...pressureLines(integrationPressure(p.ledger, loadConfig(p.paths.root))), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
+      // A running daemon that started without Discord because its login did not answer (#526).
+      const skipped = supervised ? p.ledger.getSetting(DISCORD_SKIPPED_KEY) : undefined;
+      const notes = [...(skipped ? [`Orchid is running without Discord: ${skipped}.`] : []), ...(models ? [models] : []), ...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...workerStatuses(p.ledger, supervised).map((w) => `${workerLine(w, ago)}.`), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...pressureLines(integrationPressure(p.ledger, loadConfig(p.paths.root))), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
+      deps.out(`State: ${owner.line}\n`);
       if (notes.length) deps.out(notes.join("\n") + "\n");
       deps.out(renderStateMarkdown(snapshot));
     });
@@ -718,6 +729,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     const ctx = { ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root, config, git };
     const strict = effectiveMode(p.ledger, config, "review", task) === "strict";
     let result = checkMove(ctx, task, to, { promoted: opts.promoted, strict });
+    // The worker can't edit the plan or the issue, so an unread Done when section is a note at done, never a refusal (#650).
+    if (to === "done") {
+      const note = unreadDoneWhen(p.ledger, task);
+      if (note) deps.err(note);
+    }
     // A high-risk plan asks the owner once, with its spec written, so one answer approves both;
     // what it said is kept, so landing asks again only if the work departs from it (#286 D3).
     if (!result.ok && to === "ready" && result.gate === "approval" && result.patch?.risk === "high" && /is high risk and needs/.test(result.reason ?? "") && !askedOwner(p.ledger, approvalTag(id))) {
@@ -811,11 +827,19 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     if (outcome.warning) deps.err(outcome.warning);
     // Before the move shows it finished. Not for a task already done: no gate judged it again.
     const place = to === "done" && task.status !== "done" && task.stream_id ? p.ledger.getStream(task.stream_id)?.worktree : undefined;
-    if (place && judged?.commit && samePlace(judged.cwd, place)) noteBuilt(p.ledger, task.stream_id!, judged.commit);
-    // The gate's patch field by field, never spread: every updateTask patch names its fields (#332 item 5).
-    p.ledger.updateTask(id, { status: to, plan_path: result.patch?.plan_path, risk: result.patch?.risk });
+    // One transaction: the built commit, Orchid's self-check and the move land together or not at all.
+    p.ledger.transaction(() => {
+      if (place && judged?.commit && samePlace(judged.cwd, place)) noteBuilt(p.ledger, task.stream_id!, judged.commit);
+      // Orchid's own self-check for its merge-main task, made only now the move happens (#638).
+      result.record?.();
+      // The gate's patch field by field, never spread: every updateTask patch names its fields (#332 item 5).
+      p.ledger.updateTask(id, { status: to, plan_path: result.patch?.plan_path, risk: result.patch?.risk });
+    });
     // Only a re-plan by the owner or the orchestrator replaces the fixed lines; a worker, or a caller that dropped its agent variables, keeps them.
-    if (to === "ready") fixDoneWhen(p.ledger, p.ledger.getTask(id)!, ["owner", "orchestrator"].includes(who().kind));
+    if (to === "ready") {
+      const unread = fixDoneWhen(p.ledger, p.ledger.getTask(id)!, ["owner", "orchestrator"].includes(who().kind));
+      if (unread) deps.err(unread);
+    }
     // Going ready from planning (not back from running or blocked): a change to a shared foundation tells the work it reaches (#339 P7).
     if (to === "ready" && (task.status === "planned" || task.status === "inbox")) noteFoundation(ctx, p.ledger.getTask(id)!);
     if (to === "done") {
@@ -1032,7 +1056,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // Created straight at ready: fix its Done when lines now, so a later ready move can't take them from a plan the worker edited.
       if (status === "ready") {
         const added = { ...open().ledger.getTask(id)!, plan_path: planPath(open().paths.dir, id) };
-        fixDoneWhen(open().ledger, added, true);
+        const unread = fixDoneWhen(open().ledger, added, true);
+        if (unread) deps.err(unread);
         noteFoundation({ ledger: open().ledger, root, config, orchidDir: open().paths.dir }, added);
       }
       refresh();
@@ -1261,7 +1286,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const t = p.ledger.getTask(id);
       if (!t) throw new Error(`No task with id ${id}`);
       const mode = effectiveMode(p.ledger, config, undefined, t);
-      const runs = p.ledger.listRuns({ task_id: id, limit: 5 });
+      const runs = p.ledger.listRuns({ task_id: id, limit: 5 }).map((r) => ({ ...r, command: redactSecrets(r.command) }));
       const reviews = p.ledger.listEvents({ kind: "task.reviewed", task: id, limit: 3 });
       const check = selfCheck(p.ledger, id);
       if (opts.json) return json({ ...t, state: statusLabel(p.ledger, t), mode, runs, reviews: reviews.map((e) => e.payload), selfcheck: check ?? null });
@@ -1841,7 +1866,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         requireOwner(who(), "stream.merged");
         const r = sha ? landLocally({ ledger: p.ledger, root: p.paths.root, config }, name, sha) : undefined;
         if (!r?.merged) {
-          deps.err(`Refused: ${name} is not merged. ${r ? r.hold.text.replace(/question #(\d+)\)\./, "question #$1). Answer it with `orchid question answer $1 approve`, then run this again.") : "Orchid has no record of the commit its checks passed on: finish a task in it first."}`);
+          deps.err(`Refused: ${name} is not merged. ${r ? r.hold.text.replace(/question #(\d+)\)\./, "question #$1). Answer it with `orchid question answer $1 approve`, then run this again.") : unbuiltText(p.ledger, name)}`);
           taskExit = 1;
           return;
         }
@@ -1985,6 +2010,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           );
           break;
         }
+        case "queue":
+          // Same-file work shares a stream (#638): it runs there after the work before it, and lands with it.
+          assignStream(p.ledger, next.task.id, next.stream.id, ownerMovesStream(next.task.id));
+          refresh();
+          deps.out(`${next.task.id} changes ${next.file}, which stream ${next.stream.id} already changes, so Orchid queued it on ${next.stream.id} instead of opening a stream for it: it runs there after the work before it and lands with it. Ask ${cmd} next again.`);
+          break;
         case "look":
           deps.out(
             [
@@ -2000,7 +2031,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           refresh();
           deps.out(
             [
-              `Finish stream ${next.stream.id}: PR #${next.pr} is stuck and no fix round is under way, so Orchid added ${t.id} to it under ${next.authorisedBy}, its approved work: ${t.title}.`,
+              `Finish stream ${next.stream.id}: PR #${next.pr} is stuck and no fix round is under way, so Orchid added ${t.id} to it under ${next.authorisedBy}, its approved work: ${t.title}`,
               `Register its editor: ${cmd} agent register --role worker --kind implementer --task ${t.id}`,
               `Point the agent at: the stream notes ${streamNotesPath(p.paths.dir, next.stream.id)}${next.stream.worktree ? `, worktree ${next.stream.worktree}` : ""}, and PR #${next.pr}'s open findings.`,
             ].join("\n"),
@@ -2207,7 +2238,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const queue = deps.jobs ?? new JobQueue(defaultJobsDbPath(deps.env));
       try {
         if (opts.queue) {
-          const rows = queue.list();
+          const rows = queue.list().map((j) => ({ ...j, command: redactSecrets(j.command) }));
           if (opts.json) return json(rows);
           if (!rows.length) return deps.out("No jobs running or waiting.");
           deps.out(
@@ -2312,10 +2343,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (report.updated.length) deps.out(`Updated: ${report.updated.join(", ")}`);
       if (report.unchanged.length) deps.out(`Left as is: ${report.unchanged.join(", ")}`);
       for (const n of [...report.base, ...report.notes]) deps.out(n);
-      deps.out("Orchid is set up. Start Claude Code in this folder; the orchestrator gets its state on startup and after every /clear.");
-      // init leaves the first commit to the owner (docs/decisions/2026-12-10-init-leaves-the-first-commit-to-the-owner.md): said here, once (#489).
+      // init leaves the first commit to the owner (docs/decisions/2026-12-10-init-leaves-the-first-commit-to-the-owner.md): said here, once (#489),
+      // and "set up" only when nothing is left (#556).
       const first = firstRunProblem(root);
-      if (first) deps.out(first);
+      deps.out(first ? `Orchid's settings and hooks are in place, but it can't start yet. ${first}` : "Orchid is set up. Start Claude Code in this folder; the orchestrator gets its state on startup and after every /clear.");
       // The same intent questions setup and adopt ask, unless already open or answered: the first plan starts from the owner (#97, #495).
       const asked = askOwnerIntent(root, deps, { name: path.basename(root) });
       if (asked) deps.out(asked);
@@ -3111,6 +3142,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (server) await (await import("../dashboard-host.js")).closeNow(server);
       await follower?.stop();
       await daemon.stop();
+      // A Discord login given up on may still hold the process open (src/daemon.ts): it ends as a failed start does (src/cli/main.ts).
+      if (daemon.discordSkipped) setTimeout(() => process.exit(hookExit), 1000).unref();
     });
 
   // `list` is question's default, so a mistyped subcommand would land there and read "too many

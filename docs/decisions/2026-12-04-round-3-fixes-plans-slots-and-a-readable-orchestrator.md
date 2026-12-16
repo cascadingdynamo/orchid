@@ -30,7 +30,8 @@ From Marc's round 3 run.
     that turn, with a note on the message asking for at most three short sentences that
     name tasks by title;
   - one line per task event, formatted from the ledger: "Started **Add sum.js** (M1) in
-    math.", "Done: …", "Blocked: …", "Paused: …", and "Stream X has finished all its tasks
+    math." (changed by 2026-12-13-a-worker-start-has-one-notice: none while the orchestrator
+    answers the owner, and none for a stream's last task built), "Done: …", "Blocked: …", "Paused: …", and "Stream X has finished all its tasks
     and waits to be merged";
   - one board message, edited in place on each change and pinned when the bot may (best
     effort: pinning needs the Pin Messages permission): slots in use, each stream with what

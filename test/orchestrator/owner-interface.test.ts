@@ -171,8 +171,8 @@ describe("the first plan while the owner's answers wait to be applied (#495)", (
     for (const q of asked) ledger.answerQuestion(q.id, "x", OWNER);
     const text = firstPlanSection(ledger, "orchid", 1).join("\n");
     const id = (kind: string) => asked.find((q) => q.agent_id === `intent:${kind}`)!.id;
-    expect(text).toContain(`- Purpose: answered (question #${id("purpose")}), Orchid applies it shortly.`);
-    expect(text).toContain(`- The owner's answer about the next release: answered (question #${id("release")}), Orchid applies it shortly.`);
+    expect(text).toContain(`- Purpose: answered (question #${id("purpose")}), Orchid applies it shortly`);
+    expect(text).toContain(`- The owner's answer about the next release: answered (question #${id("release")}), Orchid applies it shortly`);
     expect(text).not.toMatch(/not set yet|not given yet/);
     expect(text).toContain("Never apply an answer yourself.");
     for (const c of draftCommands("orchid")) expect(text).toContain(c);

@@ -1,3 +1,4 @@
+import { redactSecrets } from "./redact.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { confirmTarget } from "./answer-how.js";
 import { openLedgerDb } from "./open.js";
@@ -578,7 +579,12 @@ export class Ledger {
             return this.getSession(id);
         })();
     }
-    endSession(id, reason, tokensAtEnd) {
+    /**
+     * `windowTokens` is the session's context window, and `trigger` what ended it (for a clear: the
+     * clear trigger, such as task_boundary or context; otherwise `reason`), so a run report can say
+     * why each session ended (#637).
+     */
+    endSession(id, reason, tokensAtEnd, detail = {}) {
         this.db.transaction(() => {
             const row = this.getSession(id);
             if (!row)
@@ -588,7 +594,7 @@ export class Ledger {
             this.db
                 .prepare("UPDATE sessions SET ended_at = ?, end_reason = ?, tokens_at_end = ? WHERE id = ?")
                 .run(this.ts(), reason, tokensAtEnd ?? null, id);
-            this.event("session.ended", { id, reason, tokens_at_end: tokensAtEnd ?? null });
+            this.event("session.ended", { id, reason, trigger: detail.trigger ?? reason, tokens_at_end: tokensAtEnd ?? null, window_tokens: detail.windowTokens ?? null });
         })();
     }
     recordCompaction(id, preTokens) {
@@ -889,7 +895,7 @@ export class Ledger {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
                 .run(input.task_id ?? null, input.stream_id ?? null, input.kind, input.command, input.cwd, input.branch ?? null, input.commit_sha ?? null, input.clean === undefined ? null : input.clean ? 1 : 0, input.clean === undefined ? (input.tree_problem ?? null) : null, this.ts(), input.log_path ?? null);
             const run = this.getRun(Number(info.lastInsertRowid));
-            this.event("run.started", { id: run.id, task_id: run.task_id, kind: run.kind, command: run.command, commit: run.commit_sha });
+            this.event("run.started", { id: run.id, task_id: run.task_id, kind: run.kind, command: redactSecrets(run.command), commit: run.commit_sha });
             return run;
         })();
     }

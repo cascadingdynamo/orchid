@@ -1,3 +1,4 @@
+import { redactSecrets } from "../ledger/redact.js";
 import { forgeLinks, projectForge, type ForgeLinks } from "../forge/forge.js";
 import { baseOf, remoteOf } from "../streams/merge.js";
 import { gitWorkProbe, revertedBy, taskLanding, tasksInBranch, type Landing, type WorkProbe } from "../streams/landed.js";
@@ -92,16 +93,16 @@ export interface RecordOptions {
 }
 
 /** The options a real sync uses: ROADMAP.md's text, and the configured board (if any). */
-export function recordOptions(root: string, config: OrchidConfig, board?: ProjectBoard): RecordOptions {
+export function recordOptions(root: string, config: OrchidConfig, board?: ProjectBoard, run?: CliRunner): RecordOptions {
   const file = roadmapPath(root, config);
   const roadmap = existsSync(file) ? readText(file) : undefined;
   const project = config.github?.project;
   // The Projects board is GitHub's; on GitLab and Gitea it is off (projectForge says why).
-  const forge = projectForge(root, config);
+  const forge = projectForge(root, config, run);
   const onGitHub = (forge?.kind ?? "github") === "github";
   return {
     roadmap,
-    board: board ?? (project && onGitHub ? new GhProjectBoard(project.owner, project.number) : undefined),
+    board: board ?? (project && onGitHub ? new GhProjectBoard(project.owner, project.number, "gh", run) : undefined),
     probe: gitWorkProbe(root, remoteOf(config), baseOf(config)),
     links: forge?.links,
     ci: forge?.ci(),
@@ -428,7 +429,7 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
         const pr = t.stream_id ? prs.get(t.stream_id) : undefined;
         const stream = t.stream_id ? ledger.getStream(t.stream_id) : undefined;
         const where = pr ? ` in PR #${pr.number}` : stream?.branch ? ` from branch \`${stream.branch}\`` : "";
-        await source.comment(t.issue, `Landed on ${base}${where}. \`${evidence.command}\` passed on ${evidence.commit_sha?.slice(0, 10) ?? "an unknown commit"} (orchid run #${evidence.id}, ${evidence.kind}).${caveat}`);
+        await source.comment(t.issue, `Landed on ${base}${where}. \`${redactSecrets(evidence.command)}\` passed on ${evidence.commit_sha?.slice(0, 10) ?? "an unknown commit"} (orchid run #${evidence.id}, ${evidence.kind}).${caveat}`);
         await source.update(t.issue, { state: "closed", stateReason: "completed" });
       } else {
         await source.update(t.issue, { state: "closed", stateReason: "not_planned" });

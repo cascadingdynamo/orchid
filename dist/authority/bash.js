@@ -1,3 +1,4 @@
+import { commandPreview } from "../ledger/redact.js";
 import { existsSync, statSync, lstatSync } from "node:fs";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
@@ -1050,7 +1051,7 @@ function becauseOfLine(problem, view, command, alone) {
     if (alone !== undefined)
         return problem;
     const others = view.changers.slice(0, 2).map((c) => `\`${c}\``).join(" and ") || "another command";
-    return `Another command on this line (${others}) may change the files \`${command.slice(0, 80)}\` uses before it runs, so Orchid judged it without the files there now. Run \`${command.slice(0, 80)}\` on a line of its own, after the other command. Judged that way: ${problem}`;
+    return `Another command on this line (${others}) may change the files \`${commandPreview(command, 80)}\` uses before it runs, so Orchid judged it without the files there now. Run \`${commandPreview(command, 80)}\` on a line of its own, after the other command. Judged that way: ${problem}`;
 }
 /**
  * Why an agent may not run `command`, or undefined. A line that may run git is first held to the

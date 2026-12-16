@@ -330,6 +330,14 @@ describe("H1: ids Orchid makes are reserved, so nobody can block or pose as a ge
     }
   });
 
+  it("refuses an agent's task with a main-sync id even when no stream of that name exists, beside an ordinary id it may use (#638)", async () => {
+    const r = repo();
+    const taken = await orchid(r, ["task", "add", "docs-sync-0123456789ab", "x"], AGENT);
+    expect(taken.code).not.toBe(0);
+    expect(taken.err).toMatch(/form of a merge-main task's/);
+    expect((await orchid(r, ["task", "add", "docs-sync-later", "x"], AGENT)).code).toBe(0);
+  });
+
   it("refuses every generated form to the owner's task add and to a proposed task, and leaves ordinary ids alone", async () => {
     const r = repo();
     // Streams a and b exist: these are the exact shapes the generators make.
@@ -351,6 +359,9 @@ describe("H1: ids Orchid makes are reserved, so nobody can block or pose as a ge
       l.addStream({ id: "cloud", lane: "feature" });
       l.addStream({ id: "ui", lane: "feature" });
       expect(reservedIdReason(l, "cloud-sync-ui")).toMatch(/merge-main task's/);
+      // A main-sync id is reserved before its stream exists: a stream named later would make it one (#638).
+      expect(reservedIdReason(l, "docs-sync-0123456789ab")).toMatch(/merge-main task's/);
+      expect(reservedIdReason(l, "docs-sync-0123456789")).toBeUndefined();
     } finally {
       l.close();
     }
