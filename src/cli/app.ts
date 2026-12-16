@@ -1,7 +1,7 @@
-import { redactSecrets } from "../ledger/redact.js";
 import { apiStatusLines } from "../streams/spend.js";
 import { modelsLine } from "../models/label.js";
 import { modelsInUse } from "../models/record.js";
+import { redactSecrets } from "../ledger/redact.js";
 import { isGateName, GATE_NAMES, type GateEventPayload } from "../ledger/gate-names.js";
 import { execGit, spawnGit } from "../git/daemon-git.js";
 import { addStreamWorktree, removeFreshStreamWorktree, streamPlaceName } from "../git/admin.js";
