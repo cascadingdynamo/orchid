@@ -318,6 +318,11 @@ export function closeQuestion(ledger: Ledger, task: Task): Question | undefined 
   return q?.agent_id === closecheckTag(task.id) && (q.status === "open" || ownerAnswered(q)) ? q : undefined;
 }
 
+// Both a missing proof and a failure leave a point unchecked. Only the latter calls for a fix.
+function failedPoints(v: Verification) {
+  return v.points.filter((p) => !p.ok && (p.evidence || p.unticked));
+}
+
 /**
  * The verifier found landed work that does not hold (a point it left unticked): the task is planned
  * again, as after a CI regression or a revert, so the orchestrator has it fixed without a question.
@@ -325,7 +330,7 @@ export function closeQuestion(ledger: Ledger, task: Task): Question | undefined 
  * stays done and the owner is asked, so no task is tried forever.
  */
 function failedCheck(ledger: Ledger, task: Task, v: Verification): void {
-  const wrong = v.points.filter((p) => !p.ok && (p.evidence || p.unticked)).map((p) => `${p.text}: ${p.evidence || "unticked, with no reason given"}`);
+  const wrong = failedPoints(v).map((p) => `${p.text}: ${p.evidence || "unticked, with no reason given"}`);
   if (!wrong.length || workState(ledger, task) !== "landed") return;
   // A yes to closing it ended the count: what landed since starts its own.
   const all = failedChecks(ledger, task.id);
@@ -367,7 +372,7 @@ export function retryUnclosed(ledger: Ledger): { task: string; question: number 
 export function recordVerification(ledger: Ledger, task: Task, v: Omit<Verification, "at">, who: Who): Verification {
   const full = { ...v, at: new Date().toISOString() };
   writeCheckRecord(ledger, task, who, "verify", verifiedKey(task.id), JSON.stringify(full));
-  const payload = { task: task.id, commit: v.commit, ok: v.points.every((p) => p.ok), unchecked: v.points.filter((p) => !p.ok).map((p) => p.text) };
+  const payload = { task: task.id, commit: v.commit, ok: v.points.every((p) => p.ok), unchecked: v.points.filter((p) => !p.ok).map((p) => p.text), failed: failedPoints(full).map((p) => p.text) };
   // The same verdict on the same commit, with no landing and no done since (a verifier that re-ran
   // the command, which exits 1 while a point is left), is one check: recorded and counted once (#635).
   const last = ledger.listEvents({ kind: "task.verified", task: task.id, limit: 1 })[0];

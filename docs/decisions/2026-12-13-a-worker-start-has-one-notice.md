@@ -34,9 +34,10 @@ one blind finding twice.
 - **A stream named as its task is named once** ("Started **X** (x).", not "… (x) in x.").
 - **A repeated check is recorded once.** `orchid task verify` exits 1 while a point is left, so
   a verifier re-ran it; each run logged `task.verified` and counted another failed check toward
-  asking the owner. Now a report on the same commit with the same points left, since the work
-  landed, rewrites the record but logs no event and counts nothing. A new landing is checked
-  again. The command now says the report was recorded and not to run it again.
+  asking the owner. Orchid compares the commit, unchecked points and failed points. If all
+  three match, Orchid updates the report without counting another check. A new landing is checked
+  again. If a verifier corrects a point with missing evidence to an explicit failure, Orchid plans
+  the fix even on the same commit. The command says to rerun only with a corrected report.
 - **A repeated blind finding is one finding.** Sent again with the same scenario and evidence, it
   logs no event and adds no copy, but it still takes the graver relevance (a reviewer correcting
   improvement to request gets a correction) and joins the current review's findings, so a later
