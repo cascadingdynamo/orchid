@@ -102,6 +102,31 @@ describe("the ready gate asks about a plan's dependencies before a worker starts
     return { ...p, ready: () => checkMove(p.ctx, p.ledger.getTask("T1")!, "ready") };
   }
 
+  it.each(["unasked", "waiting", "declined", "forbidden", "approved"])("warn mode suggests one complete dependency question only when needed (%s, #641)", async (state) => {
+    const p = await planned("- markdown-it ^14");
+    writeFileSync(path.join(p.repo, "orchid.config.json"), JSON.stringify({ gates: { dependency: "warn" } }));
+    if (state === "forbidden") {
+      p.ledger.setSetting("relay:m1", JSON.stringify({ channelId: "c1", text: "Build a Markdown checker, no dependencies." }));
+      recordServes(p.ledger, "T1", { kind: "request", ref: "https://discord.com/channels/g/c1/m1" }, "owner");
+    } else if (state !== "unasked") {
+      const q = askAbout(p.ledger, "markdown-it");
+      if (state !== "waiting") p.ledger.answerQuestion(q.id, state === "approved" ? "Approve" : "Reject", OWNER);
+    }
+    const result = await orchid(p.repo, ["task", "ready", "T1"]);
+    expect(result.err.match(/question ask/g) ?? []).toHaveLength(state === "unasked" ? 1 : 0);
+    if (state === "approved") {
+      expect(result.code, result.err).toBe(0);
+      expect(result.err).not.toContain("[dependency]");
+      return;
+    }
+    expect(result.err).toContain("[dependency]");
+    expect(result.err).toContain("never write it by hand");
+    if (state === "unasked") expect(result.err).toContain("--type confirm --about dependency:markdown-it --recommend");
+    if (state === "waiting") expect(result.err).toContain("question #1 is waiting");
+    if (state === "declined") expect(result.err).toContain("the owner declined it");
+    if (state === "forbidden") expect(result.err).toContain("the owner asked for no dependencies");
+  });
+
   it("journey: one parser question before ready leads to the approved Markdown library at done", async () => {
     const p = await planned("- markdown-it ^14, MIT, maintained: CommonMark parser");
     const ask = () => orchid(p.repo, ["question", "ask", "Add the dependency markdown-it? ^14, MIT, maintained. Building a parser by hand costs days.", "--type", "confirm", "--about", "dependency:markdown-it", "--recommend", "approve", "--why", "It covers the standard."]);
