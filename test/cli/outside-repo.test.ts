@@ -1,7 +1,10 @@
 import { spawnSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { orchidSourceArgs, tempDir } from "../helpers.js";
+import { runCli } from "../../src/cli/app.js";
+import { installKind } from "../../src/update/update.js";
+import { git, orchidSourceArgs, tempDir, tempRepo, testEnv } from "../helpers.js";
 
 /**
  * `npm install -g github:...` then `orchid --version` / `orchid --help` in any folder (the README's
@@ -32,5 +35,31 @@ describe("orchid outside a git repository", () => {
     expect(r.err).toBe("");
     expect(r.code).toBe(0);
     expect(r.out).toContain("Usage: orchid");
+  });
+});
+
+describe("orchid --version identifies the installation (#677)", () => {
+  async function version(orchidRoot: string) {
+    writeFileSync(path.join(orchidRoot, "package.json"), JSON.stringify({ version: "1.2.3" }));
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runCli(["--version"], {
+      cwd: tempDir(), env: testEnv(), orchidRoot, out: s => out.push(s), err: s => err.push(s),
+    });
+    expect(err).toEqual([]);
+    expect(code).toBe(0);
+    return out;
+  }
+
+  it("never reports an enclosing repository's commit for an npm install", async () => {
+    const root = path.join(tempRepo(), "lib", "node_modules", "orchid");
+    mkdirSync(root, { recursive: true });
+    expect(installKind(root)).toBe("npm");
+    expect(await version(root)).toEqual(["1.2.3"]);
+  });
+
+  it("reports the checkout's own commit when run elsewhere", async () => {
+    const root = tempRepo();
+    expect(await version(root)).toEqual([`1.2.3 (${git(root, "rev-parse", "--short", "HEAD")})`]);
   });
 });
