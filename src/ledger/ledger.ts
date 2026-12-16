@@ -1,3 +1,4 @@
+import { redactSecrets } from "./redact.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type Database from "../db/sqlite.js";
 import { confirmTarget } from "./answer-how.js";
@@ -1287,7 +1288,7 @@ export class Ledger {
           input.log_path ?? null,
         );
       const run = this.getRun(Number(info.lastInsertRowid))!;
-      this.event("run.started", { id: run.id, task_id: run.task_id, kind: run.kind, command: run.command, commit: run.commit_sha });
+      this.event("run.started", { id: run.id, task_id: run.task_id, kind: run.kind, command: redactSecrets(run.command), commit: run.commit_sha });
       return run;
     })();
   }

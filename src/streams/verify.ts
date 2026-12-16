@@ -160,7 +160,7 @@ export function independenceProblem(ledger: Ledger, task: Task, who: Who): strin
 }
 
 export function recordReproduction(ledger: Ledger, task: Task, r: Omit<Reproduction, "at">, who: Who): Reproduction {
-  const full = { ...r, at: new Date().toISOString() };
+  const full = { ...r, command: redactSecrets(r.command), output: redactSecrets(r.output), at: new Date().toISOString() };
   writeCheckRecord(ledger, task, who, "reproduce", reproKey(task.id), JSON.stringify(full));
   ledger.logEvent("task.reproduced", { task: task.id, issue: task.issue, command: redactSecrets(r.command), test: r.test ?? null }, r.actor);
   return full;

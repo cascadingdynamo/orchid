@@ -51,6 +51,16 @@ describe("redactSecrets: each secret form goes, its lookalike stays (#508)", () 
   ];
   for (const [what, text] of lookalikes) it(`keeps ${what}`, () => expect(redactSecrets(text)).toBe(text));
 
+  it("scans long dotted names and URL schemes without restarting at every separator", () => {
+    const start = performance.now();
+    for (const pair of ["a.", "a-", "a+"]) {
+      const line = pair.repeat(100_000);
+      expect(redactSecrets(line)).toBe(line);
+    }
+    expect(performance.now() - start).toBeLessThan(1000);
+    expect(redactSecrets("config.token=abc")).toBe("config.token=[redacted]");
+  });
+
   it("is idempotent, and the share check's detector still knows the prefixes", () => {
     for (const [, text] of secret) expect(redactSecrets(redactSecrets(text))).toBe(redactSecrets(text));
     expect(secretIn(`token=${GHP}`)).toContain("GitHub");
@@ -60,6 +70,17 @@ describe("redactSecrets: each secret form goes, its lookalike stays (#508)", () 
 
 describe("an approval quotes the command without its secret; the agent's own line is unchanged", () => {
   const ask = (command: string): ApprovalAsk => ({ kind: "destructive", command, cwd: "/w", agent: "w1", risk: "deletes files", what: "deletes the build folder", recommend: "Deny", why: "x" });
+
+  it("redacts URL passwords before either approval preview can cut off the @", () => {
+    const p = testProject(tempRepo());
+    for (const limit of [80, 1500]) {
+      const prefix = "git push https://";
+      const line = prefix + "a".repeat(limit - prefix.length - 9) + ":sensitivevalue@host/repo";
+      const { question } = requestApproval(p.ledger, ask(line));
+      expect(JSON.stringify(p.ledger.getQuestion(question.id))).not.toContain("sensitiv");
+    }
+    p.close();
+  });
 
   it("the question and the approval.asked event hold [redacted]; a line without a secret is quoted whole", () => {
     const p = testProject(tempRepo());
@@ -87,6 +108,12 @@ describe("guard: agent command text reaches the owner and the ledger only throug
   const SRC = path.join(__dirname, "../../src");
   const read = (rel: string) => readFileSync(path.join(SRC, rel), "utf8");
   const SITES: [string, RegExp, string][] = [
+    ["streams/heal.ts", /redactSecrets\(run\.command\)/, "repeated failure question"],
+    ["github/record.ts", /redactSecrets\(evidence\.command\)/, "landing comment"],
+    ["ledger/selfcheck.ts", /redactSecrets\(run\.command\)/, "sync proof"],
+    ["ledger/evidence-command.ts", /redactSecrets\(r\.command\)/, "evidence gate"],
+    ["cli/app.ts", /command: redactSecrets\(r\.command\)/, "task runs in text and JSON"],
+    ["cli/app.ts", /command: redactSecrets\(j\.command\)/, "queue in text and JSON"],
     ["supervisor/supervisor.ts", /this\.emit\("alert", redactSecrets\(text\), \{ \.\.\.o, \.\.\.\(o\.brief \? \{ brief: redactSecrets\(o\.brief\) \}/, "every supervisor alert (Discord, the terminal, supervise.log)"],
     ["supervisor/supervisor.ts", /"permission\.denied", \{ tool, input: redactSecrets\(summarizeInput\(input\)\), agent: who, reason: redactSecrets\(d\.reason\)/, "permission.denied: the command and the reason that quotes it"],
     ["ledger/questions.ts", /\[QUOTED\]: redactSecrets\(command\)/, "a command quoted in a question (approvals, Discord, the dashboard, orchid status)"],
@@ -109,10 +136,10 @@ describe("guard: agent command text reaches the owner and the ledger only throug
     let seen = 0;
     for (const f of files) {
       const src = readFileSync(f, "utf8");
-      for (const m of src.matchAll(/logEvent\(|satisfies GateEventPayload/g)) {
+      for (const m of src.matchAll(/(?:logEvent|this\.event)\(|satisfies GateEventPayload/g)) {
         // The event's payload: up to the call's closing parenthesis, or the object literal before `satisfies`.
         let text: string;
-        if (m[0] === "logEvent(") {
+        if (m[0].endsWith("(")) {
           let depth = 1;
           let i = m.index + m[0].length;
           for (; i < src.length && depth; i++) depth += src[i] === "(" ? 1 : src[i] === ")" ? -1 : 0;

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { redactSecrets } from "../ledger/redact.js";
 import { wrapCommand, type SandboxConfig } from "../sandbox/sandbox.js";
 import { createWriteStream, mkdirSync, readFileSync } from "node:fs";
@@ -206,7 +207,7 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
         .run(finished.kind, finished.command, finished.commit_sha);
       options.ledger.logEvent("run.flaky", { run: finished.id, task: options.task_id ?? null, kind: finished.kind, commit: finished.commit_sha }, "orchid-run");
       // Said once per command and commit, and not inside --repeat, which prints its own tally (round 4).
-      const said = `run.flakysaid:${finished.kind}:${finished.commit_sha}:${finished.command}`;
+      const said = `run.flakysaid:${finished.kind}:${finished.commit_sha}:${createHash("sha256").update(finished.command).digest("hex")}`;
       if (!options.repeating && !options.ledger.getSetting(said)) {
         log(`orchid run: ${options.kind} both passed and failed on this commit: it is flaky. Flaky failures do not count against the task's retries. Confirm with --repeat 5.`);
       }

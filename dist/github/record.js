@@ -1,3 +1,4 @@
+import { redactSecrets } from "../ledger/redact.js";
 import { forgeLinks, projectForge } from "../forge/forge.js";
 import { baseOf, remoteOf } from "../streams/merge.js";
 import { gitWorkProbe, revertedBy, taskLanding, tasksInBranch } from "../streams/landed.js";
@@ -393,7 +394,7 @@ export async function syncGitHub(ledger, config, source, options = {}) {
                 const pr = t.stream_id ? prs.get(t.stream_id) : undefined;
                 const stream = t.stream_id ? ledger.getStream(t.stream_id) : undefined;
                 const where = pr ? ` in PR #${pr.number}` : stream?.branch ? ` from branch \`${stream.branch}\`` : "";
-                await source.comment(t.issue, `Landed on ${base}${where}. \`${evidence.command}\` passed on ${evidence.commit_sha?.slice(0, 10) ?? "an unknown commit"} (orchid run #${evidence.id}, ${evidence.kind}).${caveat}`);
+                await source.comment(t.issue, `Landed on ${base}${where}. \`${redactSecrets(evidence.command)}\` passed on ${evidence.commit_sha?.slice(0, 10) ?? "an unknown commit"} (orchid run #${evidence.id}, ${evidence.kind}).${caveat}`);
                 await source.update(t.issue, { state: "closed", stateReason: "completed" });
             }
             else {

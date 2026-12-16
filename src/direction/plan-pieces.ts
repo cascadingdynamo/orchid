@@ -1,3 +1,4 @@
+import { commandPreview } from "../ledger/redact.js";
 import type { Actor } from "../authority/actor.js";
 import { requireOwnerDecision } from "../authority/owner-only.js";
 import { reservedIdReason } from "../ledger/task-ids.js";
@@ -147,7 +148,7 @@ function refuseCap(ledger: Ledger, before: Piece | undefined): void {
 function refuseCommandWording(p: Piece): void {
   for (const text of [pieceQuestionText(p), changeQuestionText(p)]) {
     const command = asksToRunCommand(text);
-    if (command) throw new Error(`Refused: the piece's wording asks the owner to run a command (${command.slice(0, 80)}). The owner runs none; reword it without the command.`);
+    if (command) throw new Error(`Refused: the piece's wording asks the owner to run a command (${commandPreview(command, 80)}). The owner runs none; reword it without the command.`);
   }
 }
 

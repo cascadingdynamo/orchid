@@ -1,4 +1,4 @@
-import { REDACTED, redactSecrets } from "../ledger/redact.js";
+import { commandPreview, REDACTED, redactSecrets } from "../ledger/redact.js";
 import { createHash } from "node:crypto";
 import { consumeAnswer } from "../ledger/answers.js";
 import type { Ledger, Question } from "../ledger/ledger.js";
@@ -70,7 +70,7 @@ export function approvalQuestionParts(a: ApprovalAsk): QuestionPart[] {
     own` asks to run a command that `,
     a.risk,
     own`.\n\n`,
-    quotedCommand(a.command.slice(0, 1500)),
+    quotedCommand(commandPreview(a.command, 1500)),
     own`\nIn: `,
     a.cwd,
     own`\nIt: `,
@@ -157,7 +157,7 @@ export function requestApproval(ledger: Ledger, ask: ApprovalAsk): ApprovalState
     options: [ALLOW, DENY],
     recommend: ask.recommend,
     why: ask.why,
-    unblocks: [ask.agent, own`'s command: `, quotedCommand(normalizeCommand(ask.command).slice(0, 80), true)],
+    unblocks: [ask.agent, own`'s command: `, quotedCommand(commandPreview(normalizeCommand(ask.command), 80), true)],
   });
   ledger.logEvent("approval.asked", { question: question.id, kind: ask.kind, command: redactSecrets(ask.command).slice(0, 500), cwd: ask.cwd, agent: ask.agent, about: askDigest(ask) }, "supervisor");
   return { status: "pending", question };
@@ -178,9 +178,9 @@ export async function awaitApproval(ledger: Ledger, ask: ApprovalAsk, options: {
 
 /** What the agent is told while (or after) it waits. */
 export function waitingMessage(ask: ApprovalAsk, q: Question): string {
-  return `Waiting for the owner to approve: ${normalizeCommand(ask.command).slice(0, 200)} (question #${q.id}). Run exactly the same command again once they answer; it runs only if they chose Allow, and only that once. Meanwhile work on something else.`;
+  return `Waiting for the owner to approve: ${commandPreview(normalizeCommand(ask.command), 200)} (question #${q.id}). Run exactly the same command again once they answer; it runs only if they chose Allow, and only that once. Meanwhile work on something else.`;
 }
 
 export function deniedMessage(ask: ApprovalAsk, q: Question): string {
-  return `The owner denied this command (question #${q.id}): ${normalizeCommand(ask.command).slice(0, 200)}. Do not run it again; find another way, or ask why with orchid question ask.`;
+  return `The owner denied this command (question #${q.id}): ${commandPreview(normalizeCommand(ask.command), 200)}. Do not run it again; find another way, or ask why with orchid question ask.`;
 }

@@ -1,3 +1,4 @@
+import { redactSecrets } from "./redact.js";
 import { existsSync } from "node:fs";
 import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
@@ -87,11 +88,11 @@ export function evidenceCommandGate(ledger: Ledger, config: OrchidConfig, task: 
   if (!runs.length) return undefined;
   const ok = accepted(configured, cwd);
   if (runs.some((r) => ranTest(r.command, ok))) return undefined;
-  const ran = [...new Set(runs.map((r) => `\`${r.command}\``))].join(", ");
-  const want = configured.map((c) => `\`${c}\``).join(" or ");
+  const ran = [...new Set(runs.map((r) => `\`${redactSecrets(r.command)}\``))].join(", ");
+  const want = configured.map((c) => `\`${redactSecrets(c)}\``).join(" or ");
   return {
     ok: false,
-    reason: `${task.id}'s passing runs on ${commit.slice(0, 10)} ran ${ran}, not the project's test command (${want}). Run it: \`orchid run test --task ${task.id} -- ${configured[0]}\`.`,
+    reason: `${task.id}'s passing runs on ${commit.slice(0, 10)} ran ${ran}, not the project's test command (${want}). Run it: \`orchid run test --task ${task.id} -- ${redactSecrets(configured[0]!)}\`.`,
     gate: "evidence_command",
   };
 }

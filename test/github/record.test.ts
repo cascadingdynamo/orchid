@@ -46,8 +46,8 @@ function setup(over: Partial<NonNullable<OrchidConfig["github"]>> = {}, gates: R
 }
 
 /** A passing `orchid run` for the task, so finishing it may claim its tests passed. */
-function passed(ledger: Ledger, task: string, sha = "abcdef1234567890") {
-  const run = ledger.startRun({ task_id: task, kind: "test", command: "npm test", cwd: "/r", commit_sha: sha, clean: true });
+function passed(ledger: Ledger, task: string, sha = "abcdef1234567890", command = "npm test") {
+  const run = ledger.startRun({ task_id: task, kind: "test", command, cwd: "/r", commit_sha: sha, clean: true });
   ledger.finishRun(run.id, 0, 1000);
   return run.id;
 }
@@ -92,7 +92,7 @@ describe("GitHub as the record", () => {
     const [n1, n2] = [ledger.getTask("T1")!.issue!, ledger.getTask("T2")!.issue!];
     gh.pulls.set("orchid/parser", { number: 40, url: "https://github.com/me/app/pull/40", body: `Closes #${n1}`, state: "open", merged: false });
     passed(ledger, "T1");
-    passed(ledger, "T2");
+    passed(ledger, "T2", undefined, "API_TOKEN=sampleValue npm test");
     ledger.updateTask("T1", { status: "done" });
     ledger.updateTask("T2", { status: "done" });
     const done = await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
@@ -128,6 +128,8 @@ describe("GitHub as the record", () => {
     expect(gh.issues.get(n1)!.labels).not.toContain("orchid:waiting-to-land");
     expect(gh.issues.get(n1)).toMatchObject({ state: "closed", stateReason: "completed" });
     expect(gh.posted).toContainEqual({ number: n1, body: "Landed on main in PR #40. `npm test` passed on abcdef1234 (orchid run #1, test)." });
+    expect(gh.posted).toContainEqual({ number: n2, body: expect.stringContaining("API_TOKEN=[redacted] npm test") });
+    expect(JSON.stringify(gh.posted)).not.toContain("sampleValue");
     // Every task in phase 1 is done, so its epic closes.
     expect(gh.issues.get(epic1)!.state).toBe("closed");
     expect(ledger.listEvents().some((e) => e.kind === "gate.would_block" && (e.payload as { gate: string }).gate === "pr_links")).toBe(true);

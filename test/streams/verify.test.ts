@@ -19,6 +19,7 @@ import {
   parseVerification,
   recordCantReproduce,
   recordReproduction,
+  reproduction,
   retryUnclosed,
   taskChecklist,
   uncheckedPoints,
@@ -56,7 +57,11 @@ describe("intake: reproduce before planning", () => {
     expect(() => recordReproduction(ledger, t, { command: "npm test", output: "2 columns", actor: "w1" }, { id: "w1", agent: "w1", kind: "worker" })).toThrow(/a fresh verifier/);
     ledger.registerAgent({ id: "v1", role: "worker", kind: "reviewer", task_id: "GH-7", worktree_path: "/checks/repro-GH-7-b" });
     bindChecker(ledger, "v1", "GH-7", "reproduce");
-    recordReproduction(ledger, t, { command: "npm test -- lex", output: "expected 1 column, got 2", test: "test/lex.test.ts", actor: "v1" }, { id: "v1", agent: "v1", kind: "worker" });
+    recordReproduction(ledger, t, { command: "API_TOKEN=sampleValue npm test -- lex", output: "API_TOKEN=sampleValue expected 1 column, got 2", test: "test/lex.test.ts", actor: "v1" }, { id: "v1", agent: "v1", kind: "worker" });
+    expect(reproduction(ledger, t.id)).toMatchObject({
+      command: "API_TOKEN=[redacted] npm test -- lex",
+      output: "API_TOKEN=[redacted] expected 1 column, got 2",
+    });
     expect(needsReproduction(ledger, t)).toBe(false);
     expect(checkMove({ ledger, orchidDir: dir, root: dir }, t, "ready").ok).toBe(true);
   });

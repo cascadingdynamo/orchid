@@ -1,3 +1,4 @@
+import { redactSecrets } from "../ledger/redact.js";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import Database from "../db/sqlite.js";
@@ -91,7 +92,7 @@ export class JobQueue {
         const info = this.db
             .prepare(`INSERT INTO jobs (pool, slots, kind, project, task_id, command, cwd, urgency, priority, state, pid, pid_token, enqueued_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?)`)
-            .run(input.pool, input.slots, input.kind, input.project, input.task_id ?? null, input.command, input.cwd, input.rank?.urgency ?? 2, input.rank?.priority ?? 0, pid, this.probe.startToken(pid) ?? null, this.now().toISOString());
+            .run(input.pool, input.slots, input.kind, input.project, input.task_id ?? null, redactSecrets(input.command), input.cwd, input.rank?.urgency ?? 2, input.rank?.priority ?? 0, pid, this.probe.startToken(pid) ?? null, this.now().toISOString());
         return Number(info.lastInsertRowid);
     }
     /** Free memory now, in MB, as the queue measures it. */

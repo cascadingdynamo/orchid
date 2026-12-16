@@ -31,11 +31,11 @@ const HEADER = /\b((?:Proxy-)?Authorization|X-(?:Api|Auth)-(?:Key|Token)|Private
 const BEARER = /\b(Bearer\s+)(?=[^\s'"]*[^A-Za-z\s'"])([^\s'"]{8,})/g;
 // A name that ends in a secret word, then = (env, query string, flag) or, quoted, : (JSON); a colon in prose stays. `--token-file` and `PWD` are not secrets.
 const NAME = String.raw `[A-Za-z0-9_.-]*?(?:token|passwd|password|passphrase|secret|api[-_]?key|apikey|access[-_]?key|secret[-_]?key|private[-_]?key|credentials?|auth)`;
-const ASSIGNED = new RegExp(String.raw `(?<![A-Za-z0-9_-])("${NAME}"\s*:\s*|${NAME}\s*=\s*)(?![$\s]|\[redacted\])("[^"]*"|'[^']*'|[^\s&'";,}]+)`, "gi");
+const ASSIGNED = new RegExp(String.raw `(?<![A-Za-z0-9_.-])("${NAME}"\s*:\s*|${NAME}\s*=\s*)(?![$\s]|\[redacted\])("[^"]*"|'[^']*'|[^\s&'";,}]+)`, "gi");
 // A flag that takes the secret as its next word: `--password hunter2`, `--token "$T"` keeps the variable.
-const FLAG = new RegExp(String.raw `(?<![A-Za-z0-9_-])(--${NAME}\s+)(?![$\-]|\[redacted\])("[^"$]*"|'[^']*'|[^\s'"$]+)`, "gi");
+const FLAG = new RegExp(String.raw `(?<![A-Za-z0-9_.-])(--${NAME}\s+)(?![$\-]|\[redacted\])("[^"$]*"|'[^']*'|[^\s'"$]+)`, "gi");
 // A URL with a password: user:pass@host keeps the user.
-const URL_CREDENTIALS = /\b([a-z][a-z0-9+.-]*:\/\/[^\s/@:'"]*:)(?!\[redacted\]@)[^\s/@'"]+@/gi;
+const URL_CREDENTIALS = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^\s/@:'"]*:)(?!\[redacted\]@)[^\s/@'"]+@/gi;
 // Already redacted, or a variable's name ($TOKEN) rather than its value.
 const kept = (value) => value.startsWith(REDACTED) || value.startsWith("$") || value.startsWith('"$');
 /** The text with every secret's value replaced by [redacted]: for any agent text Orchid shows the owner or stores. */
@@ -47,4 +47,8 @@ export function redactSecrets(text) {
         .replace(URL_CREDENTIALS, `$1${REDACTED}@`)
         .replace(ASSIGNED, (_m, head, value) => `${head}${/^["']/.test(value) ? `${value[0]}${REDACTED}${value[0]}` : REDACTED}`)
         .replace(FLAG, (_m, head, value) => `${head}${/^["']/.test(value) ? `${value[0]}${REDACTED}${value[0]}` : REDACTED}`);
+}
+/** Cut only after redacting. A password's trailing @ can be beyond the preview. */
+export function commandPreview(command, limit) {
+    return redactSecrets(command).slice(0, limit);
 }

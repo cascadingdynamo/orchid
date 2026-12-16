@@ -1031,7 +1031,7 @@ export class Supervisor {
       if (!this.deniedKeys.has(key)) {
         this.deniedKeys.add(key);
         // An agent wrote the command: its first word, flattened and without control characters (answer-how.ts).
-        const program = tool === "Bash" ? oneLine(String(input.command ?? "")).split(/\s+/)[0]!.slice(0, 40) : "";
+        const program = tool === "Bash" ? oneLine(redactSecrets(String(input.command ?? ""))).split(/\s+/)[0]!.slice(0, 40) : "";
         // The settings the full text names, so the owner knows a change of theirs would allow it.
         const settings = [...new Set(d.reason.match(/\b(?:allowedTools|workerBash|orchestratorBash|skillBash)\b/g) ?? [])];
         // The terminal gets one line; a skill is named only when it bundles code, the one case skillBash applies to (#495).

@@ -1,3 +1,4 @@
+import { commandPreview } from "../ledger/redact.js";
 import { sessionRecord } from "../authority/session-record.js";
 import type { Agent, Ledger, Question, Task } from "../ledger/ledger.js";
 import { quotedCommand, renderQuestionText } from "../ledger/questions.js";
@@ -41,7 +42,7 @@ export function taskWaitsFor(ledger: Ledger, task: Task, open = ledger.listQuest
 /** Why a blocked task's worker stopped, in its own words, inert: a code span on one line. */
 export function blockedReason(agent: Agent): string {
   const said = agent.last_summary?.trim();
-  return said ? `: ${renderQuestionText([quotedCommand(said.slice(0, 160), true)])}` : "";
+  return said ? `: ${renderQuestionText([quotedCommand(commandPreview(said, 160), true)])}` : "";
 }
 
 /** "question #3", "questions #3 and #4". */

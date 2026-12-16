@@ -1,3 +1,4 @@
+import { redactSecrets } from "../ledger/redact.js";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import Database from "../db/sqlite.js";
@@ -158,7 +159,7 @@ export class JobQueue {
         input.kind,
         input.project,
         input.task_id ?? null,
-        input.command,
+        redactSecrets(input.command),
         input.cwd,
         input.rank?.urgency ?? 2,
         input.rank?.priority ?? 0,

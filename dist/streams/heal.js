@@ -1,3 +1,4 @@
+import { redactSecrets } from "../ledger/redact.js";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -144,7 +145,7 @@ export function checkRepeatedFailure(ledger, config, run) {
     const q = ledger.askQuestion({
         agent_id: `heal:${task.id}`,
         subject: `heal:${task.id}`,
-        text: `${task.id} (${task.title}) failed the same way ${recent.length} runs in a row (\`${run.command}\`, log ${run.log_path}). It is paused. What next?`,
+        text: `${task.id} (${task.title}) failed the same way ${recent.length} runs in a row (\`${redactSecrets(run.command)}\`, log ${run.log_path}). It is paused. What next?`,
         ...HEAL_CHOICES,
         why: `It failed the same way ${recent.length} runs in a row, so retrying alone will not fix it; re-plan it (the diagnoser's finding replaces this card when it has one).`,
     });
