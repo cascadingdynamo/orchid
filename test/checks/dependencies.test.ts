@@ -157,6 +157,24 @@ describe("the ready gate asks about a plan's dependencies before a worker starts
     expect(p.ready().ok).toBe(true);
   });
 
+  it("keeps each registry's decision separate at planning and in the manifests", async () => {
+    const p = await planned("- cargo:regex ^1\n- go:github.com/Azure/azure-sdk-for-go/sdk/azcore ^1");
+    const go = "go:github.com/Azure/azure-sdk-for-go/sdk/azcore";
+    const approve = (name: string) => p.ledger.answerQuestion(askAbout(p.ledger, name).id, "Approve", OWNER);
+    approve("regex");
+    expect(p.ready().reason).toContain("--about dependency:cargo:regex");
+    const b = await stream(p.repo, p.ledger, "B1", "b");
+    await b.commit({ "Cargo.toml": '[dependencies]\nregex = "1"', "go.mod": `module example.org/parser\nrequire ${go.slice(3)} v1.0.0` });
+    const done = () => checkMove(p.ctx, p.ledger.getTask("B1")!, "done");
+    expect(done().reason).toContain("--about dependency:cargo:regex");
+    approve("cargo:regex");
+    expect(p.ready().reason).toContain("--about dependency:" + go);
+    expect(done().reason).toContain("--about dependency:" + go);
+    approve(go);
+    expect(p.ready().ok).toBe(true);
+    expect(done().ok).toBe(true);
+  });
+
   it("one parser approval at planning covers Python spellings in the manifest, never a different npm name", async () => {
     const p = await planned("- pypi:Markdown_It.Py >=3");
     expect(p.ready().reason).toContain("--about dependency:pypi:Markdown_It.Py");

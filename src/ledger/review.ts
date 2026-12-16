@@ -1,4 +1,4 @@
-import { confirmedPackage, pyName } from "./dependency-question.js";
+import { confirmedPackage, packageKey } from "./dependency-question.js";
 import { existsSync, readdirSync } from "node:fs";
 import type { GateName } from "./gate-names.js";
 import path from "node:path";
@@ -92,16 +92,14 @@ function attributionFindings(cwd: string, config: OrchidConfig): Finding[] {
  * or that the owner answered. One answer covers the package for the project, whoever asked. The
  * owner's own request the task serves saying "use X" is the answer for that task: no question.
  */
-export function dependencyAnswer(ledger: Ledger, task: Task | Task[]): (name: string, python?: boolean) => DependencyAnswer {
+export function dependencyAnswer(ledger: Ledger, task: Task | Task[]): (name: string) => DependencyAnswer {
   const asked = ledger.listQuestions().filter((x) => confirmedPackage(x) && (x.status === "open" || ownerAnswered(x)));
   const requests = (Array.isArray(task) ? task : [task]).map((t) => ownerRequest(ledger, t.id)?.text);
-  return (pkg, python = pkg.startsWith("pypi:")) => {
-    const name = python ? pyName(pkg.replace(/^pypi:/, "")) : pkg;
+  return (pkg) => {
     if (requests.some((r) => r && /\bno (?:new )?dependencies\b/i.test(r))) return { kind: "forbidden" };
-    // Never let an answer about an npm name also approve a Python package.
-    const key = python ? "pypi:" + name : name;
+    const key = packageKey(pkg);
     const q = consumeAnswer(ledger, asked.filter((x) => confirmedPackage(x) === key).at(-1));
-    if (!q) return requests.some((r) => requestApproves(r, name, python)) ? { kind: "approved" } : { kind: "unasked" };
+    if (!q) return requests.some((r) => requestApproves(r, key)) ? { kind: "approved" } : { kind: "unasked" };
     if (q.status !== "answered") return { kind: "waiting", question: q.id };
     return isYes(q) ? { kind: "approved" } : { kind: "declined", question: q.id };
   };

@@ -1,4 +1,4 @@
-import { dependencyTag, pyName } from "../ledger/dependency-question.js";
+import { dependencyTag, packageKey, pyName } from "../ledger/dependency-question.js";
 import path from "node:path";
 import { baseRefs } from "../git/refs.js";
 import { blobAt, changes, mergeBase } from "../git/gate-read.js";
@@ -144,16 +144,19 @@ const isManifest = (file: string) => /^(package\.json|requirements.*\.txt|pyproj
  */
 export function plannedDependencies(planText: string): string[] {
   const section = /^#{1,3}\s+dependencies\s*$([\s\S]*?)(?=^#{1,3}\s|(?![\s\S]))/im.exec(planText)?.[1] ?? "";
-  const names = [...section.matchAll(/^\s*[-*]\s+`?((?:pypi:)?[A-Za-z0-9@][\w@./-]*)`?/gm)].map((m) => m[1]!);
+  const names = [...section.matchAll(/^\s*[-*]\s+`?((?:(?:pypi|cargo|go):)?[A-Za-z0-9@][\w@./~-]*)`?/gm)].map((m) => m[1]!);
   return [...new Set(names.filter((n) => !/^none$/i.test(n)))];
 }
 
 /** Infer only a direct instruction in the owner's brief. An example or a negation is no yes. */
-export function requestApproves(request: string | undefined, name: string, python = false): boolean {
+export function requestApproves(request: string | undefined, name: string): boolean {
   if (!request || /\b(?:no (?:new )?dependencies|avoid|never|not|without|instead of|don['’]t)\b/i.test(request)) return false;
-  const match = /(?:^|[.!]\s+)(?:please\s+)?use\s+`?([A-Za-z0-9@][\w@./-]*?)`?(?: for [^?.!]+)?(?:[.!]|$)\s*$/i.exec(request.trim());
+  const match = /(?:^|[.!]\s+)(?:please\s+)?use\s+`?((?:(?:pypi|cargo|go):)?[A-Za-z0-9@][\w@./~-]*?)`?(?: for [^?.!]+)?(?:[.!]|$)\s*$/i.exec(request.trim());
   if (!match) return false;
-  return python ? pyName(match[1]!) === pyName(name) : match[1] === name;
+  const requested = match[1]!;
+  if (requested.includes(":")) return packageKey(requested) === name;
+  const bare = name.replace(/^(pypi|cargo|go):/, "");
+  return name.startsWith("pypi:") ? pyName(requested) === bare : requested === bare;
 }
 
 export interface DependencyFinding {
@@ -172,7 +175,7 @@ export type DependencyAnswer = { kind: "approved" } | { kind: "declined" | "wait
  * approved. A manifest git can't read, or one at the head that no longer parses, is a finding too:
  * the gate can't tell, so it says so rather than passing (#307).
  */
-export function dependencyFindings(cwd: string, base: string, answer: (name: string, python?: boolean) => DependencyAnswer, cmd = "orchid"): DependencyFinding[] {
+export function dependencyFindings(cwd: string, base: string, answer: (name: string) => DependencyAnswer, cmd = "orchid"): DependencyFinding[] {
   const from = mergeBase(cwd, baseRefs(base));
   if (!from.ok) return [unreadableFinding("Orchid can't tell which dependencies this branch adds", from)];
   if (!from.out) return [];
@@ -181,7 +184,7 @@ export function dependencyFindings(cwd: string, base: string, answer: (name: str
   return manifestFindings(cwd, from.out, "HEAD", listed.out, answer, cmd);
 }
 
-export function manifestFindings(cwd: string, base: string, commit: string, files: string[], answer: (name: string, python?: boolean) => DependencyAnswer, cmd: string): DependencyFinding[] {
+export function manifestFindings(cwd: string, base: string, commit: string, files: string[], answer: (name: string) => DependencyAnswer, cmd: string): DependencyFinding[] {
   const out: DependencyFinding[] = [];
   for (const file of files.filter(isManifest)) {
     const head = blobAt(cwd, commit, file);
@@ -198,13 +201,14 @@ export function manifestFindings(cwd: string, base: string, commit: string, file
     }
     const before = new Set(was.out.kind === "file" ? manifestNames(file, was.out.text) ?? [] : []);
     const lines = head.out.text.split(LINE_BREAK);
-    const python = /^(?:pyproject\.toml|requirements.*\.txt)$/.test(path.posix.basename(file));
+    const manifest = path.posix.basename(file);
+    const registry = manifest === "package.json" ? "" : manifest === "go.mod" ? "go:" : manifest === "Cargo.toml" ? "cargo:" : "pypi:";
     for (const name of new Set(now)) {
       if (before.has(name)) continue;
-      const said = answer(name, python);
+      const pkg = registry + name;
+      const said = answer(pkg);
       if (said.kind === "approved") continue;
       const line = lines.findIndex((l) => l.toLowerCase().includes(name.toLowerCase())) + 1;
-      const pkg = python ? "pypi:" + name : name;
       const ask =
         `ask the owner once: \`${cmd} question ask "Add the dependency ${pkg}? <version range, licence, maintenance status, what writing it by hand would cost>" ` +
         `--type confirm --about ${dependencyTag(pkg)} --recommend <approve|reject> --why "<one line>"\`, and don't write it by hand to get around this.`;

@@ -40,7 +40,8 @@ The gate blocks by default and checks the proposed commit again before a PR or l
 Start the confirmation with “Add the dependency X?” and follow it with the version, licence,
 maintenance status and cost of writing it by hand. Orchid shows that your answer covers this
 project. For Python use `pypi:markdown-it-py` in the plan, question and `--about dependency:pypi:markdown-it-py`.
-That keeps alternate Python spellings together without changing how npm names compare.
+Use `cargo:regex` for Rust, `go:golang.org/x/text` for a Go module and the bare name for npm.
+That keeps alternate Python spellings together and each registry's approval separate.
 
 The `regression` gate holds a bug's root-cause task until its branch changes a test, and a
 pre-merge finding's fix task until a test its branch changes names it

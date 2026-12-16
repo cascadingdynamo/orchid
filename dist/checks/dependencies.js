@@ -1,4 +1,4 @@
-import { dependencyTag, pyName } from "../ledger/dependency-question.js";
+import { dependencyTag, packageKey, pyName } from "../ledger/dependency-question.js";
 import path from "node:path";
 import { baseRefs } from "../git/refs.js";
 import { blobAt, changes, mergeBase } from "../git/gate-read.js";
@@ -152,17 +152,21 @@ const isManifest = (file) => /^(package\.json|requirements.*\.txt|pyproject\.tom
  */
 export function plannedDependencies(planText) {
     const section = /^#{1,3}\s+dependencies\s*$([\s\S]*?)(?=^#{1,3}\s|(?![\s\S]))/im.exec(planText)?.[1] ?? "";
-    const names = [...section.matchAll(/^\s*[-*]\s+`?((?:pypi:)?[A-Za-z0-9@][\w@./-]*)`?/gm)].map((m) => m[1]);
+    const names = [...section.matchAll(/^\s*[-*]\s+`?((?:(?:pypi|cargo|go):)?[A-Za-z0-9@][\w@./~-]*)`?/gm)].map((m) => m[1]);
     return [...new Set(names.filter((n) => !/^none$/i.test(n)))];
 }
 /** Infer only a direct instruction in the owner's brief. An example or a negation is no yes. */
-export function requestApproves(request, name, python = false) {
+export function requestApproves(request, name) {
     if (!request || /\b(?:no (?:new )?dependencies|avoid|never|not|without|instead of|don['’]t)\b/i.test(request))
         return false;
-    const match = /(?:^|[.!]\s+)(?:please\s+)?use\s+`?([A-Za-z0-9@][\w@./-]*?)`?(?: for [^?.!]+)?(?:[.!]|$)\s*$/i.exec(request.trim());
+    const match = /(?:^|[.!]\s+)(?:please\s+)?use\s+`?((?:(?:pypi|cargo|go):)?[A-Za-z0-9@][\w@./~-]*?)`?(?: for [^?.!]+)?(?:[.!]|$)\s*$/i.exec(request.trim());
     if (!match)
         return false;
-    return python ? pyName(match[1]) === pyName(name) : match[1] === name;
+    const requested = match[1];
+    if (requested.includes(":"))
+        return packageKey(requested) === name;
+    const bare = name.replace(/^(pypi|cargo|go):/, "");
+    return name.startsWith("pypi:") ? pyName(requested) === bare : requested === bare;
 }
 /**
  * Each dependency the branch at `cwd` (its HEAD) adds since it left `base` that the owner hasn't
@@ -198,15 +202,16 @@ export function manifestFindings(cwd, base, commit, files, answer, cmd) {
         }
         const before = new Set(was.out.kind === "file" ? manifestNames(file, was.out.text) ?? [] : []);
         const lines = head.out.text.split(LINE_BREAK);
-        const python = /^(?:pyproject\.toml|requirements.*\.txt)$/.test(path.posix.basename(file));
+        const manifest = path.posix.basename(file);
+        const registry = manifest === "package.json" ? "" : manifest === "go.mod" ? "go:" : manifest === "Cargo.toml" ? "cargo:" : "pypi:";
         for (const name of new Set(now)) {
             if (before.has(name))
                 continue;
-            const said = answer(name, python);
+            const pkg = registry + name;
+            const said = answer(pkg);
             if (said.kind === "approved")
                 continue;
             const line = lines.findIndex((l) => l.toLowerCase().includes(name.toLowerCase())) + 1;
-            const pkg = python ? "pypi:" + name : name;
             const ask = `ask the owner once: \`${cmd} question ask "Add the dependency ${pkg}? <version range, licence, maintenance status, what writing it by hand would cost>" ` +
                 `--type confirm --about ${dependencyTag(pkg)} --recommend <approve|reject> --why "<one line>"\`, and don't write it by hand to get around this.`;
             const fix = said.kind === "forbidden" ? "the owner asked for no dependencies. Remove it." :

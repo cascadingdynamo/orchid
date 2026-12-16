@@ -1,4 +1,4 @@
-import { confirmedPackage, pyName } from "./dependency-question.js";
+import { confirmedPackage, packageKey } from "./dependency-question.js";
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { branchCreditLines, creditFix } from "../attribution/attribution.js";
@@ -73,15 +73,13 @@ function attributionFindings(cwd, config) {
 export function dependencyAnswer(ledger, task) {
     const asked = ledger.listQuestions().filter((x) => confirmedPackage(x) && (x.status === "open" || ownerAnswered(x)));
     const requests = (Array.isArray(task) ? task : [task]).map((t) => ownerRequest(ledger, t.id)?.text);
-    return (pkg, python = pkg.startsWith("pypi:")) => {
-        const name = python ? pyName(pkg.replace(/^pypi:/, "")) : pkg;
+    return (pkg) => {
         if (requests.some((r) => r && /\bno (?:new )?dependencies\b/i.test(r)))
             return { kind: "forbidden" };
-        // Never let an answer about an npm name also approve a Python package.
-        const key = python ? "pypi:" + name : name;
+        const key = packageKey(pkg);
         const q = consumeAnswer(ledger, asked.filter((x) => confirmedPackage(x) === key).at(-1));
         if (!q)
-            return requests.some((r) => requestApproves(r, name, python)) ? { kind: "approved" } : { kind: "unasked" };
+            return requests.some((r) => requestApproves(r, key)) ? { kind: "approved" } : { kind: "unasked" };
         if (q.status !== "answered")
             return { kind: "waiting", question: q.id };
         return isYes(q) ? { kind: "approved" } : { kind: "declined", question: q.id };
