@@ -58,7 +58,7 @@ export interface Arg {
 }
 
 /** Why the walk could not be sure: nesting past the limit, shell it cannot read, or a value it cannot know. */
-export type Unsure = "deep" | "unreadable" | "unknown";
+export type Unsure = "deep" | "unreadable" | "unknown" | "indirect";
 
 /**
  * The home folder `~name` names (#226): `~` and the current user's name are this user's home; on
@@ -280,7 +280,8 @@ export function windowsPath(p: string): string {
 
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "su"]);
 const KEYWORDS = new Set(["{", "!", "if", "then", "else", "elif", "do", "while", "until", "time"]);
-const WRAPPERS = new Set(["command", "exec", "nohup", "builtin", "noglob", "stdbuf", "ionice", "sudo", "doas", "nice", "timeout"]);
+const WRAPPERS = new Set(["command", "exec", "nohup", "builtin", "noglob", "stdbuf", "ionice", "sudo", "doas", "nice", "timeout", "time", "caffeinate", "setsid"]);
+const SHELL_CODE = new Set(["PROMPT_COMMAND", "PS0", "PS1", "PS2", "PS3", "PS4", "BASH_ENV", "ENV"]);
 
 /** Arguments xargs adds from its input: unknown, so a git call under xargs is judged as one with unknown values. */
 const FROM_STDIN: Arg = { text: "<stdin>", dynamic: true };
@@ -525,7 +526,20 @@ function cdOperands(args: Arg[]): Arg[] | undefined {
 }
 
 /** Where the command a plain wrapper (WRAPPERS) runs starts among its words: past its options, and timeout's or nice's number. */
-function wrappedAt(name: string, words: Arg[]): number {
+function wrappedAt(name: string, words: Arg[]): number | undefined {
+  if (name === "exec") return 1 + builtinOptions(words.slice(1).map((x) => x.text), "a").operands;
+  if (name === "time" || name === "caffeinate" || name === "setsid") {
+    // Only peel options with an unambiguous arity. Other time options can write a file.
+    const flags = name === "time" ? /^-[plv]+$/ : name === "setsid" ? /^-[cfw]+$/ : /^-[dimsu]+$/;
+    let i = 1;
+    while (words[i]?.text.startsWith("-")) {
+      const option = words[i++]!.text;
+      if (option === "--") break;
+      if (name === "caffeinate" && /^-[dimsu]*[tw]$/.test(option)) i++;
+      else if (!flags.test(option)) return undefined;
+    }
+    return i;
+  }
   let i = 1;
   while (i < words.length && words[i]!.text.startsWith("-")) i += /^-(n|s|k|u|g|o|e|signal|kill-after)$/.test(words[i]!.text) ? 2 : 1;
   // timeout and nice take a duration or a number before the command.
@@ -617,9 +631,18 @@ function walkCommandIn<T>(cmd: Command, at: Where, w: Walk<T>, depth: number): T
     const found = walkSubstitutions(word, at, w, depth);
     if (found) return found;
   }
-  let words = cmd.words.map(arg).filter((x, i) => x.text !== "}" && !(i === 0 && KEYWORDS.has(x.text)));
+  let words = cmd.words.map(arg).filter((x) => x.text !== "}");
   // `function f { ...`: the commands in the body are the ones that run.
-  while (words.length && (KEYWORDS.has(words[0]!.text) || words[0]!.text === "function")) words = words.slice(words[0]!.text === "function" ? 2 : 1);
+  while (words.length && (KEYWORDS.has(words[0]!.text) || words[0]!.text === "function")) {
+    const keyword = words.shift()!.text;
+    if (keyword === "function") words.shift();
+    // The time keyword can time a builtin in this shell, including cd (#671).
+    if (keyword === "time") {
+      if (words[0]?.text === "-p" && !mayExpand(sourceOf(words[0]))) words.shift();
+      if (words[0]?.text === "--" && !mayExpand(sourceOf(words[0]))) words.shift();
+      if (words[0] && (words[0].dynamic || mayExpand(sourceOf(words[0])) || words[0].text.startsWith("-"))) return w.unsure("indirect");
+    }
+  }
   const local: Where = clone(at);
   // Whether the first word may still be a shell builtin: only as written first, or after
   // `command`/`builtin`. After any other wrapper (`env cd`, `sudo cd`) it is a program.
@@ -637,6 +660,7 @@ function walkCommandIn<T>(cmd: Command, at: Where, w: Walk<T>, depth: number): T
         names.push(name);
       }
     }
+    if (names.some((name) => SHELL_CODE.has(name))) return w.unsure("indirect");
     // A bare assignment (`PATH=x; git ...`) sets the shell's own variable: an exported one (PATH,
     // HOME) reaches every command after it, so later commands see it as theirs (#164 review).
     if (!words.length) {
@@ -665,11 +689,29 @@ function walkCommandIn<T>(cmd: Command, at: Where, w: Walk<T>, depth: number): T
     }
     if (builtin && moveDir(words[0]!.text, words.slice(1), at)) break;
     builtin &&= words[0]!.text === "command" || words[0]!.text === "builtin";
+    // A command stored for later or supplied by the shell at run time (#682).
+    // script takes different operands on BSD and Linux. coproc can name a compound command.
+    if (name === "script" || name === "coproc") return w.unsure("indirect");
+    if (name === "bind" || name === "complete") {
+      if (words.slice(1).some((x) => x.dynamic || mayExpand(sourceOf(x)) || (name === "bind" ? /^-[^-]*x/ : /^-[^-]*C/).test(x.text))) return w.unsure("indirect");
+    }
+    if (DECLARES.has(name) && assignedVariables(words.map((x) => x.text), words.map((x) => x.dynamic)).some((n) => SHELL_CODE.has(n))) return w.unsure("indirect");
+    if (name === "trap") {
+      const action = words[words[1]?.text === "--" && !mayExpand(sourceOf(words[1])) ? 2 : 1];
+      if (!action) break;
+      if (action.dynamic || mayExpand(sourceOf(action))) return w.unsure("indirect");
+      if (["-", "", "-p", "-l"].includes(action.text)) break;
+      // Read the action from here as for eval. Subsequent commands cannot rely on the current folder.
+      at.dir = UNKNOWN;
+      return script([action], local, w, depth);
+    }
     // A wrapper's own options decide which word is the command it runs, and a shell's which is its
     // script (round 11): a word bash may still rewrite there (`timeout -* git push`, `sh -* x`) leaves
     // the command unknown, so the text checks below read only words bash leaves as written.
     // A plain wrapper's words after the command it runs are that command's own, judged on the next turn (#617: `timeout 60 node "$f"`).
-    const own = WRAPPERS.has(name) ? wrappedAt(name, words) + 1 : words.length;
+    const wrapped = WRAPPERS.has(name) ? wrappedAt(name, words) : words.length;
+    if (wrapped === undefined) return w.unsure("indirect");
+    const own = wrapped + 1;
     if ((name === "env" || name === "xargs" || name === "flock" || name === "watch" || WRAPPERS.has(name) || SHELLS.has(name)) && words.slice(1, own).some((x) => x.dynamic || mayExpand(sourceOf(x)))) {
       return w.unsure("unknown");
     }
@@ -713,7 +755,7 @@ function walkCommandIn<T>(cmd: Command, at: Where, w: Walk<T>, depth: number): T
       return script(words.slice(i), local, w, depth);
     }
     if (WRAPPERS.has(name)) {
-      words = words.slice(wrappedAt(name, words));
+      words = words.slice(wrapped);
       continue;
     }
     // eval and source run commands in this shell that may move it (`eval cd src`, a sourced file):

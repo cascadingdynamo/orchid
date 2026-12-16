@@ -162,6 +162,11 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   },
   { file: "supervisor/permissions.ts", holds: 'if (w.startsWith("--"))', why: "as above" },
   // The walk: places and wrappers.
+  ...['const flags = name === "time" ?', 'while (words[i]?.text.startsWith("-"))', 'if (option === "--") break;', 'name === "caffeinate" && /^-[dimsu]'].map((holds) => ({
+    file: "shell/walk.ts",
+    holds,
+    why: "wrappedAt only proposes a command index. walkCommandIn checks every word through that index for expansions before using it.",
+  })),
   { file: "shell/walk.ts", holds: "if (!/^-./.test(t)) break;", why: "cdOperands: an operand bash may rewrite is placed UNKNOWN by literalPlace, and an option word with an expansion fails /^-[LPe@]+$/" },
   { file: "shell/walk.ts", holds: "if (!/^-[LPe@]+$/.test(t)) return undefined;", why: "as above" },
   { file: "shell/walk.ts", holds: 'const plain = rest.filter((a) => !a.text.startsWith("-")', why: "pushd: a plain operand bash may rewrite is placed UNKNOWN by literalPlace; anything else makes the place UNKNOWN" },

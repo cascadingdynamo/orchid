@@ -992,6 +992,7 @@ export const unreadableLine = (detail: string) => `Orchid could not read it (${d
 
 /** What the walk could not read, for unreadableLine. */
 const UNSURE: Record<Unsure, string> = {
+  indirect: "a shell setting or wrapper that can run another command",
   unreadable: "a substitution in it",
   deep: "commands nested too deep",
   unknown: "a script or command whose words are only known when it runs",
