@@ -121,6 +121,7 @@ import { ALL, describeStreamModes, effectiveMode, RANK, setStreamMode, setTaskMo
 import { pluginHookDuplicate } from "../plugin/plugin.js";
 import { installedVersion, installKind, orchidRoot, RESTART_CODE } from "../update/update.js";
 import { LINE_BREAK, readText, rewriteText } from "../text/lines.js";
+import { refusalText } from "../text/refusal.js";
 import { spawnProblem } from "../supervisor/spawn.js";
 import { refuseWorker, WorkerRefused } from "../supervisor/workers.js";
 import { ownerStateOutside } from "../owner/snapshot.js";
@@ -619,7 +620,7 @@ export async function runCli(argv, deps) {
         const problem = spawnProblem({ project: p, config }, id, caller.kind === "owner" ? "cli" : "agent", "agent start", opts.type);
         if (problem) {
             refuseWorker(p.ledger, { agent: id, type: opts.type }, problem);
-            deps.err(`Refused: ${problem}`);
+            deps.err(refusalText(problem));
             taskExit = 1;
             return;
         }
@@ -634,7 +635,7 @@ export async function runCli(argv, deps) {
             if (taskBefore && p.ledger.getTask(taskBefore.id)?.status !== taskBefore.status)
                 p.ledger.updateTask(taskBefore.id, { status: taskBefore.status });
             // A refusal says why; anything else (a stop midway, a socket that would not serve) did not start it.
-            deps.err(`${err instanceof WorkerRefused ? "Refused" : "Not started"}: ${err.message}`);
+            deps.err(err instanceof WorkerRefused ? refusalText(err.message) : `Not started: ${err.message}`);
             taskExit = 1;
         }
     });

@@ -1,6 +1,7 @@
 import type { Ledger, Task } from "../ledger/ledger.js";
 import { servesOf } from "../direction/record.js";
 import { cantReproduce, isBugTask, reproduction } from "../streams/verify.js";
+import { refusalText } from "../text/refusal.js";
 import { hoursAt, hoursConfig, whenText, type WorkingHours } from "./hours.js";
 
 /**
@@ -210,9 +211,9 @@ export function roadmapDoneBrief(cmd = "orchid", discord?: boolean): string {
 
 /** Why a development move is refused in Idle, and what to do instead. `idle` names the variant, so each says when work starts again. */
 export function idleRefusal(what: string, cmd = "orchid", roadmapDone = false, until?: string): string {
-  if (roadmapDone) return `Refused: Orchid is in Maintenance (the roadmap is done), so ${what} waits. Only reproduced bug and security fixes run until a new ROADMAP task is merged or ${idleLiftText(undefined, cmd)}. File it with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for the owner.`;
-  if (until) return `Refused: Orchid is idle outside working hours, so ${what} waits until working hours start at ${until}, or ${idleLiftText(undefined, cmd)}. File what the owner asks for with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for later.`;
-  return `Refused: Orchid is idle, so ${what} waits until ${idleLiftText(undefined, cmd)}. File what the owner asks for with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for later.`;
+  if (roadmapDone) return refusalText(`Orchid is in Maintenance (the roadmap is done), so ${what} waits. Only reproduced bug and security fixes run until a new ROADMAP task is merged or ${idleLiftText(undefined, cmd)}. File it with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for the owner.`);
+  if (until) return refusalText(`Orchid is idle outside working hours, so ${what} waits until working hours start at ${until}, or ${idleLiftText(undefined, cmd)}. File what the owner asks for with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for later.`);
+  return refusalText(`Orchid is idle, so ${what} waits until ${idleLiftText(undefined, cmd)}. File what the owner asks for with \`${cmd} task add <id> "<title>"\`; it goes to the inbox for later.`);
 }
 
 /** The `idle` section of orchid.config.json. */
