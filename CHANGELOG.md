@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.6.4 - 2026-12-17
+
+### Changed
+
+- Run one supervisor per project. A second `orchid supervise` now stops and explains which supervisor already has the project. (#274)
+- Check tasks already in progress. Orchid now counts “Done when” items that begin with inline code. If it can’t read a plan’s checklist, it asks for a fix before the task becomes ready. (#639)
+- By default, Orchid waits for approval of new libraries listed under `## Dependencies`. One answer covers that package across the project. A direct instruction such as “Use X” can count as approval. Orchid checks supported npm, Python, Cargo and Go manifests again before landing. (#641)
+- Once you give a reason for accepting a warning on a particular line, later tasks in that stream won’t repeat it for the same rule, file and unchanged code. (#636)
+
+### Added
+
+- The supervisor shows when work needs your answer. If Idle is on, the resume message tells you how to turn it off. (#539, #538, #541)
+- The Discord board and `/orchid status` show when each worker started its current activity or was last active. Worker starts now produce one notice. Repeating an identical verification report no longer counts as another failure. (#635)
+
+### Fixed
+
+- Orchid follows mixed quoting in write paths and lets workers restore backups from their temporary folder. It still asks before overwriting uncommitted work. If it can’t follow a path, it explains what to spell out. (#634)
+- Orchid checks commands inside timing wrappers and literal trap actions. It tracks folder changes under `time -p` and refuses shell settings that would run commands it can’t check. (#671, #682)
+- Long filenames and link errors no longer interrupt the permission check. If Orchid can’t finish the check, it refuses the request. (#678)
+- Setup completes the local steps it can before asking you to sign in. JavaScript-only projects no longer get a TypeScript plugin request just because they have a package manifest. Plugin instructions include the marketplace step. (#556, #567, #566)
+- After a crash, the next start reconciles worker records and checks for surviving session processes. On macOS, Orchid also looks for commands left behind in worker folders and holds a folder if it can’t safely clear it. (#274, #661, #685)
+- If Orchid restores protected settings while running, it turns on Idle. One notice names the settings and explains how to edit `orchid.config.json` while stopped and resume work. (#563)
+- Orchid masks common credentials in command previews, alerts, approval questions, run events and GitHub landing comments. (#508)
+- Startup and background forge calls have deadlines. If publication times out, check the releases page before creating another release. (#526, #686)
+- Task completion reuses Git reads within one decision. On macOS, an unchanged snapshot index no longer triggers repeated rebuilds. (#662, #667)
+- On large context windows, Orchid waits until at least 150,000 tokens before clearing at a task boundary when the configured threshold allows it. (#637)
+- Orchid records its own self-check for tasks that merge main. `orchid next` can queue fixes to the same source file on one stream so they land together. (#638)
+- `orchid agent start` prints “Refused” just once when Idle or the worker pool blocks a start. Goal questions no longer double their punctuation. (#334, #543)
+- A package installed inside another repository now reports only its own version. An Orchid checkout still shows its commit. (#677)
+
+### Known issues
+
+- Keep secrets out of command lines. Exact run commands remain in the local ledger for evidence matching. Masking does not rewrite old records or cover every credential format.
+- On macOS, a detached manual job in a worker folder during the same session may be mistaken for worker activity. Run manual background work in a separate folder.
+- Dependency checks cover common TOML declarations. Vendored code and unsupported manifests still need manual review.
+
 ## 0.6.3 - 2026-12-12
 
 ### Changed
