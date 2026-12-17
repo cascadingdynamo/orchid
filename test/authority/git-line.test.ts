@@ -155,7 +155,7 @@ describe("a line that runs git takes only literal words and plain commands (#164
     expect(sh("worker", 'git() { ./evil "$@"; }; git status')).toMatch(/cannot read all of this line .*can't tell whether it runs git/);
     // git only as an argument, or one command on its own: say why git counts.
     expect(sh("worker", "strace -f git status")).toMatch(/^`strace` with a `git` argument can't be checked/);
-    expect(sh("worker", "setsid git -c core.pager=./evil log")).toMatch(/^`setsid` with a `git` argument can't be checked/);
+    expect(sh("worker", "setsid git -c core.pager=./evil log")).toMatch(/`setsid` runs git here.*Run git directly.*core.pager/);
     expect(sh("worker", "xargs git add")).toMatch(/^`xargs` runs git here.*Run git directly/);
     expect(sh("worker", "[[ n -eq 0 ]] && git status")).toMatch(/plain numbers/);
   });

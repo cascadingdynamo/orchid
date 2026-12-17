@@ -1039,6 +1039,7 @@ const WRITE_OPS = new Set([">", ">>", ">|", "&>", "&>>"]);
 export const unreadableLine = (detail) => `Orchid could not read it (${detail}). Write it as plain commands joined by &&.`;
 /** What the walk could not read, for unreadableLine. */
 const UNSURE = {
+    indirect: "a shell setting or wrapper that can run another command",
     unreadable: "a substitution in it",
     deep: "commands nested too deep",
     unknown: "a script or command whose words are only known when it runs",
