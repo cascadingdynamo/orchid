@@ -56,7 +56,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["authority/git-line.ts", "if (CHANGES_SHELL.has(name) ||"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "a word that expands never matches the plain text asked for, and falls to the refusal" })),
   { file: "supervisor/permissions.ts", holds: "for (const w of writes) if (!w.made && !w.unplaced && local(", why: "skips a word on another host (remote.ts localPathWords); one bash makes is the OS sandbox's" },
-  { file: "authority/bash.ts", holds: "lstatSync(path.resolve(dir, w),", why: "finds a name written on the line; one bash makes is the OS sandbox's" },
+  { file: "authority/bash.ts", holds: "mayBeLink(path.resolve(dir, w))", why: "finds a name written on the line; one bash makes is the OS sandbox's" },
   ...([
     'while (i < words.length && !dynamic[i] && words[i]!.startsWith("-")',
     'if (/^-[a-zA-Z]*c|^--/.test(words[i]!)',

@@ -10,7 +10,7 @@ import { UNKNOWN, walkCommands } from "../shell/walk.js";
 import { namedCauses } from "../shell/advice.js";
 import { holdsNoWork, inSessionTmp, lineTargets, writeTarget } from "../shell/write-target.js";
 import { gitSubcommand, parseGitArgs } from "./git-args.js";
-import { tryReal } from "./real-path.js";
+import { checkedDecision, tryReal } from "./real-path.js";
 import { LINE_BREAK } from "../text/lines.js";
 import { localPathWords } from "./remote.js";
 /** What a destructive command does, as the owner's question says it (src/authority/approval.ts): one wording for every caller. */
@@ -423,6 +423,9 @@ function gitVerdicts(all, dir0, scope, sourceOf) {
  * (tracked files of the main checkout), or undefined when it loses nothing.
  */
 export function destructiveCommand(command, scope) {
+    return checkedDecision(() => destructiveDecision(command, scope), refuse);
+}
+function destructiveDecision(command, scope) {
     const start = scope.cwd ?? scope.worktree ?? scope.root;
     const found = [];
     let moved = false;

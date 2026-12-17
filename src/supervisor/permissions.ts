@@ -1,6 +1,6 @@
 import { redactSecrets } from "../ledger/redact.js";
 import { existsSync } from "node:fs";
-import { linksUnder, linkText, oneLook, PROCESS_WHY, processPath, spellings, standardStream, tryReal, within } from "../authority/real-path.js";
+import { checkedDecision, linksUnder, linkText, PROCESS_WHY, processPath, spellings, standardStream, tryReal, within } from "../authority/real-path.js";
 import { foundFolderWord, handed, programWrites, runnerCommands, sedReads, type Written } from "../authority/writes.js";
 import { globBase, LineDisk, STEADY, type DiskView } from "../authority/line-disk.js";
 import { agentCacheDir, agentReach, expandHome, projectWritable, READ_TOOLS, readToolProcessProblem } from "../authority/sandbox.js";
@@ -173,6 +173,10 @@ function commandProblem(words: string[], piped: boolean, scope: BashScope, sourc
  * `cd` moves where later relative redirects land. Shell Orchid cannot read fails closed.
  */
 export function judgeBash(command: string, scope: BashScope, worker = true): BashVerdict {
+  return checkedDecision<BashVerdict>(() => checkBashLine(command, scope, worker), problem => ({ ok: false, problem }));
+}
+
+function checkBashLine(command: string, scope: BashScope, worker: boolean): BashVerdict {
   const parsed = parseShell(command);
   if (!parsed.ok) return { ok: false, problem: PARSE_PROBLEM.syntax(parsed.error) };
   const s = parsed.script;
@@ -1134,7 +1138,7 @@ const overReason = (shown: string, kind: "glob" | "braces", what = readable(show
 
 export function decidePermission(tool: string, input: Record<string, unknown>, context: PermissionContext, config: OrchidConfig): PermissionDecision {
   // One look at the disk for the whole decision (real-path.ts oneLook, #442).
-  return oneLook(() => decision(tool, input, context, config));
+  return checkedDecision<PermissionDecision>(() => decision(tool, input, context, config), reason => ({ allow: false, reason }));
 }
 
 function decision(tool: string, input: Record<string, unknown>, context: PermissionContext, config: OrchidConfig): PermissionDecision {

@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { shellAuthorityProblem, worktreesRoot, type WorkState } from "../../src/authority/index.js";
+import { destructiveCommand, shellAuthorityProblem, worktreesRoot, type WorkState } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { decidePermission } from "../../src/supervisor/permissions.js";
 import { workerTmpDir } from "../../src/authority/worker-tmp.js";
@@ -54,6 +54,43 @@ function setup() {
 }
 
 const dirty: WorkState = { ...clean, changed: [{ path: "src/pkg/parse.py", status: "M" }, { path: "a.ts", status: "M" }] };
+
+it("filesystem errors on command words return a decision from every checker (#678)", () => {
+  const { root, place, tmp, hook, restricted } = setup();
+  const scope = { root, worktree: place, cwd: place, sandboxed: true };
+  const legal = "x".repeat(120);
+  writeFileSync(path.join(place, legal), "hello");
+  const words = [legal, "a.ts/x", ...[300, 1100, 5000].map(n => "x".repeat(n))];
+  const loop = path.join(place, "loop");
+  symlinkSync(loop, loop, process.platform === "win32" ? "junction" : "dir");
+  words.push("loop/x");
+  for (const word of words) {
+    for (const command of [`cat ${word}`, `echo "${word}" > notes.md`, `cp a.ts ${word}`]) {
+      const answers = [hook(command), shellAuthorityProblem(command, { kind: "worker", ...scope }), restricted(command)];
+      const loss = destructiveCommand(command, { ...scope, base: "main", state: clean });
+      for (const state of [clean, dirty]) {
+        const d = decidePermission("Bash", { command }, { ...scope, agentId: "w", state, tmp }, DEFAULT_CONFIG);
+        expect(typeof d.allow).toBe("boolean");
+        answers.push(d.allow ? undefined : d.reason);
+      }
+      for (const reason of answers) if (reason !== undefined) expect(reason).toMatch(/\S/);
+      if (word === legal && command.startsWith("cat ")) {
+        expect(loss).toBeUndefined();
+        expect(answers).toEqual(Array(5).fill(undefined));
+      }
+    }
+  }
+});
+
+it("a failed disk check refuses the request without echoing the failed path (#678)", () => {
+  const { root } = setup();
+  const state = { ...clean, tracked: () => { throw Object.assign(new Error("unreadable-private-path"), { code: "EACCES" }); } };
+  const command = "cp README.md a.ts";
+  const d = destructiveCommand(command, { root, base: "main", state });
+  expect(d).toMatchObject({ class: "never", problem: expect.stringContaining("could not finish checking") });
+  expect(JSON.stringify(d)).not.toContain("unreadable-private-path");
+  expect(destructiveCommand(command, { root, base: "main", state: clean })).toBeUndefined();
+});
 
 describe("one write-target reader (#634)", () => {
   it.skipIf(process.platform === "win32")("Perl advice keeps relative, absolute and home-based script paths pointing at the same file", () => {

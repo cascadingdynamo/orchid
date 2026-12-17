@@ -1,5 +1,5 @@
 import { commandPreview } from "../ledger/redact.js";
-import { existsSync, statSync, lstatSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
 import { asFileAdvice, braceWords, globEscape, globUnescape, hasGlob, LIT, mayExpand, mayExpandPastTilde, mayStartWith, meetName, textSource, unmarked } from "../shell/glob.js";
@@ -15,7 +15,7 @@ import { discoveredRepoProblem, namedRepoProblem, ownGitPlaces, PLANTED_ADVICE }
 import { protectedNames, protectedTopFiles, SETTINGS_NAME, shellWriteProblem } from "./paths.js";
 import { ownerDirection } from "./owner-files.js";
 import { LineDisk, STEADY } from "./line-disk.js";
-import { oneLook, pathKey, PROCESS_WHY, processPath, real, tryReal, UnresolvablePath } from "./real-path.js";
+import { checkedDecision, mayBeLink, pathKey, PROCESS_WHY, processPath, real, tryReal, UnresolvablePath } from "./real-path.js";
 import { localPathWords } from "./remote.js";
 import { programHardLinks, programWrites, WRITER_NAMES } from "./writes.js";
 /**
@@ -1064,7 +1064,7 @@ export function shellAuthorityProblem(command, scope) {
 }
 /** Every reason an agent may not run `command` (#598): one refusal names them all. */
 export function shellAuthorityProblems(command, scope) {
-    return oneLook(() => shellDecision(command, scope));
+    return checkedDecision(() => shellDecision(command, scope), reason => [reason]);
 }
 /** Several refusals as one, numbered, so the agent fixes them all at once. */
 export function everyProblem(problems) {
@@ -1078,7 +1078,7 @@ function namesProtected(command, scope) {
 }
 /** Whether a word of `command` is `ln` or rsync (which makes links), or a link on disk. */
 function namesLink(command, dir) {
-    return command.split(/[\s;&|()<>'"]+/).some((w) => /^(ln|rsync)$/.test(w) || (dir !== UNKNOWN && w !== "" && lstatSync(path.resolve(dir, w), { throwIfNoEntry: false })?.isSymbolicLink()));
+    return command.split(/[\s;&|()<>'"]+/).some((w) => /^(ln|rsync)$/.test(w) || (dir !== UNKNOWN && w !== "" && mayBeLink(path.resolve(dir, w))));
 }
 /**
  * A word a command writes, its variables read by the one write-target reader (#634): where the reader
