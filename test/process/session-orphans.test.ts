@@ -184,6 +184,25 @@ describe("a dead daemon's session processes (#661)", () => {
     }
   });
 
+  it("guard: jobs outside every worker window cannot spoil the macOS folder lookup (#685)", () => {
+    const from = Date.UTC(2026, 11, 16);
+    const place = path.resolve("work", "project");
+    const windows = [{ place, from, until: from + 3000 }, { place: place + "-other", from: from + 6000, until: from + 9000 }];
+    const rows: ProcRow[] = [-1, 1, 3, 4, 7, 10, NaN].map((seconds, i) => ({
+      pid: 10 + i, ppid: 1, uid: process.getuid?.(), tty: "??", args: [],
+      start: "darwin:" + new Date(from + seconds * 1000).toUTCString(),
+    }));
+    const result = macOrphans(rows, windows, (pids) => {
+      // lsof can fail the whole batch if even one unrelated job has exited since ps.
+      expect(pids).toEqual([11, 12, 14, 16]);
+      return new Map(pids.map((pid) => [pid, { cwd: place, command: "sh" }]));
+    });
+    // 14 only overlaps the other place. The boundary and unknown start hold without signalling.
+    expect(result.roots.map((r) => r.pid)).toEqual([11]);
+    expect(result.matches.map((h) => h.process!.pid)).toEqual([11, 12, 16]);
+    expect(() => macOrphans(rows, windows, () => { throw new Error("lookup failed"); })).toThrow("lookup failed");
+  });
+
   it("limits the macOS folder match to launchd jobs in the worker window, excluding terminals and multiplexers", () => {
     const from = Date.UTC(2026, 11, 16);
     const place = path.resolve("work", "project");
