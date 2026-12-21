@@ -31,6 +31,9 @@ describe("one brief, reviewed by the owner (#491)", () => {
   });
 
   it("keeps nested headings under exclusions and returns to requirements at a sibling", () => {
+    expect(briefDrafts("Purpose: Chat\n**Out of scope:** Uploads\n## Requirements\nText messages")).toEqual({
+      purpose: "Chat", release: "Text messages", "out-of-scope": "Uploads",
+    });
     const excluded = "### Services\n- Cloud uploads\n### Requirements\n- Account login";
     expect(briefDrafts("## Purpose\nKeep in touch\n## Requirements\nSend messages\n## Out of scope\n" + excluded + "\n## Storage\nLocal files")).toEqual({
       purpose: "Keep in touch", release: "Send messages\n## Storage\nLocal files", "out-of-scope": excluded,
