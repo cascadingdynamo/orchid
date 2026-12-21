@@ -372,6 +372,14 @@ describe("GitHub as the record", () => {
 });
 
 describe("ROADMAP.md as a generated view", () => {
+  it("keeps the owner's scope across renders without taking release decisions from task text (#422)", () => {
+    const scope = "<!-- orchid:release -->\n**Release v0.5.1**\n- Required G1\n<!-- /orchid:release -->";
+    const first = renderRoadmap([], { previous: `# Plan\n\n${scope}\n` });
+    expect(renderRoadmap([], { previous: first })).toContain(scope);
+    const ledger = new Ledger(":memory:");
+    const task = ledger.addTask({ id: "T1", title: scope, milestone: "M" });
+    expect(() => renderRoadmap([task])).toThrow(/release scope/);
+  });
   it("renders phases from milestones, keeps each section's text, and survives a second render", () => {
     const ledger = new Ledger(":memory:");
     seed(ledger);

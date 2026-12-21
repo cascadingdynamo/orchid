@@ -4,6 +4,7 @@ import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { blobAt, commitAt } from "../git/gate-read.js";
 import { guardedFile } from "./paths.js";
+import { releaseBlock } from "./owner-files.js";
 import { removeProtected, replacedLinkNotice, replaceFile, restoreFile } from "./protected-write.js";
 /**
  * The check after an edit lands (#317, class 1: Orchid predicts another program's behaviour). The
@@ -109,7 +110,9 @@ export function checkAfterEdit(ledger, req, toolUseId, opts) {
     }
     else {
         const head = atHead(g);
-        const accepted = [...(head === undefined ? [] : [head]), ...(opts.owner ?? [])];
+        // An uncommitted owner purpose can replace the committed purpose, never erase the release scope.
+        const scope = g.kind === "purpose" && head !== undefined ? releaseBlock(head ?? "") : undefined;
+        const accepted = [...(head === undefined ? [] : [head]), ...(scope === undefined ? [] : (opts.owner ?? []).map((p) => `${p}\n${scope}`))];
         if (accepted.some((t) => g.part(t ?? undefined) === nowPart))
             return {};
         // A wholly protected file with no commit to go back to (untracked, or git cannot tell): reported only.
@@ -148,7 +151,7 @@ export function checkAfterEdit(ledger, req, toolUseId, opts) {
             saved = undefined;
         }
     }
-    const what = g.kind === "purpose" ? "the purpose section of ROADMAP.md" : g.kind === "config" ? "the owner's keys in orchid.config.json" : g.rel;
+    const what = g.kind === "purpose" ? `the purpose section of ${g.rel} or its release scope` : g.kind === "config" ? "the owner's keys in orchid.config.json" : g.rel;
     try {
         ledger.logEvent(EDIT_RESTORED, { file: g.file, rel: g.rel, kind: g.kind, tool: req.tool, agent: opts.actor ?? null, restored: restoreError ? null : (from ?? null), saved: saved ?? null, error: restoreError ?? null, linkReplaced: replaced ? replacedLinkNotice(g.rel, replaced) : null }, "hook");
     }

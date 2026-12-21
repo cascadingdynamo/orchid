@@ -115,6 +115,26 @@ describe("a configured roadmap is protected wherever Orchid reads it from (#343)
     expect(editProblem({ kind: "orchestrator", tool: "Edit", input: { file_path: path.join(root, "docs/ROADMAP.md"), old_string: "## M1", new_string: "## M1\n### Parser" }, root })).toBeUndefined();
   });
 
+  it("protects release decisions at edit, after edit and landing without freezing the work list (#422)", () => {
+    const rel = "docs/PLAN.md";
+    const root = project(rel);
+    const owner = ownerDirection(root);
+    const before = "<!-- orchid:release -->\n**Release v0.5.1**\n- Required G1\n<!-- /orchid:release -->\n## Parser\n";
+    const file = path.join(root, rel);
+    writeFileSync(file, before.replaceAll("\n", "\r\n"));
+    for (const kind of ["worker", "orchestrator"] as const) {
+      const check = (content: string) => {
+        const req = { kind, root, worktree: kind === "worker" ? root : undefined, tool: "Write", input: { file_path: file, content } };
+        const guard = guardedFile(req)!;
+        return [!!editProblem(req), guard.part(before) !== guard.part(content), !!protectedChange(rel, before, content, owner)];
+      };
+      expect(check(before.replace("Parser", "Renderer"))).toEqual([false, false, false]);
+      for (const change of ["", before + before, before.replace("Required G1", "Withdrawn G1 — later")]) {
+        expect(check(change)).toEqual([true, true, true]);
+      }
+    }
+  });
+
   it("makes the roadmap key the owner's: moving it would move what is protected", () => {
     expect(OWNER_CONFIG_KEYS).toContain("roadmap");
   });

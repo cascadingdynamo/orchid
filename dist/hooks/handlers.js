@@ -502,7 +502,7 @@ export function postToolUseAll(payload, ctx) {
         }
         catch (err) {
             // A check that fails is never a pass: the agent is told to put the file back.
-            after = { message: `Orchid could not check this ${payload.tool_name} after it landed (${err.message}). If it touched a file only the owner changes (the purpose in ROADMAP.md, the owner's keys in orchid.config.json, a protected file), put that part back as it was.` };
+            after = { message: `Orchid could not check this ${payload.tool_name} after it landed (${err.message}). If it touched a file only the owner changes (the roadmap's purpose or release scope, the owner's keys in orchid.config.json, a protected file), put that part back as it was.` };
         }
         if (after.message)
             return { exitCode: 0, stdout: json({ decision: "block", reason: after.message, hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: after.message } }) };
