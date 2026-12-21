@@ -500,7 +500,7 @@ What happens depends on the files:
 | Anything outside the agent's worktree, the worktree itself, the project, or `.git` | Never |
 
 For redirects, deletes and plain copies, a sandboxed worker can name the folder with a variable
-set once earlier on the line to `$TMPDIR/...` or `$(mktemp -d)`. For example, `d=$(mktemp -d); cp README.md "$d/"`
+set once earlier on the line to `$TMPDIR/...` or `$(mktemp -d)`. For example, `d=$(mktemp -d) && cp README.md "$d/"`
 copies the file into a fresh folder. The path must stay known. Orchid checks for changes to
 `TMPDIR` or `PATH`, a different definition of `mktemp`, links the line may make or move, and
 another assignment to the variable, including through arithmetic. If the line continues after
