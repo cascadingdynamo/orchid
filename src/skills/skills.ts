@@ -1,9 +1,9 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
-import os from "node:os";
+import { claudeConfigDir } from "../setup/user-paths.js";
 import path from "node:path";
 import { LINE_BREAK, readText } from "../text/lines.js";
-import { pluginInstallCommands, visibleText } from "../plugin/plugin.js";
+import { ORCHID_PLUGIN, pluginInstallCommands, visibleText } from "../plugin/plugin.js";
 import { samePlace } from "../authority/real-path.js";
 import { orchidRoot } from "../update/update.js";
 
@@ -155,7 +155,7 @@ function readJson(file: string): Record<string, unknown> | undefined {
  * shape has changed between Claude Code releases, so both a list and a single entry per plugin
  * are read, and a missing file means none.
  */
-export function installedPlugins(home: string, claudeDir = path.join(home, ".claude")): Map<string, string> {
+export function installedPlugins(home: string | undefined, claudeDir = claudeConfigDir(process.env, home)): Map<string, string> {
   const out = new Map<string, string>();
   const file = path.join(claudeDir, "plugins", "installed_plugins.json");
   const data = readJson(file);
@@ -173,11 +173,11 @@ export function installedPlugins(home: string, claudeDir = path.join(home, ".cla
  * Every folder an enabled plugin is installed in (each version and scope installed_plugins.json
  * lists), for the sandbox to show them to commands (#264). A disabled plugin's folders are left out.
  */
-export function enabledPluginDirs(root: string, home: string): string[] {
-  const data = readJson(path.join(home, ".claude", "plugins", "installed_plugins.json"));
+export function enabledPluginDirs(root: string, home: string, claudeDir = claudeConfigDir(process.env, home)): string[] {
+  const data = readJson(path.join(claudeDir, "plugins", "installed_plugins.json"));
   const plugins = (data?.plugins ?? {}) as Record<string, unknown>;
   const out: string[] = [];
-  for (const [id, scopes] of enabledIn(root, home)) {
+  for (const [id, scopes] of enabledIn(root, claudeDir)) {
     if (!scopes.length) continue;
     const value = plugins[id];
     const entries = (Array.isArray(value) ? value : [value]) as ({ installPath?: unknown } | undefined)[];
@@ -222,7 +222,7 @@ function orchidMarketplace(root: string): string | undefined {
   }
 }
 
-function enabledIn(root: string, home: string, claudeDir = path.join(home, ".claude")): Map<string, string[]> {
+function enabledIn(root: string, claudeDir: string): Map<string, string[]> {
   const out = new Map<string, string[]>();
   const sources = settingsFiles(root, claudeDir);
   for (const [scope, file] of sources) {
@@ -237,10 +237,9 @@ function enabledIn(root: string, home: string, claudeDir = path.join(home, ".cla
 }
 
 export function listSkills(options: SkillsOptions): SkillsReport {
-  const home = options.home ?? os.homedir();
-  const claudeDir = options.env?.CLAUDE_CONFIG_DIR ? path.resolve(options.env.CLAUDE_CONFIG_DIR) : path.join(home, ".claude");
-  const installed = installedPlugins(home, claudeDir);
-  const enabled = enabledIn(options.root, home, claudeDir);
+  const claudeDir = claudeConfigDir(options.env, options.home);
+  const installed = installedPlugins(options.home, claudeDir);
+  const enabled = enabledIn(options.root, claudeDir);
   const required = options.required ?? [];
   const off = skillsOff(options.root, claudeDir);
 
@@ -352,8 +351,8 @@ function fromSession(disk: SkillsReport, loaded: SessionLoaded, required: string
 export const SOURCE_LABEL: Record<SkillSource, string> = {
   orchid: "Orchid (bundled)",
   project: "Project (.claude/skills)",
-  user: "User (~/.claude/skills)",
-  plugin: "Plugins",
+  user: "Your skills",
+  plugin: "Skills from plugins",
   other: "Other (Claude Code's own, or a source Orchid does not read)",
 };
 
@@ -385,6 +384,9 @@ export function formatSkills(report: SkillsReport): string {
   for (const p of report.plugins) {
     const state = p.loaded ? "loaded" : p.enabled ? (p.installed ? (p.loaded === false ? "enabled, not loaded" : "enabled") : "enabled, not installed") : p.installed ? "installed, off" : "not installed";
     lines.push(`  ${visibleText(p.id)}: ${state}${p.required ? " (required)" : ""}`);
+  }
+  if (report.plugins.some((p) => p.id === ORCHID_PLUGIN && p.enabled && !p.installed && !p.loaded) && !report.missing.includes(ORCHID_PLUGIN)) {
+    lines.push("", "To install Orchid's plugin for this project, run these in order:", ...pluginInstallCommands([ORCHID_PLUGIN], report.orchidMarketplace).map((c) => `  ${c}`));
   }
   if (report.missing.length) {
     lines.push("", `Missing required plugins: ${report.missing.map(visibleText).join(", ")}. Install them by running these, in order:`, ...pluginInstallCommands(report.missing, report.orchidMarketplace).map((c) => `  ${c}`));

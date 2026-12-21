@@ -2,6 +2,7 @@ import { readdirSync } from "node:fs";
 import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import os from "node:os";
 import path from "node:path";
+import { claudeConfigDir } from "../setup/user-paths.js";
 /**
  * Keeping the orchestrator's subagents on its model while Orchid picks models per role (#256).
  *
@@ -59,7 +60,7 @@ function managedDir(platform) {
 }
 /** The settings files whose `env` Claude Code applies, for sessions in `dirs`. */
 function settingsFiles(dirs, env, home, platform) {
-    const configDir = env.CLAUDE_CONFIG_DIR || path.join(home, ".claude");
+    const configDir = claudeConfigDir(env, home);
     const managed = managedDir(platform);
     let dropIns = [];
     try {
@@ -94,7 +95,7 @@ const SANDBOX_KEPT = {
  */
 export function sandboxLoosened(dirs, env = process.env, home = env.HOME || env.USERPROFILE || os.homedir(), platform = process.platform) {
     const why = [];
-    const remote = path.join(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "remote-settings.json");
+    const remote = path.join(claudeConfigDir(env, home), "remote-settings.json");
     for (const file of [...settingsFiles(dirs, env, home, platform).filter((f) => path.basename(f) !== ".claude.json"), remote]) {
         try {
             const sandbox = JSON.parse(readRegularFile(file, PROJECT_FILE_MAX).replace(/^\uFEFF/, ""))?.sandbox;

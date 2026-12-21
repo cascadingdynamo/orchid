@@ -16,6 +16,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DEFAULT_AGENT_SANDBOX, sandboxPlan } from "../src/authority/sandbox.js";
+import { claudeConfigDir } from "../src/setup/user-paths.js";
 import { DEFAULT_CONFIG } from "../src/config.js";
 import { ensureOrchestratorPlace } from "../src/git/admin.js";
 import { decidePermission } from "../src/supervisor/permissions.js";
@@ -24,8 +25,8 @@ import { SdkSessionRunner } from "../src/supervisor/sdk.js";
 const tag = `orchid-probe-${process.pid}`;
 const base = mkdtempSync(path.join(os.homedir(), ".orchid-skl-"));
 const root = path.join(base, "proj");
-const userSkill = path.join(os.homedir(), ".claude", "skills", tag);
-const pluginRoot = path.join(os.homedir(), ".claude", "plugins", "cache", tag);
+const userSkill = path.join(claudeConfigDir(), "skills", tag);
+const pluginRoot = path.join(claudeConfigDir(), "plugins", "cache", tag);
 const pluginDir = path.join(pluginRoot, "probe-plug", "1.0.0");
 
 /** A skill whose one step runs its bundled script with python3 (`at`: the script's path as the skill names it). */
@@ -68,7 +69,7 @@ let skill_: string | undefined;
 const skills: string[] = [];
 const outputs: { command: string; output: string }[] = [];
 const refusals: string[] = [];
-const hidden = ["cat ~/.claude/plugins/installed_plugins.json", "ls ~/.claude/projects"];
+const hidden = ['cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json"', 'ls "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"'];
 
 const session = new SdkSessionRunner().start({
   cwd: place,
