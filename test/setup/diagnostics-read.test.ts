@@ -12,14 +12,13 @@ const SRC = path.join(__dirname, "..", "..", "src");
 const text = (f: string) => readFileSync(path.join(SRC, f), "utf8");
 
 /**
- * Diagnostics only read (#332 item 2): what `orchid doctor` reads the ledger with, and `orchid
- * status --no-reconcile`, which promises to change nothing. Each opens it through the one read-only
- * opener, Ledger.openReadOnly; none constructs a writable Ledger or Project, or opens the file itself.
+ * Doctor, status --no-reconcile and release previews must open an existing ledger through
+ * Ledger.openReadOnly. Opening it for writes could migrate it during a check (#332, #422).
  */
 const DIAGNOSTICS = ["setup/doctor.ts", "skills/last-loaded.ts"];
 
 describe("diagnostics never write the ledger (#332)", () => {
-  it("the doctor's ledger readers open it only through Ledger.openReadOnly", () => {
+  it("doctor and status --no-reconcile use the read-only ledger opener", () => {
     for (const f of DIAGNOSTICS) {
       const source = text(f);
       expect(source, f).not.toMatch(/new Ledger\(|new Project\(|openLedgerDb\(|new Database\(/);
@@ -29,11 +28,17 @@ describe("diagnostics never write the ledger (#332)", () => {
     const setup = text("cli/setup.ts");
     const doctor = setup.slice(setup.indexOf('.command("doctor")'));
     expect(doctor).not.toMatch(/\bopen\(\)|ctx\.open\(|new Project\(/);
-    // status --no-reconcile opens its project read-only.
-    expect(text("cli/app.ts")).toMatch(/if \(!opts\.reconcile && !project && existsSync\([^)]*\)\.db\)\) project = new Project\([^;]*readOnly: true \}\);/);
+    // Status and release previews share the existing-ledger opener.
+    const app = text("cli/app.ts");
+    expect(app).toMatch(/const openReadOnly = \(\) => \{\s*if \(!project && existsSync\([^)]*\)\.db\)\) project = new Project\([^;]*readOnly: true \}\);/);
+    expect(app).toMatch(/if \(!opts\.reconcile\) openReadOnly\(\);\s*const p = open\(\);/);
   });
 
-  it("status --no-reconcile leaves an older ledger as it is: no migration, no backup", async () => {
+  it.each([
+    { args: ["status", "--no-reconcile"] },
+    { args: ["release", "next", "--version", "0.1.0"] },
+    { args: ["release", "--dry-run", "--version", "0.1.0"] },
+  ])("$args leaves an older ledger as it is: no migration, no backup", async ({ args }) => {
     const repo = tempRepo();
     initProject({ root: repo, template: "default" });
     const file = projectPaths(repo, {}).db;
@@ -42,7 +47,7 @@ describe("diagnostics never write the ledger (#332)", () => {
     old.close();
     const out: string[] = [];
     const err: string[] = [];
-    const code = await runCli(["status", "--no-reconcile"], { cwd: repo, env: {}, out: (t) => out.push(t), err: (t) => err.push(t) });
+    const code = await runCli(args, { cwd: repo, env: {}, out: (t) => out.push(t), err: (t) => err.push(t) });
     expect(code, err.join("\n")).toBe(0);
     const after = openLedgerDb(file);
     expect(schemaVersionOf(after)).toBe(SCHEMA_VERSION - 1);
