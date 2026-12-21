@@ -167,7 +167,7 @@ describe("draft plans for roadmap tasks", () => {
     await orchid(repo, ["stream", "open", "math", "--owns", "src/math/"]);
     await orchid(repo, ["task", "add", "M2", "Product", "--ref", "M2: product"], ORCH);
     const plan = path.join(repo, ".orchid", "plans", "M2.md");
-    writeFileSync(plan, "# M2\n\n## Scope\nx\n\n## Risk\nlow\n\n## Test plan\nnode --test\n\n## Files\n- `src/math/product.js`\n");
+    writeFileSync(plan, "# M2\n\n## Scope\nx\n\n## Done when\n- the requested module exports the function\n\n## Risk\nlow\n\n## Test plan\nnode --test\n\n## Files\n- `src/math/product.js`\n");
     await orchid(repo, ["task", "ready", "M2"], ORCH);
     const next = await orchid(repo, ["next"], ORCH);
     expect(next.out).toContain("M2 is in stream math's area (src/math/), so Orchid moved it there.");
@@ -178,7 +178,7 @@ describe("draft plans for roadmap tasks", () => {
     const repo = await repoWith("off");
     writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ enforcement: "off", maxStreams: 3, lanes: { fix: { min: 0 }, feature: { min: 0 } } }));
     const plan = (id: string, file: string) =>
-      writeFileSync(path.join(repo, ".orchid", "plans", `${id}.md`), `# ${id}\n\n## Scope\nx\n\n## Risk\nlow\n\n## Test plan\nnode --test\n\n## Files\n- \`${file}\`\n`);
+      writeFileSync(path.join(repo, ".orchid", "plans", `${id}.md`), `# ${id}\n\n## Scope\nx\n\n## Done when\n- the requested module exports the function\n\n## Risk\nlow\n\n## Test plan\nnode --test\n\n## Files\n- \`${file}\`\n`);
     await orchid(repo, ["task", "add", "M1", "Add sum of an array of numbers", "--ref", "M1"], ORCH);
     plan("M1", "src/math/sum.js");
     await orchid(repo, ["task", "ready", "M1"], ORCH);
@@ -284,7 +284,7 @@ describe("what high risk means (#286 D4)", () => {
     const root = tempDir();
     const orchidDir = path.join(root, ".orchid");
     mkdirSync(path.join(orchidDir, "plans"), { recursive: true });
-    writeFileSync(path.join(orchidDir, "plans", "T1.md"), "# T1\n\n## Scope\nx\n\n## Risk\nhigh: it changes the sandbox.\n\n## Test plan\nnpm test\n\n## Files\nsrc/x.ts\n");
+    writeFileSync(path.join(orchidDir, "plans", "T1.md"), "# T1\n\n## Scope\nx\n\n## Done when\n- the requested module exports the function\n\n## Risk\nhigh: it changes the sandbox.\n\n## Test plan\nnpm test\n\n## Files\nsrc/x.ts\n");
     const ledger = new Ledger(path.join(root, "orchid.db"));
     try {
       ledger.addTask({ id: "T1", title: "x", status: "planned" });

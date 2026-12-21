@@ -13,8 +13,9 @@ foundation, a high-risk task, or a plan that lists `intake.specFiles` (5) or mor
 a spec in its plan file. `orchid spec template` prints the sections:
 
 - **Problem**, **Extends** (what exists to build on; search first), **Non-goals**.
-- **Acceptance criteria** with ids: `- AC1: ...`. At done, each id must appear in a test the
-  branch adds or changes (gate `acceptance`).
+- **Acceptance criteria** have ids such as `- AC1: commas are quoted`. Orchid saves them at
+  ready. At done, each outcome needs proof in the [self-check](honesty.md) and each id
+  must appear in a test the branch adds or changes (gate `acceptance`).
 - **Assumed reading**: how an ambiguous request was read. Ask the owner one question only
   when another reading would change the design.
 - **Easier next time**: what would make this kind of change easier. A foundation worth doing

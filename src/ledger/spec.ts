@@ -12,6 +12,7 @@ import { ownsPath } from "../streams/next.js";
 import { filesInPlan, filesSection, templateComments } from "./plans.js";
 import type { Ledger, Question, Task } from "./ledger.js";
 import { effectiveMode } from "./modes.js";
+import { doneWhenLines, fixedDoneWhen } from "./selfcheck.js";
 import { LINE_BREAK, readText, toLf } from "../text/lines.js";
 
 /**
@@ -55,6 +56,9 @@ export function setTaskKind(ledger: Ledger, taskId: string, kind: TaskKind): voi
 
 export const SPEC_SECTIONS = ["Problem", "Extends", "Acceptance criteria", "Non-goals", "Assumed reading", "Easier next time"] as const;
 
+export const ACCEPTANCE_GUIDE = `<!-- Give each outcome an id, for example "- AC1: Empty input exports an empty file."
+Put each id in a test the branch adds or changes (in its name or a comment). -->`;
+
 export const SPEC_TEMPLATE = `## Problem
 Who needs this and why, in a sentence or two. The request as asked, then the need behind it.
 
@@ -63,9 +67,7 @@ What already exists that this builds on or changes (modules, interfaces, pattern
 first: \`orchid catalog\`, \`orchid docs find <topic>\`. "Nothing yet" only after a search.
 
 ## Acceptance criteria
-- AC1: an outcome a test can check.
-- AC2: ...
-Each id must appear in a test the branch adds or changes (in its name or a comment).
+${ACCEPTANCE_GUIDE}
 
 ## Non-goals
 What this deliberately does not do.
@@ -360,10 +362,13 @@ export function planSections(text: string): Map<string, string> {
   return out;
 }
 
+function criterionIds(lines: string[]): string[] {
+  return lines.flatMap((line) => /^\**(AC\d+)\b/.exec(line)?.[1] ?? []);
+}
+
 /** Criterion ids in the Acceptance criteria section: `- AC1: ...`. */
 export function acceptanceIds(text: string): string[] {
-  const body = planSections(text).get("acceptance criteria") ?? "";
-  return [...new Set([...body.matchAll(/^\s*[-*]\s*\**(AC\d+)\b/gm)].map((m) => m[1]!))];
+  return [...new Set(criterionIds(doneWhenLines(text, "acceptance criteria")))];
 }
 
 /** A spec is needed for features and foundations, for high-risk work, and for plans that touch many files. */
@@ -445,8 +450,8 @@ export function changedTests(cwd: string, base: string): Checked<string[]> | und
 
 /** The acceptance gate, run at done: each criterion id appears in a test this branch adds or changes. */
 export function acceptanceGate(ledger: Ledger, task: Task, planFile: string | null | undefined, cwd: string, base: string, extraTests: string[] = []): GateResult {
-  if (!planFile || !existsSync(planFile)) return undefined;
-  const ids = acceptanceIds(readText(planFile));
+  const current = planFile && existsSync(planFile) ? acceptanceIds(readText(planFile)) : [];
+  const ids = [...new Set([...criterionIds(fixedDoneWhen(ledger, task)), ...current])];
   if (!ids.length) return undefined;
   const changed = changedTests(cwd, base);
   if (!changed) return undefined;

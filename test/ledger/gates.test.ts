@@ -28,7 +28,7 @@ async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, 
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
 
-const PLAN = (risk: string) => `# T1\n\n## Scope\nAdd sum.js.\n\n## Risk\n${risk}, small file.\n\n## Test plan\nnode --test\n\n## Files\nsum.js\n`;
+const PLAN = (risk: string) => `# T1\n\n## Scope\nAdd sum.js.\n\n## Done when\n- sum.js adds two numbers\n\n## Risk\n${risk}, small file.\n\n## Test plan\nnode --test\n\n## Files\nsum.js\n`;
 
 function repoWith(enforcement: "off" | "warn" | "block") {
   const repo = tempRepo();
@@ -44,9 +44,10 @@ function writePlan(repo: string, id: string, text: string) {
 }
 
 describe("plan files", () => {
-  it("need Scope, Risk (low, medium or high), Test plan and Files", () => {
+  it("need Scope, Done when, Risk (low, medium or high), Test plan and Files", () => {
     expect(checkPlan(PLAN("low"))).toEqual({ ok: true, missing: [], risk: "low" });
-    expect(checkPlan("## Scope\nx\n## Risk\nunsure\n").missing).toEqual(["Test plan", "Files", "Risk (say low, medium or high)"]);
+    expect(checkPlan(PLAN("low").replace("## Done when", "## **Done when** (approved):")).ok).toBe(true);
+    expect(checkPlan("## Scope\nx\n## Risk\nunsure\n").missing).toEqual(["Done when", "Test plan", "Files", "Risk (say low, medium or high)"]);
   });
 });
 
@@ -97,9 +98,9 @@ describe("task gates in block mode", () => {
     expect(unchecked.err).toMatch(/self-check is not complete: no self-check is recorded/);
     expect((await orchid(repo, ["task", "selfcheck", "T1", "--template"])).out).toContain("## Failure modes");
     const check = path.join(repo, "..", "check.md");
-    writeFileSync(check, "## Failure modes\n- sum of nothing throws =>\n");
+    writeFileSync(check, "## Done when\n- sum.js adds two numbers => sum.test.js\n## Failure modes\n- sum of nothing throws =>\n");
     expect((await orchid(repo, ["task", "selfcheck", "T1", "--file", check])).out).toMatch(/still incomplete: it names no likely way the change fails with a test/);
-    writeFileSync(check, "## Failure modes\n- sum of nothing throws => sum.test.js empty\n- strings concatenate => sum.test.js types\n- floats drift => sum.test.js floats\n");
+    writeFileSync(check, "## Done when\n- sum.js adds two numbers => sum.test.js\n## Failure modes\n- sum of nothing throws => sum.test.js empty\n- strings concatenate => sum.test.js types\n- floats drift => sum.test.js floats\n");
     expect((await orchid(repo, ["task", "selfcheck", "T1", "--file", check])).out).toBe("T1: self-check recorded, complete.");
     expect((await orchid(repo, ["task", "show", "T1"])).out).toContain("  - floats drift => sum.test.js floats");
     expect((await orchid(repo, ["task", "done", "T1"])).out).toBe("T1: built");
@@ -111,6 +112,7 @@ describe("task gates in block mode", () => {
 
   it("records a self-check but says it can't tell it is complete when git can't list the branch's docs (#308)", async () => {
     const repo = repoWith("block");
+    writePlan(repo, "T1", PLAN("low"));
     await orchid(repo, ["task", "add", "T1", "Add sum.js"]);
     git(repo, "checkout", "-q", "-b", "feat/sum");
     writeFileSync(path.join(repo, "GUIDE.md"), "Promises a thing.\n");
@@ -118,7 +120,7 @@ describe("task gates in block mode", () => {
     git(repo, "commit", "-q", "-m", "docs: guide");
     dropObject(repo, "main^{tree}");
     const check = path.join(repo, "..", "check.md");
-    writeFileSync(check, "## Failure modes\n- sum of nothing throws => sum.test.js empty\n");
+    writeFileSync(check, "## Done when\n- sum.js adds two numbers => sum.test.js\n## Failure modes\n- sum of nothing throws => sum.test.js empty\n");
     const r = await orchid(repo, ["task", "selfcheck", "T1", "--file", check]);
     expect(r.code).toBe(1);
     expect(r.out).toMatch(/^T1: self-check recorded, still incomplete: Orchid can't tell which docs changed: git could not list the files this branch changes since [0-9a-f]{7}\.$/);
@@ -170,6 +172,20 @@ describe("task gates in block mode", () => {
     const l = new Ledger(path.join(repo, ".orchid", "orchid.db"));
     expect(l.getTask("T1")).toMatchObject({ status: "running", owner_agent: w1 });
     l.close();
+  });
+
+  it("the Agent tool also waits for a reason to start early in warn mode", async () => {
+    const repo = repoWith("warn");
+    await orchid(repo, ["task", "add", "T1", "first"]);
+    await orchid(repo, ["task", "add", "T2", "second", "--depends", "T1"]);
+    const id = (await orchid(repo, ["agent", "register", "--role", "worker", "--task", "T2"])).out;
+    const spawn = () => orchid(repo, ["hook", "pre-tool-use"], {}, { cwd: repo, session_id: "s1", tool_name: "Agent", tool_input: { prompt: `[orchid:${id}] go` } });
+    const refusal = JSON.parse((await spawn()).out).hookSpecificOutput.permissionDecisionReason;
+    expect(refusal).toMatch(/depends on T1.*warn ack/);
+    expect(refusal).not.toContain("--reason");
+    const warning = /warn ack (\S+)/.exec(refusal)![1]!;
+    expect((await orchid(repo, ["warn", "ack", warning, "An existing fixture covers the missing input."])).code).toBe(0);
+    expect((await spawn()).out).toBe("");
   });
 
   it("refuses an unwrapped test command and says how to run it", async () => {

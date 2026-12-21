@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
+import { FakeIssueSource, syncIssues } from "../../src/github/issues.js";
 
 import { failureSignature, healAfterFailure } from "../../src/streams/heal.js";
 import { withFinding } from "../../src/ledger/questions.js";
@@ -50,6 +51,31 @@ function supervised() {
 }
 
 describe("stream self-healing", () => {
+  it("relays a running issue's changed criteria and new comment to the orchestrator once, before done", async () => {
+    const t = supervised();
+    const gh = new FakeIssueSource();
+    const issue = gh.add({ number: 7, title: "Parse numbers", labels: ["orchid"], body: "## Done when\n- numbers parse" });
+    const sync = () => syncIssues(t.ledger, gh, "orchid");
+    await sync();
+    await t.supervisor.start();
+    t.ledger.registerAgent({ id: "w1", role: "worker", task_id: "GH-7", status: "running" });
+    t.ledger.updateTask("GH-7", { status: "running", owner_agent: "w1" });
+    await sync();
+    issue.body += "\n## Acceptance criteria\n- AC1: reject NaN";
+    gh.posted.push({ number: 7, author: "alice", body: "Also test the empty string." });
+    await sync();
+    await sync();
+    const notices = () => t.runner.current!.received.filter((m) => m.includes("issues show 7"));
+    await waitFor(() => notices().length > 0, "issue handoff");
+    expect(notices()).toHaveLength(1);
+    expect(notices()[0]).toContain("issue #7 has changed criteria and a new comment while GH-7 is running");
+    expect(notices()[0]).toContain("orchid agent update w1 --status abandoned");
+    expect(notices()[0]).not.toContain("Also test the empty string");
+    expect(t.ledger.getTask("GH-7")!.status).toBe("running");
+    expect(t.ledger.listEvents({ kind: "handoff.requested" })).toHaveLength(1);
+    await t.supervisor.stop();
+  });
+
   it("hands a stalled worker's task to a fresh agent, then escalates once the retry budget is spent", async () => {
     const t = supervised();
     t.ledger.addStream({ id: "parser", worktree: addWorktree(t.repo, "wt-parser") });

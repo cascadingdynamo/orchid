@@ -2,10 +2,10 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Task } from "./ledger.js";
 import { DONE_WHEN_GUIDE, HIGH_RISK_MEANS, planPath } from "./gates.js";
-import { SPEC_TEMPLATE, type TaskKind } from "./spec.js";
+import { ACCEPTANCE_GUIDE, SPEC_TEMPLATE, type TaskKind } from "./spec.js";
+import { doneWhenLines, isDoneWhenHeading } from "./selfcheck.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 import { roadmapPath } from "../authority/owner-files.js";
-import { isDoneWhenHeading } from "./selfcheck.js";
 
 /**
  * Draft plans (round 3 report). A roadmap task starts planned and needs a plan file before it
@@ -23,11 +23,11 @@ const highRiskComment = () => `<!-- ${HIGH_RISK_MEANS} -->`;
 
 /**
  * The template's own comments, exactly as Orchid writes them: the draft line, the high-risk
- * definition and the Done when guide. The plan digest leaves out only these (#286 D3); any other comment is plan text.
+ * definition and the criteria guides. The plan digest leaves out only these (#286 D3); any other comment is plan text.
  * A function, not a constant: gates.ts and spec.ts import each other's modules.
  */
 export function templateComments(): string[] {
-  return [DRAFT_LINE, highRiskComment(), DONE_WHEN_GUIDE];
+  return [DRAFT_LINE, highRiskComment(), DONE_WHEN_GUIDE, ACCEPTANCE_GUIDE];
 }
 
 export function isDraft(text: string): boolean {
@@ -129,6 +129,7 @@ export function draftPlanText(task: Task, roadmap?: string, kind: TaskKind = "no
     "",
     "## Done when",
     DONE_WHEN_GUIDE,
+    ...doneWhenLines(section).map((line) => `- ${line}`),
     "",
     "## Risk",
     "medium. This is Orchid's guess: change it if the task is riskier or safer, and say why.",

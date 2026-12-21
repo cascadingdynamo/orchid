@@ -3,6 +3,7 @@ import { checkLane, laneFor } from "../streams/lane.js";
 import { foundBy } from "../direction/record.js";
 import { NEXT_RELEASE } from "../direction/goals.js";
 import { LINE_BREAK } from "../text/lines.js";
+import { rememberBody, statusComments, watchRunningIssues } from "./running.js";
 /** Whether a forge CLI's failure (gh, glab, tea) means the thing does not exist (HTTP 404), not that the forge can't be reached. */
 export function isNotFound(err) {
     return /\b404\b|Not Found/i.test(String(err?.stderr ?? err?.message ?? err));
@@ -328,6 +329,7 @@ function laneAndSeverity(labels, lanes) {
 export async function syncIssues(ledger, source, label, lanes = {}) {
     const result = { added: [], dropped: [], promoted: [], closed: [], wroteBack: [] };
     const issues = await source.list(label);
+    await watchRunningIssues(ledger, source, issues);
     for (const issue of issues) {
         const id = issueTaskId(issue.number);
         let task = ledger.getTask(id) ?? ledger.listTasks().find((t) => t.issue === issue.number);
@@ -349,8 +351,7 @@ export async function syncIssues(ledger, source, label, lanes = {}) {
             ledger.logEvent("task.lane_label_unknown", { issue: issue.number, label: `lane:${unknownLane}`.slice(0, 100) }, "github");
         }
         // The body and author, for the task's "Done when" lines, the close checklist and the verify step.
-        if (issue.body !== undefined && ledger.getSetting(`github.body:${issue.number}`) !== issue.body)
-            ledger.setSetting(`github.body:${issue.number}`, issue.body);
+        rememberBody(ledger, issue);
         if (issue.author && ledger.getSetting(`github.author:${issue.number}`) !== issue.author)
             ledger.setSetting(`github.author:${issue.number}`, issue.author);
         // The labels, for what kind of task it is (a bug is reproduced before it is planned).
@@ -409,13 +410,7 @@ export async function syncIssues(ledger, source, label, lanes = {}) {
                     await source.removeLabel(issue.number, l);
             if (want && !issue.labels.includes(want))
                 await source.addLabels(issue.number, [want]);
-            const stream = task.stream_id ? ` in stream ${task.stream_id}` : "";
-            const text = {
-                running: `Orchid started work on this${stream}.`,
-                verifying: `The work${stream} is built and in review.`,
-                blocked: `Orchid paused this${stream}: it is waiting on a question.`,
-            };
-            await source.comment(issue.number, text[task.status]);
+            await source.comment(issue.number, statusComments(task)[task.status]);
             ledger.setSetting(`github.status:${task.id}`, task.status);
             result.wroteBack.push(task.id);
         }

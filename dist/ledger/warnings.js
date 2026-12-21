@@ -166,7 +166,7 @@ export function overrideReport(ledger) {
 }
 /** The usual fix for each gate, for warnings raised from a gate result. */
 export const GATE_FIX = {
-    plan: "write the plan file with Scope, Risk, Test plan and Files.",
+    plan: "write the plan file with Scope, Done when (at least one testable bullet), Risk, Test plan and Files.",
     spec: "add the spec sections to the plan (orchid spec template).",
     acceptance: "put each AC id in the name or a comment of the test that checks it.",
     repro: "register an orchid:verifier worker with orchid agent register --role worker --kind reviewer --reproduce <task> (its own worktree on the default branch), have it reproduce the issue there and record it with orchid task repro.",
