@@ -398,8 +398,11 @@ describe("a release through a PR where main is protected", () => {
     const plan = (rows: string) => writeFileSync(path.join(w.repo, "ROADMAP.md"), `<!-- orchid:release -->\n**Release v0.1.0**\n${rows}\n<!-- /orchid:release -->\n`);
     expect((await w.orchid("release")).code).toBe(0);
     const pr = w.pulls.prs[0]!;
-    w.ci.set(pendingReleases(w.ledger())[0]!.headSha, "success");
     plan("- Required G1\n- Required G2");
+    const blocked = await w.orchid("release");
+    expect(blocked.code).not.toBe(0);
+    expect(blocked.err).toMatch(/G1 — no matching task[\s\S]*G2 — no matching task/);
+    w.ci.set(pendingReleases(w.ledger())[0]!.headSha, "success");
     expect(await w.complete()).toEqual([expect.stringMatching(/G1 — no matching task[\s\S]*G2 — no matching task/)]);
     expect(await w.complete()).toEqual([]);
     expect(pr.merged).toBe(false);

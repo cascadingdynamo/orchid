@@ -94,7 +94,13 @@ export function registerReleaseCommands(program: Command, ctx: Ctx): void {
         // A release already waits on its PR: move it on now (the owner's run is their yes) instead of starting another.
         const forge = deps.ci && deps.pulls ? undefined : requireForge(root, config);
         await completeReleases({ ledger, root, shell, config, pulls: deps.pulls ?? forge!.pulls(), ci: deps.ci ?? forge!.ci(), publisher: deps.releases ?? projectForge(root, config)?.releases() });
-        return deps.out(pendingByPr(pendingReleases(ledger), waiting.pr)?.said ?? `Release ${waiting.tag} waits on PR #${waiting.pr}.`);
+        const current = pendingByPr(pendingReleases(ledger), waiting.pr);
+        // Report all open requirements to the owner even while a different check (such as CI) is pending.
+        if (current?.status === "open" || current?.status === "merged") {
+          const problem = scopeProblem({ root, config: rc, roadmap: config.roadmap, ledger }, current.tag, current.headSha);
+          if (problem) throw new Error(problem);
+        }
+        return deps.out(current?.said ?? `Release ${waiting.tag} waits on PR #${waiting.pr}.`);
       }
       const prev = planRelease({ root, config: rc, shell, override: override(opts), omit: [] }).previous;
       const r = await runRelease({
