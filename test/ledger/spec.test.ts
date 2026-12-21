@@ -291,7 +291,9 @@ describe("specs", () => {
   it("at done, wants each acceptance criterion in a test the branch changed", async () => {
     const r = repo();
     await orchid(r, ["task", "add", "F1", "CSV export", "--kind", "feature", "--status", "planned"]);
-    plan(r, "F1", BASE + SPEC);
+    const grouped = BASE + SPEC.replace("- AC2:", "For quoted input\n\n- AC2:");
+    expect(acceptanceIds(grouped)).toEqual(["AC1", "AC2"]);
+    plan(r, "F1", grouped);
     await orchid(r, ["task", "ready", "F1"]);
     // Removing a criterion from the plan does not remove it from the test gate.
     plan(r, "F1", BASE + SPEC.replace("- AC2: commas are quoted.\n", ""));

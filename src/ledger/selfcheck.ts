@@ -117,6 +117,7 @@ export function doneWhenSection(text: string | undefined, section?: CriterionHea
   const out: string[] = [];
   let unread = false;
   let inSection = false;
+  let headed = false;
   let found = 0;
   let content = false;
   let comment = false;
@@ -130,6 +131,7 @@ export function doneWhenSection(text: string | undefined, section?: CriterionHea
     if (h || (!section && DONE_WHEN_LEAD_IN.test(line))) {
       close();
       inSection = !h || isDoneWhenHeading(h[1]!, section);
+      headed = !!h;
       found = 0;
       content = false;
       comment = false;
@@ -149,7 +151,8 @@ export function doneWhenSection(text: string | undefined, section?: CriterionHea
         out.push(b[1]!);
         found++;
       } else if (line.trim() && /^\s/.test(line) && found) out[out.length - 1] += ` ${line.trim()}`;
-      else if (line.trim() && found) close();
+      // A flush paragraph ends an informal lead-in. Under a heading it can introduce another group of checks.
+      else if (line.trim() && found && !headed) close();
       else if (line.trim()) content = true;
       if (inSection) continue;
     }

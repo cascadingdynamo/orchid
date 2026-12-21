@@ -259,12 +259,14 @@ describe("selfcheck and close_verify block by default", () => {
     await orchid(repo, ["task", "add", "T1", "Sum", "--status", "planned"]);
     const file = path.join(repo, ".orchid", "plans", "T1.md");
     const plan = "# T1\n## Scope\nsum\n## Risk\nlow\n## Test plan\nunit\n## Files\nsrc/sum.ts\n## Done when\n- sums two numbers\n";
-    writeFileSync(file, plan + "## Acceptance criteria\n- AC1: rejects strings\n");
+    writeFileSync(file, plan + "## Acceptance criteria\n- AC1: sums zero\n\nFor text input\n\n- AC2: rejects strings\n## Non-goals\n- no files\n");
     expect((await orchid(repo, ["task", "ready", "T1"])).code).toBe(0);
     writeFileSync(file, plan);
     // Repeating the command isn't a re-plan.
     expect((await orchid(repo, ["task", "ready", "T1"])).code).toBe(0);
-    expect((await orchid(repo, ["task", "selfcheck", "T1", "--template"])).out).toContain("AC1: rejects strings");
+    const template = (await orchid(repo, ["task", "selfcheck", "T1", "--template"])).out;
+    expect(template).toContain("AC2: rejects strings");
+    expect(template).not.toContain("no files");
     await orchid(repo, ["task", "update", "T1", "--status", "running"]);
     await orchid(repo, ["task", "update", "T1", "--status", "verifying"]);
     await runPassed(orchid(repo, ["run", "test", "--task", "T1", "--", "true"]));
@@ -273,11 +275,12 @@ describe("selfcheck and close_verify block by default", () => {
       writeFileSync(check, "## Done when\n- sums two numbers => test/sum.ts\n" + extra + "## Failure modes\n- none credible: simple addition\n");
       return orchid(repo, ["task", "selfcheck", "T1", "--file", check]);
     };
-    await record("");
+    const first = "- AC1: sums zero => test/zero.ts\n";
+    await record(first);
     const missing = await orchid(repo, ["task", "done", "T1"]);
     expect(missing.code).toBe(1);
-    expect(missing.err).toContain("AC1: rejects strings");
-    await record("- AC1: rejects strings => test/bad-input.ts\n");
+    expect(missing.err).toContain("AC2: rejects strings");
+    await record(first + "- AC2: rejects strings => test/bad-input.ts\n");
     expect((await orchid(repo, ["task", "done", "T1"])).out).toBe("T1: built");
   });
 
@@ -513,6 +516,7 @@ describe("Done when parsing: a lead-in sentence is never an item, and a section 
   });
 
   it("each section ends on its own count: a flush line after a later section's first bullet ends it", () => {
+    expect(doneWhenLines("## Done when\n- a\n\nFor text input\n- b\n## Notes\n- not an item")).toEqual(["a", "b"]);
     // Before #650 the end check counted items across sections, so the second section ran on into "Notes:".
     expect(doneWhenLines("## Done when\n- a\n\n## Scope\nx\n\nDone when:\nIntro line.\n- b\nNotes:\n- not an item\n")).toEqual(["a", "b"]);
     expect(doneWhenLines("## Done when\n- a\n\n## Scope\nDone when:\n- b\nNotes:\n- not an item\n")).toEqual(["a", "b"]);

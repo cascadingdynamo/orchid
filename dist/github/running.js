@@ -75,7 +75,7 @@ export async function watchRunningIssues(ledger, source, listed) {
                 if (task?.status !== "running" || task.issue !== number)
                     continue;
                 // On the first read ignore conversation predating this work. Forge times can be whole seconds.
-                const start = Math.floor(Date.parse(task.updated_at) / 1000) * 1000;
+                const start = seen === undefined ? Math.floor(Date.parse(ledger.taskRunningSince(task)) / 1000) * 1000 : 0;
                 const comment = rows?.some((r) => {
                     if (!material(r.comment, task))
                         return false;

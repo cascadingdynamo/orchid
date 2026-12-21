@@ -86,6 +86,25 @@ describe("GitHub issues sync", () => {
     ledger.close();
   });
 
+  it.each(["created", "promoted"])("the first comment scan starts when work began, even if the %s task was edited since", async (how) => {
+    const start = Date.parse("2026-12-21T14:00:01Z");
+    let clock = start - 1000;
+    const ledger = new Ledger(":memory:", { now: () => new Date(clock) });
+    const gh = new FakeIssueSource();
+    gh.add({ number: 7, title: "Parse", labels: ["orchid"] });
+    if (how === "promoted") await syncIssues(ledger, gh, "orchid");
+    clock = start;
+    if (how === "promoted") ledger.updateTask("GH-7", { status: "running" });
+    else ledger.addTask({ id: "GH-7", title: "Parse", status: "running", issue: 7 });
+    gh.posted.push({ number: 7, author: "alice", body: "Also check decimals.", at: new Date(start + 1000).toISOString() });
+    clock = start + 2000;
+    ledger.updateTask("GH-7", { priority: 5 });
+    await syncIssues(ledger, gh, "orchid");
+    await syncIssues(ledger, gh, "orchid");
+    expect(ledger.listEvents({ kind: "handoff.requested" })).toMatchObject([{ payload: { issue: 7, task: "GH-7", criteria: false, comment: true } }]);
+    ledger.close();
+  });
+
   it("watches a linked issue without the intake label and retries a failed comment read without replaying old comments", async () => {
     const ledger = new Ledger(":memory:");
     const gh = new FakeIssueSource();
