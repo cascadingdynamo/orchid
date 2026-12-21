@@ -6,8 +6,10 @@ import { actorHeld } from "../actors/registry.js";
 import { loadConfig } from "../config.js";
 import { dropGoal, listGoals, NEXT_RELEASE, setGoal } from "../direction/goals.js";
 import { notNow, notNowText } from "../direction/not-now.js";
-import { applyIntent } from "../direction/intent.js";
-import { awaitedIntents, draftIntentAnswer, intentTag, type IntentKind } from "../direction/intent.js";
+import { applyIntent, awaitedIntents, briefDrafts, draftIntentAnswer, INTENT_KINDS, intentTag, type IntentKind } from "../direction/intent.js";
+import { readRegularFile } from "../fs/regular-file.js";
+import { agentLines, AGENT_QUOTE, oneLine } from "../ledger/answer-how.js";
+import { PromptClosed, terminalAsk } from "./setup.js";
 import { applyPieces, askPieces, getPiece, goalPieceId, PIECE_BATCH, planView, proposeGoal, proposeTask, type Piece } from "../direction/plan-pieces.js";
 import { getPurpose, setPurpose } from "../direction/purpose.js";
 import { roadmapView } from "../direction/view.js";
@@ -94,6 +96,65 @@ export function registerDirectionCommands(program: Command, stream: Command, roa
 
   // The first plan, piece by piece (#97): anyone drafts a piece; only the owner's answer accepts it.
   const plan = program.command("plan").description("The first plan, drafted from the owner's intent as pieces (goals, then the tasks under each), each accepted, changed or dropped by the owner; a goal's Accept takes the tasks its question lists.");
+  plan
+    .command("brief <file>")
+    .description("Review answers to the open setup questions from one text file. Use your own terminal with Orchid stopped.")
+    .action(async (file: string) => {
+      const caller = callerOf(deps);
+      if (caller.kind !== "owner" || deps.ownerGrant || (!deps.ask && (!process.stdin.isTTY || !process.stdout.isTTY))) {
+        throw new Error("Use orchid plan brief in your own interactive terminal with Orchid stopped. No answers were saved.");
+      }
+      const { ledger, paths } = ctx.open();
+      const questions = awaitedIntents(ledger).filter(q => q.status === "open" && q.kind === "text").map(q => ledger.withRevision(q));
+      if (!questions.length) return deps.out("No setup questions are open. Run orchid question list to see what still needs you.");
+      let text: string;
+      try {
+        text = readRegularFile(path.resolve(deps.cwd, file), undefined, { noFollow: true });
+      } catch {
+        throw new Error("Could not read the brief. Choose a regular text file up to 1 MiB.");
+      }
+      if (!text.trim() || text.includes("\0")) throw new Error("The brief needs some plain text. No answers were saved.");
+      const drafts = briefDrafts(text);
+      const ask = deps.ask ?? terminalAsk;
+      const answers: { id: number; revision: number; text: string }[] = [];
+      deps.out("Review each draft. Enter skips a question. Ctrl+C cancels the whole review.");
+      try {
+        for (const q of questions) {
+          const kind = INTENT_KINDS.find(k => q.agent_id === intentTag(k))!;
+          deps.out(`\n#${q.id}  ${oneLine(q.text)}`);
+          const lines = agentLines(drafts[kind].replace(/\t/g, "    "));
+          const draft = lines.join("\n").trim();
+          if (draft) deps.out(lines.map(line => AGENT_QUOTE + line).join("\n"));
+          let choice = "edit";
+          if (draft) {
+            do {
+              choice = (await ask("Use this answer? [y]es, [e]dit or [s]kip: ")).trim().toLowerCase();
+            } while (!/^(y|yes|e|edit|s|skip|n|no)?$/.test(choice));
+          } else deps.out("No clear draft for this question.");
+          const answer = choice.startsWith("y") ? draft : choice.startsWith("e") ? oneLine(await ask("Your answer (Enter to skip): ")) : "";
+          if (answer) answers.push({ id: q.id, revision: q.revision, text: answer });
+        }
+      } catch (err) {
+        if (!(err instanceof PromptClosed)) throw err;
+        deps.err("Brief cancelled. No answers were saved.");
+        ctx.setExit(130);
+        return;
+      }
+      if (!answers.length) return deps.out("No answers were saved. Run orchid question list to answer later.");
+      if ((deps.supervision ?? supervision)(paths.dir).running) throw new Error("Orchid started during the review. Stop it and try again. No answers were saved.");
+      ledger.transaction(() => {
+        for (const a of answers) {
+          if (ledger.getQuestion(a.id)?.status !== "open" || ledger.questionRevision(a.id) !== a.revision) {
+            throw new Error(`Question #${a.id} changed during the review. No answers were saved. Run orchid question list.`);
+          }
+          ledger.answerQuestion(a.id, a.text, caller);
+        }
+      });
+      ctx.refresh();
+      deps.out(`Answered ${answers.map(a => "#" + a.id).join(", ")}. Run orchid plan apply to apply your answers now.`);
+      if (answers.length < questions.length) deps.out("See skipped questions with orchid question list.");
+    });
+
   const asked = (ledger: Project["ledger"], p: Piece, what: string): string => {
     const now = askPieces(ledger).find((x) => x.id === p.id);
     if (now) return `Drafted ${what}. Asked the owner to accept, change or drop it (question #${now.question}).`;

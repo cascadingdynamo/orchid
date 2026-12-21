@@ -73,7 +73,7 @@ export function answersTyped(output: string, typed: string, words: RegExp): bool
  * after the start wait, and refused when that would outlive the test (`fitsTest`). Every child
  * process the harness starts outside the pty goes through here.
  */
-function bounded(file: string, args: string[], o: { cwd: string; env: NodeJS.ProcessEnv }): string {
+export function bounded(file: string, args: string[], o: { cwd: string; env: NodeJS.ProcessEnv }): string {
   const timeout = scaled(WAIT.start);
   fitsTest(timeout, `${path.basename(file)} ${args[0] ?? ""}`.trim());
   return execFileSync(file, args, { cwd: o.cwd, env: o.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout, killSignal: "SIGKILL" });
@@ -376,10 +376,10 @@ export class Journey {
   }
 
   /** What the fake orchestrator received, in order. */
-  received(): string[] {
+  received(field: "message" | "systemPrompt" = "message"): string[] {
     const file = path.join(this.o.dir, "received.jsonl");
     if (!existsSync(file)) return [];
-    return readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => (JSON.parse(l) as { message: string }).message);
+    return readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => (JSON.parse(l) as { message: string; systemPrompt: string })[field]);
   }
 
   /** Ctrl+C, then the CLI's exit, or undefined when it is still running after `ms`. */

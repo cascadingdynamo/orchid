@@ -72,8 +72,10 @@ export function askOwnerIntent(root: string, deps: Pick<CliDeps, "env">, input: 
     // Each with the exact command that answers it (src/ledger/answer-how.ts), the same as the supervise window prints (#495).
     return [
       `Asked you ${r.asked.length} question${r.asked.length === 1 ? "" : "s"} (${r.asked.map((q) => `#${q.id}`).join(", ")}): ${list}. Orchid drafts the plan from your answers, and you accept, change or drop each goal together with the tasks its question lists. Nothing is set until you answer.`,
+      "Have a written brief? Run orchid plan brief <file> to review a draft answer to each question.",
       "Answer each here; orchid question list shows them in full:",
       ...answerLines(r.asked.map((q) => p.ledger.withRevision(q))),
+      "Run orchid plan apply to use your answers now. Review and commit your project files, then run orchid supervise --no-discord for terminal use.",
     ].join("\n");
   } finally {
     p.close();

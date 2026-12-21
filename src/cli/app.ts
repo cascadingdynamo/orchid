@@ -162,7 +162,7 @@ export interface CliDeps {
   orchidRoot?: string;
   /** The running supervisor keeper's pid, if any (tests). */
   keeper?: () => number | undefined;
-  /** Questions for `orchid setup`; default the terminal. */
+  /** Questions for `orchid setup` and `orchid plan brief`. Defaults to the terminal. */
   ask?: Ask;
   /** Where `orchid release` publishes; default GitHub through gh for github.repo. */
   releases?: ReleasePublisher;
@@ -2350,7 +2350,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // init leaves the first commit to the owner (docs/decisions/2026-12-10-init-leaves-the-first-commit-to-the-owner.md): said here, once (#489),
       // and "set up" only when nothing is left (#556).
       const first = firstRunProblem(root);
-      deps.out(first ? `Orchid's settings and hooks are in place, but it can't start yet. ${first}` : "Orchid is set up. Start Claude Code in this folder; the orchestrator gets its state on startup and after every /clear.");
+      deps.out(first ? `Orchid's settings and hooks are in place, but it can't start yet. ${first}` : "Orchid is set up. Run orchid supervise --no-discord here to work through the terminal.");
       // The same intent questions setup and adopt ask, unless already open or answered: the first plan starts from the owner (#97, #495).
       const asked = askOwnerIntent(root, deps, { name: path.basename(root) });
       if (asked) deps.out(asked);
