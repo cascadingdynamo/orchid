@@ -527,6 +527,7 @@ export async function startDaemon(options) {
                     config,
                     runner: options.runner,
                     claudeExecutable: config.claudePath ?? options.claudeExecutable,
+                    ownEnv: options.env,
                     env: { ...(agents ? { [SOCKET_VAR]: agents.path } : {}), ...(accountDb ? { ORCHID_ACCOUNT_DB: accountDb } : {}) },
                     terminal: !options.chat,
                     billing: billingKind(config, options.login, process.env),

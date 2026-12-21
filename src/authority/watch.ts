@@ -119,6 +119,7 @@ export function plainSetting(key: string): string {
     "network.hosts": "the sites agents may reach",
   };
   if (named[key]) return named[key]!;
+  if (key.startsWith("intent:preference:")) return "your standing preferences";
   if (key.startsWith("land.approved:")) return `your yes to merging ${key.slice("land.approved:".length)}`;
   if (key.startsWith("goal:")) return `the release goal "${key.slice("goal:".length)}"`;
   if (key.startsWith(`${PIECE_PREFIX}goal/`)) return `your answer about the goal "${key.slice(`${PIECE_PREFIX}goal/`.length)}"`;

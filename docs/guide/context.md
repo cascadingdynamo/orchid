@@ -9,6 +9,13 @@ work needs. The reasons are in [the decision](../decisions/2026-12-08-bounded-in
 Its planning rules include landing a new shared foundation as its own small PR before the batch
 that needs it, and batching by tier ([Foundations](building-well.md#foundations)).
 
+## Owner preferences
+
+Fresh orchestrators and workers get your [standing preferences](direction.md#standing-preferences)
+directly below their role heading. Each sees only the choices that apply to it. The orchestrator
+also gets the project's optional `roleNote` there. Preferences stay out of checkpoint decisions.
+If the block grows past 2,000 characters, Orchid tells you and keeps every entry.
+
 ## The task list
 
 The Tasks table lists, in this order:

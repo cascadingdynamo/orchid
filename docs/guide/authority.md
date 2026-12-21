@@ -190,7 +190,7 @@ key but gates, enforcement, actors, attribution, questions, idle, discord, the p
 the agent sandbox, backups, github, forge, merge.base, merge.requirePr, merge.requiredChecks,
 release.remote/branch, what Orchid may spend (maxStreams, lanes, usage, allowApiBilling and
 apiBudget), the models sessions run on (model and models), the generated paths a merge
-rebuilds (generated), and which file is the roadmap (roadmap), which are yours. The shell cannot show Orchid what a write leaves behind, so through the shell those
+rebuilds (generated), the roadmap path (roadmap) and the orchestrator's role note (roleNote), which are yours. The shell cannot show Orchid what a write leaves behind, so through the shell those
 files are refused whole: use the Edit tool for the rest of a config or roadmap.
 
 ## What is enforced
@@ -211,7 +211,7 @@ and `env cd` are programs that move nothing (#180).
   build the address at run time and still connect. The real barrier is the dashboard itself: the
   page carries no secret, and its state button acts only for a browser holding the cookie from a
   one-time link kept in a file only you can read ([the dashboard](dashboard.md#opening-it)).
-- Reading your logins and Orchid's own folder (the secrets file, the dashboard's link file and its setting with the access key's hash):
+- Reading your logins and Orchid's own folder (the secrets file, shared preferences, the dashboard's link file and its setting with the access key's hash):
   a Read, Glob or Grep call, or a Bash command that names such a path, in every mode. Orchid's
   folder counts wherever it is: `~/.config/orchid`, `$XDG_CONFIG_HOME/orchid` and
   `%APPDATA%\orchid`, and so does the secrets file where `ORCHID_ENV_FILE` puts it: with its
@@ -631,7 +631,8 @@ your user can: write the ledger file, or edit the config, past every check above
 stop that; it notices. The daemon applies your decisions itself and keeps a note of each one in
 its own memory, with a ledger event (`authority.owner_applied`) naming the Discord interaction.
 Every few seconds it compares your answers, Idle, the pause, spending freely, the hosts agents may reach, the purpose, the goals,
-your applied answers about the intent (the purpose, the next release, what is out of scope), events labelled as your
+your applied answers about the intent (the purpose, the next release, what is out of scope),
+your [standing project preferences](direction.md#standing-preferences), events labelled as your
 Discord decisions, and the owner keys of orchid.config.json with what it last saw. A change it did
 not make is put back, logged as `authority.forgery_detected`, reported once in #alerts (in the
 terminal without Discord) with what changed and when, and Idle goes on so no new work starts. A

@@ -180,7 +180,7 @@ export interface OrchidConfig {
   requireLedgerEntryForAgents: boolean;
   /** Command that runs Orchid, used in the hooks `orchid init` writes. */
   hookCommand: string;
-  /** Optional extra text for the orchestrator's role statement. */
+  /** Optional owner-only communication or workflow note in the orchestrator's preferences. */
   roleNote?: string;
   /**
    * Skip a task-boundary clear while context use is below this fraction, so a

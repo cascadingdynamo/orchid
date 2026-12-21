@@ -9,6 +9,7 @@ import { samePlace } from "../authority/real-path.js";
 import { isClosedDbError } from "../db/ticks.js";
 import { workerSocketPath } from "../daemon/rpc.js";
 import { copyOwnerSessionFiles, orchestratorPlace } from "../git/admin.js";
+import { preferenceBlock } from "../direction/preferences.js";
 import { placesIn } from "../git/daemon-git.js";
 import { agentIdProblem } from "../ledger/ledger.js";
 import { claimReviewerSession, isBoundReviewer, releaseReviewerSession } from "../streams/blind-review.js";
@@ -260,7 +261,7 @@ export class WorkerPool {
                 config,
                 cwd: place,
                 sessionId: session,
-                systemPromptAppend: workerPrompt(type, ledger.getAgent(agent.id), config.hookCommand, plan.mode === "sandboxed" ? networkRule(config.agentSandbox.allowedDomains, ledger, config.hookCommand) : undefined, agent.task_id ? carriedApprovals(ledger, agent.task_id, place, agent.id) : [], agent.task_id ? syncBrief(ledger, agent.task_id, config) : []),
+                systemPromptAppend: workerPrompt(type, ledger.getAgent(agent.id), config.hookCommand, plan.mode === "sandboxed" ? networkRule(config.agentSandbox.allowedDomains, ledger, config.hookCommand) : undefined, agent.task_id ? carriedApprovals(ledger, agent.task_id, place, agent.id) : [], agent.task_id ? syncBrief(ledger, agent.task_id, config) : [], preferenceBlock(project, "worker", this.o)),
                 firstMessage: req.prompt,
                 life,
                 env: { root, orchidDir: project.paths.dir, extra: this.o.env, identity: { role: "worker", session, agent: agent.id, task: agent.task_id ?? undefined, socket: r.server?.path, key } },
@@ -501,13 +502,14 @@ export function isWorkerPlace(root, place) {
     return [...placesIn(root, "worktrees"), ...placesIn(root, "checks")].some((p) => samePlace(p, place));
 }
 /** What a worker session is told about itself, after its type's brief. */
-export function workerPrompt(type, agent, cmd, network, carried = [], task = []) {
+export function workerPrompt(type, agent, cmd, network, carried = [], task = [], preferences = []) {
     const what = [agent.task_id ? `task ${agent.task_id}` : undefined, agent.stream_id ? `stream ${agent.stream_id}` : undefined].filter(Boolean).join(", ");
     return [
         type.brief,
         "",
         `## You are Orchid worker ${agent.id}`,
         "",
+        ...preferences,
         `Orchid started this Claude Code session for you alone${what ? ` (${what})` : ""}, in ${agent.worktree_path}.`,
         "Your sandbox writes only this folder, your own cache and your temp folder. Every `" + cmd + "` command you run acts as you.",
         ...(network ? [network] : []),

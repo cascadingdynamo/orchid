@@ -46,7 +46,9 @@ export interface IntentAnswer {
   at: string;
 }
 
-const KEY = (kind: IntentKind) => `intent:${kind}`;
+const KEY = (kind: IntentKind | "preference:") => `intent:${kind}`;
+/** Standing preferences use the same owner-only settings, without asking a setup question (#424). */
+export const PREFERENCE_PREFIX = KEY("preference:");
 const NOTHING_YET = "Nothing yet";
 
 /** What the repo already says, offered as input to the questions. */

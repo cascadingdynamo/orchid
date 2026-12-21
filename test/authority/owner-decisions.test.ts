@@ -7,7 +7,8 @@ import { idleState } from "../../src/actors/idle.js";
 import { runCli } from "../../src/cli/app.js";
 import { startDaemon } from "../../src/daemon.js";
 import Database from "../../src/db/sqlite.js";
-import { applyIntent, askIntent, foundInRepo, getIntent, intentTag } from "../../src/direction/intent.js";
+import { applyIntent, askIntent, foundInRepo, getIntent, intentTag, PREFERENCE_PREFIX } from "../../src/direction/intent.js";
+import { preferenceBlock } from "../../src/direction/preferences.js";
 import { applyPieces, askPieces, getPiece, goalPieceId, proposeGoal } from "../../src/direction/plan-pieces.js";
 import { getGoal } from "../../src/direction/goals.js";
 import { getPurpose, writePurpose } from "../../src/direction/purpose.js";
@@ -60,6 +61,25 @@ async function daemonFor(repo: string, chat?: { client: FakeChatClient; ownerId:
 }
 
 describe("owner decisions apply only for the owner's own authority (#495)", () => {
+  it("watches standing preferences as owner intent, including an attempt to replace an existing choice (#424)", async () => {
+    const repo = tempRepo();
+    expect((await orchid(repo, ["preference", "Always reply in French."])).code).toBe(0);
+    const { daemon, r, lines } = await daemonFor(repo);
+    try {
+      const entries = r.project.ledger.settingsWithPrefix(PREFERENCE_PREFIX);
+      expect(entries).toHaveLength(1);
+      const saved = entries[0]!;
+      rawSetting(repo, saved.key, saved.value.replace("French", "German"));
+      const prompt = preferenceBlock(r.project, "worker", { checkOwner: () => daemon.checkOwners() }).join("\n");
+      expect(prompt).toContain("French");
+      expect(prompt).not.toContain("German");
+      expect(r.project.ledger.settingsWithPrefix(PREFERENCE_PREFIX)).toEqual(entries);
+      expect(lines.join("\n")).toMatch(/your standing preferences/i);
+    } finally {
+      await daemon.stop();
+    }
+  });
+
   it("an agent's `orchid plan apply` writes no owner setting; the daemon's next pass applies the owner's answer exactly once", async () => {
     const { repo, question } = await answeredRepo();
     const { daemon, r } = await daemonFor(repo);

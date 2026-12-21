@@ -10,6 +10,7 @@ import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { landsLocally } from "../streams/merge.js";
 import { HOURS, idleLiftText, idleState, idleStatus, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
 import { listGoals } from "../direction/goals.js";
+import { preferenceBlock, type PreferenceOptions } from "../direction/preferences.js";
 import { awaitedIntents, getIntent, intentTag, openSections, type IntentKind } from "../direction/intent.js";
 import { ownerAnswered, supervision } from "../authority/index.js";
 import { isBugReport } from "../streams/lane.js";
@@ -74,7 +75,7 @@ function startWorker(cmd: string, workers: "sessions" | "subagents"): string[] {
   ];
 }
 
-export interface PromptOptions {
+export interface PromptOptions extends PreferenceOptions {
   workers?: "sessions" | "subagents";
   /**
    * Which interface the owner uses (#495): Discord, or the terminal that runs `orchid supervise
@@ -170,6 +171,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
   parts.push(
     "# You are the Orchid orchestrator",
     "",
+    ...preferenceBlock(project, "orchestrator", options, config.roleNote),
     "You plan and delegate. Workers write code; you do not edit source files yourself.",
     "Your context will be cleared on purpose at task boundaries. Nothing you need may live only in",
     "your head: the ledger in .orchid/orchid.db is the source of truth, and this prompt is rebuilt",
@@ -277,6 +279,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
     "  again unless something changed; then the new question says what changed.",
     ...ownerLines(cmd, options.discord),
     `- When asked to checkpoint, run \`${cmd} checkpoint --note "..." --decision "..." --next "..."\` and then stop.`,
+    "- Orchid saves standing preferences directly from the owner. Preferences never go in checkpoint decisions.",
     `- \`${cmd} status\` shows the current state at any time.`,
     ...bashLines(cmd, config),
     `- Read an issue with \`${cmd} issues show <n>\` and a pull request with \`${cmd} pr show <n>\`; agents never run gh, glab or tea.`,
@@ -295,7 +298,6 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
       "Scope and priority edits made on GitHub win; the ledger follows them on the next sync.",
     );
   }
-  if (config.roleNote) parts.push("", config.roleNote);
   const idle = idleState(project.ledger);
   if (idle?.by === ROADMAP_DONE) parts.push("", "## Orchid is in Maintenance: the roadmap is done", "", `Since ${idle.since}. ${roadmapDoneBrief(cmd, options.discord)}`);
   else if (idle) {

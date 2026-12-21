@@ -48,8 +48,8 @@ export const OWNER_ONLY = {
   "agent.identity": "Only the owner or the orchestrator changes an agent's session or worktree; a worker reports its status and summary only.",
   /** Recording a blind review (`orchid review finding` and `done`) as the owner, not as its registered reviewer (src/streams/blind-review.ts). */
   "review.record": "Only a registered reviewer or the owner records a blind review.",
-  /** The keys in OWNER_CONFIG_KEYS (paths.ts): gates, actors, attribution, questions, idle, permissions, the agent sandbox, backups, the forge and the base branch, merge.requirePr and merge.requiredChecks, what Orchid may spend (maxStreams, lanes, usage, allowApiBilling, apiBudget), the models sessions run on (model, models), the generated paths a merge rebuilds (generated), and which file is the roadmap (roadmap, #343). */
-  config: "Changing gates, actors, attribution, questions, idle, permissions, agentSandbox, backups, github, forge, merge.base, merge.requirePr, merge.requiredChecks, release.remote/branch, maxStreams, lanes, usage, allowApiBilling, apiBudget, model, models, generated or roadmap in orchid.config.json is for the owner. If your work needs it, ask with `orchid question ask`.",
+  /** The keys in OWNER_CONFIG_KEYS (paths.ts): gates, actors, attribution, questions, idle, permissions, the agent sandbox, backups, the forge and the base branch, merge.requirePr and merge.requiredChecks, what Orchid may spend (maxStreams, lanes, usage, allowApiBilling, apiBudget), the models sessions run on (model, models), the generated paths a merge rebuilds (generated), which file is the roadmap (roadmap, #343), and roleNote (#424). */
+  config: "Changing gates, actors, attribution, questions, idle, permissions, agentSandbox, backups, github, forge, merge.base, merge.requirePr, merge.requiredChecks, release.remote/branch, maxStreams, lanes, usage, allowApiBilling, apiBudget, model, models, generated, roadmap or roleNote in orchid.config.json is for the owner. If your work needs it, ask with `orchid question ask`.",
 } as const;
 
 export type OwnerOnlyAction = keyof typeof OWNER_ONLY;
@@ -93,7 +93,7 @@ export function requireOwner(who: Actor, action: OwnerOnlyAction): void {
 }
 
 /** Why a caller that is not the owner applies no owner decision (#495). */
-export const OWNER_DECISIONS_REFUSED = "Only the owner's answers, applied by Orchid itself or in the owner's own terminal, set the purpose, the release goals and the plan.";
+export const OWNER_DECISIONS_REFUSED = "Only the owner's answers, applied by Orchid itself or in the owner's own terminal, set the purpose, release goals, plan and standing preferences.";
 
 /**
  * Owner decisions (the purpose, release goals, the owner's answers about the intent and the plan

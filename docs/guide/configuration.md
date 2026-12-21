@@ -38,6 +38,11 @@ The roadmap file `roadmap` names is protected from agents wherever it is, like R
 top, and `roadmap` is one of your keys: an agent can't move it
 ([files no agent edits](authority.md#files-no-agent-edits)).
 
+`roleNote` (optional, owner only) gives the orchestrator a communication or workflow preference.
+For example, `"roleNote": "Be brief and direct. Use bullets for handoffs."` Each sentence must
+describe an ordinary preference. Orchid reports any sentence it cannot use and keeps the rest.
+Your [direct preferences](direction.md#standing-preferences) take precedence on the same topic.
+
 `discord.showAgentImages` (default `true`) posts the pictures agents open to check their work
 in their stream's thread, without a notification; `false` turns it off for the project. See
 [Pictures agents look at](discord.md#pictures-agents-look-at).

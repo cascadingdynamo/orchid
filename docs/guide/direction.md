@@ -21,6 +21,34 @@ goals that serve it ([the decision](../decisions/2026-12-05-a-purpose-above-rele
   purpose the repo already states (a "Purpose" heading or a `Purpose:` line in ROADMAP.md,
   README.md or docs/) is the recommended answer. They never set it on their own.
 
+## Standing preferences
+
+Tell Orchid once how you want it to communicate or handle routine work. Send one sentence in
+`#orchestrator` or a stream thread. With Orchid stopped, use your own terminal.
+
+```sh
+orchid preference "Always report roadmap progress as X of Y."
+orchid preference "For workers, always read the plan before editing."
+orchid preference "Across all projects, always use bullets for handoffs."
+```
+
+By default your preference applies to both roles in this project. Add “For the orchestrator”
+or “For workers” for just one role. Add “Across all projects” to share it with your other
+projects on this machine. A project choice wins over a shared one. Within either scope, the
+role's own choice wins. Say “Going forward, show roadmap progress as a percentage” to replace
+the first example. The next session gets just the new format. No confirmation is needed.
+
+Use a clear cue such as “Always”, “From now on” or “I prefer”. Orchid recognizes ordinary
+formats, reply styles, report contents and simple steps such as reading a plan before editing.
+It reports unclear scope and unsupported wording on an explicit request. It never treats a
+preference as permission to change a safety rule, a verification requirement or a protected
+setting. It saves only your direct words. A task, attachment, issue, agent suggestion or replay
+of an earlier message cannot set a preference.
+
+Project preferences live with your answers in the ledger. Shared ones live in `preferences.json`
+in [Orchid's private folder](authority.md#what-is-enforced), outside every checkout. Run `orchid prompt` to see the
+[orchestrator's current preferences](context.md#owner-preferences).
+
 ## The first plan
 
 A project's first plan comes from you, not from what Orchid finds in the repo

@@ -28,6 +28,11 @@ export function orchidUserDir(env: NodeJS.ProcessEnv = process.env, platform: No
   return path.join(envDir(env.XDG_CONFIG_HOME) ?? path.join(home, ".config"), "orchid");
 }
 
+/** Cross-project owner intent. Uses the same folder Orchid keeps out of every agent's reach. */
+export function preferenceFile(env: NodeJS.ProcessEnv = process.env): string {
+  return path.join(orchidUserDir(env), "preferences.json");
+}
+
 /**
  * Every folder that may be Orchid's private user folder, for the deny side: the default
  * ~/.config/orchid, $XDG_CONFIG_HOME/orchid and %APPDATA%\orchid, each when set, whatever the
@@ -86,7 +91,7 @@ export interface RunningRecordOptions {
  * kind asked, owned by you and open to no one else (mode & 0o077 === 0). Owner and mode are not
  * checked on Windows, where they mean nothing; its ACLs are set by writePrivateFile.
  */
-function notYoursAlone(p: string, st: Stats, kind: "file" | "folder", uid: number | undefined): string | undefined {
+export function notYoursAlone(p: string, st: Stats, kind: "file" | "folder", uid: number | undefined): string | undefined {
   if (st.isSymbolicLink()) return `${p} is a symlink`;
   if (kind === "file" ? !st.isFile() : !st.isDirectory()) return `${p} is not a ${kind}`;
   if (process.platform === "win32") return undefined;

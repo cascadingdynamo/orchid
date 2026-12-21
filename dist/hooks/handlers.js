@@ -40,6 +40,7 @@ import { baseOf, prRequired, remoteOf } from "../streams/merge.js";
 import { gateMode } from "../config.js";
 import { normalizePath } from "../git/worktrees.js";
 import { AGENT_TAG_PATTERN, buildOrchestratorPrompt, ownerOnDiscord, spawnAgent, spawnTaskId } from "../orchestrator/prompt.js";
+import { preferenceBlock } from "../direction/preferences.js";
 import { postToolUse, withOwnerNotes } from "./post-tool-use.js";
 import { settingsRefusal, spawnModelRefusal } from "../models/pick.js";
 import { envModelOverride } from "../models/subagent.js";
@@ -92,7 +93,7 @@ function json(value) {
 }
 export function sessionStart(payload, ctx) {
     if (hookRole(payload, ctx) !== "orchestrator")
-        return OK;
+        return payload.agent_id ? OK : startupContext(ctx, "SessionStart", "worker");
     const { ledger } = ctx.project;
     const source = payload.source ?? "startup";
     // The supervisor records its own sessions and why each began (startup, clear, crash).
@@ -107,12 +108,22 @@ export function sessionStart(payload, ctx) {
         ledger.startSession(payload.session_id, source);
     }
     // Under the supervisor the prompt is passed in directly; injecting it again would duplicate it.
+    return startupContext(ctx, "SessionStart", "orchestrator");
+}
+/** A plain session has no supervisor to supply the prompt or tell the owner about a long block. */
+function startupContext(ctx, hookEventName, role) {
     if (ctx.env.ORCHID_SUPERVISED === "1")
         return OK;
-    const prompt = buildOrchestratorPrompt(ctx.project, ctx.config, { discord: ownerOnDiscord(ctx.project.paths.dir) });
+    const notices = [];
+    const options = { ownEnv: ctx.env, preferenceNotice: (line) => notices.push(line) };
+    const additionalContext = role === "orchestrator"
+        ? buildOrchestratorPrompt(ctx.project, ctx.config, { ...options, discord: ownerOnDiscord(ctx.project.paths.dir) })
+        : preferenceBlock(ctx.project, "worker", options).join("\n");
+    if (!additionalContext && !notices.length)
+        return OK;
     return {
         exitCode: 0,
-        stdout: json({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: prompt } }),
+        stdout: json({ hookSpecificOutput: { hookEventName, additionalContext }, ...(notices.length ? { systemMessage: notices.join("\n") } : {}) }),
     };
 }
 /** Text of the last assistant message in a Claude Code JSONL transcript, if readable. */
@@ -211,7 +222,7 @@ export function subagentStart(payload, ctx) {
     if (known) {
         ledger.updateAgent(known.id, { status: "running" }, "hook");
         ctx.project.snapshot();
-        return OK;
+        return startupContext(ctx, "SubagentStart", "worker");
     }
     // Under the supervisor no subagent is a worker: workers run in sessions of their own (#106), and an
     // Explore or Plan subagent claims no row.
@@ -253,7 +264,7 @@ export function subagentStart(payload, ctx) {
             .immediate();
         if (claimed) {
             ctx.project.snapshot();
-            return OK;
+            return startupContext(ctx, "SubagentStart", "worker");
         }
     }
     ledger.logEvent("subagent.untracked", { agent_id: subId, agent_type: payload.agent_type ?? null }, "hook");

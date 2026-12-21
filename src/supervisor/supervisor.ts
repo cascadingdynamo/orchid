@@ -23,6 +23,7 @@ import type { Project } from "../ledger/project.js";
 import { PidSessionProbe, type ReconcileResult } from "../ledger/reconcile.js";
 import { AGENT_STATUS_HOLDS_SESSION, TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
+import { PreferenceProblem, preferenceSaved, recordPreference } from "../direction/preferences.js";
 import { questionRefs, taskWaitsFor, workerStatuses } from "../streams/worker-status.js";
 import { DELIVERED_KEY, DRAFT_NOTICE_KEY, ownerDecisions, tellingActs } from "./owner-decisions.js";
 import type { LoginKind } from "./auth.js";
@@ -31,7 +32,7 @@ import { giveTaskBack, refuseWorker, supervisedSpawnProblem, WORKER_STARTING, Wo
 import { SOCKET_VAR, type AgentServer, type BoundIdentity, type SocketPath } from "../daemon/rpc.js";
 import { endedByEnvironment, healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission, sandboxIsControl, summarizeInput } from "./permissions.js";
-import { forgetSession, ORCHID_SUPERVISOR_ASKER, recordSession, tagWorkerCommand, untagWorkerCommand, type BoundCaller } from "../authority/index.js";
+import { forgetSession, ORCHID_SUPERVISOR_ASKER, OWNER, recordSession, tagWorkerCommand, untagWorkerCommand, type Actor, type BoundCaller } from "../authority/index.js";
 import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
 import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
@@ -106,6 +107,7 @@ export const ALERT_KINDS = {
   orchestratorCrashed: "information",
   contextWindow: "information",
   checkpointMissing: "information",
+  preferences: "information",
   claudeCodeUpdated: "information",
   holdResolved: "information",
   workerRetry: "information",
@@ -143,7 +145,7 @@ export interface HumanTicket {
   /** That turn ended; `reply` is its last text for an owner message. `stopped`: Orchid stopped before the turn finished. */
   done: Promise<TurnResult>;
   /** Replace the text while it still waits (the owner edited it). False once the orchestrator has it. */
-  edit(text: string): boolean;
+  edit(text: string, ownerWords?: string | null): boolean;
 }
 
 export interface TurnResult {
@@ -174,6 +176,8 @@ export interface SupervisorOptions {
   claudeExecutable?: string;
   /** Extra environment for the orchestrator session. */
   env?: Record<string, string | undefined>;
+  /** The daemon's trusted environment for private paths. It never becomes session environment. */
+  ownEnv?: NodeJS.ProcessEnv;
   /** While limited, how often to check whether it is time to resume. */
   limitCheckMs?: number;
   /** Added to the reset time before resuming, so the window has really reset. */
@@ -495,6 +499,8 @@ export class Supervisor {
       claudeExecutable: options.claudeExecutable,
       env,
       ownEnv: this.ownEnv(),
+      preferenceNotice: this.preferenceNotice,
+      checkOwner: options.checkOwner,
       serve: options.serveWorker,
       hooks: (life) => this.sessionHooks(life),
       up: (life, event) => this.sessionUp(life, event),
@@ -560,11 +566,11 @@ export class Supervisor {
   }
 
   /**
-   * The environment this supervisor resolves Orchid's files from, as accountFor does: the process's
-   * with options.env on top. The sandbox and the permission checks hide what it names (#221).
+   * Orchid's files resolve in the daemon's environment, with the session extras on top.
+   * The sandbox and the permission checks hide what it names (#221).
    */
   private ownEnv(): NodeJS.ProcessEnv {
-    return { ...process.env, ...this.options.env };
+    return { ...process.env, ...this.options.ownEnv, ...this.options.env };
   }
 
   /**
@@ -894,7 +900,10 @@ export class Supervisor {
         ? "Orchid started you. Your current state is in the system prompt. Continue from the last checkpoint's next steps, or from the roadmap if there is none."
         : `Orchid reloaded you after a ${source}. Your state is in the system prompt; continue from the last checkpoint's next steps.`);
     this.begun = this.sent = begin;
-    const prompt = buildOrchestratorPrompt(project, config, { workers: "sessions", discord: !this.options.terminal });
+    const prompt = buildOrchestratorPrompt(project, config, {
+      workers: "sessions", discord: !this.options.terminal, ownEnv: this.ownEnv(),
+      preferenceNotice: this.preferenceNotice, checkOwner: this.options.checkOwner,
+    });
     const life = new SessionLife({ role: "orchestrator" }, plan, (plugins) => planSandbox(project.paths.root, config, { supported: true, missing: [] }, this.ledger, this.ownEnv(), undefined, plugins));
     const session = (life.session = runner.start(
       sessionStartOptions({
@@ -1602,18 +1611,36 @@ export class Supervisor {
     await this.stop();
   }
 
+  private readonly preferenceNotice = (line: string) => this.alertOnce("preferences:" + line, "preferences", line);
+
+  /** Only the authenticated owner's own words, at receipt. No relay, queued note or tool result. */
+  captureOwnerPreference(caller: Actor, words: string): string | undefined {
+    if (!this.ledger.isOpen) return;
+    try {
+      const saved = recordPreference(this.options.project, caller, words, { ownEnv: this.ownEnv(), preferenceNotice: this.preferenceNotice });
+      if (saved) return `${preferenceSaved(saved)} No confirmation needed.`;
+    } catch (e) {
+      this.alert("preferences", e instanceof PreferenceProblem ? e.message : "Orchid could not save that preference. Please try again.");
+      return "No preference saved. The owner was notified.";
+    }
+  }
+
   /**
-   * A message for the orchestrator, delivered at the next turn boundary. `owner` marks one the
-   * owner typed (in #orchestrator): only the last text of the turn it starts is posted back.
+   * `owner` controls who gets the reply. For relays the caller passes the original words separately,
+   * or null for a synthetic or restored message. The queued text is never parsed on delivery.
    */
-  sendFromHuman(text: string, owner = false): HumanTicket {
+  sendFromHuman(text: string, owner = false, ownerWords: string | null = text): HumanTicket {
     let started!: () => void;
     let done!: (r: TurnResult) => void;
     const ticket = {
       started: new Promise<void>((r) => (started = r)),
       done: new Promise<TurnResult>((r) => (done = r)),
     };
-    const msg: Pending = { text, owner, started, done };
+    const withPreference = (body: string, words: string | null) => {
+      const result = owner && words && this.captureOwnerPreference(OWNER, words);
+      return result ? `[Orchid: ${result}]\n${body}` : body;
+    };
+    const msg: Pending = { text: withPreference(text, ownerWords), owner, started, done };
     if (owner && this.ledger.isOpen) {
       // The owner is here: what earlier turns failed on is tried again after this.
       this.unheard = undefined;
@@ -1622,9 +1649,9 @@ export class Supervisor {
     const now = this._state === "running" && !this.turnActive && !!this.session;
     if (now) this.deliver(msg);
     else this.outbox.push(msg);
-    const edit = (t: string) => {
+    const edit = (t: string, words: string | null = t) => {
       if (!this.outbox.includes(msg)) return false;
-      msg.text = t;
+      msg.text = withPreference(t, words);
       return true;
     };
     return { queued: !now, ...ticket, edit };

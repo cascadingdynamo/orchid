@@ -593,6 +593,7 @@ export class ControlBot {
         const ref = m.replyToId ? imagePostRef(this.ledger, m.replyToId) : undefined;
         const agent = ref ? this.ledger.listAgents().find((a) => a.id === ref.agent && a.status === "running") : activeEditor(this.ledger, streamId);
         if (agent) {
+            this.options.supervisor?.captureOwnerPreference?.(discordActor(m.authorId, this.options.ownerId), text);
             queueOwnerNote(this.ledger, { agent: agent.id, text: words, channelId: m.channelId, messageId: m.id, ...(ref ? { about: ref.names.join(", ") } : {}) });
             return;
         }
@@ -657,13 +658,13 @@ export class ControlBot {
         // Saved before it is sent, so a task the turn files for it can already name it (#620).
         if (!card)
             this.saveRelay(m.id, { channelId: m.channelId, text: original, done: false });
-        const ticket = sup.sendFromHuman(linked(text), true);
+        const ticket = sup.sendFromHuman(linked(text), true, restored ? null : m.content ?? null);
         if (!restored && !card)
             this.ledger.setSetting(`relay.latest:${m.channelId}`, m.id);
         if (!ticket)
             return;
         const seq = this.queue.add({ id: m.id, channelId: m.channelId, text, original, mode });
-        this.tickets.set(m.id, { ...ticket, edit: (t) => ticket.edit(linked(t)) });
+        this.tickets.set(m.id, { ...ticket, edit: (t, words) => ticket.edit(linked(t), words ?? null) });
         void this.acks.follow(m, ticket, mode === "new" && !restored ? this.queuedLine() : undefined, (reply) => this.postAnswer(m, reply, mode, since));
         void ticket.done.then((result) => {
             if (this.tickets.get(m.id)?.done === ticket.done)
@@ -770,7 +771,7 @@ export class ControlBot {
         if (!text || text === r.text)
             return;
         this.saveRelay(m.id, { ...r, text });
-        if (this.tickets.get(m.id)?.edit(text)) {
+        if (this.tickets.get(m.id)?.edit(text, m.content)) {
             this.queue.edit(m.id, text);
             return;
         }

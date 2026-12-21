@@ -65,6 +65,8 @@ export function plainSetting(key) {
     };
     if (named[key])
         return named[key];
+    if (key.startsWith("intent:preference:"))
+        return "your standing preferences";
     if (key.startsWith("land.approved:"))
         return `your yes to merging ${key.slice("land.approved:".length)}`;
     if (key.startsWith("goal:"))

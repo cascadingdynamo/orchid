@@ -148,7 +148,7 @@ export interface DaemonOptions {
    * exits with RESTART_CODE so its keeper applies it. Without it, the daemon only says a restart is due.
    */
   onRestart?: () => void;
-  /** Environment for the update state file (tests point it at a temporary folder). */
+  /** Trusted environment for the update state file and Orchid's private paths. */
   env?: NodeJS.ProcessEnv;
   /** How often to look for a pending update. Default 30 seconds. */
   updateCheckMs?: number;
@@ -599,6 +599,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
               config,
               runner: options.runner,
               claudeExecutable: config.claudePath ?? options.claudeExecutable,
+              ownEnv: options.env,
               env: { ...(agents ? { [SOCKET_VAR]: agents.path } : {}), ...(accountDb ? { ORCHID_ACCOUNT_DB: accountDb } : {}) },
               terminal: !options.chat,
               billing: billingKind(config, options.login, process.env),
