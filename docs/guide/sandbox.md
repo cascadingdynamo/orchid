@@ -493,11 +493,18 @@ What happens depends on the files:
 
 | Files | What happens |
 | --- | --- |
-| Ignored files, and the temp folder | Free, apart from `.env` files. For a sandboxed worker this covers anything under `"$TMPDIR/..."`, after `cd "$TMPDIR" &&`, and, for a redirect or a delete, under a variable the line sets once to `$TMPDIR/...` or `$(mktemp -d)`; only while nothing on the line sets TMPDIR or PATH, may make or move a link, or may define mktemp another way. Copying a backup from there over a file runs, or asks you where the file holds uncommitted work |
+| Ignored files and the temp folder | Free, apart from `.env` files. A sandboxed worker can write under `"$TMPDIR/..."` or after `cd "$TMPDIR" &&`. Copying a backup from there over a file with uncommitted work asks you first |
 | Tracked files in the main checkout | The archive flow, as before |
 | Uncommitted or untracked files (anything a snapshot shows changed) | Asks you |
 | A sandboxed worker's command whose loss Orchid can't see: files named only when the line runs (`rm "$f"`, `rm *.log`, `> "$f"`), a delete after an `mv`, or a program like `dd`, `patch` or `unzip` | Refused, with what to do instead. A program you listed in `workerBash` asks as before |
 | Anything outside the agent's worktree, the worktree itself, the project, or `.git` | Never |
+
+For redirects, deletes and plain copies, a sandboxed worker can name the folder with a variable
+set once earlier on the line to `$TMPDIR/...` or `$(mktemp -d)`. For example, `d=$(mktemp -d); cp README.md "$d/"`
+copies the file into a fresh folder. The path must stay known. Orchid checks for changes to
+`TMPDIR` or `PATH`, a different definition of `mktemp`, links the line may make or move, and
+another assignment to the variable, including through arithmetic. If the line continues after
+a failed `cd`, Orchid checks where the write could land, including the starting worktree.
 
 Every check reads a word holding a variable, where a write lands, through one reader
 (`src/shell/write-target.ts`), with quotes mixed as bash mixes them; a literal name the hook and the
