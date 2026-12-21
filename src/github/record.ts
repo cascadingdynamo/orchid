@@ -9,7 +9,7 @@ import { evidenceLines, isPreMergeFix } from "../streams/blind-review.js";
 import type { CiSource } from "./ci.js";
 import { isYes } from "../ledger/answers.js";
 import { askOwnerOverride, ownerOverride } from "../ledger/override.js";
-import { localMilestoneKey, markCreated } from "./issues.js";
+import { markCreated, usesLocalMilestone } from "./issues.js";
 import { createHash } from "node:crypto";
 import { LINE_BREAK, readText } from "../text/lines.js";
 
@@ -198,7 +198,7 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
     await step("milestones", async () => {
       for (const m of await source.listMilestones()) milestoneNumbers.set(m.title, m.number);
       for (const t of ledger.listTasks()) {
-        if (t.milestone || !t.roadmap_ref || !options.roadmap || (t.issue && !ledger.getSetting(localMilestoneKey(t.issue)))) continue;
+        if (t.milestone || !t.roadmap_ref || !options.roadmap || (t.issue && !usesLocalMilestone(ledger, t.issue))) continue;
         const phase = roadmapPhase(options.roadmap, t.roadmap_ref);
         if (phase && getGoal(ledger, phase)) ledger.updateTask(t.id, { milestone: phase });
       }

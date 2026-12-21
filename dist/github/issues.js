@@ -1,6 +1,7 @@
 import { execRunner } from "../forge/cli.js";
 import { checkLane, laneFor } from "../streams/lane.js";
 import { foundBy } from "../direction/record.js";
+import { NEXT_RELEASE } from "../direction/goals.js";
 import { LINE_BREAK } from "../text/lines.js";
 /** Whether a forge CLI's failure (gh, glab, tea) means the thing does not exist (HTTP 404), not that the forge can't be reached. */
 export function isNotFound(err) {
@@ -284,8 +285,22 @@ export class FakeIssueSource {
     }
 }
 export const issueTaskId = (n) => `GH-${n}`;
-/** A local goal or inbox label isn't a forge milestone until the issue actually has one. */
-export const localMilestoneKey = (issue) => `github.localMilestone:${issue}`;
+const milestoneSource = (issue) => `github.milestoneSource:${issue}`;
+export const usesLocalMilestone = (ledger, issue) => ledger.getSetting(milestoneSource(issue)) === "local";
+/** On older ledgers only Orchid's reserved inbox bucket is unambiguously local.
+ * Once the forge has supplied a milestone, including one named like the bucket, it wins. */
+function keepLocalMilestone(ledger, task, issue) {
+    const key = milestoneSource(issue.number);
+    const source = ledger.getSetting(key);
+    if (source === "forge")
+        return false;
+    if (source !== "local" && !ledger.getSetting(`github.created:${issue.number}`))
+        return false;
+    const local = !issue.milestone && (source === "local" || (task.status === "inbox" && task.milestone === NEXT_RELEASE));
+    if (!local || !source)
+        ledger.setSetting(key, local ? "local" : "forge");
+    return local;
+}
 /**
  * A `lane:<x>` label's lane and a `severity:<x>` label's severity. A lane no slot or pacing rule
  * knows (not built in, not in orchid.config.json's `lanes`) is no lane (#315): the task takes
@@ -365,10 +380,7 @@ export async function syncIssues(ledger, source, label, lanes = {}) {
                 if (priority !== undefined && task.priority !== priority)
                     patch.priority = priority;
             }
-            const local = localMilestoneKey(issue.number);
-            if (issue.milestone && ledger.getSetting(local))
-                ledger.setSetting(local, undefined);
-            if (issue.milestone !== undefined && issue.milestone !== task.milestone && !ledger.getSetting(local))
+            if (issue.milestone !== undefined && !keepLocalMilestone(ledger, task, issue) && issue.milestone !== task.milestone)
                 patch.milestone = issue.milestone;
             if (Object.keys(patch).length) {
                 task = ledger.updateTask(task.id, patch);
@@ -438,6 +450,6 @@ export async function publishPromoted(ledger, source, label, taskId) {
 export function markCreated(ledger, issue, taskId) {
     const by = taskId && foundBy(ledger, taskId) === "owner" ? "owner" : "orchid";
     ledger.setSetting(`github.created:${issue.number}`, by);
-    if (taskId && !issue.milestone)
-        ledger.setSetting(localMilestoneKey(issue.number), "1");
+    if (taskId)
+        ledger.setSetting(milestoneSource(issue.number), issue.milestone ? "forge" : "local");
 }
