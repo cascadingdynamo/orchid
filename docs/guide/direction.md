@@ -97,7 +97,8 @@ request ([Bug reports go to the fix lane](../decisions/2026-12-08-bug-reports-go
 purpose and its progress in the same built, landed and verified counts as everywhere else
 ([Built, landed, verified](honesty.md)), then what
 waits in Next release for you to promote. `orchid roadmap render` still writes ROADMAP.md from
-the ledger and keeps the purpose at its top.
+the ledger and keeps the purpose and [release commitments](releases.md#release-commitments)
+at the top. Use one current roadmap and record past decisions in ADRs.
 
 ## Release goals
 
