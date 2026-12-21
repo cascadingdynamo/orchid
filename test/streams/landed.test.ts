@@ -56,6 +56,7 @@ describe("what a branch carries, and what has landed", () => {
     expect(taskLanding(ledger, t, { probe: gitWorkProbe(repo, "origin", "main") }).landed).toBe(true);
     ledger.updateStream("parser", { status: "merged" });
     expect(taskLanding(ledger, t).landed).toBe(true);
+    expect(taskLanding(ledger, t, { pr: { number: 7, merged: true, mergeCommitSha: "f00d" } })).toEqual({ landed: true, commit: "f00d" });
   });
 
   it("a red run before the first commit names the branch point, which is on main already: that does not land the task", () => {

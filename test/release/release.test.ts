@@ -12,7 +12,7 @@ import { changelogVersion, checkVersioning, insertChangelog, planRelease, runRel
 import { realShell, type Shell } from "../../src/update/update.js";
 import { git, NO_SUCH_PID, tempDir, tempRepo, testProject } from "../helpers.js";
 import { recordLanding } from "../../src/streams/work-state.js";
-import { releaseScope } from "../../src/release/scope.js";
+import { releaseScope, scopeProblem } from "../../src/release/scope.js";
 
 const NOW = new Date("2026-12-05T12:00:00Z");
 
@@ -493,6 +493,41 @@ describe("orchid release", () => {
     ledger.addTask({ id: "G1", title: "known open work" });
     await expect(release(r, {}, { ledger })).rejects.toThrow(/known open work/);
     expect((await release(r)).released).toBe(true);
+  });
+
+  it("checks the release target against each landing and each named commit, including those on a PR (#422)", () => {
+    const root = repo("0.5.1");
+    plan(root, scope("- Required G1\n- Required #3"));
+    const target = git(root, "rev-parse", "HEAD");
+    writeFileSync(path.join(root, "feature.md"), "later");
+    git(root, "add", "feature.md");
+    commit(root, "feat: new work landed after the release branch was cut");
+    const later = git(root, "rev-parse", "HEAD");
+    const { ledger } = testProject(root);
+    const project = { root, ledger, config: cfg() };
+    ledger.addTask({ id: "G1", title: "Later work", issue: 3, status: "done" });
+    ledger.addTask({ id: "G2", title: "Earlier work", issue: 3, status: "done" });
+    recordLanding(ledger, "G1", { commit: later });
+    recordLanding(ledger, "G2", { commit: target });
+    // A subsequent sync can know the PR but have no new commit information.
+    recordLanding(ledger, "G1", { pr: { number: 2, url: "" } });
+    expect(scopeProblem(project, "v0.5.1", target)).toMatch(/#3 \(G1\).*absent from this release[\s\S]*G1 — commit/);
+    expect(scopeProblem(project, "v0.5.1", target)).not.toContain("G2");
+    expect(scopeProblem(project, "v0.5.1", later)).toBeUndefined();
+    plan(root, scope(`- Done G1 — ${target}\n- Done G2 — ${later}\n- Withdrawn #3 — no longer needed`));
+    const blocked = scopeProblem(project, "v0.5.1", target);
+    expect(blocked).toContain(`G1 — commit ${later.slice(0, 10)} is absent`);
+    expect(blocked).toContain(`G2 — commit ${later.slice(0, 10)} is absent`);
+    expect(scopeProblem(project, "v0.5.1", later)).toBeUndefined();
+  });
+
+  it("rejects circular destinations for one item without ordering releases or mixing items", () => {
+    const chain = "- Deferred G1 — v0.5.2\n\n**Release v0.5.2**\n- Deferred G1 — v0.5.3";
+    expect(() => releaseScope(scope(chain.replace("v0.5.3", "v0.5.1")), cfg())).toThrow(/G1.*circle/);
+    expect(() => releaseScope(scope(`${chain}\n\n**Release v0.5.3**\n- Deferred G1 — v0.5.1`), cfg())).toThrow(/G1.*circle/);
+    const allowed = releaseScope(scope(`${chain}\n- Deferred G2 — v0.5.1`), cfg());
+    expect(allowed).toContainEqual(expect.objectContaining({ tag: "v0.5.3", id: "G1", status: "Required" }));
+    expect(allowed).toContainEqual(expect.objectContaining({ tag: "v0.5.1", id: "G2", status: "Required" }));
   });
 
   it("refuses ambiguous decisions and malformed scope, including a typo in a tag", () => {

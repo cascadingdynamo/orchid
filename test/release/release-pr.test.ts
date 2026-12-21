@@ -8,6 +8,7 @@ import { FakePullRequests } from "../../src/forge/pulls.js";
 import type { CheckRun, CiSource } from "../../src/github/ci.js";
 import { FakeReleasePublisher } from "../../src/release/publisher.js";
 import { completeReleases, pendingReleases } from "../../src/release/through-pr.js";
+import { recordLanding } from "../../src/streams/work-state.js";
 import { realShell, type Shell } from "../../src/update/update.js";
 import { git, tempDir, tempRepo, testProject } from "../helpers.js";
 
@@ -391,6 +392,24 @@ describe("a release through a PR where main is protected", () => {
     expect(w.pulls.calls.some((c) => c.startsWith("merge"))).toBe(false);
     expect(git(w.repo, "tag", "--list") + git(w.remote, "tag", "--list")).toBe("");
     expect(pendingReleases(w.ledger())[0]!.status).toBe("open");
+  });
+
+  it("keeps a green release PR open when required work landed after its release commit (#422)", async () => {
+    const w = world();
+    expect((await w.orchid("release")).code).toBe(0);
+    const pr = w.pulls.prs[0]!;
+    w.ci.set(pendingReleases(w.ledger())[0]!.headSha, "success");
+    writeFileSync(path.join(w.repo, "ROADMAP.md"), "<!-- orchid:release -->\n**Release v0.1.0**\n- Required G1\n<!-- /orchid:release -->\n");
+    git(w.repo, "add", "ROADMAP.md");
+    git(w.repo, "commit", "-q", "-m", "feat: deliver G1");
+    git(w.repo, "push", "-q", "origin", "main");
+    const ledger = w.ledger();
+    ledger.addTask({ id: "G1", title: "Late addition", status: "done" });
+    recordLanding(ledger, "G1", { commit: git(w.repo, "rev-parse", "HEAD") });
+    expect(await w.complete()).toEqual([expect.stringMatching(/G1 — commit .*absent from this release/)]);
+    expect(pr.merged).toBe(false);
+    expect(git(w.remote, "tag", "--list")).toBe("");
+    expect(w.publisher.created).toEqual([]);
   });
 
   it("rechecks required work before merging a green release PR and again before tagging the merged commit", async () => {

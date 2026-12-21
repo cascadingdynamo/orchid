@@ -17,6 +17,17 @@ function prompt(repo: string): string {
 describe("the current roadmap across fresh sessions, without a forge or a release goal (#422)", () => {
   const scope = (rows: string) => `<!-- orchid:release -->\n**Release v0.5.1**\n${rows}\n<!-- /orchid:release -->\n`;
 
+  it("ignores the order of two groups pointing to the same destination", () => {
+    const repo = tempRepo();
+    const groups = ["v0.5.1", "v0.5.2"].map(tag => `**Release ${tag}**\n- Deferred G1 — v0.5.3`);
+    for (const order of [groups, [...groups].reverse()]) {
+      writeFileSync(path.join(repo, "ROADMAP.md"), `<!-- orchid:release -->\n${order.join("\n")}\n<!-- /orchid:release -->\n`);
+      const text = prompt(repo);
+      expect(text).toContain("v0.5.3 · Required G1");
+      expect(text).not.toContain("Release scope changed.");
+    }
+  });
+
   it("shows commitments, ignores order, and reconciles renamed and removed sections, changed criteria and release scope", () => {
     const repo = tempRepo();
     const file = path.join(repo, "PLAN.md");

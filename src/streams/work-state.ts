@@ -54,9 +54,19 @@ function parse<T>(raw: string | undefined | null): T | undefined {
   }
 }
 
+type LandingRecord = { pr?: { number: number; url: string }; commit?: string };
+
+/** The proof as recorded. A PR may also have a commit needed to check a release target. */
+export function recordedLanding(ledger: Ledger, taskId: string): LandingRecord | undefined {
+  return parse<LandingRecord>(ledger.getSetting(landedKey(taskId)));
+}
+
 /** Record that a done task's work is on the default branch, with what proves it. */
-export function recordLanding(ledger: Ledger, taskId: string, proof: { pr?: { number: number; url: string }; commit?: string }): void {
-  const next = JSON.stringify(proof);
+export function recordLanding(ledger: Ledger, taskId: string, proof: LandingRecord): void {
+  // A later sync sometimes knows only that the stream merged. Keep the known landing
+  // commit until the task is reworked or reverted (clearLanding).
+  const commit = proof.commit ?? recordedLanding(ledger, taskId)?.commit;
+  const next = JSON.stringify(commit ? { ...proof, commit } : proof);
   if (ledger.getSetting(landedKey(taskId)) === next) return;
   ledger.setSetting(landedKey(taskId), next);
   ledger.logEvent("task.landed", { task: taskId, ...proof });
@@ -79,7 +89,7 @@ export function verification(ledger: Ledger, taskId: string): Verification | und
 
 /** What proves the task's work is on the default branch, if anything does. */
 export function landingProof(ledger: Ledger, task: Task, commitUrl?: (sha: string) => string | undefined): Proof | undefined {
-  const rec = parse<{ pr?: { number: number; url: string }; commit?: string }>(ledger.getSetting(landedKey(task.id)));
+  const rec = recordedLanding(ledger, task.id);
   const stream = task.stream_id ? ledger.getStream(task.stream_id) : undefined;
   const pr = rec?.pr ?? (stream?.status === "merged" && task.stream_id ? savedPr(ledger, task.stream_id) : undefined);
   if (pr) return { label: `PR #${pr.number}`, url: pr.url || undefined };

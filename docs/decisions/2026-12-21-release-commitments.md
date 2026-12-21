@@ -24,8 +24,11 @@ the forge assigns one.
 
 Reuse the ledger's landed and verified states. No release row grants a task status,
 permission or exception to review. Without a matching task the owner can identify an
-existing landing by its full commit ID, checked against the release target. The owner
-can also defer, change or withdraw a commitment with an explanation. The ledger remembers
+existing landing by its full commit ID. Check both a named commit and each recorded
+landing against the release target. A release PR may predate work that has since landed.
+The owner can also defer, change or withdraw a commitment with an explanation. Follow
+explicit destination tags per item and reject cycles because they leave the work with
+no destination. The ledger remembers
 required IDs per tag so deleting a row or recategorizing it as optional cannot waive the
 agreement. The roadmap is the only source of the owner's current decision.
 

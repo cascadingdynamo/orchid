@@ -201,7 +201,7 @@ export type Landing = { landed: true; commit?: string } | { landed: false; branc
  */
 export function taskLanding(ledger: Ledger, task: Task, o: { probe?: WorkProbe; pr?: { number: number; merged: boolean; mergeCommitSha?: string } } = {}): Landing {
   const stream = task.stream_id ? ledger.getStream(task.stream_id) : undefined;
-  if (stream?.status === "merged") return { landed: true };
+  if (stream?.status === "merged") return { landed: true, ...(o.pr?.merged && o.pr.mergeCommitSha ? { commit: o.pr.mergeCommitSha } : {}) };
   const own = ownCommits(ledger, task, o.probe);
   const onBase = o.probe ? own.map((sha) => o.probe!.onBase(sha)) : [];
   if (onBase.includes(true)) return { landed: true, commit: own[onBase.indexOf(true)] };

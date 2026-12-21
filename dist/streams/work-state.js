@@ -30,9 +30,16 @@ function parse(raw) {
         return undefined;
     }
 }
+/** The proof as recorded. A PR may also have a commit needed to check a release target. */
+export function recordedLanding(ledger, taskId) {
+    return parse(ledger.getSetting(landedKey(taskId)));
+}
 /** Record that a done task's work is on the default branch, with what proves it. */
 export function recordLanding(ledger, taskId, proof) {
-    const next = JSON.stringify(proof);
+    // A later sync sometimes knows only that the stream merged. Keep the known landing
+    // commit until the task is reworked or reverted (clearLanding).
+    const commit = proof.commit ?? recordedLanding(ledger, taskId)?.commit;
+    const next = JSON.stringify(commit ? { ...proof, commit } : proof);
     if (ledger.getSetting(landedKey(taskId)) === next)
         return;
     ledger.setSetting(landedKey(taskId), next);
@@ -55,7 +62,7 @@ export function verification(ledger, taskId) {
 }
 /** What proves the task's work is on the default branch, if anything does. */
 export function landingProof(ledger, task, commitUrl) {
-    const rec = parse(ledger.getSetting(landedKey(task.id)));
+    const rec = recordedLanding(ledger, task.id);
     const stream = task.stream_id ? ledger.getStream(task.stream_id) : undefined;
     const pr = rec?.pr ?? (stream?.status === "merged" && task.stream_id ? savedPr(ledger, task.stream_id) : undefined);
     if (pr)

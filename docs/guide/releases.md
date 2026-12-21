@@ -83,12 +83,15 @@ a forge, and the same checks apply with GitHub, GitLab and Gitea.
 Run `orchid release next` to see what remains. The JSON preview includes `scopeProblem`
 when work is outstanding. `orchid release` lists every open requirement for its tag
 and stops before committing or tagging. It counts work landed or verified on the default
-branch. A dropped task or a build still on its branch stays open. Optional work and
+branch. When a landing commit is known, it must be part of the commit you are releasing.
+Work that landed later, a dropped task or a build still on its branch stays open. Optional work and
 requirements for other tags can wait.
 
 To release early, replace each remaining `Required` line with your decision. Give a
 destination for `Deferred`, the new agreement for `Changed` or a reason for `Withdrawn`.
 An exact release tag as the destination also makes the item required for that tag.
+Deferrals can point to releases in any order. They cannot lead back to the same item
+in the same release.
 If work landed before this checkout had a matching task, use `- Done G1 — <commit>`
 with the full commit ID. Orchid checks that the commit is in the release history.
 This cannot mark a task complete or override a known open task.
