@@ -1,12 +1,13 @@
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
-import { formatChecks, loadedChecks, machineChecks, envFileCheck, recommendTestSlots, runDoctor, userDirCheck } from "../../src/setup/doctor.js";
+import { formatChecks, loadedChecks, runSteps, wslStep, machineChecks, envFileCheck, recommendTestSlots, runDoctor, userDirCheck } from "../../src/setup/doctor.js";
 import { recordRunningUserDir } from "../../src/setup/env.js";
 import { runningUserDirRecord } from "../../src/setup/user-paths.js";
 import type { Shell } from "../../src/update/update.js";
-import { tempDir, tempRepo, NO_SUCH_PID } from "../helpers.js";
+import { tempDir, tempRepo, testEnv, NO_SUCH_PID } from "../helpers.js";
 
 /** A machine with node, git, orchid, a logged-in claude and gh (copied from setup.test.ts). */
 function fakeShell(overrides: Partial<Record<string, { code: number; stdout: string; stderr?: string }>> = {}): Shell {
@@ -415,5 +416,48 @@ describe("orchid doctor and what the last session loaded (#266)", () => {
     const fix = (name: string) => loadedChecks({ session: "s1", at, skills: [], plugins: [], mcpServers: [{ name, status: "failed" }], pluginErrors: [] })[0]!.fix!;
     expect(fix("tracker")).toBe("Check the server with `claude mcp get tracker` or with `/mcp` in a claude session.");
     expect(fix("my server; rm -rf ~")).toBe("Check the server with `claude mcp get NAME` with NAME replaced by \"my server; rm -rf ~\" (quoted the way your shell needs) or with `/mcp` in a claude session.");
+  });
+});
+
+describe("Windows launchers on the Linux path (#551)", () => {
+  const mixed = fakeShell(Object.fromEntries(["node", "npm", "claude", "orchid"].map((name) => [
+    "which " + name, { code: 0, stdout: "/mnt/c/Program Files/" + name + "\n/usr/bin/" + name + "\n" },
+  ])));
+  const wsl = () => ({ env: { ...env(), WSL_DISTRO_NAME: "Ubuntu" }, shell: mixed, platform: "linux" as const });
+
+  it("warns for each first match and affected project while accepting a Linux install and other mounts", () => {
+    const o = wsl();
+    const checks = machineChecks(o).filter(c => c.name === "WSL");
+    expect(checks.map(c => c.detail.split(" ")[0])).toEqual(["node", "npm", "claude", "orchid"]);
+    for (const check of checks) {
+      expect(check.level).toBe("warn");
+      expect(check.fix).toContain("WSL");
+    }
+    const clean = fakeShell({ "which orchid": { code: 0, stdout: "/usr/bin/orchid\n/mnt/c/AppData/orchid\n" } });
+    const projects = ["/home/owner/demo", "/mnt/data/project", "/mnt/D/demo"];
+    expect(runSteps([wslStep({ ...o, shell: clean }, projects)]).map(c => c.detail)).toEqual(["Project is on a Windows drive (/mnt/D/demo)"]);
+    expect(runSteps([wslStep({ ...o, platform: "win32" }, projects)])).toEqual([]);
+  });
+
+  it.skipIf(process.platform !== "linux")("reports a mixed setup at startup even before a missing first commit stops supervise", async () => {
+    const root = tempDir();
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    const lines: string[] = [];
+    const out = (s: string) => lines.push(s);
+    const code = await runCli(["supervise", "--no-discord"], { cwd: root, env: testEnv(wsl().env), shell: mixed, out, err: out });
+    expect(code).not.toBe(0);
+    expect(lines.join("\n")).toMatch(/WSL: claude is on a Windows drive/);
+  });
+
+  it.skipIf(process.platform === "win32")("checks the README in a bare shell with only a Windows launcher and again with Linux tools", () => {
+    const readme = readFileSync("README.md", "utf8");
+    const snippet = /\x60{3}sh\s+(for tool in node npm claude orchid;[\s\S]*?done)\s+\x60{3}/.exec(readme)![1]!;
+    const check = (paths: string) => execFileSync("/bin/bash", ["-ec", "PATH=/nothing\n" + paths + "\n" + snippet], { env: testEnv(), encoding: "utf8" });
+    const before = check('hash -p "/mnt/c/Program Files/npm/orchid" orchid');
+    expect(before).toContain("node is missing. Install it inside WSL.");
+    expect(before).toContain("orchid uses Windows");
+    const after = check('for tool in node npm claude orchid; do hash -p "/usr/bin/$tool" "$tool"; done');
+    expect(after).toContain("orchid uses /usr/bin/orchid");
+    expect(after).not.toContain("Install it");
   });
 });

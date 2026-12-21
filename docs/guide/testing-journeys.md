@@ -86,6 +86,24 @@ Inside a journey, the waits (`WAIT` in `driver.ts`) fit within 75% of the test's
 driver refuses a wait that wouldn't. A hang then fails with the screen it saw, not with vitest's
 bare timeout.
 
+## First install on WSL2
+
+Use a fresh WSL2 distribution on a Windows machine that already has a Windows npm install of
+Orchid. Leave Windows folders on the search path. Follow the [README](../../README.md#windows-with-wsl2)
+from an empty Linux project with no local Node installation.
+
+1. Confirm the shell check identifies the Windows launcher and missing Linux tools before
+   invoking Node. Capture the output and the first path for each command.
+2. Install the Linux tools and repeat the check. Each first result should now be in Linux.
+   Confirm the release version, run setup, commit as directed and check `orchid doctor`.
+3. In a throwaway project with an authorized Claude login, start `orchid supervise --no-discord`
+   and verify that it reaches a question or starts work. Stop it with Ctrl+C.
+4. Separately put one Windows tool first or use a disposable checkout under `/mnt/d`. With
+   Linux Node and Orchid still active, check doctor and startup for a specific warning and fix.
+
+The automated checks exercise the README shell snippet and mixed paths. A native Windows
+runner or a Linux shell alone cannot establish that the WSL2 journey works.
+
 ## What this can't show
 
 - How real terminal emulators draw the screen: Windows Terminal, conhost, iTerm2, Terminal.app,
