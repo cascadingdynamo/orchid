@@ -59,8 +59,11 @@ export function parseSelfCheck(text) {
     });
     return { doneWhen: m.get("done when") ?? [], failureModes: m.get("failure modes") ?? [], docPromises };
 }
-/** A heading whose text is "Done when", maybe bold or with a note: `## **Done when**`, `### Done when (acceptance)`. */
-const DONE_WHEN_HEADING = /^done when(?:\s*\(.*\))?$/i;
+/** A completion heading's text, optionally emphasized or followed by a note or colon. */
+export function isDoneWhenHeading(text, section) {
+    const name = /^(done when|acceptance criteria)(?:\s*\(.*\))?$/i.exec(text.replace(/[*_]/g, "").trim().replace(/:$/, "").trim())?.[1]?.toLowerCase();
+    return !!name && (!section || name === section);
+}
 /**
  * A line that opens a Done when section without a heading: `Done when:` alone (`**Done when:**`,
  * `_Done when:_`, also as a bullet), or a lead-in sentence that ends in ":" (`**Done when** the fixture
@@ -95,7 +98,7 @@ export function doneWhenSection(text) {
         const h = /^#{1,6}\s+(.+?)\s*:?\s*$/.exec(line);
         if (h || DONE_WHEN_LEAD_IN.test(line)) {
             close();
-            inSection = !h || DONE_WHEN_HEADING.test(h[1].replace(/[*_]/g, "").replace(/:$/, "").trim());
+            inSection = !h || isDoneWhenHeading(h[1]);
             found = 0;
             content = false;
             comment = false;
