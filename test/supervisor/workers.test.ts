@@ -9,9 +9,10 @@ import { tmpFits, workerTmpDir } from "../../src/authority/worker-tmp.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { callDaemon, serveAgents, SOCKET_VAR, type CallIdentity } from "../../src/daemon/rpc.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
+import { sdkOptions } from "../../src/supervisor/sdk.js";
 import { agentEnded, WorkerPool, workerType, workerTypes, type WorkerEnd } from "../../src/supervisor/workers.js";
 import { failedAttempts, handoffPath } from "../../src/streams/heal.js";
-import { SYNC_DONE_WHEN } from "../../src/ledger/selfcheck.js";
+import { fixDoneWhen, SYNC_DONE_WHEN } from "../../src/ledger/selfcheck.js";
 import { syncMadeKey } from "../../src/ledger/task-ids.js";
 import { setSkillOverride } from "../../src/skills/manage.js";
 import { bindReviewer, claimReviewerSession } from "../../src/streams/blind-review.js";
@@ -82,6 +83,32 @@ describe("the worker pool (#106)", () => {
     expect(existsSync(workerTmpDir(t.repo, "wa"))).toBe(true);
     expect(t.ledger.getAgent("wa")).toMatchObject({ status: "running", session_id: info.session });
     expect(t.pool.list().map((w) => w.agent)).toEqual(["wa"]);
+  });
+
+  it("keeps the plan path and both sets of approved outcomes in the system prompt across compaction", async () => {
+    const t = setup();
+    const file = path.join(t.project.paths.dir, "plans", "T1.md");
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, "## Done when\n- rows export as CSV\n## Acceptance criteria\n- AC1: commas are quoted\n");
+    t.ledger.updateTask("T1", { plan_path: file });
+    fixDoneWhen(t.ledger, t.ledger.getTask("T1")!, true);
+    writeFileSync(file, "## Done when\n- edited after ready\n");
+    t.runner.script = () => new Promise(() => {});
+    await t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "Do T1." });
+    const s = t.runner.current!;
+    const prompt = s.options.systemPromptAppend;
+    expect(prompt).toContain(file);
+    expect(prompt).toContain("rows export as CSV");
+    expect(prompt).toContain("AC1: commas are quoted");
+    expect(prompt).not.toContain("edited after ready");
+    s.emit({ type: "compacted", trigger: "auto", preTokens: 150_000 });
+    await settle();
+    expect(sdkOptions(t.runner.current!.options).systemPrompt).toMatchObject({ type: "preset", append: prompt });
+    // A verifier of the same task gets an independent brief.
+    t.ledger.registerAgent({ id: "wc", role: "worker", kind: "reviewer", task_id: "T1", worktree_path: t.place("c"), status: "queued" });
+    await t.pool.start({ agent: "wc", type: "orchid:verifier", prompt: "Check T1." });
+    expect(t.runner.current!.options.systemPromptAppend).not.toContain(file);
+    expect(t.runner.current!.options.systemPromptAppend).not.toContain("AC1: commas are quoted");
   });
 
   it("briefs the worker on Orchid's own merge-main task with its built-in Done when line and its self-check step, beside an ordinary task with neither (#638)", async () => {

@@ -12,7 +12,7 @@ import { recordLanding } from "../../src/streams/work-state.js";
 import { recordVerification } from "../../src/streams/verify.js";
 import { dropObject, git, tempDir, tempRepo, testEnv, runPassed } from "../helpers.js";
 import { Ledger } from "../../src/ledger/ledger.js";
-import { doneWhenLines, doneWhenSection, fixDoneWhen, isPromiseDoc, parseSelfCheck, selfCheckGate, selfCheckProblems, selfCheckProblemsAt, taskDoneWhen, unreadDoneWhen, unreadPlanDoneWhen } from "../../src/ledger/selfcheck.js";
+import { doneWhenLines, doneWhenSection, fixDoneWhen, isPromiseDoc, parseSelfCheck, recordSelfCheck, selfCheckGate, selfCheckProblems, selfCheckProblemsAt, selfCheckTemplate, taskDoneWhen, unreadDoneWhen, unreadPlanDoneWhen } from "../../src/ledger/selfcheck.js";
 import { checkMove, DONE_WHEN_GUIDE, PLAN_TEMPLATE } from "../../src/ledger/gates.js";
 import { draftPlanText, templateComments } from "../../src/ledger/plans.js";
 
@@ -37,6 +37,18 @@ const CHECK = `## Done when
 `;
 
 describe("the done self-check", () => {
+  it("keeps similar acceptance ids distinct and requires proof in place of the template prompt", () => {
+    const lines = doneWhenLines("## **Acceptance criteria:**\n- AC1: logs every import error with the row number\n- AC2: logs every export error with the row number\n");
+    expect(lines).toHaveLength(2);
+    const check = parseSelfCheck(selfCheckTemplate(lines, []));
+    expect(selfCheckProblems(check, lines, [])[0]).toMatch(/AC1:.*AC2:/);
+    check.doneWhen[0]!.proof = "test/import.ts";
+    expect(selfCheckProblems(check, lines, [])[0]).toContain("AC2:");
+    check.doneWhen[1]!.proof = "test/export.ts";
+    check.failureModes = [{ text: "error lacks row data", proof: "test/missing.ts" }];
+    expect(selfCheckProblems(check, lines, [])).toEqual([]);
+  });
+
   it("finds Done when lines in an issue body and under a plan heading", () => {
     expect(doneWhenLines(ISSUE)).toEqual(['no surface shows a bare "done", and a test posts an unproven "fixed" claim and sees it rewritten']);
     expect(doneWhenLines("# T1\n\n## Done when\n- sums two numbers\n- rejects strings\n\n## Files\nx\n")).toEqual(["sums two numbers", "rejects strings"]);
@@ -56,8 +68,8 @@ describe("the done self-check", () => {
       'these "Done when" lines have no test or command: "sums two numbers", "rejects strings"',
       'these changed docs have no promise pinned by a test (or "no promise changed: <why>"): docs/guide/sum.md',
     ]);
-    expect(selfCheckProblems(parseSelfCheck("## Failure modes\n- overflow =>\n"), [], [])).toEqual(['it names no likely way the change fails with a test (for a trivial change: "none credible: <why>")']);
-    expect(selfCheckProblems(undefined, [], [])).toEqual(["no self-check is recorded"]);
+    expect(selfCheckProblems(parseSelfCheck("## Done when\n- adds => t1\n## Failure modes\n- overflow =>\n"), ["adds"], [])).toEqual(['it names no likely way the change fails with a test (for a trivial change: "none credible: <why>")']);
+    expect(selfCheckProblems(undefined, ["adds"], [])).toEqual(["no self-check is recorded"]);
   });
 
   it("a self-check entry covers a Done when line only when it holds the line or most of its words, not one word of it", () => {
@@ -141,11 +153,12 @@ describe("the done self-check", () => {
   });
 
   it("failure modes are proportionate: one is enough, and a trivial change may say none credible with a reason (#140)", () => {
-    expect(selfCheckProblems(parseSelfCheck("## Failure modes\n- overflow => t1\n"), [], [])).toEqual([]);
-    expect(selfCheckProblems(parseSelfCheck("## Failure modes\n- none credible: a typo in a log line\n"), [], [])).toEqual([]);
+    const base = "## Done when\n- sum works => t1\n## Failure modes\n";
+    expect(selfCheckProblems(parseSelfCheck(base + "- overflow => t1\n"), ["sum works"], [])).toEqual([]);
+    expect(selfCheckProblems(parseSelfCheck(base + "- none credible: a typo in a log line\n"), ["sum works"], [])).toEqual([]);
     // The reason is required, and nothing at all is still a finding.
-    expect(selfCheckProblems(parseSelfCheck("## Failure modes\n- none credible:\n"), [], [])).toHaveLength(1);
-    expect(selfCheckProblems(parseSelfCheck("## Done when\n- x => t\n"), [], [])).toHaveLength(1);
+    expect(selfCheckProblems(parseSelfCheck(base + "- none credible:\n"), ["sum works"], [])).toHaveLength(1);
+    expect(selfCheckProblems(parseSelfCheck("## Done when\n- x => t\n"), ["x"], [])).toHaveLength(1);
   });
 
   it("a none credible self-check still blocks a Done when line with no proof (#140)", () => {
@@ -154,10 +167,10 @@ describe("the done self-check", () => {
   });
 
   it("a changed doc needs a pinned promise only when its promises changed (#140)", () => {
-    const fixed = parseSelfCheck("## Failure modes\n- none credible: wording\n## Doc promises\n- docs/guide/sum.md: no promise changed: reworded one sentence\n");
-    expect(selfCheckProblems(fixed, [], ["docs/guide/sum.md"])).toEqual([]);
-    const bare = parseSelfCheck("## Failure modes\n- none credible: wording\n## Doc promises\n- docs/guide/sum.md: no promise changed:\n");
-    expect(selfCheckProblems(bare, [], ["docs/guide/sum.md"])).toHaveLength(1);
+    const fixed = parseSelfCheck("## Done when\n- add numbers => test\n## Failure modes\n- none credible: wording\n## Doc promises\n- docs/guide/sum.md: no promise changed: reworded one sentence\n");
+    expect(selfCheckProblems(fixed, ["add numbers"], ["docs/guide/sum.md"])).toEqual([]);
+    const bare = parseSelfCheck("## Done when\n- add numbers => test\n## Failure modes\n- none credible: wording\n## Doc promises\n- docs/guide/sum.md: no promise changed:\n");
+    expect(selfCheckProblems(bare, ["add numbers"], ["docs/guide/sum.md"])).toHaveLength(1);
   });
 
   it("reads the task's Done when lines from its issue as the intake saved it; decision notes are not promise docs", () => {
@@ -239,6 +252,33 @@ describe("selfcheck and close_verify block by default", () => {
     await orchid(repo, ["task", "update", "T7", "--status", "planned"], orchestrator);
     expect((await orchid(repo, ["task", "ready", "T7"], orchestrator)).code).toBe(0);
     expect(lines()).toEqual(["sums two numbers"]);
+  });
+
+  it("still requires proof for an acceptance criterion removed from the plan after ready", async () => {
+    const repo = tempRepo();
+    await orchid(repo, ["task", "add", "T1", "Sum", "--status", "planned"]);
+    const file = path.join(repo, ".orchid", "plans", "T1.md");
+    const plan = "# T1\n## Scope\nsum\n## Risk\nlow\n## Test plan\nunit\n## Files\nsrc/sum.ts\n## Done when\n- sums two numbers\n";
+    writeFileSync(file, plan + "## Acceptance criteria\n- AC1: rejects strings\n");
+    expect((await orchid(repo, ["task", "ready", "T1"])).code).toBe(0);
+    writeFileSync(file, plan);
+    // Repeating the command isn't a re-plan.
+    expect((await orchid(repo, ["task", "ready", "T1"])).code).toBe(0);
+    expect((await orchid(repo, ["task", "selfcheck", "T1", "--template"])).out).toContain("AC1: rejects strings");
+    await orchid(repo, ["task", "update", "T1", "--status", "running"]);
+    await orchid(repo, ["task", "update", "T1", "--status", "verifying"]);
+    await runPassed(orchid(repo, ["run", "test", "--task", "T1", "--", "true"]));
+    const check = path.join(tempDir(), "check.md");
+    const record = (extra: string) => {
+      writeFileSync(check, "## Done when\n- sums two numbers => test/sum.ts\n" + extra + "## Failure modes\n- none credible: simple addition\n");
+      return orchid(repo, ["task", "selfcheck", "T1", "--file", check]);
+    };
+    await record("");
+    const missing = await orchid(repo, ["task", "done", "T1"]);
+    expect(missing.code).toBe(1);
+    expect(missing.err).toContain("AC1: rejects strings");
+    await record("- AC1: rejects strings => test/bad-input.ts\n");
+    expect((await orchid(repo, ["task", "done", "T1"])).out).toBe("T1: built");
   });
 
   it("a caller that dropped its agent variables (unconfirmed) can't replace the fixed Done when lines (#103 rule 7)", async () => {
@@ -517,31 +557,35 @@ describe("Done when parsing: a lead-in sentence is never an item, and a section 
     // Their advised form: every item a bullet.
     writeFileSync(file, plan("- the CLI exits 0 and prints\n- b works").replace("## Scope\nx", "## Scope\nDone when the thing works."));
     expect(checkMove({ ledger, orchidDir: dir, root: dir }, t, "ready").ok).toBe(true);
-    // No Done when section at all: ready as before.
+    // A plan with no criteria cannot pass by dropping the entire section.
     writeFileSync(file, plan("").replace("## Done when\n", ""));
-    expect(checkMove({ ledger, orchidDir: dir, root: dir }, t, "ready").ok).toBe(true);
+    expect(checkMove({ ledger, orchidDir: dir, root: dir }, t, "ready")).toMatchObject({ gate: "plan", reason: expect.stringContaining("Done when") });
+    for (const empty of ["", DONE_WHEN_GUIDE, "- [ ]", "- <!-- example -->", "- TBD", "- ...", "- AC1", "- AC1: ..."]) {
+      writeFileSync(file, plan(empty) + "\n## Acceptance criteria\n- AC1: counts words\n");
+      expect(checkMove({ ledger, orchidDir: dir, root: dir }, t, "ready"), empty).toMatchObject({ gate: "plan", reason: expect.stringContaining("Done when") });
+    }
   });
 
-  it("at done the worker only gets a note for an unread plan section, never a refusal; its self-check maps the Scope", () => {
+  it("an empty set of criteria cannot pass the self-check, even with an invented mapping", () => {
     const repo = tempRepo();
     mkdirSync(path.join(repo, ".orchid", "plans"), { recursive: true });
     const plan = path.join(repo, ".orchid", "plans", "T1.md");
-    // Edited after ready, so the task is running with an unread plan section.
+    // A plan left by an older Orchid, with no usable criteria.
     writeFileSync(plan, "# T1\n\n## Scope\nx\n\n## Done when\nThe CLI exits 0.\n");
     const l = new Ledger(":memory:");
     const t = l.addTask({ id: "T1", title: "count", plan_path: plan });
     const check = parseSelfCheck("## Done when\n- x => test/x.test.ts \"x\"\n## Failure modes\n- none credible: tiny\n");
-    expect(unreadDoneWhen(l, t)).toBe(`Note: T1: the plan ${plan} has a Done when section Orchid read no items from, so nothing in it is required at the done gate; the self-check maps the plan's Scope instead.`);
+    expect(unreadDoneWhen(l, t)).toContain(plan);
     expect(fixDoneWhen(l, t, true)).toBe(unreadDoneWhen(l, t));
-    expect(selfCheckProblemsAt(check, taskDoneWhen(l, t), { docs: [] })).toEqual([]);
-    l.setSetting(`task.selfcheck:T1`, JSON.stringify(check));
-    expect(selfCheckGate(l, t, repo, "main")).toBeUndefined();
+    expect(selfCheckProblemsAt(check, taskDoneWhen(l, t), { docs: [] })).toEqual([expect.stringContaining("no completion criteria")]);
+    recordSelfCheck(l, t.id, check, "worker");
+    expect(selfCheckGate(l, t, repo, "main")?.reason).toContain("no completion criteria");
     // Its counterpart: a plan with a readable item still refuses an unmapped line.
     writeFileSync(plan, "# T1\n\n## Scope\nx\n\n## Done when\n- the CLI exits 0\n");
     expect(unreadDoneWhen(l, t)).toBeUndefined();
     // An unread section beside a read line is still noted, naming that only the read lines are mapped.
     writeFileSync(plan, "# T1\n\n## Scope\nDone when the CLI exits 0.\n\n## Done when\n| a | b |\n");
-    expect(unreadDoneWhen(l, t)).toBe(`Note: T1: the plan ${plan} has a Done when section Orchid read no items from, so nothing in it is required at the done gate; the self-check maps only the Done when lines Orchid read.`);
+    expect(unreadDoneWhen(l, t)).toContain("covers only the criteria it could read");
     writeFileSync(plan, "# T1\n\n## Scope\nx\n\n## Done when\n- the CLI exits 0\n");
     expect(selfCheckGate(l, t, repo, "main")?.reason).toContain('these "Done when" lines have no test or command: "the CLI exits 0"');
   });
@@ -550,11 +594,11 @@ describe("Done when parsing: a lead-in sentence is never an item, and a section 
     const dir = tempDir();
     mkdirSync(path.join(dir, "plans"), { recursive: true });
     const file = path.join(dir, "plans", "T2.md");
-    writeFileSync(file, "# T2\n\n## Scope\nx\n\n## Risk\nlow\n\n## Test plan\nx\n\n## Files\n- x\n");
+    writeFileSync(file, "# T2\n\n## Scope\nx\n\n## Done when\n- x\n\n## Risk\nlow\n\n## Test plan\nx\n\n## Files\n- x\n");
     const ledger = new Ledger(":memory:");
     const u = ledger.addTask({ id: "T2", title: "count", status: "planned", issue: 9, plan_path: file });
     ledger.setSetting("github.body:9", "## Done when\nThe CLI exits 0.\n");
-    expect(unreadDoneWhen(ledger, u)).toBe("Note: T2: issue #9 has a Done when section Orchid read no items from, so nothing in it is required at the done gate; the self-check maps the plan's Scope instead.");
+    expect(unreadDoneWhen(ledger, u)).toContain("issue #9");
     expect(unreadPlanDoneWhen("T2", file, readFileSync(file, "utf8"))).toBeUndefined();
     const check = parseSelfCheck("## Done when\n- x => t\n## Failure modes\n- none credible: tiny\n");
     expect(selfCheckProblemsAt(check, taskDoneWhen(ledger, u), { docs: [] })).toEqual([]);

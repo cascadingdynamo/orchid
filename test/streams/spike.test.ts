@@ -152,7 +152,7 @@ describe("a spike's light gates (#136)", () => {
     plan(w, "N1", SCOPE_ONLY.replace("S1", "N1"));
     const normal = await w.orchid("task", "ready", "N1");
     expect(normal.code).not.toBe(0);
-    expect(normal.err).toMatch(/missing: Risk/);
+    expect(normal.err).toMatch(/missing: Done when, Risk/);
   });
 
   it("is done with a finding and no test run; the finished stream is dropped, archived here only, and frees its slot", async () => {

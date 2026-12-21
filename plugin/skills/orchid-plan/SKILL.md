@@ -23,9 +23,9 @@ Orchid's planned → ready gate reads this file, so the headings must be exactly
 What changes, and what is deliberately left out.
 
 ## Done when
-<!-- One bullet per thing that must be true when the task is done. Each bullet is required at
-the done gate, with the test or command that proves it. Bullets only: Orchid can't read a
-paragraph or a table here, and `orchid task ready` refuses one. -->
+<!-- Give at least one testable outcome. Use one bullet per outcome. Orchid fixes these bullets
+and each Acceptance criteria bullet at ready. At done each needs a test or command as proof.
+Orchid cannot read a paragraph or a table here. -->
 
 ## Risk
 low | medium | high, and why. Medium blocks on every gate; high is strict and waits for
@@ -54,11 +54,13 @@ The owner approves these with the plan. Leave the section out when there are non
 ```
 
    Every plan says under Scope which recurring bug class the change belongs to and where its rule will live (one function); high-risk and before-merge-area plans answer this in full under `## Class and foundation` (`orchid spec template`).
+   For a feature, foundation, high-risk task or large plan, add the spec from `orchid spec template`.
+   Under `## Acceptance criteria` give each outcome an id, for example `- AC1: commas are quoted`.
 4. Move it on: `orchid task update <id> --status ready`. If the gate refuses, it says what is
    missing.
 
 A spike (kind spike) needs only `## Scope`: the question it answers and what it should teach,
-and how the owner will see the result (`orchid share`). It skips Risk, Test plan and Files,
+and how the owner will see the result (`orchid share`). It skips Done when, Risk, Test plan and Files,
 and its code never lands.
 
 Code health: new code is judged against each metric's budget, and code already over budget

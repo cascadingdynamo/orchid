@@ -56,7 +56,7 @@ describe("Orchid's Claude Code plugin", () => {
       expect(fm.description!.length).toBeGreaterThan(30);
     }
     const plan = readFileSync(path.join(PLUGIN, "skills", "orchid-plan", "SKILL.md"), "utf8");
-    for (const h of ["## Scope", "## Risk", "## Test plan", "## Files", "## Redo-better candidates"]) expect(plan).toContain(h);
+    for (const h of ["## Scope", "## Done when", "## Risk", "## Test plan", "## Files", "## Redo-better candidates"]) expect(plan).toContain(h);
     const agents = readdirSync(path.join(PLUGIN, "agents")).sort();
     expect(agents).toEqual(["blind-reviewer.md", "diagnoser.md", "implementer.md", "reviewer.md", "verifier.md"]);
     for (const a of agents) expect(frontmatter(path.join(PLUGIN, "agents", a)).name).toBe(a.replace(/\.md$/, ""));

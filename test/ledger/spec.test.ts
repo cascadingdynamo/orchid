@@ -20,7 +20,7 @@ async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) 
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
 
-const BASE = `# F1\n\n## Scope\nCSV export.\n\n## Risk\nlow\n\n## Test plan\nnode --test\n\n## Files\nexport.js\n\n## Redo-better candidates\nNone found.\n`;
+const BASE = `# F1\n\n## Scope\nCSV export.\n\n## Done when\n- users can export a file\n\n## Risk\nlow\n\n## Test plan\nnode --test\n\n## Files\nexport.js\n\n## Redo-better candidates\nNone found.\n`;
 const CLASS = `## Class and foundation\n- Class: 5, one rule written in several places.\n- Rule lives in: quote() in export.js; a search finds no other place that quotes.\n- Enforced by: the CSV writer itself; nothing is parsed.\n- Tests: test/export.test.js, one table of inputs.\n`;
 const SPEC = `## Problem\nUsers want their data out.\n\n## Extends\nThe JSON exporter in export.js.\n\n## Acceptance criteria\n- AC1: rows export as CSV.\n- AC2: commas are quoted.\n\n## Non-goals\nExcel.\n\n## Assumed reading\n"Export" means CSV, the format asked for.\n\n## Easier next time\nA format registry; not needed yet.\n`;
 
@@ -40,6 +40,7 @@ function plan(r: string, id: string, text: string) {
 describe("specs", () => {
   it("reads acceptance criteria ids and names missing spec sections", () => {
     expect(acceptanceIds(SPEC)).toEqual(["AC1", "AC2"]);
+    expect(acceptanceIds(SPEC_TEMPLATE)).toEqual([]);
     expect(checkSpec(BASE + SPEC, "feature").missing).toEqual([]);
     expect(checkSpec(BASE + SPEC, "foundation").missing).toEqual(["Unblocks"]);
     expect(checkSpec(BASE, "feature").missing).toEqual(["Problem", "Extends", "Acceptance criteria", "Non-goals", "Assumed reading", "Easier next time"]);
@@ -49,7 +50,7 @@ describe("specs", () => {
   it("holds a feature at ready until its plan has a spec, and drafts one into the plan", async () => {
     const r = repo();
     await orchid(r, ["task", "add", "F1", "CSV export", "--kind", "feature", "--status", "planned"]);
-    expect(readFileSync(path.join(r, ".orchid/plans/F1.md"), "utf8")).toContain("## Acceptance criteria\n- AC1:");
+    expect(readFileSync(path.join(r, ".orchid/plans/F1.md"), "utf8")).toContain("## Acceptance criteria\n<!-- Give each outcome an id");
     plan(r, "F1", BASE);
     const refused = await orchid(r, ["task", "ready", "F1"]);
     expect(refused.code).toBe(1);
@@ -249,13 +250,14 @@ describe("specs", () => {
   });
 
   it("re-wrapping a paragraph, moving a section, or removing the template's own comments is the same plan; any other comment counts (#286 D3)", () => {
-    const [draft, highRisk] = templateComments() as [string, string];
+    const [draft, highRisk, , acceptance] = templateComments() as [string, string, string, string];
     const HIGH = `${draft}\n` + BASE.replace("## Risk\nlow", `## Risk\nhigh: it changes who can sign releases.\n${highRisk}`) + SPEC;
     const checks = DEFAULT_CONFIG;
     const departs = (text: string) => departsFrom(planDigest(HIGH, checks), text, checks);
     expect(departs(HIGH.replace("Users want their data out.", "Users want\ntheir data\n  out."))).toBe(false);
     expect(departs(HIGH.replace(`${highRisk}\n`, ""))).toBe(false);
     expect(departs(HIGH.replace(`${draft}\n`, ""))).toBe(false);
+    expect(departs(HIGH.replace("## Acceptance criteria", `## Acceptance criteria\n${acceptance}`))).toBe(false);
     const nonGoals = "## Non-goals\nExcel.\n\n";
     expect(departs(nonGoals + HIGH.replace(nonGoals, ""))).toBe(false);
     // Text moved from one section to another, or a renamed section, is a different plan.
@@ -291,6 +293,8 @@ describe("specs", () => {
     await orchid(r, ["task", "add", "F1", "CSV export", "--kind", "feature", "--status", "planned"]);
     plan(r, "F1", BASE + SPEC);
     await orchid(r, ["task", "ready", "F1"]);
+    // Removing a criterion from the plan does not remove it from the test gate.
+    plan(r, "F1", BASE + SPEC.replace("- AC2: commas are quoted.\n", ""));
     git(r, "checkout", "-q", "-b", "feat/csv");
     mkdirSync(path.join(r, "test"), { recursive: true });
     writeFileSync(path.join(r, "export.js"), "module.exports = () => 'a,b';\n");
