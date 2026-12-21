@@ -7,11 +7,13 @@ import { startDashboard } from "../src/dashboard.js";
 import { runAsOwner, startDaemon, type Daemon } from "../src/daemon.js";
 import type { Supervision } from "../src/authority/index.js";
 import { FakeSessionRunner } from "../src/supervisor/fake.js";
-import { expectMode, tempDir, tempRepo, testEnv } from "./helpers.js";
-import { browserCommand, installLauncher, launcherEntry, openInBrowser } from "../src/dashboard-link.js";
+import { expectMode, NO_SUCH_PID, tempDir, tempRepo, testEnv } from "./helpers.js";
+import { browserCommand, installLauncher, launcherEntry, linkRequestFile, openInBrowser, writeLinkFile } from "../src/dashboard-link.js";
+import { dashboardRecordFile } from "../src/dashboard-status.js";
+import { dashboardCheck } from "../src/setup/doctor.js";
 import { readdirSync, statSync } from "node:fs";
 import { OWNER_TERMINAL_COMMANDS } from "../src/daemon/agent-call.js";
-import { recordRunningUserDir } from "../src/setup/env.js";
+import { recordRunningUserDir, writePrivateFile } from "../src/setup/env.js";
 import { windowsProgram } from "../src/shell/system-program.js";
 
 const RUNNING: Supervision = { running: true, pid: 1, token: null, discord: true, at: "" };
@@ -31,7 +33,7 @@ async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}, 
 async function dashboard(repo: string, file = path.join(tempDir(), "orchid", "dashboard-link")): Promise<{ daemon: Daemon; server: Server; log: string[]; file: string }> {
   const daemon = await startDaemon({ projects: [{ name: "app", root: repo, supervise: false }], runner: new FakeSessionRunner(), log: () => {}, watchMs: 0 });
   const log: string[] = [];
-  const server = await startDashboard(daemon.projects, 0, "127.0.0.1", undefined, { log: (l) => log.push(l), linkFile: file, requestPollMs: 20 });
+  const server = await startDashboard(daemon.projects, 0, "127.0.0.1", undefined, { log: (l) => log.push(l), linkFile: file, oneRun: true, requestPollMs: 20 });
   cleanup.push(async () => {
     server.close();
     await daemon.stop();
@@ -39,18 +41,64 @@ async function dashboard(repo: string, file = path.join(tempDir(), "orchid", "da
   return { daemon, server, log, file };
 }
 
+it("explains how to show the dashboard alone without Discord or agents (#571)", async () => {
+  const help = await orchid(tempDir(), ["supervise", "--help"]);
+  expect(help.code).toBe(0);
+  expect(help.out.replace(/\s+/g, " ")).toContain("--watch-only show project status in Discord without starting agents. Use --no-discord --dashboard 7420");
+});
+
 describe("orchid dashboard --link", () => {
-  it("is refused to an agent", async () => {
+  it("reports the live port independently of the saved setting and the private link (#558)", async () => {
     const repo = tempRepo();
-    const r = await orchid(repo, ["dashboard", "--link"], { ORCHID_ROLE: "worker" });
-    expect(r.code).toBe(1);
-    expect(r.err).toContain("Only the owner gets a dashboard link");
+    const env = { XDG_CONFIG_HOME: tempDir() };
+    const { server, file, log } = await dashboard(repo, path.join(env.XDG_CONFIG_HOME, "orchid", "dashboard-link"));
+    const { port } = server.address() as { port: number };
+    const url = `http://127.0.0.1:${port}`;
+    const record = dashboardRecordFile(path.dirname(file));
+    expectMode(record, 0o600);
+    const before = readFileSync(file, "utf8").trim();
+    const status = await orchid(repo, ["dashboard"], env);
+    expect(status.code).toBe(0);
+    expect(status.out).toContain(`Dashboard running at ${url}. This computer only.`);
+    expect(status.out).toContain("This run uses --dashboard");
+    expect(status.out).toContain("Saved setting — Off.");
+    expect(dashboardCheck(env).detail).toBe(status.out);
+    expect(readFileSync(file, "utf8").trim()).toBe(before);
+    const r = await orchid(repo, ["dashboard", "--link"], env);
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toContain(url);
+    expect(r.out).toContain("orchid dashboard --open");
+    expect(status.out + log.join("\n") + r.out + r.err + readFileSync(record, "utf8")).not.toMatch(/\?t=|app menu/);
+    const after = readFileSync(file, "utf8").trim();
+    expect(after).not.toBe(before);
+    expect((await fetch(before, { redirect: "manual" })).headers.get("set-cookie")).toBeNull();
+    expect((await fetch(after, { redirect: "manual" })).headers.get("set-cookie")).toContain("HttpOnly");
+    expect(existsSync(file)).toBe(false);
+    expect((await orchid(repo, ["dashboard"], env)).out).toBe(status.out);
+    expect((await orchid(repo, ["dashboard", "--link"], env)).code).toBe(0);
+    expect(readFileSync(file, "utf8").trim()).not.toBe(after);
+    server.close();
+    expect(existsSync(record)).toBe(false);
+    expect(existsSync(file)).toBe(false);
+    expect((await orchid(repo, ["dashboard"], env)).out).toContain("Orchid is not running.");
   });
 
-  it("from a terminal while agents run, asks the owner in Discord first", async () => {
+  it("an agent or unconfirmed shell never requests or rotates the live link", async () => {
     const repo = tempRepo();
-    const r = await orchid(repo, ["dashboard", "--link"], {}, RUNNING);
-    expect(r.out).toMatch(/^Confirm in Discord: question #\d+ in #inbox/);
+    const env = { XDG_CONFIG_HOME: tempDir() };
+    const { file } = await dashboard(repo, path.join(env.XDG_CONFIG_HOME, "orchid", "dashboard-link"));
+    const before = readFileSync(file, "utf8");
+    const r = await orchid(repo, ["dashboard", "--link"], { ...env, ORCHID_ROLE: "worker" });
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("Only the owner gets a dashboard link");
+    const ask = await orchid(repo, ["dashboard", "--link"], env, RUNNING);
+    expect(ask.out).toMatch(/^Confirm in Discord: question #\d+ in #inbox/);
+    const refused = await orchid(repo, ["dashboard", "--link"], env, { ...RUNNING, discord: false });
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain("orchid dashboard --open");
+    expect(refused.err).not.toMatch(/Ctrl\+C|Discord/);
+    expect(readFileSync(file, "utf8")).toBe(before);
+    expect(existsSync(linkRequestFile(file))).toBe(false);
   });
 
   it("confirmed in Discord, rewrites the link file and prints no link anywhere", async () => {
@@ -59,7 +107,7 @@ describe("orchid dashboard --link", () => {
     const before = readFileSync(file, "utf8");
     const r = await runAsOwner(repo, ["dashboard", "--link"]);
     expect(r.code).toBe(0);
-    expect(r.output).toBe("A new one-time dashboard link is ready: run `orchid dashboard --open`, or use Orchid dashboard in your app menu.");
+    expect(r.output).toBe("A new one-time dashboard link is ready. Run `orchid dashboard --open`.");
     expect(r.output).not.toContain("?t=");
     expect(readFileSync(file, "utf8")).not.toBe(before);
     expect(readFileSync(file, "utf8")).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/\?t=[\w-]+\n$/);
@@ -110,12 +158,64 @@ describe("orchid dashboard --open", () => {
     expect((await fetch(opened[0]!, { redirect: "manual" })).headers.get("set-cookie")).toMatch(/HttpOnly/);
   });
 
+  it("asks for the live port's link if the file names a different port", async () => {
+    const xdg = config();
+    const { file, server } = await dashboard(tempRepo(), linkIn(xdg));
+    const { port } = server.address() as { port: number };
+    writeLinkFile(file, "http://127.0.0.1:1/?t=old");
+    const opened: string[] = [];
+    const r = await open({ XDG_CONFIG_HOME: xdg }, opened);
+    expect(r.code, r.err).toBe(0);
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toContain(`http://127.0.0.1:${port}/`);
+    expect((await fetch(opened[0]!, { redirect: "manual" })).headers.get("set-cookie")).toContain("HttpOnly");
+  });
+
   it("says how to start one when no dashboard answers", async () => {
     const opened: string[] = [];
     const r = await open({ XDG_CONFIG_HOME: config() }, opened, { dashboardWaitMs: 100 });
     expect(r.code).toBe(1);
     expect(r.err).toContain("orchid supervise --dashboard 7420");
     expect(opened).toEqual([]);
+  });
+
+  it("a recent link left by a crashed server or an invalid record never opens (#558)", async () => {
+    const xdg = config();
+    const env = { XDG_CONFIG_HOME: xdg };
+    const { server, file } = await dashboard(tempRepo(), linkIn(xdg));
+    const record = dashboardRecordFile(path.dirname(file));
+    const old = JSON.parse(readFileSync(record, "utf8"));
+    const before = readFileSync(file, "utf8").trim();
+    server.close();
+    writeLinkFile(file, before);
+    const opened: string[] = [];
+    writePrivateFile(record, JSON.stringify({ ...old, pid: NO_SUCH_PID }));
+    expect((await open(env, opened)).err).toContain("Orchid is not running.");
+    writePrivateFile(record, JSON.stringify({ ...old, dashboard: { ...old.dashboard, port: 70000 } }));
+    expect((await open(env, opened)).err).toContain("could not verify");
+    expect(dashboardCheck(env).level).toBe("warn");
+    expect(opened).toEqual([]);
+    expect(existsSync(linkRequestFile(file))).toBe(false);
+  });
+
+  it("saving on while stopped points to a normal start across commands and doctor (#558)", async () => {
+    const repo = tempRepo();
+    const env = { XDG_CONFIG_HOME: config() };
+    expect((await orchid(repo, ["dashboard", "on"], env)).code).toBe(0);
+    const status = await orchid(repo, ["dashboard"], env);
+    expect(status.out).toContain("Orchid is not running.");
+    expect(status.out).toContain("Saved setting — On, port 7420");
+    expect(status.out).toContain("`orchid supervise`");
+    expect(status.out).not.toMatch(/--dashboard|--open|app menu/);
+    expect(dashboardCheck(env).detail).toBe(status.out);
+    const opened: string[] = [];
+    expect((await open(env, opened)).err).toContain(status.out);
+    expect(opened).toEqual([]);
+    expect((await orchid(repo, ["dashboard", "--link"], env)).err).toContain(status.out);
+    recordRunningUserDir(env);
+    expect((await orchid(repo, ["dashboard"], env)).out).toContain("Orchid is running without a dashboard.");
+    expect((await orchid(repo, ["dashboard", "off"], env)).code).toBe(0);
+    expect((await orchid(repo, ["dashboard"], env)).out).toContain("Run `orchid dashboard on` to start");
   });
 
   // #188: the shell may set XDG_CONFIG_HOME where the service does not; the link is in the running Orchid's folder.

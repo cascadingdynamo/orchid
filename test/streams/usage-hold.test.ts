@@ -16,7 +16,7 @@ import { FakeChatClient } from "../../src/discord/fake.js";
 import { Ledger } from "../../src/ledger/ledger.js";
 import { usagePacingCheck } from "../../src/setup/doctor.js";
 import { DEFAULT_USAGE, readingBudget, usageBudget, type Budget, type UsageConfig } from "../../src/streams/usage.js";
-import { holdReason, modeBadge, modeText, slotsReason, usageLines } from "../../src/streams/usage-hold.js";
+import { holdReason, modeBadge, slotsReason, usageLines } from "../../src/streams/usage-hold.js";
 import { spendFreely } from "../../src/streams/usage-free.js";
 import { git, tempRepo, testLedger, testProject, testEnv } from "../helpers.js";
 
@@ -243,11 +243,26 @@ describe("naming what holds work back (#232, #241)", () => {
   });
 
   it("shows the mode as a badge that is always there", () => {
-    expect(modeBadge({ cap: 4, level: "ok" }, u)).toMatchObject({ text: "Paced", free: false });
-    expect(modeBadge({ cap: 4, level: "ok" }, usage({ mode: "off" }))).toMatchObject({ text: "Pacing off", title: `${modeText(usage({ mode: "off" }))}.` });
-    expect(modeBadge({ cap: 4, level: "ok" }, usage({ mode: "fixed" })).text).toBe("Pacing fixed");
+    expect(modeBadge({ cap: 4, level: "ok" }, u)).toMatchObject({ text: "Automatic pacing", free: false });
+    expect(modeBadge({ cap: 4, level: "ok" }, usage({ mode: "off" }))).toMatchObject({ text: "Pacing off", title: expect.stringContaining("90%") });
+    expect(modeBadge({ cap: 4, level: "ok" }, usage({ mode: "fixed" })).text).toBe("Fixed pacing");
     expect(modeBadge({ cap: 4, level: "ok", freeUntil: Date.UTC(2026, 11, 10, 14) }, u)).toMatchObject({ text: "Spending freely", free: true });
     expect(usageLines({ cap: 4, level: "ok", freeUntil: Date.UTC(2026, 11, 10, 14) }, u)[0]).toMatch(/^Spending freely until 2026-12-10 14:00 UTC/);
+  });
+
+  it("explains every dashboard mode and slowdown without requiring the configuration file (#571)", () => {
+    for (const mode of ["pace", "fixed", "off"] as const) {
+      for (const freeUntil of [undefined, now + HOUR]) {
+        const m = modeBadge({ cap: 4, level: "ok", freeUntil }, usage({ mode, hardLimit: 0.95, softLimit: 0.7 }));
+        expect(m.title).toContain("95%");
+        expect(m.title).not.toContain("usage.");
+      }
+    }
+    for (const kind of ["pace", "soft", "warning", "hard", "limited", "refused"] as const) {
+      const reason = holdReason(b({ hold: { kind, used: 0.96, window: "seven_day", apiBudget: true } }), u, { plain: true });
+      expect(reason, kind).toBeTruthy();
+      expect(reason, kind).not.toMatch(/(usage|apiBudget)\.[a-z]+/i);
+    }
   });
 
   it("the dashboard uses the shared reason and shows the mode badge", () => {
@@ -255,9 +270,9 @@ describe("naming what holds work back (#232, #241)", () => {
     const t = Date.now();
     ledger.setSetting("usage.window.seven_day", JSON.stringify({ status: "allowed", utilization: 0.87, window: "seven_day", resetsAt: t + 4.2 * DAY, at: new Date(t).toISOString() }));
     const view = projectView({ name: "app", ledger, config: config(), login: "subscription", env: {} }, t);
-    const slots = view.health.find((x) => x.text.startsWith("Slots"))!;
-    expect(slots.title).toMatch(/^Your cap is 4\. Held by usage.mode "pace": 87% of the weekly limit is used/);
-    expect(view.health.at(-1)).toMatchObject({ text: "Paced", tone: "plain" });
+    const slots = view.health.find((x) => x.text.startsWith("Open streams"))!;
+    expect(slots.title).toMatch(/^Your usual limit is 4\. Usage is ahead of pace\. 87% of the weekly limit is used/);
+    expect(view.health.at(-1)).toMatchObject({ text: "Automatic pacing", tone: "plain" });
     ownerSpendFreely(ledger, OWNER, t, undefined);
     expect(projectView({ name: "app", ledger, config: config(), login: "subscription", env: {} }, t).health.at(-1)).toMatchObject({ text: "Spending freely", tone: "warn" });
   });

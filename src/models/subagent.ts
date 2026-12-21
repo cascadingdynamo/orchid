@@ -2,6 +2,7 @@ import { readdirSync } from "node:fs";
 import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import os from "node:os";
 import path from "node:path";
+import { claudeConfigDir } from "../setup/user-paths.js";
 import type { OrchidConfig } from "../config.js";
 
 /**
@@ -64,7 +65,7 @@ function managedDir(platform: NodeJS.Platform): string {
 
 /** The settings files whose `env` Claude Code applies, for sessions in `dirs`. */
 function settingsFiles(dirs: string[], env: NodeJS.ProcessEnv, home: string, platform: NodeJS.Platform): string[] {
-  const configDir = env.CLAUDE_CONFIG_DIR || path.join(home, ".claude");
+  const configDir = claudeConfigDir(env, home);
   const managed = managedDir(platform);
   let dropIns: string[] = [];
   try {
@@ -100,7 +101,7 @@ const SANDBOX_KEPT: Record<string, (v: unknown) => boolean> = {
  */
 export function sandboxLoosened(dirs: string[], env: NodeJS.ProcessEnv = process.env, home: string = env.HOME || env.USERPROFILE || os.homedir(), platform: NodeJS.Platform = process.platform): string[] {
   const why: string[] = [];
-  const remote = path.join(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "remote-settings.json");
+  const remote = path.join(claudeConfigDir(env, home), "remote-settings.json");
   for (const file of [...settingsFiles(dirs, env, home, platform).filter((f) => path.basename(f) !== ".claude.json"), remote]) {
     try {
       const sandbox = (JSON.parse(readRegularFile(file, PROJECT_FILE_MAX).replace(/^\uFEFF/, "")) as { sandbox?: unknown } | null)?.sandbox;

@@ -579,11 +579,11 @@ describe("other projects stay unread (#403)", () => {
 
 describe("skill and plugin folders (#264)", () => {
   /** A home with user skills, an enabled and a disabled plugin in Claude Code's cache, and the files that must stay hidden. */
-  function claudeHome() {
+  function claudeHome(dir = ".claude") {
     const home = tempDir();
     const root = path.join(home, "code", "proj");
     mkdirSync(path.join(root, ".git"), { recursive: true });
-    const claude = path.join(home, ".claude");
+    const claude = path.join(home, dir);
     mkdirSync(path.join(claude, "skills", "notes", "scripts"), { recursive: true });
     mkdirSync(path.join(claude, "projects"), { recursive: true });
     writeFileSync(path.join(claude, ".credentials.json"), "{}");
@@ -602,6 +602,17 @@ describe("skill and plugin folders (#264)", () => {
     const fs = plan(h);
     expect(fs.allowRead).toEqual(expect.arrayContaining([path.join(h.claude, "skills"), h.on]));
     for (const p of [path.join(h.claude, "skills"), h.on]) expect(fs.allowWrite.some((w) => p === w || p.startsWith(w + path.sep))).toBe(false);
+  });
+
+  it("the configured Claude folder gets the same skill and plugin access without exposing either profile", () => {
+    const h = claudeHome("other profile");
+    const snapshots = path.join(h.claude, "shell-snapshots");
+    mkdirSync(snapshots);
+    const fs = sandboxPlan({ root: h.root, config: DEFAULT_AGENT_SANDBOX, base: "main", remote: "origin", home: h.home, tmp: path.join(h.home, "tmp"), platform: "linux", support: supported, env: { CLAUDE_CONFIG_DIR: h.claude } }).settings!.filesystem;
+    expect(fs.allowRead).toEqual(expect.arrayContaining([path.join(h.claude, "skills"), h.on, snapshots]));
+    expect(fs.denyRead).toEqual(expect.arrayContaining([h.claude, path.join(h.home, ".claude"), path.join(h.claude, ".credentials.json"), path.join(h.claude, ".claude.json")]));
+    expect(fs.denyWrite).toContain(h.claude);
+    for (const p of [path.join(h.claude, "projects"), h.off, h.data]) expect(fs.allowRead.some((a) => p === a || p.startsWith(a + path.sep))).toBe(false);
   });
 
   it("keeps transcripts, credentials, plugin data and a disabled plugin hidden", () => {

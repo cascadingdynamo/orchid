@@ -308,6 +308,7 @@ export async function setupChannels(client: ChatClient, names: ChannelNames = DE
 }
 
 export interface ControlBotOptions {
+  env?: NodeJS.ProcessEnv;
   ownerId: string;
   project: Project;
   supervisor?: SupervisorControl;
@@ -2253,6 +2254,7 @@ export class ControlBot {
         const root = this.options.project.paths.root;
         const report = listSkills({
           root,
+          env: this.options.env,
           orchidPlugin: path.join(orchidRoot(), "plugin"),
           required: loadConfig(root).requiredPlugins,
           filter: options.filter ? String(options.filter) : undefined,

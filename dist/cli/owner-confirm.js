@@ -11,6 +11,9 @@ export { TERMINAL_ASKER };
 export function confirmInDiscord(ledger, argv, why, sup, outside) {
     const shown = `orchid ${argv.join(" ")}`;
     if (!sup.running || !sup.discord) {
+        // Stopping Orchid to approve a replacement would also stop the dashboard.
+        if (why.action === "dashboard.link")
+            return { code: 1, text: "The dashboard link was not replaced. To sign in on this computer, run `orchid dashboard --open`." };
         // The terminal is the owner's interface here: say exactly what works, and nothing about an interface they do not use (#495).
         return { code: 1, text: `Not applied: \`${shown}\` is for the owner. ${stopToAnswer(START_NO_DISCORD, `\`${shown}\` again`)}` };
     }

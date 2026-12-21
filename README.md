@@ -77,18 +77,12 @@ Agents run Claude Code as your user, on your machine.
 - [Branch upkeep](docs/guide/branches.md): merged branches deleted, idle ones archived, `orchid branch restore` to undo.
 - [What the work serves](docs/guide/direction.md): release goals only you set, Next release,
   the evidence rule, Why this why now, Not now, and the precision badge.
-- [How we build here](docs/principles.md): Orchid's own principles for modules, interfaces
-  and comments; read before adding a module.
 - [Building well](docs/guide/building-well.md): specs for features, the warn-mode standard,
   modularity and comment checks, and lean doc retrieval.
 - [Credit lines](docs/guide/attribution.md): the `attribution` switches for Claude Code's and
   Orchid's credit lines.
 - [What acts on its own](docs/guide/actors.md): every autonomous part, its switch and trace, and Idle
   (the orchestrator chats, nothing develops).
-- [Testing locally](docs/guide/test-locally.md): what needs testing on a real machine, the OS
-  sandbox, `orchid undo` and `orchid restore` included, and the known gaps.
-- [Terminal journeys](docs/guide/testing-journeys.md): the real CLI driven in a terminal at two
-  sizes, the captures it keeps, today's expected failures, and when CI runs it.
 - [Running a project day to day](docs/guide/operations.md): scheduled jobs, sandboxed streams,
   skill management, archiving instead of deleting, recall, and decisions as data.
 - [Gates, code health and docs](docs/guide/quality.md): gate modes, budgets and ratchets,
@@ -105,10 +99,16 @@ Agents run Claude Code as your user, on your machine.
 - [Updating Orchid](docs/guide/updates.md): `orchid update`, rollback, Claude Code versions.
 - [What a fresh session is told](docs/guide/context.md): the bounded task list in the prompt and
   STATE.md, the history line, and `orchid task list` for the rest.
-- [ROADMAP.md](ROADMAP.md): build phases and what still needs a real-machine test.
-- [Decisions](docs/decisions/README.md): why each choice was made, one decision per file.
 
 ## Developing Orchid
+
+- [How we build here](docs/principles.md) covers modules, interfaces and comments.
+- [ROADMAP.md](ROADMAP.md) lists current work and plans for later releases.
+- [Decisions](docs/decisions/README.md) explains why each design choice was made.
+- [Testing locally](docs/guide/test-locally.md) covers the agent sandbox, `orchid undo`,
+  `orchid restore` and other checks that need a real machine.
+- [Terminal journeys](docs/guide/testing-journeys.md) explains how to drive the CLI at two
+  terminal sizes, read the captures and check when CI runs the journeys.
 
 ```sh
 npm install && npm link   # dist/ is committed; after changing src/, `npm run compile` and commit dist/

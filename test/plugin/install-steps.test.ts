@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
@@ -54,6 +54,32 @@ describe("printed plugin install instructions add Orchid's marketplace first", (
     const skills = listSkills({ root: repo, home, orchidPlugin: path.join(orchidRoot(), "plugin"), required: ["orchid@orchid"] });
     expect(skills.missing).toEqual(["orchid@orchid"]);
     addsMarketplaceFirst(formatSkills(skills));
+  });
+
+  it("after init the CLI distinguishes installed plugins from their skills and explains a missing optional install", async () => {
+    const cwd = tempRepo();
+    initProject({ root: cwd, lsp: false });
+    const home = tempDir();
+    const env = { HOME: home, CLAUDE_CONFIG_DIR: tempDir() };
+    const skills = async () => {
+      const out: string[] = [];
+      expect(await runCli(["skills"], { cwd, env, out: (s) => out.push(s), err: (s) => out.push(s) })).toBe(0);
+      return out.join("\n");
+    };
+    const before = await skills();
+    expect(before.match(/^Plugins \(/gm)).toHaveLength(1);
+    expect(before).toContain("Skills from plugins (0)");
+    addsMarketplaceFirst(before);
+    const plugins = path.join(env.CLAUDE_CONFIG_DIR, "plugins");
+    mkdirSync(plugins);
+    writeFileSync(path.join(plugins, "installed_plugins.json"), JSON.stringify({ plugins: { "orchid@orchid": [{ installPath: path.join(orchidRoot(), "plugin") }] } }));
+    const check = (e: NodeJS.ProcessEnv) => projectChecks({ root: cwd, env: e, home, shell: setupShell() }).find((c) => c.name === "Plugins");
+    expect(check(env)?.level).toBe("ok");
+    expect(check({ HOME: home })?.level).toBe("warn");
+    const after = await skills();
+    expect(after).toContain("orchid@orchid: enabled");
+    expect(after).not.toContain("not installed");
+    expect(after).not.toContain(INSTALL);
   });
 
   it("orchid init --plugin-source local, doctor and orchid skills add the checkout as the marketplace, not the repo", () => {
@@ -131,14 +157,14 @@ function writeSettings(repo: string, file: string, orchid: Record<string, unknow
 }
 
 /** A machine where claude is on PATH and logged in; `fail` makes the step it starts with exit 1. */
-function setupShell(fail?: string): Shell & { calls: string[] } {
+function setupShell(fail?: string, reason = "network unreachable\n"): Shell & { calls: string[] } {
   const calls: string[] = [];
   return {
     calls,
     run(cmd, args) {
       const key = `${cmd === "where" ? "which" : path.basename(cmd)} ${args.join(" ")}`;
       calls.push(key);
-      if (fail && key.startsWith(fail)) return { code: 1, stdout: "", stderr: "network unreachable\n" };
+      if (fail && key.startsWith(fail)) return { code: 1, stdout: "", stderr: reason };
       if (cmd === "which" || cmd === "where") return { code: 0, stdout: `/usr/bin/${args[0]}\n`, stderr: "" };
       if (key === "git --version") return { code: 0, stdout: "git version 2.45.1\n", stderr: "" };
       if (key === "claude --version") return { code: 0, stdout: "2.1.211 (Claude Code)\n", stderr: "" };
@@ -148,9 +174,9 @@ function setupShell(fail?: string): Shell & { calls: string[] } {
   };
 }
 
-async function setup(fail?: string): Promise<{ text: string; calls: string[] }> {
+async function setup(fail?: string, reason?: string): Promise<{ text: string; calls: string[] }> {
   const repo = tempRepo();
-  const shell = setupShell(fail);
+  const shell = setupShell(fail, reason);
   const out: string[] = [];
   await runCli(["setup", "--yes", "--no-discord"], { cwd: repo, env: { ORCHID_ENV_FILE: path.join(tempDir(), ".env") }, out: (s) => out.push(s), err: (s) => out.push(s), shell, ask: async () => "", echoRuns: false });
   return { text: out.join("\n"), calls: shell.calls };
@@ -169,6 +195,13 @@ describe("orchid setup's plugin install says what failed and every step still to
     expect(calls).not.toContain(INSTALL);
     expect(text).toContain("Could not add the marketplace (network unreachable). Run these yourself, in order:");
     expect(text).toContain(`  ${ADD}\n  ${INSTALL}`);
+    expect(text).not.toContain("is installed");
+  });
+
+  it("an existing marketplace is fine, but a failed install saying already is still a failure", async () => {
+    expect((await setup(ADD, "Marketplace orchid already exists")).text).toContain("is installed for this project");
+    const { text } = await setup(INSTALL, "Another install is already in progress");
+    expect(text).toContain("Could not install");
     expect(text).not.toContain("is installed");
   });
 

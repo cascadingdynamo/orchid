@@ -124,7 +124,7 @@ async function wizardSteps(o, s) {
         const failed = steps.findIndex((step) => {
             const args = commandArgs(step).slice(1);
             const r = o.shell.run(claude, args, o.root);
-            if (r.code === 0 || /already/i.test(`${r.stdout}${r.stderr}`))
+            if (r.code === 0 || (args[1] === "marketplace" && /marketplace\b[^\n]*\balready (?:added|exists|registered)\b/i.test(`${r.stdout}\n${r.stderr}`)))
                 return false;
             o.out(`Could not ${args[1] === "marketplace" ? "add the marketplace" : "install the plugin"} (${(r.stderr || r.stdout).trim().split(LINE_BREAK)[0]}). Run these yourself, in order:`);
             return true;

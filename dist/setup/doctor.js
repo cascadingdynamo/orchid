@@ -17,11 +17,11 @@ import { modeText } from "../streams/usage-hold.js";
 import { shellGit } from "../update/update.js";
 import { claudeVersionProblem, parseClaudeVersion } from "../update/versions.js";
 import { orchidEnvFile, readEnvFile, SECRET_VARS } from "./env.js";
-import { dashboardSettingsFile, listenAddress, readDashboardSettings, whoCanSee } from "../dashboard-settings.js";
+import { dashboardStatus } from "../dashboard-status.js";
 import { lockfileConflict, lockfileIn, lockfileList } from "./lockfile.js";
 import { Ledger } from "../ledger/ledger.js";
 import { emptyDir } from "./empty-dir.js";
-import { envDir, holds, orchidUserDir, ownerUserDir, readRunningRecord, readRunningRecords, runningUserDirRecord, secretsFolderProblem } from "./user-paths.js";
+import { claudeConfigDir, envDir, holds, orchidUserDir, readRunningRecord, readRunningRecords, runningUserDirRecord, secretsFolderProblem } from "./user-paths.js";
 import { agentReach, agentWriteAreas, defaultDomains, installHelp, projectWritable, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
 import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
@@ -304,7 +304,7 @@ export const SNAPSHOT_CAP = 4 * 1024 * 1024;
  * its place never hangs doctor. Undefined when there is none.
  */
 function newestSnapshot(env, home) {
-    const dir = path.join(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "shell-snapshots");
+    const dir = path.join(claudeConfigDir(env, home), "shell-snapshots");
     let entries = [];
     try {
         for (const f of readdirSync(dir)) {
@@ -515,13 +515,12 @@ export function envFileCheck(env, home = os.homedir(), places = { reach: [], wri
         fix: "Put ORCHID_ENV_FILE in a folder of its own.",
     };
 }
-/** Who can see the dashboard, in plain words (src/dashboard-settings.ts); a warning when sharing is asked for but has no key. Read from the running Orchid's folder (#188). */
+/** Show what is running and warn when sharing is saved without a key. */
 export function dashboardCheck(env, home) {
-    const s = readDashboardSettings(dashboardSettingsFile(env, ownerUserDir(env, process.platform, home)));
-    const refused = s.on && (listenAddress(s).refused || (s.hosts.length && !s.key));
-    return refused
-        ? { name: "Dashboard", level: "warn", detail: whoCanSee(s), fix: "orchid dashboard key, or orchid dashboard on --this-computer-only" }
-        : { name: "Dashboard", level: "ok", detail: whoCanSee(s) };
+    const { detail, sharingBlocked, warning } = dashboardStatus(env, home);
+    return sharingBlocked
+        ? { name: "Dashboard", level: "warn", detail, fix: "orchid dashboard key, or orchid dashboard on --this-computer-only" }
+        : { name: "Dashboard", level: warning ? "warn" : "ok", detail };
 }
 /**
  * Orchid's hooks: the plugin alone (init --hooks plugin), or every required group in the settings
@@ -601,7 +600,7 @@ export function projectSteps(o) {
         withConfig("Stream branches", () => sharedBranchCheck(root)),
         withConfig("Network", (config) => networkCheck(o, root, config)),
         withConfig("Plugins", (config) => {
-            const report = listSkills({ root, home: o.home, orchidPlugin: o.orchidPlugin, required: [...config.requiredPlugins, ...(settings().includes(ORCHID_PLUGIN) ? [ORCHID_PLUGIN] : [])] });
+            const report = listSkills({ root, env: o.env, home: o.home, orchidPlugin: o.orchidPlugin, required: [...config.requiredPlugins, ...(settings().includes(ORCHID_PLUGIN) ? [ORCHID_PLUGIN] : [])] });
             return report.missing.length
                 ? { name: "Plugins", level: "warn", detail: `not installed or not enabled: ${report.missing.map(visibleText).join(", ")}`, fix: ["run these, in order:", ...pluginInstallCommands(report.missing, report.orchidMarketplace)].join("\n    ") }
                 : { name: "Plugins", level: "ok", detail: `${report.plugins.length} plugin(s), ${report.skills.length} skill(s)` };

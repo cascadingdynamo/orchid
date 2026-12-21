@@ -112,6 +112,12 @@ won't fix; archive now; choose a sandbox; turn skills on or off; get a one-time 
 (`orchid dashboard --link`, or `--open`, which no agent may run); and change the owner keys of orchid.config.json. An agent asks for these with an action question, whose button runs the
 command as you.
 
+To sign in to the dashboard yourself, run `orchid dashboard --open` on this computer.
+It can ask the running page for a private link when needed. Explicitly replacing an
+unused link with `orchid dashboard --link` is an owner action recorded in the project.
+While agents run here, that replacement needs confirmation in Discord. Neither command
+prints the link ([Opening the dashboard](dashboard.md#opening-it)).
+
 ## Work an agent may start without you
 
 Work an agent files goes to the inbox, and you promote it. Finishing work is the one exception
@@ -219,7 +225,8 @@ and `env cd` are programs that move nothing (#180).
   build the address at run time and still connect. The real barrier is the dashboard itself: the
   page carries no secret, and its state button acts only for a browser holding the cookie from a
   one-time link kept in a file only you can read ([the dashboard](dashboard.md#opening-it)).
-- Reading your logins and Orchid's own folder (the secrets file, shared preferences, the dashboard's link file and its setting with the access key's hash):
+- Reading your logins and Orchid's own folder (the secrets file, shared preferences, the dashboard's link and
+  running record, and its setting with the access key's hash):
   a Read, Glob or Grep call, or a Bash command that names such a path, in every mode. Orchid's
   folder counts wherever it is: `~/.config/orchid`, `$XDG_CONFIG_HOME/orchid` and
   `%APPDATA%\orchid`, and so does the secrets file where `ORCHID_ENV_FILE` puts it: with its

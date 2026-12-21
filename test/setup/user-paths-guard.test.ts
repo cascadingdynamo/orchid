@@ -98,6 +98,16 @@ describe("Orchid's user folder comes from the one resolver (#495)", () => {
     expect(builtUserDirs(`/** Kept in ~/.config/orchid (XDG_CONFIG_HOME). */\nconst x = 1;`)).toEqual([]);
   });
 
+  it("only claudeConfigDir builds the user's Claude Code directory from home (#542)", () => {
+    const root = path.resolve(__dirname, "../..");
+    const fromHome = /\b(?:join|resolve)\s*\(\s*(?:[\w.]*home|(?:os\.)?homedir\(\)|env\.USERPROFILE)\s*,\s*["']\.claude(?:["']|[/\\])/i;
+    expect(fromHome.test('path.join(os.homedir(), ".claude", "plugins")')).toBe(true);
+    expect(fromHome.test('path.join(root, ".claude", "settings.json")')).toBe(false);
+    const hits = ["src", "scripts"].flatMap((dir) => sources(path.join(root, dir)))
+      .filter((file) => fromHome.test(code(readFileSync(file, "utf8")))).map((file) => path.relative(root, file));
+    expect(hits).toEqual([RESOLVER]);
+  });
+
   it("no file in src names .config outside the resolver", () => {
     const root = path.resolve(__dirname, "..", "..");
     const found: string[] = [];

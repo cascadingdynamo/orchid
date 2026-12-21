@@ -15,8 +15,8 @@ import { FIXTURES, NOW } from "./fixtures.js";
  * "Waiting on you" has one source (#544 slice 2, design §2.4; #317 class 5): Discord's pin and the
  * dashboard's rows are both made from waitingOnOwner, each in its own order (review L1).
  *
- * waiting.golden.json is what both print on these fixture ledgers. The rows are what the dashboard
- * printed before they shared the source (main at 908f9d75), byte for byte. The pin lists every
+ * waiting.golden.json is what both print on these fixture ledgers. The dashboard's rows include
+ * the terminal command and its description (#571). The pin lists every
  * entry since #539 (blocked tasks, and merges whose post is still to come), so its header counts
  * what the bot's status, the board and /orchid status count.
  */
@@ -77,7 +77,9 @@ describe("Waiting on you, one source for Discord's pin and the dashboard", () =>
 
   it("guard: lists a finished stream only while merging it is the owner's move (each beside one that is)", () => {
     const root = tempRepo();
-    const ledger = testProject(root).ledger;
+    // The ledger orders streams by creation time, then id. Give each a distinct time.
+    let now = NOW;
+    const ledger = testProject(root, undefined, { now: () => new Date(now++) }).ledger;
     const finished = (id: string, built = true) => {
       ledger.addStream({ id, display_name: id, lane: "feature" });
       ledger.addTask({ id: `${id}-1`, title: "Work", stream_id: id, status: "done" });
@@ -108,7 +110,7 @@ describe("Waiting on you, one source for Discord's pin and the dashboard", () =>
     ledger.setSetting(`${LAND_APPROVED_PREFIX}premerge`, "1111111111111111111111111111111111111111");
     ledger.setSetting("land.held:premerge", JSON.stringify({ who: "owner", text: "stream premerge waits for your decision on T9: a correction the blind review found before merge, waiting in the inbox." }));
     ledger.setSetting("merge-held:ownerheld", "m-alert");
-    const entries = ownerWaiting({ ledger, root, config: DEFAULT_CONFIG }, NOW);
+    const entries = ownerWaiting({ ledger, root, config: DEFAULT_CONFIG }, now);
     expect(entries.map((e) => e.key)).toEqual(["merge:ready", "merge:unbuilt", "merge:ownerheld", "merge:premerge"]);
     const pin = waitingItems(entries, ledger, links, "inbox", "orch", "alerts").map((i) => `${i.action} (${i.where})`);
     expect(pin).toEqual([

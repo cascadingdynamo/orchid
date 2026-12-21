@@ -71,7 +71,7 @@ describe("dashboard server", () => {
     daemon.projects[0]!.project.ledger.addTask({ id: "T1", title: "Dashboard <check>" });
     const html = await (await fetch(`${base}/`)).text();
     expect(html).toContain("<span>app</span></h1>");
-    expect(html).toContain("Slots 0 of 4");
+    expect(html).toContain("Open streams 0 of 4");
     expect(html).not.toContain('http-equiv="refresh"');
     const json = await (await fetch(`${base}/api/status`)).json();
     expect(json[0]).toMatchObject({ name: "app", supervisor: { state: "running" } });
@@ -200,7 +200,7 @@ describe("dashboard server", () => {
     now += 90 * 60_000;
     const ended = await post("active");
     expect(ended.status).toBe(403);
-    expect(await ended.text()).toBe("Your session ended. Open the dashboard again from the app menu.");
+    expect(await ended.text()).toBe("Your session ended. Run orchid dashboard --open again.");
     // Idle: 2 hours without use ends it.
     printDashboardLink();
     const second = await signIn(file);
@@ -232,11 +232,12 @@ describe("dashboard server", () => {
     expect(after).toContain("API budget");
   });
 
-  it("without the cookie the page is read-only and says to open it from the app menu", async () => {
+  it("without the cookie the page is read-only and says how to sign in from any terminal", async () => {
     const { base } = await serve({ onStop: () => {} });
     const html = await (await fetch(`${base}/`)).text();
     expect(html).toContain('data-state="active" disabled');
-    expect(html).toContain("Read-only: open the dashboard from Orchid dashboard in your app menu, or run <code>orchid dashboard --open</code>.");
+    expect(html).toContain("Read-only. Sign in with <code>orchid dashboard --open</code> on this computer.");
+    expect(html).not.toContain("app menu");
     expect(html).not.toContain("Stop Orchid…");
     expect(html).not.toContain("orchid-token");
   });
@@ -272,7 +273,7 @@ describe("dashboard server", () => {
     for (const act of ["idle", "stop"]) {
       const res = await action(base, { project: "app", action: act }, { "x-orchid-token": meta });
       expect(res.status, act).toBe(403);
-      expect(await res.text(), act).toBe("Open the dashboard from the app menu first, then try again.");
+      expect(await res.text(), act).toBe("Run orchid dashboard --open first, then try again.");
     }
     expect(isIdle(ledger)).toBe(false);
     daemon.checkOwners();

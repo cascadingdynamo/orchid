@@ -14,6 +14,7 @@ import { writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { claudeConfigDir } from "../src/setup/user-paths.js";
 import { renderReport } from "../src/measure/report.js";
 import { collectRun, listRuns, prepareRun } from "../src/measure/run.js";
 import { checkId, loadTask } from "../src/measure/task.js";
@@ -22,7 +23,7 @@ const TASKS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "
 const RUNS = path.join(os.homedir(), "orchid-measure");
 const PRIVATE = path.join(os.homedir(), "orchid-measure-private");
 const SWITCHES = new Set(["--stopped"]);
-const PROJECTS = path.join(os.homedir(), ".claude", "projects");
+const PROJECTS = path.join(claudeConfigDir(), "projects");
 
 function parse(argv: string[]): { words: string[]; flags: Map<string, string[]> } {
   const words: string[] = [];

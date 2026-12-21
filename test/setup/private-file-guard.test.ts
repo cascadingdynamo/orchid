@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import * as dashboardLink from "../../src/dashboard-link.js";
 import * as dashboardSettings from "../../src/dashboard-settings.js";
+import * as dashboardStatus from "../../src/dashboard-status.js";
 import * as userPaths from "../../src/setup/user-paths.js";
 
 /**
@@ -27,6 +28,7 @@ const SECRET_PATHS: Record<string, Record<string, unknown>> = {
   dashboardLinkFile: dashboardLink,
   linkRequestFile: dashboardLink,
   dashboardSettingsFile: dashboardSettings,
+  dashboardRecordFile: dashboardStatus,
 };
 
 /**
