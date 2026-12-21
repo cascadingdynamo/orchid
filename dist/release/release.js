@@ -6,6 +6,7 @@ import { shellGit } from "../update/update.js";
 import { publishAdvice } from "./publisher.js";
 import { protectedRejection } from "../forge/pulls.js";
 import { inFlightProblem, openReleasePr } from "./through-pr.js";
+import { scopeProblem } from "./scope.js";
 import { inReleaseTree, runChecks } from "./tree.js";
 import { omitter, userOmitList } from "./omit.js";
 import { verifiedBase } from "../authority/real-base.js";
@@ -403,6 +404,12 @@ export async function runRelease(o) {
     const plan = planRelease(o);
     if (plan.version === "none")
         return { plan, released: false, steps: [plan.reason ?? "Nothing to release."] };
+    const checkScope = () => {
+        const problem = scopeProblem(o, plan.tag);
+        if (problem)
+            throw new Error(problem);
+    };
+    checkScope();
     step(`Version ${plan.version} (${o.override?.version ? "given" : `${plan.bump} bump`}${plan.previous ? ` from ${plan.previous.tag}` : ", first release"}).`);
     if (plan.skipped.length)
         step(`${plan.skipped.length} commit(s) are not Conventional Commits and count for nothing.`);
@@ -430,7 +437,8 @@ export async function runRelease(o) {
             throw new Error(`CI on ${head.slice(0, 7)} is not green on the forge, so no release: ${notGreen}`);
         step(`CI on ${head.slice(0, 7)} is green on the forge.`);
     }
-    if (viaPr && !(o.pulls && o.ledger)) {
+    // A preview never creates the ledger a first real release would open to record its PR.
+    if (viaPr && !(o.pulls && (o.ledger || o.dryRun))) {
         const why = `This release would push a version commit straight to ${config.branch}, and here everything reaches ${config.branch} through a PR with green CI, but no ledger was open to record a release PR. ` +
             `Run it from the project with Orchid set up, or cut it with --no-push and land the commit through a PR, then push the tag.`;
         if (!o.dryRun)
@@ -442,7 +450,7 @@ export async function runRelease(o) {
         if (busy)
             throw new Error(busy);
     }
-    if (viaPr && o.dryRun && o.pulls && o.ledger)
+    if (viaPr && o.dryRun && o.pulls)
         step(`A real run would commit the version on release/${plan.tag} and open a PR into ${config.branch}; ${plan.tag} is tagged once CI is green and it merges.`);
     if (o.dryRun)
         return { plan, released: false, steps };
@@ -458,10 +466,12 @@ export async function runRelease(o) {
     }
     const message = withViaOrchid(fill(config.commitMessage, { version: plan.version, tag: plan.tag }), { orchid: !!o.viaOrchid });
     if (viaPr) {
-        const pr = await openReleasePr({ root, shell, config, plan, pulls: o.pulls(), ledger: o.ledger, milestone: o.milestone, write, check, commitMessage: message, viaOrchid: !!o.viaOrchid, now: o.now, github: o.forgeConfig?.github, forge: o.forgeConfig?.forge });
+        const pr = await openReleasePr({ root, shell, config, roadmap: o.roadmap, plan, pulls: o.pulls(), ledger: o.ledger, milestone: o.milestone, write, check, commitMessage: message, viaOrchid: !!o.viaOrchid, now: o.now, github: o.forgeConfig?.github, forge: o.forgeConfig?.forge });
         step(`Opened PR #${pr.number} for ${plan.tag}; it is tagged and published once CI is green and it merges.`);
         return { plan, released: false, steps, pr: { number: pr.number, url: pr.url } };
     }
+    // A task can reopen while local checks or CI are running.
+    checkScope();
     const changed = commitInCheckout(o, plan, message);
     if (changed.length)
         step(`Committed ${changed.join(", ")}.`);

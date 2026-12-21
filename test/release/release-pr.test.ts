@@ -393,6 +393,31 @@ describe("a release through a PR where main is protected", () => {
     expect(pendingReleases(w.ledger())[0]!.status).toBe("open");
   });
 
+  it("rechecks required work before merging a green release PR and again before tagging the merged commit", async () => {
+    const w = world();
+    const plan = (rows: string) => writeFileSync(path.join(w.repo, "ROADMAP.md"), `<!-- orchid:release -->\n**Release v0.1.0**\n${rows}\n<!-- /orchid:release -->\n`);
+    expect((await w.orchid("release")).code).toBe(0);
+    const pr = w.pulls.prs[0]!;
+    w.ci.set(pendingReleases(w.ledger())[0]!.headSha, "success");
+    plan("- Required G1\n- Required G2");
+    expect(await w.complete()).toEqual([expect.stringMatching(/G1 — no matching task[\s\S]*G2 — no matching task/)]);
+    expect(await w.complete()).toEqual([]);
+    expect(pr.merged).toBe(false);
+    const decided = "- Deferred G1 — v0.2.0\n- Withdrawn G2 — obsolete";
+    plan(decided);
+    const merge = w.pulls.onMerge!;
+    w.pulls.onMerge = (pull) => {
+      merge(pull);
+      plan(`${decided}\n- Required G3`);
+    };
+    expect(await w.complete()).toEqual([expect.stringContaining("G3 — no matching task")]);
+    expect(pr.merged).toBe(true);
+    expect(git(w.repo, "tag", "--list") + git(w.remote, "tag", "--list")).toBe("");
+    plan(`${decided}\n- Changed G3 — parser only`);
+    expect(await w.complete()).toEqual([expect.stringContaining("Released v0.1.0")]);
+    expect(git(w.remote, "tag", "--list")).toBe("v0.1.0");
+  });
+
   it("cancels the release when its PR is closed unmerged, once, and a new run opens a new PR", async () => {
     const w = world();
     await w.orchid("release");

@@ -1,0 +1,146 @@
+import { releaseBlock, roadmapPath } from "../authority/owner-files.js";
+import { isAncestor } from "../git/gate-read.js";
+import { workState } from "../streams/work-state.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
+import { parsePrerelease, splitVersion } from "./version.js";
+function releaseTag(tag, config) {
+    if (!tag.startsWith(config.tagPrefix))
+        return false;
+    const version = splitVersion(config.scheme, tag.slice(config.tagPrefix.length));
+    return !!version && (!version.suffix || !!parsePrerelease(config.prerelease, version.suffix));
+}
+/** Read only the marked list. A typo in it must never turn a requirement into an empty list. */
+export function releaseScope(roadmap, config) {
+    const block = releaseBlock(roadmap);
+    if (block === undefined)
+        throw new Error("Check the roadmap's release scope. Use one <!-- orchid:release --> and one <!-- /orchid:release --> on separate lines.");
+    if (!block)
+        return [];
+    const rows = [];
+    const seen = new Set();
+    let tag;
+    for (const raw of block.split(LINE_BREAK).slice(1, -1)) {
+        const line = raw.trim();
+        if (!line)
+            continue;
+        const heading = /^\*\*Release (\S+)\*\*$/.exec(line);
+        if (heading) {
+            tag = heading[1];
+            if (!releaseTag(tag, config))
+                throw new Error(`The roadmap's release tag ${tag} does not fit the project's release settings. Include the tag prefix.`);
+            continue;
+        }
+        const row = /^- (Required|Optional|Done|Deferred|Changed|Withdrawn)\s+(#[1-9]\d*|[\w.-]+)(?:\s+[—-]\s+(.+))?$/.exec(line);
+        if (!tag || !row)
+            throw new Error(`Check the roadmap's release scope at “${line}”. Use **Release <tag>** followed by entries such as “- Required G1”.`);
+        const status = row[1];
+        const id = row[2];
+        const detail = row[3]?.trim() ?? "";
+        const key = `${tag} ${id}`;
+        if (seen.has(key))
+            throw new Error(`The roadmap lists ${id} twice for ${tag}. Keep one current decision.`);
+        seen.add(key);
+        if (status === "Done" && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(detail))
+            throw new Error(`Give the full landing commit after “Done ${id} — ” for ${tag}.`);
+        if (status === "Deferred" && (!detail || detail === tag || /^(?:later|tbd|unknown)$/i.test(detail)))
+            throw new Error(`Say where ${id} goes after “Deferred ${id} — ” for ${tag}.`);
+        if ((status === "Changed" || status === "Withdrawn") && !detail)
+            throw new Error(`Give the owner's decision after “${status} ${id} — ” for ${tag}.`);
+        rows.push({ tag, id, status, detail });
+    }
+    // An explicit destination tag makes this its requirement too, even in a fresh checkout.
+    // A named phase or backlog remains a destination in the plan, independent of release order.
+    for (const { tag, id, status, detail } of rows) {
+        if (status !== "Deferred" || !releaseTag(detail, config))
+            continue;
+        const next = `${detail} ${id}`;
+        if (!seen.has(next)) {
+            rows.push({ tag: detail, id, status: "Required", detail: `Deferred from ${tag}` });
+            seen.add(next);
+        }
+        else if (rows.some((r) => r.tag === detail && r.id === id && r.status === "Optional")) {
+            throw new Error(`${id} was deferred to ${detail}. Account for it there before making it optional.`);
+        }
+    }
+    return rows.sort((a, b) => a.tag.localeCompare(b.tag) || a.id.localeCompare(b.id));
+}
+const key = (tag) => `release.required:${tag}`;
+function required(ledger, tag) {
+    return JSON.parse(ledger.getSetting(key(tag)) ?? "[]");
+}
+/** Remember obligations only. The owner decisions accounting for them always come from the current plan. */
+export function rememberRequired(ledger, rows) {
+    const byTag = new Map();
+    for (const { tag, id, status } of rows) {
+        if (status !== "Required" && status !== "Done")
+            continue;
+        if (!byTag.has(tag))
+            byTag.set(tag, new Set());
+        byTag.get(tag).add(id);
+    }
+    for (const [tag, ids] of byTag) {
+        ledger.db.transaction(() => {
+            const before = required(ledger, tag);
+            const all = new Set([...before, ...ids]);
+            if (all.size > before.length)
+                ledger.setSetting(key(tag), JSON.stringify([...all].sort()));
+        }).immediate();
+    }
+}
+/** A release checks only its own tag, including requirements it has seen that disappeared or became optional. */
+export function scopeProblem(project, tag, target = "HEAD") {
+    const { root, ledger } = project;
+    let text = "";
+    try {
+        text = readText(roadmapPath(root, project));
+    }
+    catch (err) {
+        if (err.code !== "ENOENT")
+            throw err;
+    }
+    const rows = releaseScope(text, project.config);
+    if (ledger && !project.dryRun)
+        rememberRequired(ledger, rows);
+    const current = new Map(rows.filter((r) => r.tag === tag).map((r) => [r.id, r]));
+    const ids = new Set(ledger ? required(ledger, tag) : []);
+    for (const row of current.values())
+        if (row.status === "Required" || row.status === "Done")
+            ids.add(row.id);
+    const open = [];
+    const issues = new Map();
+    if (ledger && [...ids].some((id) => id.startsWith("#"))) {
+        for (const task of ledger.listTasks()) {
+            const id = `#${task.issue}`;
+            if (ids.has(id))
+                issues.set(id, [...(issues.get(id) ?? []), task]);
+        }
+    }
+    for (const id of ids) {
+        const row = current.get(id);
+        if (row && ["Deferred", "Changed", "Withdrawn"].includes(row.status))
+            continue;
+        const task = !id.startsWith("#") && ledger?.getTask(id);
+        const matches = task ? [task] : issues.get(id) ?? [];
+        if (!matches.length) {
+            // A fresh checkout may lack the original ledger. Check the owner's proof against this very release.
+            if (row?.status === "Done") {
+                const landed = isAncestor(root, row.detail, target);
+                if (landed.ok && landed.out)
+                    continue;
+                open.push(`${id} — ${landed.ok ? "the named commit is absent from this release" : landed.why}`);
+            }
+            else
+                open.push(`${id} — no matching task${row?.detail ? ` (${row.detail})` : ""}`);
+            continue;
+        }
+        for (const t of matches) {
+            const state = workState(ledger, t);
+            if (state === "landed" || state === "verified")
+                continue;
+            open.push(`${id}${t.id === id ? "" : ` (${t.id})`} — ${t.title} (${state ?? t.status})`);
+        }
+    }
+    if (!open.length)
+        return undefined;
+    return [`Required work still open for ${tag}`, ...open.map((s) => `- ${s}`), "Land this work or ask the owner to account for each item in the roadmap as Deferred (where), Changed (what changed) or Withdrawn (why). For work without a matching task the owner can use Done with the full landing commit."].join("\n");
+}

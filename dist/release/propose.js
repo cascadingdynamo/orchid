@@ -1,5 +1,6 @@
 import { consumeAnswer, isYes } from "../ledger/answers.js";
 import { workState } from "../streams/work-state.js";
+import { scopeProblem } from "./scope.js";
 import { planRelease } from "./release.js";
 /**
  * When every task in a milestone has landed (or was dropped), Orchid asks the owner whether to release (a
@@ -51,6 +52,9 @@ export function proposeReleases(o) {
             list.push({ milestone, status: "nothing", at, note: plan.reason });
             continue;
         }
+        // A completed phase may still leave a different phase's release commitments open.
+        if (scopeProblem(o, plan.tag))
+            continue;
         const counted = plan.commits.length;
         const q = o.ledger.askQuestion({
             agent_id: `release:${milestone}`,

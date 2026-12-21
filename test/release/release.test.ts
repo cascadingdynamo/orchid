@@ -12,6 +12,7 @@ import { changelogVersion, checkVersioning, insertChangelog, planRelease, runRel
 import { realShell, type Shell } from "../../src/update/update.js";
 import { git, NO_SUCH_PID, tempDir, tempRepo, testProject } from "../helpers.js";
 import { recordLanding } from "../../src/streams/work-state.js";
+import { releaseScope } from "../../src/release/scope.js";
 
 const NOW = new Date("2026-12-05T12:00:00Z");
 
@@ -26,6 +27,16 @@ const commit = (r: string, msg: string) => git(r, "commit", "-q", "--allow-empty
 const cfg = (over: Partial<ReleaseConfig> = {}) => releaseConfig({ push: false, ...over });
 const release = (r: string, over: Partial<ReleaseConfig> = {}, extra: Partial<Parameters<typeof runRelease>[0]> = {}) =>
   runRelease({ root: r, config: cfg(over), shell: realShell, now: NOW, ...extra });
+
+function scope(rows: string, tag = "v0.5.1"): string {
+  return `<!-- orchid:release -->\n**Release ${tag}**\n\n${rows}\n<!-- /orchid:release -->\n`;
+}
+
+function plan(r: string, text: string, file = "ROADMAP.md") {
+  writeFileSync(path.join(r, file), text.replaceAll("\n", "\r\n"));
+  git(r, "add", file);
+  commit(r, "fix: account for the release");
+}
 
 describe("planning a release", () => {
   it("makes the first release from the version package.json holds, then bumps from commits", async () => {
@@ -366,6 +377,25 @@ describe("changelog helpers", () => {
 });
 
 describe("milestone proposals", () => {
+  it("waits to ask when a required item belongs to another phase, then checks the owner's answer against the current plan", async () => {
+    const root = repo("0.5.1");
+    const { ledger } = testProject(root);
+    ledger.addTask({ id: "T1", title: "one", milestone: "M1" });
+    ledger.updateTask("T1", { status: "done" });
+    recordLanding(ledger, "T1", { commit: git(root, "rev-parse", "HEAD") });
+    ledger.addTask({ id: "T2", issue: 22, title: "two", milestone: "M2" });
+    const o = { ledger, root, config: cfg(), roadmap: "PLAN.md", shell: realShell };
+    plan(root, scope("- Required #22"), o.roadmap);
+    expect(proposeReleases(o)).toEqual([]);
+    plan(root, scope("- Deferred #22 — v0.5.2"), o.roadmap);
+    const [question] = proposeReleases(o);
+    ledger.answerQuestion(question!.question!, "Approved", OWNER);
+    expect(approvedProposals(ledger)[0]?.milestone).toBe("M1");
+    plan(root, scope("- Required #22"), o.roadmap);
+    await expect(runRelease({ ...o, milestone: "M1" })).rejects.toThrow(/#22 \(T2\) — two/);
+    expect(git(root, "tag", "--list")).toBe("");
+  });
+
   it("asks once when a milestone finishes, and only an approval leads to a release", () => {
     const r = repo();
     commit(r, "feat: a");
@@ -407,6 +437,88 @@ describe("orchid release", () => {
     }
     return { code, out: out.join("\n"), err: err.join("\n") };
   }
+
+  it("lists all of v0.5.1's open requirements and allows an early release only once accounted for, without a forge (#422)", async () => {
+    const r = repo("0.5.1");
+    writeFileSync(path.join(r, "orchid.config.json"), JSON.stringify({ roadmap: "PLAN.md", release: { push: false } }));
+    git(r, "add", "orchid.config.json");
+    const required = "- Required G1\n- Required G4\n- Required G2\n- Required #3 — High items\n- Required G8\n- Optional G5\n\n**Release v0.5.2**\n- Required G6";
+    plan(r, scope(required), "PLAN.md");
+    const head = git(r, "rev-parse", "HEAD");
+    const preview = await orchid(r, {}, "release", "next", "--json");
+    expect(JSON.parse(preview.out).scopeProblem).toContain("G1 — no matching task");
+    expect((await orchid(r, {}, "release", "--dry-run")).err).toContain("#3 — no matching task");
+    expect(existsSync(path.join(r, ".orchid", "orchid.db"))).toBe(false);
+    const { ledger } = testProject(r);
+    for (const id of ["G1", "G2", "G3", "G4", "G5", "G6", "G8"]) ledger.addTask({ id, title: `Work ${id}`, issue: id === "G3" ? 3 : undefined });
+    ledger.updateTask("G4", { status: "done" });
+    ledger.updateTask("G2", { status: "dropped" });
+    ledger.updateTask("G8", { status: "done" });
+    recordLanding(ledger, "G8", { commit: head });
+    const preview2 = await orchid(r, {}, "release", "next");
+    expect(preview2.out).toContain("G4 — Work G4 (built)");
+    expect(ledger.getSetting("release.required:v0.5.1")).toBeUndefined();
+    const blocked = await orchid(r, {}, "release");
+    expect(blocked.code).not.toBe(0);
+    for (const text of ["G1 — Work G1", "G2 — Work G2 (dropped)", "#3 (G3) — Work G3", "G4 — Work G4 (built)"]) expect(blocked.err).toContain(text);
+    expect(blocked.err).not.toMatch(/G[568]/);
+    expect(git(r, "tag", "--list")).toBe("");
+    expect(git(r, "rev-parse", "HEAD")).toBe(head);
+    expect(existsSync(path.join(r, "CHANGELOG.md"))).toBe(false);
+    // Neither erasing a row nor making it optional accounts for an agreed requirement.
+    plan(r, scope("- Optional G1\n- Optional G5"), "PLAN.md");
+    const again = await orchid(r, {}, "release");
+    expect(again.err).toContain("G1 — Work G1");
+    expect(again.err).toContain("G4 — Work G4");
+    expect(again.err).not.toContain("G5");
+    plan(r, scope("- Required G4\n- Deferred G1 — v0.5.2\n- Withdrawn G2 — old flow retired\n- Changed #3 — cover the parser only\n- Optional G5"), "PLAN.md");
+    recordLanding(ledger, "G4", { commit: head });
+    expect((await orchid(r, {}, "release")).code).toBe(0);
+    expect(git(r, "tag", "--list")).toBe("v0.5.1");
+    expect(ledger.getTask("G1")?.status).not.toBe("done");
+    const next = await orchid(r, {}, "release", "--version", "0.5.2");
+    expect(next.err).toContain("G1 — Work G1");
+    expect(next.err).toContain("G6 — Work G6");
+    expect(next.err).not.toContain("G2 — Work G2");
+  });
+
+  it("accepts the owner's landing commit only in the release history and without a matching open task", async () => {
+    const r = repo("0.5.1");
+    const landed = git(r, "rev-parse", "HEAD");
+    const other = git(r, "commit-tree", "HEAD^{tree}", "-m", "elsewhere");
+    plan(r, scope(`- Done G1 — ${other}`));
+    await expect(release(r)).rejects.toThrow(/G1.*absent from this release/);
+    plan(r, scope(`- Done G1 — ${landed}`));
+    const { ledger } = testProject(r);
+    ledger.addTask({ id: "G1", title: "known open work" });
+    await expect(release(r, {}, { ledger })).rejects.toThrow(/known open work/);
+    expect((await release(r)).released).toBe(true);
+  });
+
+  it("refuses ambiguous decisions and malformed scope, including a typo in a tag", () => {
+    for (const rows of ["- Deferred G1", "- Changed G3", "- Withdrawn G4", "- Done G2 — approved", "- Deferred G1 — later", "- Deferred G1 — v0.5.1", "- Required G1\n- Optional G1", "- Require G1"]) {
+      expect(() => releaseScope(scope(rows), cfg())).toThrow();
+    }
+    expect(() => releaseScope(scope("- Required G1", "0.5.1"), cfg())).toThrow(/tag prefix/);
+    expect(() => releaseScope("<!-- orchid:release -->", cfg())).toThrow(/separate lines/);
+    expect(releaseScope(scope("- Required G1", "ship-0.1.1"), cfg({ tagPrefix: "ship-" }))).toHaveLength(1);
+    expect(releaseScope("No release commitments", cfg())).toEqual([]);
+  });
+
+  it("checks again when CI returns and keeps requirements for another tag independent", async () => {
+    const r = repo("0.5.1");
+    plan(r, scope("- Required G1"));
+    const { ledger } = testProject(r);
+    ledger.addTask({ id: "G1", title: "proof" });
+    ledger.updateTask("G1", { status: "done" });
+    recordLanding(ledger, "G1", { commit: git(r, "rev-parse", "HEAD") });
+    await expect(release(r, {}, { ledger, ci: async () => {
+      ledger.updateTask("G1", { status: "blocked" });
+      return undefined;
+    } })).rejects.toThrow(/G1 — proof \(blocked\)/);
+    expect(git(r, "tag", "--list")).toBe("");
+    expect((await release(r, {}, { ledger, override: { version: "0.5.2" } })).released).toBe(true);
+  });
 
   it("previews, checks, refuses agents and cuts a release", async () => {
     const r = repo();

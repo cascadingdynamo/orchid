@@ -7,6 +7,7 @@ import path from "node:path";
 import { loadConfig } from "../config.js";
 import { blockingDocFindings, checkDocs } from "../docs/docs.js";
 import { checkVersioning, planRelease, runRelease } from "../release/release.js";
+import { scopeProblem } from "../release/scope.js";
 import { completeReleases, pendingByPr, pendingReleases, releaseInFlight } from "../release/through-pr.js";
 import { BUMPS } from "../release/version.js";
 import { loadCatalog } from "../reuse/catalog.js";
@@ -23,31 +24,15 @@ function gitRoot(cwd) {
     }
 }
 /** Issues of tasks finished since the last release (the ledger knows their titles). */
-function finishedIssues(ctx, shell, root, since) {
+function finishedIssues(project, shell, root, since) {
     // A date git can't give stops the release, never "every done task" in its notes (#364).
     const date = since ? shellGit(shell, ["log", "-1", "--format=%cI", since], root) : undefined;
     if (date?.ok === false)
         throw new Error(`Orchid could not read when ${since} was made, so it can't tell which issues this release closes: ${date.why}`);
     const after = date?.out.trim() ?? "";
-    try {
-        const p = ctx.open();
-        return p.ledger
-            .listTasks()
-            .filter((t) => t.issue && t.status === "done" && (!after || t.updated_at > new Date(after).toISOString()))
-            .map((t) => ({ number: t.issue, title: t.title }));
-    }
-    catch {
-        return [];
-    }
-}
-/** The project's ledger, where a release waiting on its PR is recorded; undefined where Orchid is not set up. */
-function releaseLedger(ctx) {
-    try {
-        return ctx.open().ledger;
-    }
-    catch {
-        return undefined;
-    }
+    return (project?.ledger.listTasks() ?? [])
+        .filter((t) => t.issue && t.status === "done" && (!after || t.updated_at > new Date(after).toISOString()))
+        .map((t) => ({ number: t.issue, title: t.title }));
 }
 /** The release gate's doc check: correctness findings only, never advice (#140). */
 export function releaseDocProblems(program, root, config) {
@@ -91,7 +76,9 @@ export function registerReleaseCommands(program, ctx) {
             throw new Error("Versioning is off for this project (release.enabled is false). Set it to true in orchid.config.json to cut releases; orchid release next previews what one would be.");
         const rc = { ...config.release, push: config.release.push && opts.push !== false };
         const repo = config.github?.repo;
-        const ledger = releaseLedger(ctx);
+        // A ledger that cannot be opened may hold both required work and a pending release.
+        const project = opts.dryRun ? ctx.openReadOnly() : ctx.open();
+        const ledger = project?.ledger;
         const waiting = ledger && !opts.dryRun ? releaseInFlight(ledger) : undefined;
         if (ledger && waiting) {
             // A release already waits on its PR: move it on now (the owner's run is their yes) instead of starting another.
@@ -106,7 +93,8 @@ export function registerReleaseCommands(program, ctx) {
             shell,
             override: override(opts),
             repo,
-            issues: finishedIssues(ctx, shell, root, prev?.tag),
+            roadmap: config.roadmap,
+            issues: finishedIssues(project, shell, root, prev?.tag),
             viaOrchid: config.attribution.orchid,
             setup: config.worktreeSetup,
             compare: projectForge(root, config)?.compareUrl,
@@ -142,13 +130,16 @@ export function registerReleaseCommands(program, ctx) {
         const root = gitRoot(deps.cwd);
         const config = loadConfig(root);
         const plan = planRelease({ root, config: config.release, shell, override: override(opts), repo: config.github?.repo, now: deps.now?.(), omit: userOmitList(deps.env) });
+        const problem = plan.tag && scopeProblem({ root, config: config.release, roadmap: config.roadmap, ledger: ctx.openReadOnly()?.ledger, dryRun: true }, plan.tag);
         if (opts.json)
-            return ctx.json(plan);
+            return ctx.json(problem ? { ...plan, scopeProblem: problem } : plan);
         if (plan.version === "none")
             return deps.out(`none: ${plan.reason}`);
         deps.out(`${plan.tag} (${plan.bump}${plan.previous ? ` from ${plan.previous.tag}` : ", first release"}${plan.prerelease ? ", prerelease" : ""})`);
         if (plan.skipped.length)
             deps.out(`Not Conventional Commits, so not counted:\n${plan.skipped.map((s) => `  ${s}`).join("\n")}`);
+        if (problem)
+            deps.out(problem);
         deps.out(`\n${plan.notes}`);
     });
     release
