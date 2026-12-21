@@ -18,7 +18,7 @@ const causes = (refusal: string): string => /(?:empties|writes over|where Orchid
 /**
  * #634: the command reader could not follow a safe write target, so it refused, twice on a line that
  * already followed the refusal's own advice. One reader of write targets now serves every check
- * (src/shell/write-target.ts), following what main followed (#648 scope cut; following more is #665).
+ * (src/shell/write-target.ts), including the scratch variables followed since #665.
  * Each line here goes through every checker a sandboxed worker's line meets (the PreToolUse hook's,
  * then the supervisor's), and each refusal sits beside the legitimate line it must not catch.
  */
@@ -150,34 +150,75 @@ describe("one write-target reader (#634)", () => {
     expect(verdict('cp "$TMPDIR/p.py" ROOT/a.ts')).toMatch(/^(hook|supervisor): /);
   });
 
-  it.skipIf(process.platform === "win32")("refuses #634 rows 1 and 3 as main does, naming what is unknown with what to do (following them is #665)", () => {
-    const { verdict } = setup();
-    // Row 1: a copy into a mktemp folder held in a variable. Main follows such a variable for a redirect only; so does the cut.
-    const row1 = verdict('D=$(mktemp -d); cp README.md "$D/"');
-    expect(row1).toMatch(/^supervisor: [\s\S]*`\$D` in `\$D\/` is known only when the line runs/);
-    expect(causes(row1!)).toContain(INSTRUCTIONS.nameOut.say);
-    // mktemp is not what Orchid blames.
-    expect(causes(row1!)).not.toContain("mktemp");
-    expect(verdict('cp README.md "$TMPDIR/README.md"')).toBeUndefined();
-    expect(verdict('D=$(mktemp -d); printf x > "$D/x"')).toBeUndefined();
-    // Row 3: a cd into the scratch folder, then writes on later lines, where the cd may have failed.
-    const row3 = verdict('cd "$TMPDIR" && mkdir -p t && cd t\nprintf x > a/a.md');
-    // The cd leads into the temp folder, not the worktree: joining the write to it isn't offered (#675).
-    expect(causes(row3!)).toContain(`\`cd t\` before it may fail, and the shell then stays where it was: ${INSTRUCTIONS.notThroughCd.say}`);
-    expect(verdict('cd "$TMPDIR" && mkdir -p t && cd t && printf x > a.md')).toBeUndefined();
-    expect(verdict('printf x > "sub/a.md"')).toBeUndefined();
+  it.skipIf(process.platform === "win32")("follows worker scratch copies and cds, checking the fallback if a cd fails (#634 rows 1 and 3, #665)", () => {
+    const { verdict, tmp, root, hook, restricted } = setup();
+    const cd = 'cd "$TMPDIR" && mkdir -p t && cd t';
+    for (const line of [
+      'D=$(mktemp -d); cp README.md "$D/"',
+      'D=$(mktemp -d); printf x > "$D/x"',
+      'D=$(mktemp -d) && cd "$D" && printf x > a.ts',
+      `R=$TMPDIR/fx && mkdir -p $R && cd $R && cat > a.md <<'E'\nx\nE`,
+      'R=$TMPDIR/fx && cd "$R" && printf x > a.md',
+      'R=$TMPDIR/t; cp README.md "$R/"',
+      'cd "$TMPDIR"; printf x > u.txt',
+      `${cd}\nprintf x > a/a.md\nprintf y > b.md`,
+      `${cd} && printf x > a.ts`,
+    ]) {
+      expect(verdict(line), line).toBeUndefined();
+      expect(verdict(line, dirty), line).toBeUndefined();
+      expect(hook(line), line).toBeDefined();
+      expect(restricted(line), line).toBeDefined();
+    }
+    expect(verdict(`${cd}\nprintf x > a.ts`, dirty)).toMatch(/^asks: [\s\S]*uncommitted/);
+    expect(verdict('D=$(mktemp -d); cp "$D/p.py" a.ts', dirty)).toMatch(/^asks: [\s\S]*uncommitted/);
+    expect(verdict('D=sub; cp README.md "$D/"')).toBeDefined();
+    expect(verdict('D=$(mktemp -d); cp -r src "$D/"')).toBeDefined();
+    expect(verdict('D=$(mktemp -d) && cd "$D" && printf x > ../a.ts')).toBeDefined();
+    expect(verdict('D=$(mktemp -d); read D < a.ts; cp README.md "$D/"')).toBeDefined();
+    expect(verdict(`${cd}\nrm -f a.ts`, dirty)).toBeDefined();
+    symlinkSync(root, path.join(tmp, "out"));
+    symlinkSync(path.join(root, "a.ts"), path.join(tmp, "t", "a.ts"));
+    expect(verdict('R=$TMPDIR/out; printf x > "$R/a.ts"')).toBeDefined();
+    expect(verdict('R=$TMPDIR/t; cp a.ts "$R/"')).toBeDefined();
+    expect(verdict('R=$TMPDIR/t; cd "$R" && printf x > a.ts')).toBeDefined();
+    expect(verdict(`${cd}\nprintf x > a.ts`)).toBeDefined();
   });
 
-  it.skipIf(process.platform === "win32")("names what stops Orchid trusting $TMPDIR, and lines main runs keep running (correctness review 5, MUST 2)", () => {
+  it.skipIf(process.platform === "win32")("keeps ordinary expansions and builtins beside scratch variables (#665, correctness review 5)", () => {
     const { verdict } = setup();
-    // Main runs these, and so does the cut: nothing on them changes TMPDIR or PATH.
+    const steps = [
+      'echo "${X:-default} ${X%/*} ${#X} ${X/a/b} ${PIPESTATUS[0]}"', "echo $((2*3))", "x=$((1+1))",
+      "wait", 'wait "$pid"', "type -a node", "umask 077", "ulimit -n 4096", "kill %1", "jobs", "shift", "set +x", "set -x", "pushd .", "time -p printf -v f x",
+    ];
+    for (const prefix of ["d=$(mktemp -d)", "d=$TMPDIR/t"])
+      for (const step of steps) {
+        const line = `${prefix}; ${step}; printf x > "$d/n"`;
+        expect(verdict(line, dirty), line).toBeUndefined();
+        expect(verdict(`${prefix}; ${step}; cp a.ts "$d/"`, dirty), line).toBeUndefined();
+      }
+    expect(verdict('d=$(mktemp -d); npm run build > "$d/b.log" 2>&1 & pid=$!; npx vitest run > "$d/t.log" 2>&1; wait "$pid"')).toBeUndefined();
+    for (const step of ['echo "${x:=v}"', 'echo "${!x}"', 'echo "${x:n}"', "i=$((i+1))", "[[ $n -gt 2 ]]", "declare -i n=1", "wait -p d", "jobs -x read d", 'read P"S4" < a.ts; set -x']) {
+      const line = `d=$(mktemp -d); ${step}; printf x > "$d/n"`;
+      expect(verdict(line, dirty), line).toBeDefined();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("names what stops Orchid trusting $TMPDIR and gives advice that runs (correctness review 5, MUST 2)", () => {
+    const { verdict } = setup();
+    expect(verdict('ulimit -n 4096; npm test > "$TMPDIR/ul.log" 2>&1', dirty)).toBeUndefined();
+    // A variable's value may itself assign when bash reads it again as arithmetic.
     for (const line of [
       'declare -i n=1; echo x > "$TMPDIR/x"',
       'sum=0; for n in 1 2 3; do sum=$((sum+n)); done; echo "$sum" > "$TMPDIR/sum"',
-      'ulimit -n 4096; npm test > "$TMPDIR/ul.log" 2>&1',
       'count=0; count=$((count+1)); echo "$count" > "$TMPDIR/n"',
-    ])
-      expect(verdict(line, dirty), line).toBeUndefined();
+      'd=$(mktemp -d); i=$((i+1)); echo "$i" > "$d/n"',
+    ]) {
+      const why = causes(verdict(line, dirty)!);
+      expect(why, line).toContain(INSTRUCTIONS.keepState.say);
+      expect(why, line).not.toContain(INSTRUCTIONS.nameOut.say);
+      expect(verdict(line.split(" > ")[0]!, dirty), line).toBeUndefined();
+      expect(verdict(line.replace(/"[^"]+"$/, "PLACE/n"), dirty), line).toBeUndefined();
+    }
     // A bare PATH may change what every later command is: the refusal says so, and the advised split runs.
     const why = verdict('export PATH="$PWD/node_modules/.bin:$PATH"; vitest run > "$TMPDIR/vt4.log"');
     expect(why).toContain("`export PATH=$PWD/node_modules/.bin:$PATH` sets PATH");
@@ -191,7 +232,7 @@ describe("one write-target reader (#634)", () => {
     expect(verdict('mv x.py "sub/x.py"')).toBeUndefined();
   });
 
-  it.skipIf(process.platform === "win32")("follows no variable the line sets beyond main's: security review 5's quoted-name declarations stay refused beside their counterparts", () => {
+  it.skipIf(process.platform === "win32")("keeps review 5's quoted and escaped declaration names refused beside their counterparts", () => {
     const { root, place, verdict, restricted } = setup();
     const hookUnsandboxed = (command: string) => shellAuthorityProblem(command.replaceAll("ROOT", root).replaceAll("PLACE", place), { kind: "worker", root, worktree: place, cwd: place, sandboxed: false });
     const wrong: string[] = [];
@@ -203,6 +244,12 @@ describe("one write-target reader (#634)", () => {
       const runs = `${builtin} x=1; echo x > sub/pre-commit`;
       if (hookUnsandboxed(runs)) wrong.push(`refused (hook, unsandboxed): ${runs} -> ${hookUnsandboxed(runs)}`);
       if (verdict(runs) !== undefined) wrong.push(`refused: ${runs} -> ${verdict(runs)}`);
+      for (const spelling of ['"x"', "\\x"]) {
+        const line = `d=$(mktemp -d); ${builtin} ${spelling}=$v; cp README.md "$d/"`;
+        if (verdict(line) === undefined) wrong.push(`allowed: ${line}`);
+      }
+      const scratch = `d=$(mktemp -d); ${builtin} x=$v; cp README.md "$d/"`;
+      if (verdict(scratch) !== undefined) wrong.push(`refused: ${scratch} -> ${verdict(scratch)}`);
     }
     expect(wrong).toEqual([]);
   });
@@ -319,7 +366,7 @@ describe("one write-target reader (#634)", () => {
       ["a variable it can't know", () => ({ prefix: "read f < a.ts; ", target: '"$f"' })],
       ["a cd to a place it can't know", (n) => ({ prefix: 'cd "$X"; ', target: `"${n}"` })],
       ["outside the worktree", (n) => ({ target: `~/"${n}"` })],
-      // #634 rows 1 and 3, which the cut refuses as main does; row 1 also as the issue writes it.
+      // #634 rows 1 and 3. Which writes are possible depends on the writer and the cd's outcome.
       ["row 1: a mktemp folder in a variable", () => ({ prefix: "D=$(mktemp -d); ", target: '"$D/"' })],
       ["row 1 as written: a cd into a variable", (n) => ({ prefix: "R=$TMPDIR/fx && cd $R && ", target: `"${n}"` })],
       ["row 3: a cd that may have failed", (n) => ({ prefix: 'cd "$TMPDIR" && mkdir -p t && cd t\n', target: `"${n}"` })],
@@ -423,6 +470,9 @@ describe("one write-target reader (#634)", () => {
       ['mv x.py "$TMPDIR/x.py"', "copyIn", 'cp x.py "$TMPDIR/x.py" && rm -f x.py', "runs"],
       ['cp -s PLACE/a.ts "$TMPDIR/w6"; cp x.py "$TMPDIR/w6"', "noLinkMade", 'cp PLACE/a.ts "$TMPDIR/w6"; cp x.py "$TMPDIR/w6"', "runs"],
       ['cp a.ts "$TMPDIR/$f"', "nameOut", 'cp a.ts "$TMPDIR/x.ts"', "runs"],
+      ['D=$(mktemp -d); cp -r src "$D/"', "nameOutHere", 'D=$(mktemp -d); cp -r src sub/copy', "runs"],
+      ['R=$TMPDIR/ol; printf x > "$R/n.md"', "noLink", 'R=$TMPDIR/t; printf x > "$R/n.md"', "runs"],
+      ['R=$TMPDIR/ol; cd "$R"; printf x > a.ts', "notThroughCd", 'printf x > "$TMPDIR/a.ts"', "runs"],
       ["cd sub; echo x > a.txt", "joinCd", "cd sub && echo x > a.txt", "runs"],
       ['cd "$TMPDIR/ol"; echo x > a.ts', "notThroughCd", 'echo x > "$TMPDIR/a.ts"', "runs"],
       ["echo x > '$TMPDIR/a.ts'", "quotedDollar", 'echo x > "$TMPDIR/a.ts"', "runs"],

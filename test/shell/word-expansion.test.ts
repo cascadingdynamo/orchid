@@ -217,4 +217,11 @@ describe("assignedVariables counts a name bash may rewrite as any variable (#226
     expect(assignedVariables(["export", "FOO=$x"], [false, true])).toEqual(["FOO"]);
     expect(assignedVariables(["for", "f", "in", "*.ts"])).toEqual(["f"]);
   });
+
+  it("uses the same builtin options for assignments and for scratch paths (#665)", () => {
+    for (const name of ["export", "readonly"]) expect(assignedVariables([name, "-p", "d=a"])).toEqual(["d"]);
+    for (const name of ["declare", "typeset", "local"]) expect(assignedVariables([name, "-p", "d"])).toEqual([]);
+    for (const words of [["getopts", "--", "ab", "d"], ["printf", "-vd", "%s", "a"], ["read", "-ra", "d"], ["wait", "-np", "d"]])
+      expect(assignedVariables(words), words.join(" ")).toEqual(["d"]);
+  });
 });
