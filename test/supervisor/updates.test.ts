@@ -213,6 +213,7 @@ describe("skills in supervised sessions", () => {
   it("passes every settings source to the SDK, so project and user skills load", () => {
     const opts = sdkOptions({ cwd: "/r", sessionId: "s", systemPromptAppend: "", firstMessage: "", env: {}, plugins: ["/orchid/plugin"] });
     expect(opts.settingSources).toEqual(["user", "project", "local"]);
+    expect(opts).toMatchObject({ settingsDelivery: "argv" });
     expect(opts.plugins).toEqual([{ type: "local", path: "/orchid/plugin" }]);
   });
 

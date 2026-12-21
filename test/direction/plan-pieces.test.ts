@@ -491,6 +491,32 @@ describe("the plan, piece by piece (#97)", () => {
     expect(firstPlanSection(ledger, "orchid", 0).filter((l) => /Out of scope/.test(l))).toEqual(["- Out of scope (plan no work for it): No plugin store"]);
   });
 
+  it("keeps the owner's examples for accepted tasks without drafting again or assigning them to later work (#495)", async () => {
+    const { firstPlanSection } = await import("../../src/orchestrator/prompt.js");
+    const { askIntent, applyIntent } = await import("../../src/direction/intent.js");
+    const { paths, ledger } = project();
+    const asked = askIntent(ledger, "app", { headings: [], milestones: [], purpose: undefined }).asked;
+    const release = asked.find(q => q.agent_id === "intent:release")!;
+    ledger.answerQuestion(release.id, "Greet the user.\nWith no name print Hello, world!", OWNER);
+    applyIntent(ledger, path.join(paths.root, "ROADMAP.md"), OWNER, "approvals");
+    const accept = (name: string, task: string) => {
+      proposeGoal(ledger, { name }, "orchestrator");
+      proposeTask(ledger, { task, title: "One command", goal: name, why: "Maybe Hello there!" }, "orchestrator");
+      askPieces(ledger);
+      answer(ledger, goalPieceId(name), "Accept");
+      applyPieces(ledger, paths, OWNER, "approvals");
+    };
+    accept("Greeting", "T1");
+    accept("Later", "T2");
+    const text = firstPlanSection(ledger, "orchid", 0).join("\n");
+    expect(text).toContain("T1");
+    expect(text).toContain(`#${release.id}`);
+    expect(text).toContain("> Greet the user.\n> With no name print Hello, world!");
+    expect(text).not.toMatch(/T2|propose-goal|propose-task|Hello there!/);
+    dropGoal(ledger, "Greeting", { owner: true, actor: "owner" });
+    expect(firstPlanSection(ledger, "orchid", 0)).toEqual([]);
+  });
+
   it("a goal the owner dropped with goal drop frees its name: it can be proposed again as a new piece (#211)", () => {
     const { ledger, paths } = project();
     proposeGoal(ledger, { name: "Faster builds" }, "orchestrator");

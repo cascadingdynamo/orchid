@@ -118,7 +118,7 @@ const SELF_CHECK = `## Done when
 - (no docs changed)
 `;
 
-const ANSWERS = ["A hello tool for me.", "A hello CLI", "A GUI"];
+const ANSWERS = ["A hello tool for me.", "Greet Ada by name in the terminal.", "A GUI"];
 
 async function newProject(terminal = false) {
   const base = tempDir();
@@ -230,9 +230,13 @@ describe("from an empty project to verified work on main", () => {
     expect(await cli("task", "show", "hello")).toContain("Build the hello CLI");
     w = await world(root, true);
     const { orch, worker } = w;
+    // The title alone lost the owner's examples on a real stop, approval and restart (#495).
+    expect(orch.options.systemPromptAppend).toContain(ANSWERS[1]);
+    expect(orch.options.systemPromptAppend).toContain(ANSWERS[2]);
     expect(await bash(orch, "orchid next")).toContain("hello");
     await write(orch, path.join(root, ".orchid/plans/hello.md"), PLAN);
     await bash(orch, "orchid task ready hello");
+    expect(await cli("prompt")).not.toContain(ANSWERS[1]);
     await bash(orch, "orchid stream open hello --lane feature --task hello --branch feat/hello --worktree hello");
     const builder = await worker("--kind implementer --task hello", "implementer");
     await write(builder, path.join(builder.options.cwd, "hello.js"), 'console.log("hello " + process.argv[2]);\n');
