@@ -10,7 +10,7 @@ import { normalizeQuestion, own, type QuestionPart } from "../ledger/questions.j
 import { listGoals, type Who } from "./goals.js";
 import { lstatSync } from "node:fs";
 import { fileProblemOf, findPurpose, getPurpose, hasOutOfScopeSection, hasPurposeSection, rulesNothingOut, setPurpose, withOutOfScope, withPurposeSection } from "./purpose.js";
-import { readText, rewriteText } from "../text/lines.js";
+import { LINE_BREAK, readText, rewriteText } from "../text/lines.js";
 import { roadmapPath } from "../authority/owner-files.js";
 
 /**
@@ -147,6 +147,37 @@ export function intentQuestions(name: string, found: FoundInRepo): Record<Intent
       why: "Nothing in the repo rules anything out; you can add to it later.",
       unblocks: "the first plan",
     },
+  };
+}
+
+/** Keep unlabelled requirements together. Only an explicit heading separates exclusions. */
+export function briefDrafts(brief: string): Record<IntentKind, string> {
+  const lines: Record<IntentKind, string[]> = { purpose: [], release: [], "out-of-scope": [] };
+  let section: IntentKind = "release";
+  let exclusionDepth = 0;
+  for (const line of brief.split(LINE_BREAK)) {
+    const depth = /^(#{1,6})\s/.exec(line.trim())?.[1]?.length ?? 0;
+    const heading = /^(?:#{1,6}\s+)?(?:\*\*)?(purpose|requirements|next release|release|out[ -]of[ -]scope|exclusions|non[ -]?goals)(?:\*\*)?(?:\s*:\s*(?:\*\*)?(.*))?$/i.exec(line.trim());
+    // A subheading under "Out of scope" must never turn excluded work into a requirement.
+    if (section === "out-of-scope" && depth && (exclusionDepth ? depth > exclusionDepth : !heading)) {
+      lines[section].push(line);
+      continue;
+    }
+    if (heading) {
+      section = /^purpose$/i.test(heading[1]!) ? "purpose" : /^(out|exclusions|non)/i.test(heading[1]!) ? "out-of-scope" : "release";
+      if (section === "out-of-scope") exclusionDepth = depth;
+      if (heading[2]?.trim()) lines[section].push(heading[2].trim());
+    } else {
+      if (depth || (section === "purpose" && lines.purpose.length)) section = "release";
+      if (line.trim() || lines[section].length) lines[section].push(line);
+    }
+  }
+  const release = lines.release.join("\n").trim();
+  const first = lines.release.find(l => l.trim() && !/^#/.test(l.trim()))?.trim() ?? "";
+  return {
+    purpose: lines.purpose.join(" ").trim() || /^(.+?[.!?])(?:\s|$)/.exec(first)?.[1] || first,
+    release,
+    "out-of-scope": lines["out-of-scope"].join("\n").trim(),
   };
 }
 

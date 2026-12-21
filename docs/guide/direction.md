@@ -54,13 +54,22 @@ in [Orchid's private folder](authority.md#what-is-enforced), outside every check
 ## The first plan
 
 A project's first plan comes from you, not from what Orchid finds in the repo
-([the decision](../decisions/2026-12-08-plan-from-the-owners-intent.md)). `orchid adopt` and
-`orchid setup` ask three questions in #inbox:
+([the decision](../decisions/2026-12-08-plan-from-the-owners-intent.md)). `orchid adopt`,
+`orchid setup` and `orchid init` ask three questions. See them with `orchid question list` or in Discord’s inbox.
 
 - what the project is for, in one sentence (it becomes the purpose);
 - what the next release should do (the open milestones and the ROADMAP.md and TODO.md sections
   are listed in the question as input, and the first is recommended);
 - what is out of scope (Orchid writes it under the purpose in ROADMAP.md and plans no work for it).
+
+**Have a written brief?** With Orchid stopped, run `orchid plan brief path/to/brief.md` from
+your terminal. Use plain text or Markdown headings such as `Purpose`, `Requirements` and
+`Out of scope`. Unlabelled prose stays together as the release draft. Orchid offers the
+first sentence as the purpose and asks you for any missing answer. Review each suggestion,
+type **y** to accept, **e** to replace it or press Enter to skip. Ctrl+C cancels the review
+without saving. Once you finish, only the answers you chose are recorded. Keep secrets out
+of the brief. Orchid shares your answers with Claude and writes the purpose and exclusions
+into your roadmap when you run `orchid plan apply` or start supervision.
 
 When your own message already says what a question asks (a detailed request names the purpose,
 what to build or what to leave out), the orchestrator drafts that answer from your words
@@ -127,7 +136,8 @@ request ([Bug reports go to the fix lane](../decisions/2026-12-08-bug-reports-go
 purpose and its progress in the same built, landed and verified counts as everywhere else
 ([Built, landed, verified](honesty.md)), then what
 waits in Next release for you to promote. `orchid roadmap render` still writes ROADMAP.md from
-the ledger and keeps the purpose at its top.
+the ledger and keeps the purpose and [release commitments](releases.md#release-commitments)
+at the top. Use one current roadmap and record past decisions in ADRs.
 
 ## Release goals
 

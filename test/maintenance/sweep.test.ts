@@ -218,14 +218,14 @@ describe("redo-better candidates are optional (#140)", () => {
     const t = setup();
     const dir = t.p.paths.dir;
     mkdirSync(path.join(dir, "plans"), { recursive: true });
-    writeFileSync(path.join(dir, "plans", "T1.md"), "## Scope\nx\n## Risk\nlow\n## Test plan\nx\n## Files\nx\n");
+    writeFileSync(path.join(dir, "plans", "T1.md"), "## Scope\nx\n## Done when\n- the regression is covered\n\n## Risk\nlow\n## Test plan\nx\n## Files\nx\n");
     const task = t.ledger.addTask({ id: "T1", title: "x", status: "planned" });
     expect(checkMove({ ledger: t.ledger, orchidDir: dir, root: t.repo, config: t.config }, task, "ready")).toMatchObject({ ok: true });
     const on = { ...t.config, gates: { redo_better: "warn" as const } };
     expect(checkMove({ ledger: t.ledger, orchidDir: dir, root: t.repo, config: on }, task, "ready")).toMatchObject({ ok: false, gate: "redo_better" });
     // Off, it never hides the reproduction an issue's task still needs.
     const issue = t.ledger.addTask({ id: "GH-7", title: "Tabs", status: "planned", issue: 7, lane: "fix" });
-    writeFileSync(path.join(dir, "plans", "GH-7.md"), "## Scope\nx\n## Risk\nlow\n## Test plan\nx\n## Files\nx\n");
+    writeFileSync(path.join(dir, "plans", "GH-7.md"), "## Scope\nx\n## Done when\n- the regression is covered\n\n## Risk\nlow\n## Test plan\nx\n## Files\nx\n");
     expect(checkMove({ ledger: t.ledger, orchidDir: dir, root: t.repo, config: t.config }, issue, "ready")).toMatchObject({ ok: false, gate: "repro" });
     t.p.close();
   });

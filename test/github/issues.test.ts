@@ -22,6 +22,26 @@ function repoWithGithub() {
 }
 
 describe("GitHub issues sync", () => {
+  it("keeps the local inbox bucket on upgrade, while honoring real milestone removals (#422)", async () => {
+    const ledger = new Ledger(":memory:");
+    const gh = new FakeIssueSource();
+    for (const [issue, milestone] of [[18, "Next release"], [19, "Phase A"], [20, "Next release"]] as const) {
+      ledger.addTask({ id: `I${issue}`, title: "Item", status: "inbox", issue, milestone });
+      gh.add({ number: issue, title: "Item", labels: ["orchid"], milestone: null });
+      // The 0.6.4 ledger recorded authorship alone when filing the first two issues.
+      if (issue !== 20) ledger.setSetting(`github.created:${issue}`, "orchid");
+    }
+    await syncIssues(ledger, gh, "orchid");
+    expect(ledger.getTask("I18")!.milestone).toBe("Next release");
+    expect(ledger.getTask("I19")!.milestone).toBeNull();
+    expect(ledger.getTask("I20")!.milestone).toBeNull();
+    gh.issues.get(18)!.milestone = "Next release";
+    await syncIssues(ledger, gh, "orchid");
+    gh.issues.get(18)!.milestone = null;
+    await syncIssues(ledger, gh, "orchid");
+    expect(ledger.getTask("I18")!.milestone).toBeNull();
+  });
+
   it("brings labelled issues into the inbox, promotes on orchid:queued, writes progress back, and closes", async () => {
     const ledger = new Ledger(":memory:");
     const gh = new FakeIssueSource();
@@ -50,6 +70,85 @@ describe("GitHub issues sync", () => {
     r = await syncIssues(ledger, gh, "orchid");
     expect(r.closed).toEqual(["GH-7"]);
     expect(ledger.getTask("GH-7")!.status).toBe("done");
+  });
+
+  it("reports added, removed and edited checks while work runs, ignoring prose, progress and repeated reads", async () => {
+    const ledger = new Ledger(":memory:");
+    const gh = new FakeIssueSource();
+    const issue = gh.add({ number: 7, title: "Parse", labels: ["orchid"] });
+    const sync = () => syncIssues(ledger, gh, "orchid");
+    const notices = () => ledger.listEvents({ kind: "handoff.requested" }).map((e) => e.payload);
+    await sync();
+    issue.body = "Intro\n## Done when\n- [ ] numbers parse\n- errors name the row";
+    await sync();
+    ledger.updateTask("GH-7", { status: "running" });
+    gh.posted.push({ number: 7, author: "somebody", body: "Old request", at: "2000-01-01T00:00:00Z" });
+    await sync();
+    issue.body = "New intro\n## Done when\n- errors name the row\n- [x] numbers parse";
+    gh.posted.push({ number: 7, author: "alice", body: "Thanks!" });
+    await sync();
+    expect(notices()).toEqual([]);
+    issue.body += "\n- strings are rejected";
+    await sync();
+    await sync();
+    expect(notices()).toMatchObject([{ task: "GH-7", issue: 7, criteria: true, comment: false }]);
+    issue.body = issue.body.replace("numbers parse", "signed numbers parse");
+    await sync();
+    issue.body = "";
+    await sync();
+    expect(notices()).toHaveLength(3);
+    expect(ledger.getSetting("github.body:7")).toBe("");
+    ledger.updateTask("GH-7", { status: "done" });
+    issue.body = "- one more point";
+    gh.posted.push({ number: 7, author: "alice", body: "One more requirement." });
+    await sync();
+    expect(notices()).toHaveLength(3);
+    ledger.close();
+  });
+
+  it.each(["created", "promoted"])("the first comment scan starts when work began, even if the %s task was edited since", async (how) => {
+    const start = Date.parse("2026-12-21T14:00:01Z");
+    let clock = start - 1000;
+    const ledger = new Ledger(":memory:", { now: () => new Date(clock) });
+    const gh = new FakeIssueSource();
+    gh.add({ number: 7, title: "Parse", labels: ["orchid"] });
+    if (how === "promoted") await syncIssues(ledger, gh, "orchid");
+    clock = start;
+    if (how === "promoted") ledger.updateTask("GH-7", { status: "running" });
+    else ledger.addTask({ id: "GH-7", title: "Parse", status: "running", issue: 7 });
+    gh.posted.push({ number: 7, author: "alice", body: "Also check decimals.", at: new Date(start + 1000).toISOString() });
+    clock = start + 2000;
+    ledger.updateTask("GH-7", { priority: 5 });
+    await syncIssues(ledger, gh, "orchid");
+    await syncIssues(ledger, gh, "orchid");
+    expect(ledger.listEvents({ kind: "handoff.requested" })).toMatchObject([{ payload: { issue: 7, task: "GH-7", criteria: false, comment: true } }]);
+    ledger.close();
+  });
+
+  it("watches a linked issue without the intake label and retries a failed comment read without replaying old comments", async () => {
+    const ledger = new Ledger(":memory:");
+    const gh = new FakeIssueSource();
+    const issue = gh.add({ number: 7, title: "Parse", body: "- numbers parse" });
+    ledger.addTask({ id: "parser", title: "Parser", status: "running", issue: 7 });
+    const sync = () => syncIssues(ledger, gh, "orchid");
+    const notices = () => ledger.listEvents({ kind: "handoff.requested" }).map((e) => e.payload);
+    gh.posted.push({ number: 7, author: "alice", body: "Please handle spaces.", at: "2000-01-01T00:00:00Z" });
+    await sync();
+    const read = gh.comments.bind(gh);
+    gh.comments = async () => { throw new Error("offline"); };
+    issue.body = "- signed numbers parse";
+    gh.posted.push({ number: 7, author: "alice", body: "Thanks, check decimal input too." });
+    await sync();
+    expect(notices()).toMatchObject([{ task: "parser", criteria: true, comment: false }]);
+    gh.comments = read;
+    await sync();
+    await sync();
+    expect(notices()).toMatchObject([{ criteria: true }, { criteria: false, comment: true }]);
+    expect(ledger.getSetting("github.comments:7")).not.toContain("decimal");
+    expect(ledger.getTask("GH-7")).toBeUndefined();
+    expect(issue.labels).toEqual([]);
+    expect(gh.posted).toHaveLength(2);
+    ledger.close();
   });
 
   it("never makes a task of a decision record or an epic, and drops one made before", async () => {

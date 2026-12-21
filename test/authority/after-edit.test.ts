@@ -92,6 +92,20 @@ describe("the check after an edit of a protected file", () => {
     expect(events(repo)).toEqual([]);
   });
 
+  it("accepts a purpose the owner set without letting a missing pre-edit check erase release scope", async () => {
+    const repo = await project();
+    const file = path.join(repo, "ROADMAP.md");
+    const scope = "<!-- orchid:release -->\n**Release v0.5.1**\n- Required G1\n<!-- /orchid:release -->\n";
+    writeFileSync(file, ROADMAP + scope);
+    git(repo, "commit", "-qam", "owner scope");
+    expect((await orchid(repo, ["purpose", "set", "Owner's new purpose."], undefined, {})).code).toBe(0);
+    const post = () => orchid(repo, ["hook", "post-tool-use"], { cwd: repo, session_id: "s1", tool_name: "Edit", tool_input: { file_path: file }, tool_use_id: "t3" });
+    expect((await post()).out).toBe("");
+    writeFileSync(file, readFileSync(file, "utf8").replace(scope, ""));
+    expect(JSON.parse((await post()).out).reason).toContain("release scope");
+    expect(readFileSync(file, "utf8")).toContain(scope);
+  });
+
   it("puts back a worker's change to the owner's keys in its worktree's config", async () => {
     const repo = await project();
     const wt = addWorktree(repo, "wt-a");

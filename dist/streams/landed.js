@@ -180,7 +180,7 @@ export function tasksInBranch(ledger, stream, probe) {
 export function taskLanding(ledger, task, o = {}) {
     const stream = task.stream_id ? ledger.getStream(task.stream_id) : undefined;
     if (stream?.status === "merged")
-        return { landed: true };
+        return { landed: true, ...(o.pr?.merged && o.pr.mergeCommitSha ? { commit: o.pr.mergeCommitSha } : {}) };
     const own = ownCommits(ledger, task, o.probe);
     const onBase = o.probe ? own.map((sha) => o.probe.onBase(sha)) : [];
     if (onBase.includes(true))

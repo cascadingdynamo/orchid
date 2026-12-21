@@ -1,4 +1,5 @@
 import { redactSecrets } from "../ledger/redact.js";
+import { issueHandoff } from "../github/running.js";
 import { own, questionTaskId, reminderPings } from "../ledger/questions.js";
 import { checking } from "../streams/blind-review.js";
 import { treeFiles } from "../git/gate-read.js";
@@ -1669,6 +1670,7 @@ export class Supervisor {
         const variant = idle?.by ?? null;
         if (this.idleTold === undefined || this.idleTold === variant || !this.session)
             return;
+        const reassess = this.idleTold === HOURS ? "\nReassess current work against the roadmap, its Done when criteria and required release scope before continuing." : "";
         this.idleTold = variant;
         const cmd = this.options.config.hookCommand;
         const tell = (t) => {
@@ -1688,7 +1690,7 @@ export class Supervisor {
         }
         tell(idle
             ? `Orchid: Idle is on (turned on by ${idle.by}). Keep answering the owner, with the context you have. ${hold} ${file}`
-            : `Orchid: Idle is off; development continues. Check \`${cmd} status\` and the inbox items filed while idle, then carry on.`);
+            : `Orchid: Idle is off; development continues. Check \`${cmd} status\` and the inbox items filed while idle, then carry on.${reassess}`);
     }
     /** How many messages wait ahead of a new one. */
     get queueLength() {
@@ -2287,6 +2289,10 @@ export class Supervisor {
                 }
             }
             else if (e.kind === "handoff.requested") {
+                if (e.payload.issue) {
+                    messages.push(issueHandoff(ledger, e.payload, config.hookCommand));
+                    continue;
+                }
                 messages.push(`Orchid: worker ${String(e.payload.agent)} in stream ${String(e.payload.stream ?? "?")} has compacted ${String(e.payload.compactions)} times, past its allowance. ` +
                     "When it returns, do not send it more work: start a fresh agent for the stream's next step, pointed at HANDOFF.md.");
             }

@@ -9,6 +9,17 @@ work needs. The reasons are in [the decision](../decisions/2026-12-08-bounded-in
 Its planning rules include landing a new shared foundation as its own small PR before the batch
 that needs it, and batching by tier ([Foundations](building-well.md#foundations)).
 
+## Reassessing the plan
+
+A fresh session compares the current roadmap with the last one it saw. It flags removed
+or renamed headings and changes to Done when, acceptance criteria and [release commitments](releases.md#release-commitments).
+Moving a section or reordering items alone leaves the plan unchanged. The orchestrator
+checks existing tasks before adding work under a new heading. Printing `orchid prompt`
+leaves these notices for the next session.
+
+When working hours start, the supervisor also reminds the active orchestrator to
+check its work against the plan. Routine schedule changes send you no alert.
+
 ## Owner preferences
 
 Fresh orchestrators and workers get your [standing preferences](direction.md#standing-preferences)

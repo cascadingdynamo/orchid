@@ -20,7 +20,7 @@ export const IMPLEMENTER_TYPE = "orchid:implementer";
  * there (#37); `--kind` is self-declared, so on any other task a reviewer passes the gate as an
  * implementer.
  */
-export function spawnProblem(ctx, agentId, actor, tool = "agent start", workerType) {
+export function spawnProblem(ctx, agentId, actor, tool = "agent start", workerType, reason) {
     const { ledger } = ctx.project;
     const config = ctx.config;
     const agent = ledger.getAgent(agentId);
@@ -63,11 +63,15 @@ export function spawnProblem(ctx, agentId, actor, tool = "agent start", workerTy
     const task = agent.task_id ? ledger.getTask(agent.task_id) : undefined;
     // A checking agent Orchid registered for the task (--reproduce, --verify) only checks it: it never starts it.
     const reviewing = (agent.kind === "reviewer" && (task?.status === "verifying" || task?.status === "done")) || isCheckerFor(ledger, agent.id, task?.id);
-    if (task && !reviewing && config.enforcement !== "off" && task.status !== "running") {
+    if (task && !reviewing && config.enforcement !== "off") {
         const gate = checkMove({ ledger, orchidDir: ctx.project.paths.dir, root: ctx.project.paths.root, config }, task, "running");
-        const outcome = enforce(ledger, effectiveMode(ledger, config, gate.gate, task), task, "running", gate, { actor });
+        const outcome = enforce(ledger, effectiveMode(ledger, config, gate.gate, task), task, "running", gate, {
+            actor, reason, requireReason: gate.gate === "deps" && actor !== "cli", hookCommand: config.hookCommand,
+        });
         if (!outcome.applied)
-            return `not starting ${agent.id}. ${gate.reason}`;
+            return `not starting ${agent.id}. ${outcome.warning ?? gate.reason}`;
+        if (task.status === "running")
+            return undefined;
         // An implementer starting now owns it: an earlier one that ended keeps no claim on it (#500). Other
         // types (a diagnoser registered with --task, say) leave the owner as it was.
         const takesOver = agent.kind === "implementer" && workerType === IMPLEMENTER_TYPE;

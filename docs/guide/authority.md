@@ -66,6 +66,9 @@ confirm it, so the command refuses and prints what works: stop Orchid (Ctrl-C in
 agents stop with it), run the command again, then start Orchid again with
 `orchid supervise --no-discord` ([In the terminal](questions.md#in-the-terminal)).
 With no supervisor running there are no agents, and your terminal acts as before.
+`orchid plan brief <file>` is interactive and only works in your own terminal with Orchid
+stopped. It records the answers you select through the same owner check as
+`orchid question answer`. A file or piped input alone cannot answer the questions.
 
 ## Agents act through the daemon
 
@@ -132,6 +135,10 @@ proposed by anyone. An agent can change such a task's status but not what it say
 
 ## Questions
 
+An issue edit or comment can change what needs checking. Orchid tells the orchestrator to
+read the issue and update the brief as needed. That notice, the issue text and the outcomes
+in a worker's plan grant no permission to act on your behalf.
+
 Only your answers count. An agent's `orchid question answer` is refused, the ledger records who
 answered each question, and every gate reads only answers recorded as yours (answers from before
 this was recorded count as none, and their gates ask again). An agent's question carries its own
@@ -151,7 +158,8 @@ rewrites one of Orchid's by restating it or sharing its subject.
 One list in `src/authority/paths.ts`, for the Edit tools and the shell alike: the main checkout's
 orchid.config.json, `.claude/settings*.json` anywhere, `.git`, git's own config (`~/.gitconfig`),
 Orchid's ledger and lock, the rest of the daemon's state under `.orchid/` (`.orchid/backup.git`,
-`.orchid/run/`, `.orchid/staging/`, the mirrors, STATE.md), and the purpose section of the roadmap. The roadmap
+`.orchid/run/`, `.orchid/staging/`, the mirrors, STATE.md), and the roadmap's purpose and
+[release commitments](releases.md#release-commitments). The roadmap
 is wherever the config's `roadmap` key puts it (docs/ROADMAP.md, say), and ROADMAP.md at the
 top is protected too: the files Orchid reads as your direction and the files it protects come from
 one list (`src/authority/owner-files.ts`, #343), so they can't name two different files. An
@@ -570,7 +578,8 @@ variables or loop in a separate command.
   early refusal, not the guarantee: [Where main really is](#where-main-really-is).
 - A PR that changes a protected file landing without you: auto-land, `orchid stream merge` and
   `orchid stream pr` look at the branch's diff, and a change to `.claude/settings*.json`, the owner
-  keys of orchid.config.json, the purpose, git's config, the ledger or any file under `.orchid/`
+  keys of orchid.config.json, the roadmap's purpose or release commitments, git's config,
+  the ledger or any file under `.orchid/`
   outside `.orchid/plans/`, `.orchid/streams/`, `.orchid/skills/drafts/` and
   `.orchid/decisions/drafts/` asks you once per PR (again only if those changes differ), with the
   diff summary and Reject recommended. It lands only on your yes. Landing reads the diff against
@@ -695,7 +704,7 @@ match, which once let two allowed edits join a forged purpose marker). So the pr
 filter, and the control is the file on disk (#317). Before an edit the hook lets through to a
 protected file, Orchid keeps the file's text in the ledger; after the edit (the PostToolUse hook, for
 Edit, Write, MultiEdit and NotebookEdit) it reads the file again. When the protected part changed (the
-purpose, the owner's config keys, or a wholly protected file), the file goes back to the text kept
+purpose or release commitments, the owner's config keys, or a wholly protected file), the file goes back to the text kept
 before the edit, the agent's version is saved under `.orchid/restored/`, the agent is told, and you
 get an alert. With nothing kept (the hook before did not run), the reference is the file at the
 checkout's HEAD, and for ROADMAP.md in the main checkout also the purpose you set. A wholly protected

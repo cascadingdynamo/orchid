@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../../src/config.js";
@@ -13,6 +13,70 @@ import { git, tempRepo, testProject } from "../helpers.js";
 function prompt(repo: string): string {
   return buildOrchestratorPrompt(testProject(repo), loadConfig(repo), { discord: true });
 }
+
+describe("the current roadmap across fresh sessions, without a forge or a release goal (#422)", () => {
+  const scope = (rows: string) => `<!-- orchid:release -->\n**Release v0.5.1**\n${rows}\n<!-- /orchid:release -->\n`;
+
+  it("ignores the order of two groups pointing to the same destination", () => {
+    const repo = tempRepo();
+    const groups = ["v0.5.1", "v0.5.2"].map(tag => `**Release ${tag}**\n- Deferred G1 — v0.5.3`);
+    for (const order of [groups, [...groups].reverse()]) {
+      writeFileSync(path.join(repo, "ROADMAP.md"), `<!-- orchid:release -->\n${order.join("\n")}\n<!-- /orchid:release -->\n`);
+      const text = prompt(repo);
+      expect(text).toContain("v0.5.3 · Required G1");
+      expect(text).not.toContain("Release scope changed.");
+    }
+  });
+
+  it("shows commitments, ignores order, and reconciles renamed and removed sections, changed criteria and release scope", () => {
+    const repo = tempRepo();
+    const file = path.join(repo, "PLAN.md");
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ roadmap: "PLAN.md" }));
+    const tasks = ["### #23 Parser\nDone when: blank files pass.", "### Renderer\n#### Done when\n- print one page\n- exit zero", "### Old exporter\nDone when: writes XML."];
+    const rows = ["- Required G1 — parser", "- Optional G2"];
+    const write = (items: string[], releases: string[]) => writeFileSync(file, scope(releases.join("\n")) + "## Phase\n" + items.join("\r\n") + "\n");
+    write(tasks, rows);
+    const first = prompt(repo);
+    expect(first).toContain("v0.5.1 · Required G1 — parser");
+    expect(first).toContain("v0.5.1 · Optional G2");
+    expect(first).not.toContain("## Reconcile roadmap changes");
+    write([tasks[2]!, tasks[1]!.replace("print one page\n- exit zero", "exit zero\n- print one page"), tasks[0]!], [...rows].reverse());
+    expect(prompt(repo)).not.toContain("## Reconcile roadmap changes");
+    write(["### #23 File reader\nDone when: blank files fail.", "### Renderer\n#### Done when\n- print two pages\n- exit zero"], ["- Deferred G1 — v0.5.2", "- Required G2"]);
+    // A preview cannot consume notices meant for the next session.
+    const preview = buildOrchestratorPrompt(testProject(repo), loadConfig(repo), { discord: false, preview: true });
+    expect(preview).toContain("## Reconcile roadmap changes");
+    const next = prompt(repo);
+    expect(next).toContain("Renamed section “#23 Parser” to “#23 File reader”.");
+    expect(next).toContain("Removed or renamed section “Old exporter”.");
+    expect(next).toContain("Done when changed for “#23 File reader”.");
+    expect(next).toContain("Done when changed for “Renderer”.");
+    expect(next).toContain("Release scope changed.");
+    expect(next).toContain("Previously listed v0.5.1 · Required G1 — parser.");
+    expect(next).toContain("v0.5.2 · Required G1 — Deferred from v0.5.1");
+    expect(prompt(repo)).not.toContain("## Reconcile roadmap changes");
+    rmSync(file);
+    const removed = prompt(repo);
+    expect(removed).toContain("Removed or renamed section “Phase”.");
+    expect(removed).toContain("Release scope changed.");
+  });
+
+  it("pairs a rename by unchanged criteria, sees a changed second sentence and reports malformed owner decisions", () => {
+    const repo = tempRepo();
+    const file = path.join(repo, "ROADMAP.md");
+    const first = "## Exporter\nDone when: users can save files.\n## Parser\nDone when: no crash. Print the count.\n";
+    writeFileSync(file, first);
+    prompt(repo);
+    writeFileSync(file, first.replace("Exporter", "Writer").replace("the count", "the total"));
+    const next = prompt(repo);
+    expect(next).toContain("Renamed section “Exporter” to “Writer”.");
+    expect(next).toContain("Done when changed for “Parser”.");
+    writeFileSync(file, "## New section\n");
+    expect(prompt(repo)).toContain("Check new heading “New section” for a renamed task.");
+    writeFileSync(file, scope("- Deferred G1"));
+    expect(prompt(repo)).toContain("Say where G1 goes");
+  });
+});
 
 describe("the orchestrator prompt teaches the shell forms Orchid allows (#226 round 12)", () => {
   it("tells each worker session the same glob advice (#226 round 12)", () => {
@@ -95,14 +159,14 @@ describe("mechanisms earn their place (#103, rules 1-3; #140, the owner's princi
 
   it("the orchestrator fixes Done when lines at ready and changes them by re-planning (#103 rule 7)", () => {
     const repo = tempRepo();
-    expect(flat(prompt(repo))).toContain("Its Done when lines are fixed at ready: a worker can't change them; to change one, move the task back to planned, edit the plan, and ready it again.");
+    expect(flat(prompt(repo))).toContain("Orchid fixes the Done when and Acceptance criteria lines at ready. To change one, move the task back to planned, edit the plan, and ready it again.");
   });
 
   it("the implementer brief: tests first on a clean start, and Done when lines are not the worker's to edit (#103 rules 7, 8)", () => {
     const brief = flat(readFileSync(path.join(orchidRoot(), "plugin", "agents", "implementer.md"), "utf8"));
     expect(brief).toContain("Before changing anything, run the project's tests through the queue on your worktree");
     expect(brief).toContain("A red start is fixed first, or reported");
-    expect(brief).toContain("The Done when lines were fixed when the task was planned: attach proof to each, never reword, drop or weaken one");
+    expect(brief).toContain("Orchid fixed the Done when and Acceptance criteria lines at ready. Attach proof to each. Never reword, drop or weaken one");
   });
 
   it("guard: every checking brief names the wrapped test command, from the same wording as the worker line (#636)", () => {

@@ -110,6 +110,7 @@ orchid run test --task hello -- npm test
 `;
 const SELF_CHECK = `## Done when
 - AC1 has a passing test. => test/hello.test.js
+- AC1: greets by name. => test/hello.test.js
 
 ## Failure modes
 - none credible: trivial
@@ -118,7 +119,9 @@ const SELF_CHECK = `## Done when
 - (no docs changed)
 `;
 
-async function world() {
+const ANSWERS = ["A hello tool for me.", "Greet Ada by name in the terminal.", "A GUI"];
+
+async function newProject(terminal = false) {
   const base = tempDir();
   const home = path.join(base, "home");
   const bin = path.join(base, "bin");
@@ -129,27 +132,57 @@ async function world() {
   vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
   stubHome(home);
   vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(home, ".gitconfig"));
-  writeFileSync(path.join(home, ".gitconfig"), "[user]\nname=Owner\nemail=owner@example.com\n");
+  writeFileSync(path.join(home, ".gitconfig"), "[user]\nuseConfigOnly=true\n");
   git(root, "init", "-q", "-b", "main");
-  const code = await runCli(["init"], { cwd: root, env: testEnv({ HOME: home, ORCHID_ROOT: undefined }), out: () => {}, err: () => {} });
-  expect(code).toBe(0);
+  const cli = async (...args: string[]) => {
+    const lines: string[] = [];
+    const out = (s: string) => lines.push(s);
+    const code = await runCli(args, { cwd: root, env: testEnv({ HOME: home, ORCHID_ROOT: undefined }), out, err: out });
+    expect(code, lines.join("\n")).toBe(0);
+    return lines.join("\n");
+  };
+  const init = await cli("init");
+  if (terminal) {
+    expect(init).toMatch(/git config user.name.*git config user.email.*git add -A/);
+    expect(await cli("question", "list")).toContain("orchid question answer 1");
+    for (const [i, answer] of ANSWERS.entries()) await cli("question", "answer", String(i + 1), answer);
+    await cli("plan", "apply");
+  }
+  git(root, "config", "user.name", "Owner");
+  git(root, "config", "user.email", "owner@example.com");
   git(root, "add", "-A");
   git(root, "commit", "-q", "--allow-empty", "-m", "chore: start");
+  return { root, cli };
+}
 
+async function world(root: string, terminal = false) {
+  const notices: string[] = [];
   const chat = new FakeChatClient({}, []);
   const turns = new Map<FakeSession, () => void>();
   // A worker's turn lasts until the journey ends it; the orchestrator's ends at once.
   const runner = new FakeSessionRunner((_, s) => (s.options.env.ORCHID_ROLE === "worker" ? new Promise<void>((r) => turns.set(s, r)) : undefined));
-  const daemon: Daemon = await startDaemon({ projects: [{ name: "proj", root }], runner, chat: { client: chat, ownerId: "owner" }, log: () => {} });
+  const daemon: Daemon = await startDaemon({ projects: [{ name: "proj", root }], runner, chat: terminal ? undefined : { client: chat, ownerId: "owner" }, log: (s) => notices.push(s) });
   const rp = daemon.projects[0]!;
   // The journey runs the roadmap check itself (daemon.roadmap()): the minute tick that also runs it
   // would land wherever a slow run reaches the minute, and turn Maintenance on before the step that checks it (#619).
   const minute = runningTicks().filter((t) => t.label === "daemon schedules");
   expect(minute).toHaveLength(1);
   minute[0]!.stop();
+  const orch = runner.sessions[0]!;
+  /** A worker for what `register` names, started; its session once it runs. */
+  const worker = async (register: string, type: string) => {
+    const id = (await bash(orch, `orchid agent register --role worker ${register}`)).trim().split("\n").at(-1)!;
+    await bash(orch, `orchid agent start ${id} --type orchid:${type} --prompt - <<'EOF'\nDo your part.\nEOF`);
+    return vi.waitFor(() => {
+      const s = runner.sessions.find((x) => x.options.env.ORCHID_AGENT_ID === id);
+      if (!s) throw new Error(`${id} has no session yet`);
+      return s;
+    }, { timeout: 20_000 });
+  };
+
   return {
-    root, chat, runner, daemon, ledger: rp.project.ledger,
-    orch: runner.sessions[0]!,
+    root, chat, notices, worker, daemon, ledger: rp.project.ledger,
+    orch,
     sync: () => rp.bot!.sync(),
     /** The worker's last words and the end of its turn. */
     finish(s: FakeSession, text: string) {
@@ -172,29 +205,59 @@ afterEach(async () => {
 });
 
 describe("from an empty project to verified work on main", () => {
+  it.skipIf(process.platform === "win32")("takes a terminal owner from no Git identity to working software with no Discord (#495)", async (ctx) => {
+    const missing = realSandboxMissing();
+    if (missing) return noRealRun(ctx, missing);
+    const { root, cli } = await newProject(true);
+    w = await world(root, true);
+    await bash(w.orch, 'orchid plan propose-goal "First release" --serves-purpose "Greet people."');
+    await bash(w.orch, 'orchid plan propose-task hello "Build the hello CLI" --goal "First release"');
+    w.daemon.tellOwner();
+    const notice = w.notices.join("\n");
+    expect(notice).toMatch(/First release/);
+    expect(notice).toMatch(/Ctrl-C.*orchid supervise --no-discord/);
+    await w.stop();
+    w = undefined;
+
+    for (const item of ["First release", "Build the hello CLI"]) {
+      const questions = await cli("question", "list");
+      expect(questions).toContain(item);
+      expect(questions).toContain("Choice 1: Accept");
+      const command = /orchid (question answer \d+ --choice 1 --of r\d+)/.exec(questions);
+      expect(command, questions).not.toBeNull();
+      await cli(...command![1]!.split(" "));
+      await cli("plan", "apply");
+    }
+    expect(await cli("task", "show", "hello")).toContain("Build the hello CLI");
+    w = await world(root, true);
+    const { orch, worker } = w;
+    // The title alone lost the owner's examples on a real stop, approval and restart (#495).
+    expect(orch.options.systemPromptAppend).toContain(ANSWERS[1]);
+    expect(orch.options.systemPromptAppend).toContain(ANSWERS[2]);
+    expect(await bash(orch, "orchid next")).toContain("hello");
+    await write(orch, path.join(root, ".orchid/plans/hello.md"), PLAN);
+    await bash(orch, "orchid task ready hello");
+    expect(await cli("prompt")).not.toContain(ANSWERS[1]);
+    await bash(orch, "orchid stream open hello --lane feature --task hello --branch feat/hello --worktree hello");
+    const builder = await worker("--kind implementer --task hello", "implementer");
+    await write(builder, path.join(builder.options.cwd, "hello.js"), 'console.log("hello " + process.argv[2]);\n');
+    expect(await bash(builder, "node hello.js Orchid")).toContain("hello Orchid");
+    w.daemon.checkOwners();
+    expect(w.ledger.listEvents({ kind: "authority.forgery_detected" })).toHaveLength(0);
+  }, budget(120_000, "starts the daemon twice with real Git, terminal approvals, hooks and sandboxed orchestrator and worker commands"));
+
   it.skipIf(process.platform === "win32")("takes one owner ✅ and no Git, no config edit and no false alert", async (ctx) => {
     const missing = realSandboxMissing();
     if (missing) return noRealRun(ctx, missing);
-    w = await world();
-    const { root, chat, daemon, ledger, orch, runner, sync } = w;
+    w = await world((await newProject()).root);
+    const { root, chat, daemon, ledger, orch, worker, sync } = w;
     const start = git(root, "rev-parse", "main");
-    /** A worker for what `register` names, started; its session once it runs. */
-    const worker = async (register: string, type: string) => {
-      const id = (await bash(orch, `orchid agent register --role worker ${register}`)).trim().split("\n").at(-1)!;
-      await bash(orch, `orchid agent start ${id} --type orchid:${type} --prompt - <<'EOF'\nDo your part.\nEOF`);
-      return vi.waitFor(() => {
-        const s = runner.sessions.find((x) => x.options.env.ORCHID_AGENT_ID === id);
-        if (!s) throw new Error(`${id} has no session yet`);
-        return s;
-      }, { timeout: 20_000 });
-    };
-
     // Nothing planned yet: the answers are what it waits for (#490).
     await sync();
     expect(await bash(orch, "orchid next")).toMatch(/No work is planned yet\. It waits for the owner's answer to questions #1/);
 
     // The owner answers, asks for something, and presses Promote.
-    for (const [n, answer] of [["1", "A hello tool for me."], ["2", "A hello CLI"], ["3", "A GUI"]]) await chat.submitForm(`q:${n}:form`, answer!, "owner");
+    for (const [i, answer] of ANSWERS.entries()) await chat.submitForm(`q:${i + 1}:form`, answer, "owner");
     await bash(orch, `orchid task add hello "Build the hello CLI" --kind feature --serves "request:https://discord.com/channels/1/2/3" --ref "Hello"`);
     await sync();
     const card = chat.sent.find((m) => m.buttons?.some((b) => /promote/i.test(b.id)))!;

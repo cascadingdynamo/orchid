@@ -7,15 +7,16 @@ import type { Project } from "../ledger/project.js";
 import { renderStateMarkdown } from "../ledger/state.js";
 import { roadmapRefs } from "../ledger/context.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
+import { roadmapNotices } from "./roadmap.js";
 import { landsLocally } from "../streams/merge.js";
 import { HOURS, idleLiftText, idleState, idleStatus, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
-import { listGoals } from "../direction/goals.js";
+import { goalKey, listGoals } from "../direction/goals.js";
 import { preferenceBlock, type PreferenceOptions } from "../direction/preferences.js";
 import { awaitedIntents, getIntent, intentTag, openSections, type IntentKind } from "../direction/intent.js";
 import { ownerAnswered, supervision } from "../authority/index.js";
 import { isBugReport } from "../streams/lane.js";
 import { listPieces } from "../direction/plan-pieces.js";
-import { firstPlanOpen, fixLaneAdvice } from "./fix-lane.js";
+import { firstPlanOpen, firstPlanTasks, fixLaneAdvice } from "./fix-lane.js";
 import { getPurpose } from "../direction/purpose.js";
 import type { Agent, Ledger } from "../ledger/ledger.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
@@ -77,6 +78,8 @@ function startWorker(cmd: string, workers: "sessions" | "subagents"): string[] {
 
 export interface PromptOptions extends PreferenceOptions {
   workers?: "sessions" | "subagents";
+  /** Printing the prompt must not consume the next orchestrator's change notices. */
+  preview?: boolean;
   /**
    * Which interface the owner uses (#495): Discord, or the terminal that runs `orchid supervise
    * --no-discord`. Required, so no caller builds a prompt that guesses.
@@ -213,8 +216,8 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
     "  from you proposes the next goal to them. Orchid drafts each planned task's plan from",
     "  the roadmap; when `next` says to plan a task, check the draft, delete its draft line, and mark it ready:",
     `  \`${cmd} task ready <id>\` needs .orchid/plans/<id>.md`,
-    "  (Scope, Risk, Test plan, Files, and each Done when item as a bullet under `## Done when`). Its Done when lines are fixed at ready: a worker can't change them; to change one, move the task",
-    "  back to planned, edit the plan, and ready it again. A worker is spawned only for a ready task whose dependencies are done;",
+    "  (Scope, Risk, Test plan, Files and at least one testable bullet under `## Done when`). Orchid fixes the Done when and Acceptance criteria lines at ready. To change one, move the task",
+    "  back to planned, edit the plan, and ready it again. Start a worker when its prerequisites are done. In warn mode, starting early needs a reason.",
     `  \`${cmd} task done <id>\` needs a passing \`${cmd} run\` on the task branch's head commit from a clean tree.`,
     "- Say how far work has got with three words, never a bare \"done\": built (on its branch, checks pass), landed (on the",
     "  default branch) and verified (a fresh verifier re-ran the proof on main). When you tell the owner something is fixed,",
@@ -349,9 +352,11 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
   let roadmapText: string | undefined;
   try {
     roadmapText = readText(roadmapPath(root, config));
-  } catch {
-    roadmapText = undefined;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") roadmapText = "";
+    else parts.push("", `Could not read the roadmap. Check it with the owner before changing plans. ${(err as Error).message}`);
   }
+  if (roadmapText !== undefined) parts.push(...roadmapNotices(project.ledger, roadmapText, config.release, options.preview));
   // With no release goal, roadmap sections are input to plan pieces (above), not tasks (#97).
   const gaps = listGoals(project.ledger).length && roadmapText && !roadmapText.includes(GENERATED_ROADMAP) ? roadmapGaps(roadmapText, roadmapRefs(project.ledger), config.roadmapTasks) : [];
   if (gaps.length) {
@@ -359,7 +364,7 @@ export function buildOrchestratorPrompt(project: Project, config: OrchidConfig, 
       "",
       "## Roadmap sections without a task",
       "",
-      `Add these before anything else, one \`${cmd} task add <id> "<title>" --ref "<section>"\` each (with --depends where needed):`,
+      `Check for renamed tasks first. For each new section run \`${cmd} task add <id> "<title>" --ref "<section>"\` (with --depends where needed).`,
       ...gaps.map((g) => `- ${g}`),
     );
   }
@@ -400,11 +405,37 @@ export function firstPlanSection(ledger: Ledger, cmd: string, openSections: numb
   const goals = listGoals(ledger);
   const pieces = listPieces(ledger);
   const open = pieces.filter((p) => p.status === "draft" || p.status === "asked");
-  if (goals.length && !open.length) return [];
   const release = getIntent(ledger, "release");
+  const out = getIntent(ledger, "out-of-scope");
+  if (goals.length && !open.length) {
+    // After a terminal approval the next session may have only the short task titles (#495).
+    // Keep the original examples with the accepted wording, never a drafter's Why.
+    if (!release) return [];
+    const planning = firstPlanTasks(ledger, pieces).flatMap(p => {
+      if (p.status !== "accepted" || !p.task || !p.goal) return [];
+      const task = ledger.getTask(p.task);
+      return task?.status === "planned" && task.milestone === p.goal ? [task] : [];
+    });
+    const quote = (text: string) => text.split(LINE_BREAK).map(line => `> ${line}`);
+    const scope = goals.flatMap(goal => {
+      const tasks = planning.filter(t => t.milestone && goalKey(t.milestone) === goalKey(goal.name));
+      if (!tasks.length) return [];
+      return [
+        ...quote(`Goal ${goal.name}${goal.text ? `: ${goal.text}` : ""}`),
+        ...tasks.flatMap(t => quote(`- ${t.id}: ${t.title}`)),
+      ];
+    });
+    if (!scope.length) return [];
+    return [
+      "## Owner's original brief for planning", "",
+      "Keep applicable examples and exact outputs in these tasks' completion criteria. The accepted scope and later owner changes take precedence. The brief authorizes no extra work.",
+      `Release (answer #${release.question}):`, ...quote(release.text),
+      ...(out ? [`Out of scope (answer #${out.question}):`, ...quote(out.text)] : []),
+      "Current goals and tasks to plan:", ...scope,
+    ];
+  }
   const bugReport = !!release && isBugReport(release.text);
   const purpose = getPurpose(ledger);
-  const out = getIntent(ledger, "out-of-scope");
   // Open, or answered and not applied yet: both are still coming (#211).
   const awaited = awaitedIntents(ledger);
   const lines = ["## The first plan", ""];

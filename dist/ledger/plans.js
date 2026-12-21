@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DONE_WHEN_GUIDE, HIGH_RISK_MEANS, planPath } from "./gates.js";
-import { SPEC_TEMPLATE } from "./spec.js";
+import { ACCEPTANCE_GUIDE, SPEC_TEMPLATE } from "./spec.js";
+import { doneWhenLines, isDoneWhenHeading } from "./selfcheck.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 import { roadmapPath } from "../authority/owner-files.js";
 /**
@@ -17,11 +18,11 @@ const DRAFT_LINE = `${DRAFT_MARKER} Orchid wrote this from the roadmap. Check ea
 const highRiskComment = () => `<!-- ${HIGH_RISK_MEANS} -->`;
 /**
  * The template's own comments, exactly as Orchid writes them: the draft line, the high-risk
- * definition and the Done when guide. The plan digest leaves out only these (#286 D3); any other comment is plan text.
+ * definition and the criteria guides. The plan digest leaves out only these (#286 D3); any other comment is plan text.
  * A function, not a constant: gates.ts and spec.ts import each other's modules.
  */
 export function templateComments() {
-    return [DRAFT_LINE, highRiskComment(), DONE_WHEN_GUIDE];
+    return [DRAFT_LINE, highRiskComment(), DONE_WHEN_GUIDE, ACCEPTANCE_GUIDE];
 }
 export function isDraft(text) {
     return text.includes(DRAFT_MARKER);
@@ -117,6 +118,7 @@ export function draftPlanText(task, roadmap, kind = "normal") {
         "",
         "## Done when",
         DONE_WHEN_GUIDE,
+        ...doneWhenLines(section).map((line) => `- ${line}`),
         "",
         "## Risk",
         "medium. This is Orchid's guess: change it if the task is riskier or safer, and say why.",
@@ -153,20 +155,22 @@ export function draftPlan(orchidDir, root, roadmapFile, task, kind = "normal") {
         return { path: file, created: false };
     }
 }
-/** Headings of level 2 or deeper with no deeper heading under them: the roadmap's units of work. */
-export function roadmapLeaves(roadmap) {
+/** Each phase or task, with just its own text. Moving a child must not change its parent's criteria. */
+export function roadmapSections(roadmap) {
     const lines = roadmap.split(LINE_BREAK);
-    const heads = lines.map((l, i) => ({ i, m: /^(#{2,6})\s+(.+?)\s*#*\s*$/.exec(l) })).filter((h) => h.m);
-    const out = [];
-    heads.forEach((h, k) => {
+    // A Done when subheading belongs to the task above it. It is never a separate task to add.
+    const heads = lines.map((l, i) => ({ i, m: /^(#{2,6})\s+(.+?)\s*#*\s*$/.exec(l) })).filter((h) => h.m && !isDoneWhenHeading(h.m[2]));
+    return heads.map((h, k) => {
         const level = h.m[1].length;
         const next = heads[k + 1];
-        if (next && next.m[1].length > level)
-            return; // has children
         const end = next ? next.i : lines.length;
-        out.push({ heading: h.m[2], body: lines.slice(h.i + 1, end).join("\n").trim() });
+        const leaf = !next || next.m[1].length <= level;
+        return { heading: h.m[2], body: lines.slice(h.i + 1, end).join("\n").trim(), leaf };
     });
-    return out;
+}
+/** Headings of level 2 or deeper with no deeper heading under them: the roadmap's units of work. */
+export function roadmapLeaves(roadmap) {
+    return roadmapSections(roadmap).filter((s) => s.leaf).map(({ heading, body }) => ({ heading, body }));
 }
 const DONE_MARK = /(✅|\[x\]|\(done\)|^status:\s*done\b|^done\.?$)/im;
 /**

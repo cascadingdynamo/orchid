@@ -5,6 +5,7 @@ import { baseOf, landsLocally, mainFirst, streamTasks } from "./merge.js";
 import { awaitingMerge } from "./next.js";
 import { preMergeHold } from "./pre-merge.js";
 import { spikeNeverLands } from "./spike.js";
+import { recordLanding } from "./work-state.js";
 import { noteProtectedWrite } from "../authority/protected-write.js";
 import { runGit, spawnGit } from "../git/daemon-git.js";
 import { fromGit } from "../git/reported-path.js";
@@ -162,6 +163,7 @@ export function landLocally(env: LocalEnv, stream: string, sha: string): LocalLa
   const before = main.out;
   const done = (commit: string): LocalLanding => {
     markMerged(env, stream);
+    for (const t of streamTasks(ledger, stream)) recordLanding(ledger, t.id, { commit });
     ledger.logEvent("stream.merged_locally", { stream, base, sha, before, commit }, "supervisor");
     return { merged: true, base, commit, lines: cleanUpMerged(env, stream) };
   };

@@ -52,7 +52,7 @@ export type ScriptName = keyof typeof SCRIPTS;
 export function journeyRunner(script: ScriptName, received: string): FakeSessionRunner {
   const play = SCRIPTS[script]();
   return new FakeSessionRunner((message, session) => {
-    appendFileSync(received, JSON.stringify({ at: new Date().toISOString(), session: session.options.sessionId, message }) + "\n");
+    appendFileSync(received, JSON.stringify({ at: new Date().toISOString(), session: session.options.sessionId, systemPrompt: session.options.systemPromptAppend, message }) + "\n");
     return play(message, session);
   });
 }

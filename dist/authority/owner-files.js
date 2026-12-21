@@ -2,6 +2,7 @@ import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
 import { StampCache, stampEntries } from "../fs/stamp-cache.js";
 import { trustedConfig } from "./trusted-config.js";
+import { toLf } from "../text/lines.js";
 /**
  * The files Orchid reads as the owner's direction, as one list (#343, #317 class 5: one rule in
  * several places). The roadmap is wherever the config's `roadmap` key says; every reader of it
@@ -17,6 +18,21 @@ import { trustedConfig } from "./trusted-config.js";
 export const DEFAULT_ROADMAP = "ROADMAP.md";
 /** The config file, at the top of a checkout. */
 export const CONFIG_NAME = "orchid.config.json";
+const RELEASE_START = "<!-- orchid:release -->";
+const RELEASE_END = "<!-- /orchid:release -->";
+/** Release decisions in the roadmap. Empty means absent, undefined means the markers disagree. */
+export function releaseBlock(raw) {
+    const text = toLf(raw);
+    const start = text.indexOf(RELEASE_START);
+    const end = text.indexOf(RELEASE_END);
+    if (start < 0 && end < 0)
+        return "";
+    if (start < 0 || end < start || start !== text.lastIndexOf(RELEASE_START) || end !== text.lastIndexOf(RELEASE_END))
+        return undefined;
+    if (text[start + RELEASE_START.length] !== "\n" || text[end - 1] !== "\n")
+        return undefined;
+    return text.slice(start, end + RELEASE_END.length);
+}
 /**
  * The config's `roadmap` value as one path: relative to the checkout with `/`, or, when the owner
  * wrote an absolute path, that path normalized. The default when it names none.

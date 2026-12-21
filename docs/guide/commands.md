@@ -7,6 +7,9 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 [Agents act through the daemon](authority.md#agents-act-through-the-daemon).
 
 <!-- orchid:generated commands -->
+- `orchid setup`: Set Orchid up for this project in a few answers: prerequisites, a preset, the Claude Code plugin, and Discord if you want it.
+- `orchid adopt`: Bring Orchid to a project that already exists: read it, and draft a roadmap, doc areas, a release preset and a warn-mode config in .orchid/adopt/ for you to review. --apply copies them into place.
+- `orchid doctor`: Check everything Orchid needs on this machine and in this project, with how to fix each problem.
 - `orchid status`: Reconcile with git and live sessions, refresh STATE.md, and print the state.
 - `orchid reconcile`: Compare the ledger with git worktrees and live sessions, and fix agent statuses.
 - `orchid agent`: Register and update agents.
@@ -21,15 +24,15 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid task promote <id>`: Owner only: take a task out of the inbox (inbox → planned).
 - `orchid task drop <id>`: Owner: drop a task (an inbox item not worth doing, for example).
 - `orchid task merge <id>`: Owner: fold a duplicate into another task.
-- `orchid task ready <id>`: planned → ready: checks .orchid/plans/<id>.md (Scope, Risk, Test plan, Files); high risk needs your approval.
+- `orchid task ready <id>`: planned → ready. Checks .orchid/plans/<id>.md (Scope, Done when, Risk, Test plan, Files). Spikes need only Scope. High risk needs your approval.
 - `orchid task done <id>`: verifying → done: needs a passing `orchid run` on the task branch's head commit, from a clean tree. A spike needs only its finding.
 - `orchid task priority <id> <n>`: Set a task's priority; higher runs sooner.
 - `orchid task show <id>`: A task: status, stream, plan, risk, its effective gate mode, its last runs and reviews, and a finding's evidence (with the class round from pre-merge review round 3).
 - `orchid task list`: List tasks a page at a time, oldest first: the unfinished ones, or with --all every task ever. The prompt and STATE.md list only a bounded selection.
 - `orchid task review <id>`: Record a review of the task's head commit (the orchid:reviewer subagent runs this). A strict task needs a clean adversarial one to be done; gaming flagged by a review counts as a failed attempt.
-- `orchid task selfcheck <id>`: Record the done self-check: each Done when line with the test that proves it, the likely ways the change fails, in proportion to it, with their tests, and each changed doc's promises with theirs.
+- `orchid task selfcheck <id>`: Record the done self-check: each Done when line and acceptance criterion with the test that proves it, the likely ways the change fails, in proportion to it, with their tests, and each changed doc's promises with theirs.
 - `orchid task repro <id>`: The verifier's proof that an issue's problem exists (needed before the task is ready), or that it could not reproduce it. A bug or security fix with no issue takes a proof too: in Maintenance its fix starts only once reproduced.
-- `orchid task checklist <id>`: What the verifier checks once the task has landed (its issue closes only after): each point of the issue and the plan's Done when lines, and the proof to re-run.
+- `orchid task checklist <id>`: List the issue points, the plan's completion criteria and the proof a verifier re-runs after landing.
 - `orchid task verify <id>`: Record the verifier's check of landed work on the default branch: the proof it re-ran and each checklist point. The issue closes only when every point is checked.
 - `orchid task spike <id>`: Mark a task as a spike: short exploration whose code never lands on main (no push, no PR, no merge); it skips the ratchets.
 - `orchid spec`: Specs for features, foundations and large tasks.
@@ -123,6 +126,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid goal list`: The release goals, who set each, and Orchid's precision (how much of what it found itself was worth fixing).
 - `orchid goal drop <name>`: Owner only: drop a release goal. New work for it waits in Next release.
 - `orchid plan`: The first plan, drafted from the owner's intent as pieces (goals, then the tasks under each), each accepted, changed or dropped by the owner; a goal's Accept takes the tasks its question lists.
+- `orchid plan brief <file>`: Review answers to the open setup questions from one text file. Use your own terminal with Orchid stopped.
 - `orchid plan show`: Each drafted goal with its tasks under it, and where each stands: draft, asked, accepted or dropped.
 - `orchid plan draft-answer <kind> <text>`: Draft the answer to an open setup question (purpose, release or out-of-scope) from what the owner already said. The owner takes it in one press, or answers their own way.
 - `orchid plan propose-goal <name>`: Draft a release goal for the owner to accept, change or drop. It becomes a goal only when they accept it.
@@ -135,9 +139,6 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid docs verify <files>`: Mark docs as checked against their code today (<!-- orchid:verified YYYY-MM-DD -->). Commit them.
 - `orchid docs size`: Lines, growth on this branch, the largest doc and staleness. Informational.
 - `orchid docs walk`: How many reads a fresh agent needs from CLAUDE.md (else README.md) to each doc-map area, following links and backticked paths. Informational.
-- `orchid setup`: Set Orchid up for this project in a few answers: prerequisites, a preset, the Claude Code plugin, and Discord if you want it.
-- `orchid adopt`: Bring Orchid to a project that already exists: read it, and draft a roadmap, doc areas, a release preset and a warn-mode config in .orchid/adopt/ for you to review. --apply copies them into place.
-- `orchid doctor`: Check everything Orchid needs on this machine and in this project, with how to fix each problem.
 - `orchid release`: Versions from Conventional Commits: preview, consistency check, and cutting a release.
 - `orchid release cut`: Release: compute the version, run the checks, write the version files and changelog, tag, push and publish the GitHub release. Where main is protected, the version commit lands through a release PR and is tagged once it merges.
 - `orchid release next`: The version this branch would release, and its notes. Changes nothing.

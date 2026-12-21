@@ -1,10 +1,11 @@
 import { isYes, latestOwnerDecision } from "./answers.js";
 import { identityGate } from "../identity/identity.js";
-import { acceptanceGate, approvalTag, planApproval, specGate } from "./spec.js";
+import { acceptanceGate, approvalTag, planApproval, planSections, specGate } from "./spec.js";
 import { dependencyAnswer, reviewGates } from "./review.js";
+import { isDraft } from "./plans.js";
 import { dependencyTag } from "./dependency-question.js";
 import { plannedDependencies } from "../checks/dependencies.js";
-import { selfCheckGate, selfcheckTag, unreadPlanDoneWhen } from "./selfcheck.js";
+import { doneWhenLines, selfCheckGate, selfcheckTag, unreadPlanDoneWhen } from "./selfcheck.js";
 import { ownerOverride } from "./override.js";
 import { needsReproduction } from "../streams/verify.js";
 import { hasFinding, isSpikeTask } from "../streams/spike.js";
@@ -22,38 +23,30 @@ import { evidenceCommandGate } from "./evidence-command.js";
 import { readGitState } from "../git/git-state.js";
 import { sharedReads } from "../git/gate-read.js";
 import { UNREADABLE_DEPENDENCY } from "./ledger.js";
-import { LINE_BREAK, readText } from "../text/lines.js";
+import { readText } from "../text/lines.js";
 /**
  * Task gates (design doc, "Task states and gates"). A task moves forward only when the
  * ledger holds the evidence for the move, and the model never writes that evidence itself.
  */
-export const PLAN_SECTIONS = ["Scope", "Risk", "Test plan", "Files"];
+export const PLAN_SECTIONS = ["Scope", "Done when", "Risk", "Test plan", "Files"];
 /** Where a task's plan lives: `.orchid/plans/<task>.md` in the main worktree, shared by all worktrees. */
 export function planPath(orchidDir, taskId) {
     return path.join(orchidDir, "plans", `${taskId}.md`);
 }
-/** A plan needs `## Scope`, `## Risk`, `## Test plan` and `## Files`, each with something under it. Risk says low, medium or high. */
+/** A plan needs a testable outcome, even when its task has no issue or spec. */
 export function checkPlan(text) {
-    const sections = new Map();
-    let current;
-    for (const line of text.split(LINE_BREAK)) {
-        const h = /^#{1,3}\s+(.+?)\s*$/.exec(line);
-        if (h) {
-            current = h[1].toLowerCase();
-            sections.set(current, "");
-        }
-        else if (current) {
-            sections.set(current, sections.get(current) + line + "\n");
-        }
-    }
-    const missing = PLAN_SECTIONS.filter((s) => !(sections.get(s.toLowerCase()) ?? "").trim());
+    const sections = planSections(text);
+    const missing = PLAN_SECTIONS.filter((s) => {
+        const body = sections.get(s.toLowerCase()) ?? "";
+        return s === "Done when" ? !doneWhenLines(text, "done when").length : !body.trim();
+    });
     // The definition of high risk sits in a comment in drafts and the template; only the plan's own words set the tier.
     const riskText = (sections.get("risk") ?? "").replace(/<!--[\s\S]*?-->/g, "").toLowerCase();
     const risk = ["high", "medium", "low"].find((r) => new RegExp(`\\b${r}\\b`).test(riskText));
     if (!missing.includes("Risk") && !risk)
         missing.push("Risk (say low, medium or high)");
     // Orchid's own draft (see plans.ts) needs reading first; the marker line is the proof.
-    if (text.includes("<!-- draft:"))
+    if (isDraft(text))
         missing.push("a check of Orchid's draft (delete the draft line at the top once you have)");
     return { ok: missing.length === 0, missing, risk };
 }
@@ -124,7 +117,8 @@ export function checkMove(ctx, task, to, options = {}) {
 }
 function judgeMove(ctx, task, to, options) {
     const from = task.status;
-    if (from === to)
+    // A replacement worker can start on an already running task whose prerequisites changed.
+    if (from === to && to !== "running")
         return { ok: true };
     if (to === "blocked" || to === "paused" || to === "dropped" || to === "inbox")
         return { ok: true };
@@ -158,23 +152,29 @@ function judgeMove(ctx, task, to, options) {
                 catch {
                     // Read-only checkout: the sections are named in the message anyway.
                 }
-                return { ok: false, reason: `${task.id} has no plan. Write ${file} with ## Scope, ## Risk, ## Test plan and ## Files (template: ${template}).`, gate: "plan" };
+                return { ok: false, reason: `${task.id} has no plan. Write ${file} with ## Scope, ## Done when, ## Risk, ## Test plan and ## Files (template: ${template}).`, gate: "plan" };
             }
+            const text = readText(file);
+            const plan = checkPlan(text);
             // A spike is exploration (#136): its plan needs only a Scope that says what it should teach.
             if (isSpikeTask(ctx.ledger, task.id)) {
-                const missing = checkPlan(readText(file)).missing.filter((m) => !/^(Risk|Test plan|Files)\b/.test(m));
+                const missing = plan.missing.filter((m) => !/^(Done when|Risk|Test plan|Files)\b/.test(m));
                 if (missing.length)
                     return { ok: false, reason: `The plan for ${task.id} (a spike) is missing: ${missing.join(", ")}. A spike's plan needs only ## Scope: the question it answers and what it should teach.`, gate: "plan" };
                 return { ok: true, patch: { plan_path: file } };
             }
-            const plan = checkPlan(readText(file));
-            if (!plan.ok)
-                return { ok: false, reason: `The plan for ${task.id} is missing: ${plan.missing.join(", ")}.`, gate: "plan" };
-            const patch = { plan_path: file, risk: plan.risk };
-            const text = readText(file);
+            // A draft's guessed medium risk must not turn its warning into a block.
+            const patch = { plan_path: file, risk: isDraft(text) && plan.risk === "medium" ? undefined : plan.risk };
             const unread = unreadPlanDoneWhen(task.id, file, text);
-            if (unread)
-                return { ok: false, reason: unread, patch, gate: "plan" };
+            let problem;
+            if (unread || !plan.ok) {
+                const hint = plan.missing.includes("Done when") ? ' Add at least one testable bullet under "## Done when".' : "";
+                problem = { ok: false, reason: unread ?? `The plan for ${task.id} is missing: ${plan.missing.join(", ")}.${hint}`, patch, gate: "plan" };
+                // A missing section in warn mode cannot hide a required approval or a blocking gate below.
+                const risk = patch.risk ?? task.risk;
+                if (!ctx.config || RANK[effectiveMode(ctx.ledger, ctx.config, "plan", { ...task, risk })] >= RANK.block)
+                    return problem;
+            }
             if (plan.risk === "high") {
                 // Where the spec gate holds the task, its spec is written first, so the one approval the
                 // owner gives covers both (#286 D3). Where it only warns, the approval is asked as before.
@@ -222,22 +222,26 @@ function judgeMove(ctx, task, to, options) {
             if (needsReproduction(ctx.ledger, task)) {
                 return { ok: false, reason: `Issue #${task.issue} is not reproduced yet. Start an orchid:verifier worker (not the implementer) to reproduce it and record the proof: orchid task repro ${task.id} --command "<command or test>" --output "<what is wrong>".`, patch, gate: "repro" };
             }
-            return { ok: true, patch };
+            return problem ?? { ok: true, patch };
         }
         case "running": {
+            let order;
             if (from === "inbox" && !options.promoted) {
-                return { ok: false, reason: `${task.id} is in the inbox. Only the owner promotes it: \`orchid task promote ${task.id}\` or the Promote button.`, gate: "promote" };
+                order = { ok: false, reason: `${task.id} is in the inbox. Only the owner promotes it: \`orchid task promote ${task.id}\` or the Promote button.`, gate: "promote" };
             }
-            if (fromRank !== undefined && fromRank < ORDER.ready) {
-                return { ok: false, reason: `${task.id} is ${from}. It must be ready (planned, with a plan file) before work starts.`, gate: "order" };
+            else if (fromRank !== undefined && fromRank < ORDER.ready) {
+                order = { ok: false, reason: `${task.id} is ${from}. It must be ready (planned, with a plan file) before work starts.`, gate: "order" };
             }
+            // As at done, a warning can't hide a block. Show unfinished prerequisites ahead of an order warning.
+            if (order && (!ctx.config || RANK[effectiveMode(ctx.ledger, ctx.config, order.gate, task)] >= RANK.block || effectiveMode(ctx.ledger, ctx.config, "deps", task) === "off"))
+                return order;
             if (task.depends_on.includes(UNREADABLE_DEPENDENCY)) {
                 return { ok: false, reason: `${task.id}'s depends_on in the ledger can't be read, so it counts as waiting on an unfinished task. Set it again: orchid task update ${task.id} --depends <ids>.`, gate: "deps", fix: `set depends_on again (orchid task update ${task.id} --depends <ids>), then move it.` };
             }
             const waiting = task.depends_on.filter((id) => ctx.ledger.getTask(id)?.status !== "done");
             if (waiting.length)
                 return { ok: false, reason: `${task.id} depends on ${waiting.join(", ")}, not done yet.`, gate: "deps" };
-            return { ok: true };
+            return order ?? { ok: true };
         }
         case "verifying":
             if (fromRank !== undefined && fromRank < ORDER.running) {
@@ -379,7 +383,8 @@ export function enforce(ledger, mode, task, to, result, options = {}) {
             throw new Error(`Orchid stored no warning ${raised.id} for this move and found no reason that covers it.`);
         if (options.requireReason && !known.reason) {
             ledger.logEvent("gate.would_block", { ...payload, warning: raised.id, held: true }, options.actor);
-            return { ...result, applied: false, warning: `${formatWarning(known, options.hookCommand)} Or rerun this move with --reason "<reason>".` };
+            const retry = options.actor === "hook" ? "" : ' Or rerun this move with --reason "<reason>".';
+            return { ...result, applied: false, warning: formatWarning(known, options.hookCommand) + retry };
         }
         ledger.logEvent("gate.would_block", { ...payload, warning: raised.id }, options.actor);
         return { ...result, applied: true, warning: known.reason ? `Went ahead past warning ${known.id} [${rule}]: "${known.reason}". ${result.reason}` : `Warning (block mode would refuse this): ${formatWarning(known, options.hookCommand)}` };

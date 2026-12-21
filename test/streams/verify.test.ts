@@ -46,7 +46,7 @@ describe("intake: reproduce before planning", () => {
     const ledger = new Ledger(":memory:");
     const dir = tempDir();
     mkdirSync(path.join(dir, "plans"), { recursive: true });
-    writeFileSync(path.join(dir, "plans", "GH-7.md"), "## Scope\nx\n## Risk\nlow\n## Test plan\nx\n## Files\nx\n## Redo-better candidates\nNone found\n");
+    writeFileSync(path.join(dir, "plans", "GH-7.md"), "## Scope\nx\n## Done when\n- tabs count as one column\n\n## Risk\nlow\n## Test plan\nx\n## Files\nx\n## Redo-better candidates\nNone found\n");
     const t = ledger.addTask({ id: "GH-7", title: "Tabs", status: "planned", issue: 7, owner_agent: "w1", lane: "fix" });
     const refused = checkMove({ ledger, orchidDir: dir, root: dir }, t, "ready");
     expect(refused).toMatchObject({ ok: false, gate: "repro" });

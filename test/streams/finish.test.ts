@@ -9,6 +9,7 @@ import type { CliRunner } from "../../src/forge/cli.js";
 import { GhPullRequests } from "../../src/forge/pulls.js";
 import { proposeTask } from "../../src/direction/plan-pieces.js";
 import type { Ledger } from "../../src/ledger/ledger.js";
+import { recordSelfCheck, selfCheckProblems, taskDoneWhen } from "../../src/ledger/selfcheck.js";
 import { setTaskKind } from "../../src/ledger/spec.js";
 import { reservedIdReason } from "../../src/ledger/task-ids.js";
 import { admitFinish, FINISH_ADMITTED, FINISH_ROUNDS, finishOffer, finishTitle } from "../../src/streams/finish.js";
@@ -63,6 +64,27 @@ const finishEvents = (ledger: Ledger) => ledger.eventsSince(0, FINISH_ADMITTED);
 const dir = (p: { dir: string }) => path.join(p.dir, ".orchid");
 
 describe("(a) a stuck PR gets one finish action", () => {
+  it("requires proof for admitted finish work already in flight, without reopening old work or trusting ids", () => {
+    const p = project();
+    p.finished("a", 11, ["changes", "findings"]);
+    p.finished("b", 12, ["findings"]);
+    const task = admitFinish(p.ledger, p.config, "a", ME);
+    // The admission event already existed before the self-check started requiring criteria.
+    expect(p.ledger.getSetting(`task.donewhen:${task.id}`)).toBeUndefined();
+    const lines = taskDoneWhen(p.ledger, task);
+    expect(lines).toEqual(["For PR #11, address the changes a reviewer with write access requested", "For PR #11, fix or answer the open review warnings"]);
+    const old = p.ledger.updateTask(task.id, { status: "done" });
+    expect(taskDoneWhen(p.ledger, old)).toEqual([]);
+    p.ledger.updateTask(task.id, { status: "verifying" });
+    const check = { doneWhen: lines.map((text) => ({ text, proof: "PR #11 review" })), failureModes: [{ text: "bad export", proof: "test/export.ts" }], docPromises: [] };
+    expect(selfCheckProblems({ ...check, doneWhen: [] }, lines, [])[0]).toContain("PR #11");
+    expect(selfCheckProblems(check, lines, [])).toEqual([]);
+    recordSelfCheck(p.ledger, task.id, check, "worker");
+    expect(taskDoneWhen(p.ledger, p.ledger.updateTask(task.id, { status: "done" }))).toEqual(lines);
+    const other = p.ledger.addTask({ id: fid("b"), title: task.title, status: "ready", stream_id: "b", parent: "b-t" });
+    expect(taskDoneWhen(p.ledger, other)).toEqual([]);
+  });
+
   it("offers one fix task for the oldest stuck PR, admits it into that stream under its approved work, and never twice", () => {
     const p = project();
     p.finished("a", 11, ["changes"]);

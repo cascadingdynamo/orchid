@@ -64,7 +64,7 @@ import { draftPlan, roadmapPhase, taskFiles } from "../ledger/plans.js";
 import { postImage } from "../ledger/images.js";
 import { asksForNetwork, QUESTION_KINDS } from "../ledger/questions.js";
 import { askForHost } from "../authority/network.js";
-import { approvalTag, checkMove, enforce, planPath, regressionTag, taskWorktree } from "../ledger/gates.js";
+import { approvalTag, checkMove, enforce, PLAN_SECTIONS, planPath, regressionTag, taskWorktree } from "../ledger/gates.js";
 import { refreshReview } from "../ledger/review.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { admitFinish } from "../streams/finish.js";
@@ -103,6 +103,7 @@ import { findDuplicate, findFinishedDuplicate } from "../ledger/inbox.js";
 import { listTaskPage } from "../ledger/context.js";
 import { registerUpdateCommand } from "./update.js";
 import { registerMaintenanceCommands } from "./maintain.js";
+import { groupCommands } from "./help.js";
 import { registerDirectionCommands } from "./direction.js";
 import { listGoals, NEXT_RELEASE } from "../direction/goals.js";
 import { getPurpose, withPurposeSection } from "../direction/purpose.js";
@@ -161,7 +162,7 @@ export interface CliDeps {
   orchidRoot?: string;
   /** The running supervisor keeper's pid, if any (tests). */
   keeper?: () => number | undefined;
-  /** Questions for `orchid setup`; default the terminal. */
+  /** Questions for `orchid setup` and `orchid plan brief`. Defaults to the terminal. */
   ask?: Ask;
   /** Where `orchid release` publishes; default GitHub through gh for github.repo. */
   releases?: ReleasePublisher;
@@ -351,6 +352,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     });
     return project;
   };
+  const openReadOnly = () => {
+    if (!project && existsSync(projectPaths(deps.cwd, deps.env).db)) project = new Project(projectPaths(deps.cwd, deps.env), deps.sessions ?? new PidSessionProbe(), { worktrees: deps.worktrees, now: deps.now, readOnly: true });
+    return project;
+  };
   /** Whether Orchid already asked the owner under `tag` and that question still counts (open, or the owner's answer). */
   const askedOwner = (ledger: Ledger, tag: string) => ledger.listQuestions().some((q) => q.agent_id === tag && (q.status === "open" || ownerAnswered(q)));
   const json = (value: unknown) => deps.out(JSON.stringify(value, null, 2));
@@ -459,9 +464,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   const program = new Command()
     .name("orchid")
-    .version(orchidVersion(deps.orchidRoot), "-V, --version", "print Orchid's version (and its commit, in a git checkout)")
+    .version(orchidVersion(deps.orchidRoot), "-V, --version", "show the version and checkout revision")
     .enablePositionalOptions()
-    .description("Supervisor ledger for a long-running Claude Code orchestrator.")
+    .description("Plan and supervise work with Claude Code. Try orchid setup to begin.")
     .exitOverride()
     .configureOutput({ writeOut: (s) => deps.out(s.trimEnd()), writeErr: (s) => deps.err(s.trimEnd()) });
 
@@ -488,6 +493,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     });
   }
 
+  // Commander lists groups in registration order.
+  registerSetupCommands(program, deps, (code) => (hookExit = code));
+
   program
     .command("status")
     .description("Reconcile with git and live sessions, refresh STATE.md, and print the state.")
@@ -497,7 +505,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .action((opts: { json?: boolean; all?: boolean; reconcile: boolean }) => {
       // --no-reconcile only reads the ledger (#332): it opens it read-only, so not even a migration
       // runs. A project with no ledger yet gets one made, as every other command would.
-      if (!opts.reconcile && !project && existsSync(projectPaths(deps.cwd, deps.env).db)) project = new Project(projectPaths(deps.cwd, deps.env), deps.sessions ?? new PidSessionProbe(), { worktrees: deps.worktrees, now: deps.now, readOnly: true });
+      if (!opts.reconcile) openReadOnly();
       const p = open();
       const { snapshot, result } = p.snapshot({ reconcile: opts.reconcile, showAll: opts.all });
       // The owner's state leads (#539): while Orchid runs, the line its window printed last, since only
@@ -670,7 +678,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .description("Start a registered worker in a Claude Code session of its own, with its own sandbox (the orchestrator; needs orchid supervise). Its result comes back to you as a message.")
     .requiredOption("--type <type>", "its role from Orchid's plugin: orchid:implementer, orchid:reviewer, orchid:verifier, orchid:blind-reviewer or orchid:diagnoser")
     .requiredOption("--prompt <text>", "its brief; - reads it from stdin")
-    .action(async (id: string, opts: { type: string; prompt: string }) => {
+    .option("--reason <text>", "why starting before a prerequisite is done is safe (warn mode)")
+    .action(async (id: string, opts: { type: string; prompt: string; reason?: string }) => {
       const caller = who();
       if (caller.kind !== "orchestrator" && caller.kind !== "owner") throw new Error(caller.kind === "worker" ? "Workers do not start workers. Note what needs doing with orchid stream note; the orchestrator starts the next one." : "Only the orchestrator starts workers.");
       if (!deps.workers) throw new Error("Workers start only while Orchid supervises this project (orchid supervise), in sessions the daemon runs.");
@@ -680,7 +689,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const config = loadConfig(p.paths.root);
       const row = p.ledger.getAgent(id);
       const taskBefore = row?.task_id ? p.ledger.getTask(row.task_id) : undefined;
-      const problem = spawnProblem({ project: p, config }, id, caller.kind === "owner" ? "cli" : "agent", "agent start", opts.type);
+      const problem = spawnProblem({ project: p, config }, id, caller.kind === "owner" ? "cli" : "agent", "agent start", opts.type, opts.reason);
       if (problem) {
         refuseWorker(p.ledger, { agent: id, type: opts.type }, problem);
         deps.err(refusalText(problem));
@@ -827,19 +836,19 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     if (outcome.warning) deps.err(outcome.warning);
     // Before the move shows it finished. Not for a task already done: no gate judged it again.
     const place = to === "done" && task.status !== "done" && task.stream_id ? p.ledger.getStream(task.stream_id)?.worktree : undefined;
-    // One transaction: the built commit, Orchid's self-check and the move land together or not at all.
-    p.ledger.transaction(() => {
+    // Record the criteria with the ready move, just as the built commit belongs to the done move.
+    const unread = p.ledger.transaction(() => {
       if (place && judged?.commit && samePlace(judged.cwd, place)) noteBuilt(p.ledger, task.stream_id!, judged.commit);
       // Orchid's own self-check for its merge-main task, made only now the move happens (#638).
       result.record?.();
       // The gate's patch field by field, never spread: every updateTask patch names its fields (#332 item 5).
       p.ledger.updateTask(id, { status: to, plan_path: result.patch?.plan_path, risk: result.patch?.risk });
+      if (to === "ready") {
+        const replanned = (task.status === "planned" || task.status === "inbox") && ["owner", "orchestrator"].includes(who().kind);
+        return fixDoneWhen(p.ledger, p.ledger.getTask(id)!, replanned);
+      }
     });
-    // Only a re-plan by the owner or the orchestrator replaces the fixed lines; a worker, or a caller that dropped its agent variables, keeps them.
-    if (to === "ready") {
-      const unread = fixDoneWhen(p.ledger, p.ledger.getTask(id)!, ["owner", "orchestrator"].includes(who().kind));
-      if (unread) deps.err(unread);
-    }
+    if (unread) deps.err(unread);
     // Going ready from planning (not back from running or blocked): a change to a shared foundation tells the work it reaches (#339 P7).
     if (to === "ready" && (task.status === "planned" || task.status === "inbox")) noteFoundation(ctx, p.ledger.getTask(id)!);
     if (to === "done") {
@@ -1203,7 +1212,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   task
     .command("ready <id>")
-    .description("planned → ready: checks .orchid/plans/<id>.md (Scope, Risk, Test plan, Files); high risk needs your approval.")
+    .description(`planned → ready. Checks .orchid/plans/<id>.md (${PLAN_SECTIONS.join(", ")}). Spikes need only Scope. High risk needs your approval.`)
     .option("--force", "owner only: move past the gate anyway (logged)")
     .option("--reason <text>", "in warn mode, why it is right to go past the warning (one line, logged)")
     .action((id: string, opts: { force?: boolean; reason?: string }) => {
@@ -2056,7 +2065,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
                 : []),
               `Plan ${t.id}: ${t.title}${next.waiting ? ` (meanwhile ${next.waiting})` : ""}.`,
               ...requestLines(p.ledger, t.id),
-              `${next.exists ? "Its plan" : "Orchid drafted its plan from the roadmap"}: ${file}. Check Scope, Risk, Test plan and Files, delete the draft line if there is one, then run:`,
+              `${next.exists ? "Its plan" : "Orchid drafted its plan from the roadmap"}: ${file}. Check ${PLAN_SECTIONS.join(", ")} (only Scope for a spike). Delete the draft line if there is one, then run:`,
               `${cmd} task ready ${t.id}`,
             ].join("\n"),
           );
@@ -2212,7 +2221,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .description("Print the prompt a fresh orchestrator would get.")
     .action(() => {
       const p = open();
-      deps.out(buildOrchestratorPrompt(p, loadConfig(p.paths.root), { discord: ownerOnDiscord(p.paths.dir), ownEnv: deps.env, preferenceNotice: deps.err }));
+      deps.out(buildOrchestratorPrompt(p, loadConfig(p.paths.root), { discord: ownerOnDiscord(p.paths.dir), preview: true, ownEnv: deps.env, preferenceNotice: deps.err }));
     });
 
   let hookExit = 0;
@@ -2346,7 +2355,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // init leaves the first commit to the owner (docs/decisions/2026-12-10-init-leaves-the-first-commit-to-the-owner.md): said here, once (#489),
       // and "set up" only when nothing is left (#556).
       const first = firstRunProblem(root);
-      deps.out(first ? `Orchid's settings and hooks are in place, but it can't start yet. ${first}` : "Orchid is set up. Start Claude Code in this folder; the orchestrator gets its state on startup and after every /clear.");
+      deps.out(first ? `Orchid's settings and hooks are in place, but it can't start yet. ${first}` : "Orchid is set up. Run orchid supervise --no-discord here to work through the terminal.");
       // The same intent questions setup and adopt ask, unless already open or answered: the first plan starts from the owner (#97, #495).
       const asked = askOwnerIntent(root, deps, { name: path.basename(root) });
       if (asked) deps.out(asked);
@@ -2785,8 +2794,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   registerMaintenanceCommands(program, { deps, open, json, refresh, setExit: (code) => (hookExit = code) });
   registerDirectionCommands(program, stream, roadmapCommand, { deps, open, refresh, setExit: (code) => (hookExit = code) });
   registerDocsCommands(program, deps, (code) => (hookExit = code));
-  registerSetupCommands(program, deps, (code) => (hookExit = code));
-  registerReleaseCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
+  registerReleaseCommands(program, { deps, open, openReadOnly, json, setExit: (code) => (hookExit = code) });
   registerOpsCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
   registerRegenerateCommand(stream, { deps, open, who, where: (p, task, s) => runLocation(p, deps.cwd, task, s), setExit: (code) => (hookExit = code) });
   registerActorCommands(program, { deps, open, json });
@@ -3145,6 +3153,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // A Discord login given up on may still hold the process open (src/daemon.ts): it ends as a failed start does (src/cli/main.ts).
       if (daemon.discordSkipped) setTimeout(() => process.exit(hookExit), 1000).unref();
     });
+
+  groupCommands(program);
 
   // `list` is question's default, so a mistyped subcommand would land there and read "too many
   // arguments for 'list'": name the mistake and the commands instead.

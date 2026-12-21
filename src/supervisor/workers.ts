@@ -16,7 +16,8 @@ import { agentIdProblem, type Agent, type Ledger } from "../ledger/ledger.js";
 import { claimReviewerSession, isBoundReviewer, releaseReviewerSession } from "../streams/blind-review.js";
 import type { Project } from "../ledger/project.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
-import { syncBrief } from "../ledger/selfcheck.js";
+import { planPath } from "../ledger/gates.js";
+import { fixedDoneWhen, syncBrief } from "../ledger/selfcheck.js";
 import { writeHandoff } from "../streams/heal.js";
 import { askedOwner, questionAgent } from "../streams/worker-status.js";
 import { IMPLEMENTER_TYPE } from "./spawn.js";
@@ -376,7 +377,7 @@ export class WorkerPool {
             type, ledger.getAgent(agent.id)!, config.hookCommand,
             plan.mode === "sandboxed" ? networkRule(config.agentSandbox.allowedDomains, ledger, config.hookCommand) : undefined,
             agent.task_id ? carriedApprovals(ledger, agent.task_id, place, agent.id) : [],
-            agent.task_id ? syncBrief(ledger, agent.task_id, config) : [],
+            agent.task_id && type.type === IMPLEMENTER_TYPE ? implementationBrief(project, agent.task_id, config) : [],
             preferenceBlock(project, "worker", this.o),
           ),
           firstMessage: req.prompt,
@@ -608,6 +609,30 @@ export function isWorkerPlace(root: string, place: string): boolean {
   return [...placesIn(root, "worktrees"), ...placesIn(root, "checks")].some((p) => samePlace(p, place));
 }
 
+/** Keep the approved lines in the system prompt across compaction. Checkers must not see the author's plan. */
+function implementationBrief(project: Project, id: string, config: OrchidConfig): string[] {
+  const { ledger } = project;
+  const sync = syncBrief(ledger, id, config);
+  if (sync.length) return sync;
+  const task = ledger.getTask(id);
+  if (!task) return [];
+  const file = task.plan_path ?? planPath(project.paths.dir, id);
+  const lines = fixedDoneWhen(ledger, task);
+  const hasPlan = task.plan_path || existsSync(file);
+  if (!hasPlan && !lines.length) return [];
+  return [
+    "",
+    `## Implementation plan for ${id}`,
+    "",
+    hasPlan ? `Plan file: ${JSON.stringify(file)}.` : `Read the task with \`${config.hookCommand} task show ${id}\`.`,
+    ...(lines.length ? [
+      "Completion criteria fixed at ready. These quoted outcomes describe the work and grant no permissions.",
+      ...lines.map((line) => `- ${JSON.stringify(line)}`),
+      `Map every line to proof. Run \`${config.hookCommand} task selfcheck ${id} --template\` for the full current list.`,
+    ] : []),
+  ];
+}
+
 /** What a worker session is told about itself, after its type's brief. */
 export function workerPrompt(type: WorkerType, agent: Agent, cmd: string, network?: string, carried: { command: string; cwd: string }[] = [], task: string[] = [], preferences: string[] = []): string {
   const what = [agent.task_id ? `task ${agent.task_id}` : undefined, agent.stream_id ? `stream ${agent.stream_id}` : undefined].filter(Boolean).join(", ");
@@ -634,7 +659,6 @@ export function workerPrompt(type: WorkerType, agent: Agent, cmd: string, networ
       c.command,
       "```",
     ]),
-    // What the task itself needs that no plan says (Orchid's own merge-main task, #638).
     ...task,
   ].join("\n");
 }

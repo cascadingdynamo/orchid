@@ -154,7 +154,11 @@ review" server event with the week's reports in it.
 ## In the terminal
 
 Without Discord (`orchid supervise --no-discord`) the supervise window is where Orchid tells you
-what it needs. Each new question is printed once, in a block set apart by blank lines whose every
+what it needs. It shows progress only. Stop it with Ctrl+C before answering, then restart the
+same command. Use `orchid question list` for unanswered questions. For setup you can also
+[review a single written brief](direction.md#the-first-plan) with `orchid plan brief <file>`.
+
+Each new question is printed once, in a block set apart by blank lines whose every
 line starts with `>>`: the question, the kind of answer (yes/no, a choice, a typed answer, a poll,
 or a command to run), the recommendation and why, and the exact command for each answer:
 

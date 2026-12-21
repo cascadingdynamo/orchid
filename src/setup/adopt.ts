@@ -5,6 +5,7 @@ import { refuseCaseCollisions } from "../archive/case-collision.js";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
+import { hasOutOfScopeSection, hasPurposeSection } from "../direction/purpose.js";
 import { CONFIG_FILE, DEFAULT_CONFIG, laneMinimum, loadConfig } from "../config.js";
 import { DEFAULT_ATTRIBUTION, syncClaudeAttribution } from "../attribution/attribution.js";
 import { kindOfHost, parseRemote } from "../forge/remote.js";
@@ -363,6 +364,22 @@ export function writeAdoptDrafts(root: string, s: ProjectSurvey): AdoptResult {
   mkdirSync(path.join(dir, "docs"), { recursive: true });
   for (const [rel, text] of drafts) writeFileSync(path.join(dir, rel), text);
   return { dir, written: drafts.map(([rel]) => at(rel)) };
+}
+
+/** Describe only what the existing file shows. The rest of a marked roadmap may be hand-written. */
+export function keptDraft(root: string, file: string): string {
+  const draft = `.orchid/adopt/${file}`;
+  if (file === "ROADMAP.md") {
+    try {
+      const text = readRegularFile(path.join(root, file), PROJECT_FILE_MAX, { noFollow: true });
+      if (hasPurposeSection(text) || hasOutOfScopeSection(text)) {
+        return `Kept ROADMAP.md with the sections Orchid uses for your answers. The draft was not applied. Compare it at ${draft}.`;
+      }
+    } catch {
+      // Attribution is optional. Even an unreadable file stays in place.
+    }
+  }
+  return `Kept the existing ${file}. The unused draft is at ${draft}.`;
 }
 
 /**

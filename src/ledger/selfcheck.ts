@@ -6,6 +6,8 @@ import { emptyTree, isAncestor, mergedTree, treeOf } from "../git/gate-read.js";
 import type { OrchidConfig } from "../config.js";
 import { configuredTestCommands, testCommandRun } from "./evidence-command.js";
 import { syncMade } from "./task-ids.js";
+import { findingEvidence } from "../streams/blind-review.js";
+import { finishCriteria } from "../streams/finish.js";
 import type { Ledger, Task } from "./ledger.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 
@@ -81,8 +83,19 @@ export function parseSelfCheck(text: string): SelfCheck {
   return { doneWhen: m.get("done when") ?? [], failureModes: m.get("failure modes") ?? [], docPromises };
 }
 
-/** A heading whose text is "Done when", maybe bold or with a note: `## **Done when**`, `### Done when (acceptance)`. */
-const DONE_WHEN_HEADING = /^done when(?:\s*\(.*\))?$/i;
+type CriterionHeading = "done when" | "acceptance criteria";
+
+/** A completion heading's text, optionally emphasized or followed by a note or colon. */
+export function isDoneWhenHeading(text: string, section?: CriterionHeading): boolean {
+  const name = /^(done when|acceptance criteria)(?:\s*\(.*\))?$/i.exec(text.replace(/[*_]/g, "").trim().replace(/:$/, "").trim())?.[1]?.toLowerCase();
+  return !!name && (!section || name === section);
+}
+
+/** An empty checkbox, a template comment or a placeholder is no completion criterion. */
+function criterion(line: string): boolean {
+  const claim = line.replace(/^\**AC\d+\**\s*(?::|$)/i, "").replace(/<!--.*?-->/g, "").trim();
+  return /[\p{L}\p{N}]/u.test(claim) && !/^(?:\[x\]|todo|tbd|n\/a|<[^>]+>|an outcome a test can check)[.!]?$/i.test(claim);
+}
 /**
  * A line that opens a Done when section without a heading: `Done when:` alone (`**Done when:**`,
  * `_Done when:_`, also as a bullet), or a lead-in sentence that ends in ":" (`**Done when** the fixture
@@ -92,18 +105,19 @@ const DONE_WHEN_HEADING = /^done when(?:\s*\(.*\))?$/i;
 const DONE_WHEN_LEAD_IN = /^\s*(?:(?:[-*+]\s+)?[*_]*done when[*_]*:?[*_]*\s*$|[*_]*done when\b.*:[*_]*\s*$)/i;
 
 /**
- * "Done when" lines in a plan or an issue body: the bullets under a "Done when" heading or lead-in
- * line, and sentences that start "Done when". Several "Done when" points in one sentence stay one
+ * Completion lines in a plan or an issue body. A gate may ask for one specific heading. By default
+ * read both, plus lead-ins and sentences starting "Done when". Several points in one sentence stay one
  * line. "for each Done when line" mid-sentence is not one (#639). `unread` is true when a Done when
  * section has text but no item Orchid can read (a paragraph or a table): that text would be
  * required by nobody, so the self-check gate names it instead of passing with no lines. Any one such
  * section sets it, even beside sections that were read; so does a comment still open when the section ends.
  */
-export function doneWhenSection(text: string | undefined): { lines: string[]; unread: boolean } {
+export function doneWhenSection(text: string | undefined, section?: CriterionHeading): { lines: string[]; unread: boolean } {
   if (!text) return { lines: [], unread: false };
   const out: string[] = [];
   let unread = false;
   let inSection = false;
+  let headed = false;
   let found = 0;
   let content = false;
   let comment = false;
@@ -114,9 +128,10 @@ export function doneWhenSection(text: string | undefined): { lines: string[]; un
   };
   for (let line of text.replace(/```[\s\S]*?```/g, "").split(LINE_BREAK)) {
     const h = /^#{1,6}\s+(.+?)\s*:?\s*$/.exec(line);
-    if (h || DONE_WHEN_LEAD_IN.test(line)) {
+    if (h || (!section && DONE_WHEN_LEAD_IN.test(line))) {
       close();
-      inSection = !h || DONE_WHEN_HEADING.test(h[1]!.replace(/[*_]/g, "").replace(/:$/, "").trim());
+      inSection = !h || isDoneWhenHeading(h[1]!, section);
+      headed = !!h;
       found = 0;
       content = false;
       comment = false;
@@ -136,17 +151,19 @@ export function doneWhenSection(text: string | undefined): { lines: string[]; un
         out.push(b[1]!);
         found++;
       } else if (line.trim() && /^\s/.test(line) && found) out[out.length - 1] += ` ${line.trim()}`;
-      else if (line.trim() && found) close();
+      // A flush paragraph ends an informal lead-in. Under a heading it can introduce another group of checks.
+      else if (line.trim() && found && !headed) close();
       else if (line.trim()) content = true;
       if (inSection) continue;
     }
+    if (section) continue;
     for (const m of line.matchAll(/(?:^\s*(?:(?:[-*+]|\d+[.)])\s+)?|[.!?]\s+)\**Done when\**:?\**\s+([^.]+(?:\.(?=\S)[^.]*)*)\.?/gi)) out.push(m[1]!.trim());
   }
   close();
-  return { lines: [...new Set(out)], unread };
+  return { lines: [...new Set(out.filter(criterion))], unread };
 }
 
-export const doneWhenLines = (text: string | undefined): string[] => doneWhenSection(text).lines;
+export const doneWhenLines = (text: string | undefined, section?: CriterionHeading): string[] => doneWhenSection(text, section).lines;
 
 /**
  * Lowercase, punctuation gone, and `/`, `-` and dashes splitting words as spaces do (#191). Every
@@ -204,6 +221,8 @@ const covers = (line: string, entry: string) => {
   if (!a || !b) return false;
   const words = contentWords(a);
   const have = contentWords(b);
+  // Similar acceptance criteria still need their own proof. An id is never a dispensable word.
+  if (/^ac\d+$/.test(words[0] ?? "") && !have.includes(words[0]!)) return false;
   // Negation parity comes first, before any shortcut: "never deletes an unmerged branch" holds
   // "deletes an unmerged branch" word for word but claims the opposite. This may over-refuse an
   // entry that negates some other clause; copying the line as written still passes.
@@ -223,6 +242,12 @@ const key = (task: string) => `task.selfcheck:${task}`;
 export const selfcheckTag = (task: string) => `selfcheck:${task}`;
 
 export function recordSelfCheck(ledger: Ledger, taskId: string, check: SelfCheck, actor: string): SelfCheck {
+  // Keep a generated task's checks for verification after it is built. Older completed tasks stay as they were.
+  if (!storedDoneWhen(ledger, taskId).length) {
+    const task = ledger.getTask(taskId);
+    const lines = task ? generatedCriteria(ledger, task) : [];
+    if (lines.length) ledger.setSetting(fixedKey(taskId), JSON.stringify(lines));
+  }
   const full = { ...check, at: new Date().toISOString() };
   ledger.setSetting(key(taskId), JSON.stringify(full));
   ledger.logEvent("task.selfcheck", { task: taskId, commit: check.commit ?? null, doneWhen: check.doneWhen.length, failureModes: check.failureModes.length, docPromises: check.docPromises.length }, actor);
@@ -250,12 +275,31 @@ export function fixDoneWhen(ledger: Ledger, task: Task, replace: boolean): strin
   return unreadDoneWhen(ledger, task);
 }
 
-function fixedDoneWhen(ledger: Ledger, task: string): string[] {
+function storedDoneWhen(ledger: Ledger, task: string): string[] {
   try {
-    return (JSON.parse(ledger.getSetting(fixedKey(task)) ?? "[]") as string[]) ?? [];
+    const lines: unknown = JSON.parse(ledger.getSetting(fixedKey(task)) ?? "[]");
+    return Array.isArray(lines) ? lines.filter((line) => typeof line === "string" && criterion(line)) : [];
   } catch {
     return [];
   }
+}
+
+/**
+ * These corrections go straight to ready without a plan, including ones already in flight on upgrade.
+ * Use the recorded scope that admitted them, never a worker's task title or a reserved-looking id.
+ */
+function generatedCriteria(ledger: Ledger, task: Task): string[] {
+  if (!task.stream_id || task.plan_path || task.status === "done" || task.status === "dropped") return [];
+  const finding = findingEvidence(ledger, task.id);
+  if (finding?.when === "before-merge" && finding.stream === task.stream_id) {
+    return [`The failure the reviewer recorded for ${task.id} no longer reproduces with the recorded steps`];
+  }
+  return task.parent ? finishCriteria(ledger, task.id) : [];
+}
+
+export function fixedDoneWhen(ledger: Ledger, task: Task): string[] {
+  const saved = storedDoneWhen(ledger, task.id);
+  return saved.length ? saved : generatedCriteria(ledger, task);
 }
 
 /** A merge-main task's built-in "Done when" (#638): it has no plan, and Orchid can prove this line itself. */
@@ -265,7 +309,7 @@ export const SYNC_DONE_WHEN = "Main is merged in and the checks pass on the merg
 export function taskDoneWhen(ledger: Ledger, task: Task): string[] {
   const issue = task.issue ? ledger.getSetting(`github.body:${task.issue}`) : undefined;
   const own = syncMade(ledger, task.id) ? [SYNC_DONE_WHEN] : [];
-  return [...new Set([...own, ...fixedDoneWhen(ledger, task.id), ...doneWhenLines(planText(task)), ...doneWhenLines(issue ?? undefined)])];
+  return [...new Set([...own, ...fixedDoneWhen(ledger, task), ...doneWhenLines(planText(task)), ...doneWhenLines(issue ?? undefined)])];
 }
 
 /**
@@ -349,31 +393,31 @@ function syncSelfCheck(ledger: Ledger, task: Task, cwd: string, judge: SyncJudge
 export function unreadPlanDoneWhen(taskId: string, file: string, text: string): string | undefined {
   // Any unread section refuses, even beside read lines: its text would otherwise be dropped silently.
   if (!doneWhenSection(text).unread) return undefined;
-  return `The plan for ${taskId} has a Done when section Orchid read no items from (a paragraph or a table is not read). Write each item as a bullet under "## Done when" in ${file}, then run \`orchid task ready ${taskId}\` again.`;
+  return `Orchid couldn't read the completion criteria in the plan for ${taskId} (a paragraph or table is not read). Write each item as a bullet under "## Done when" in ${file}, or under "## Acceptance criteria" for the spec, then run \`orchid task ready ${taskId}\` again.`;
 }
 
 /**
- * A note, never a refusal, when the task's plan or issue has a Done when section whose text Orchid
- * could not read, even beside lines it did read. The worker who sees it at the done gate can't edit
- * the plan or the issue, so its self-check maps the lines that were read, or the plan's Scope if none;
- * `task ready` refuses the plan's case earlier (unreadPlanDoneWhen). Undefined otherwise (#650).
+ * An unreadable section stays visible even when other criteria can be mapped (#650).
+ * The worker needs the planner to correct it if no usable criteria remain.
  */
 export function unreadDoneWhen(ledger: Ledger, task: Task): string | undefined {
   const issue = task.issue ? ledger.getSetting(`github.body:${task.issue}`) : undefined;
   const where = doneWhenSection(planText(task)).unread ? `the plan ${task.plan_path}` : doneWhenSection(issue ?? undefined).unread ? `issue #${task.issue}` : undefined;
   if (!where) return undefined;
-  const instead = taskDoneWhen(ledger, task).length ? "the self-check maps only the Done when lines Orchid read" : "the self-check maps the plan's Scope instead";
-  return `Note: ${task.id}: ${where} has a Done when section Orchid read no items from, so nothing in it is required at the done gate; ${instead}.`;
+  return `Note: ${task.id}: Orchid couldn't read some completion criteria in ${where}. The self-check covers only the criteria it could read.`;
 }
 
 /** Docs whose promises a self-check must pin: guides and hubs, not decision records or the changelog. */
 export const isPromiseDoc = (file: string) => /\.md$/i.test(file) && !/^(\.orchid|\.claude|docs\/decisions|plugin)\//.test(file) && !/(^|\/)CHANGELOG\.md$/i.test(file);
 
+const NO_CRITERIA = 'no completion criteria found. Ask the orchestrator to move the task back to planned, add a testable bullet under "## Done when" and mark it ready again';
+const PROOF_PLACEHOLDER = "<test name or command that proves it>";
+
 /** What is missing from the task's self-check, as one sentence each; empty when it is complete. */
 export function selfCheckProblems(check: SelfCheck | undefined, doneWhen: string[], changedDocs: string[]): string[] {
-  if (!check) return ["no self-check is recorded"];
-  const problems: string[] = [];
-  const unmapped = doneWhen.filter((line) => !check.doneWhen.some((e) => e.proof && covers(line, e.text)));
+  const problems = doneWhen.length ? [] : [NO_CRITERIA];
+  if (!check) return ["no self-check is recorded", ...problems];
+  const unmapped = doneWhen.filter((line) => !check.doneWhen.some((e) => e.proof && e.proof !== PROOF_PLACEHOLDER && covers(line, e.text)));
   if (unmapped.length) problems.push(`these "Done when" lines have no test or command: ${unmapped.map((l) => `"${l}"`).join(", ")}`);
   if (!check.failureModes.some((e) => (e.text && e.proof) || NONE_CREDIBLE.test(e.text))) problems.push('it names no likely way the change fails with a test (for a trivial change: "none credible: <why>")');
   const unpinned = changedDocs.filter((d) => !check.docPromises.some((p) => (p.proof || NO_PROMISE_CHANGED.test(p.text)) && (p.doc === d || d.endsWith(`/${p.doc}`))));
@@ -418,7 +462,7 @@ export function selfCheckGate(ledger: Ledger, task: Task, cwd: string, base: str
 export function selfCheckTemplate(doneWhen: string[], docs: string[]): string {
   return [
     "## Done when",
-    ...(doneWhen.length ? doneWhen.map((l) => `- ${l} => <test name or command that proves it>`) : ["- <no Done when lines found; map the plan's Scope instead> => <test>"]),
+    ...(doneWhen.length ? doneWhen.map((l) => `- ${l} => ${PROOF_PLACEHOLDER}`) : [`<!-- ${NO_CRITERIA}. -->`]),
     "",
     "## Failure modes",
     "- <a likely way this change fails; as many as the change warrants> => <test that catches it>",

@@ -6,7 +6,7 @@ import { afterEach, expect, vi } from "vitest";
 import { JobQueue } from "../src/jobs/queue.js";
 import { Ledger, type Agent, type LedgerOptions } from "../src/ledger/ledger.js";
 import { Project, projectPaths } from "../src/ledger/project.js";
-import { recordSelfCheck } from "../src/ledger/selfcheck.js";
+import { fixDoneWhen, recordSelfCheck, taskDoneWhen } from "../src/ledger/selfcheck.js";
 import { sandboxSupport } from "../src/authority/sandbox.js";
 import { TEMP_PREFIX } from "./global-setup.js";
 import { hookBudget, withinBudget } from "./time-budget.js";
@@ -280,7 +280,15 @@ export class FakeSessionProbe implements SessionProbe {
 /** A complete done self-check, for tests about other gates. */
 export function selfChecked(ledger: Ledger, task: string): void {
   const mode = (n: number) => ({ text: `failure ${n}`, proof: `test ${n}` });
-  recordSelfCheck(ledger, task, { doneWhen: [], failureModes: [mode(1), mode(2), mode(3)], docPromises: [] }, "test");
+  let t = ledger.getTask(task)!;
+  if (!taskDoneWhen(ledger, t).length) {
+    const file = path.join(tempDir(), "plan.md");
+    writeFileSync(file, "## Done when\n- the project checks pass\n");
+    t = ledger.updateTask(task, { plan_path: file });
+    fixDoneWhen(ledger, t, true);
+  }
+  const doneWhen = taskDoneWhen(ledger, t).map((text) => ({ text, proof: "project checks" }));
+  recordSelfCheck(ledger, task, { doneWhen, failureModes: [mode(1), mode(2), mode(3)], docPromises: [] }, "test");
 }
 
 /** Whether this host keeps POSIX permission bits. Windows does not: a file there reads as 0o666 (0o444 read-only). */

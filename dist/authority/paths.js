@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { PROJECT_FILE_MAX, readRegularFile } from "../fs/regular-file.js";
 import path from "node:path";
-import { CONFIG_NAME, ownerDirection } from "./owner-files.js";
+import { CONFIG_NAME, ownerDirection, releaseBlock } from "./owner-files.js";
 import { projectPlaces } from "./places.js";
 import { pathKey, real, UnresolvablePath } from "./real-path.js";
 import { toLf } from "../text/lines.js";
@@ -215,12 +215,15 @@ const cannotTell = {
     disagree: (rel) => `This edit's old_string matches different text in ${rel} depending on how a lone CR in it is read, so Orchid can't tell which text the edit changes. Include more of the surrounding text so it matches the same place either way.`,
     disagreeEndings: (rel) => `This edit changes different text in ${rel} depending on whether its line endings are read as CRLF or LF, so Orchid can't tell which text the edit changes. Include the whole line, with its line break, in old_string.`,
 };
-function purposeOf(raw) {
+function ownerSections(raw) {
     // A CRLF roadmap and an LF edit of it hold the same purpose (#165).
     const text = toLf(raw);
     const a = text.indexOf(PURPOSE_START);
     const b = text.indexOf(PURPOSE_END);
-    return a >= 0 && b > a ? text.slice(a, b) : a >= 0 ? text.slice(a) : "";
+    const purpose = a >= 0 && b > a ? text.slice(a, b) : a >= 0 ? text.slice(a) : "";
+    const scope = releaseBlock(text);
+    // With broken markers only the owner can tell which part belongs to the release.
+    return JSON.stringify([purpose, scope ?? text, scope === undefined]);
 }
 function ownerKeys(text) {
     try {
@@ -280,7 +283,7 @@ export const PROTECTED = [
         partial: "config",
     },
     // The roadmaps the config names (#343): where Orchid reads the purpose and the plan from.
-    { match: () => false, files: (owner) => owner.roadmaps, why: (rel) => `The purpose section of ${rel} is the owner's (orchid purpose set); edit the rest with the Edit tool.`, partial: "purpose" },
+    { match: () => false, files: (owner) => owner.roadmaps, why: (rel) => `Only the owner changes the purpose section of ${rel} and its release scope. Edit the rest with the Edit tool.`, partial: "purpose" },
 ];
 /**
  * On Windows, a file name that is a device whatever its folder or extension (`NUL`, `con.txt`,
@@ -395,7 +398,7 @@ export const isProtectedPath = (rel, owner) => landingHit(rel, owner) !== undefi
 /**
  * Why a change to `rel` (relative to the repository) on a branch must wait for the owner before it
  * lands, or undefined. The same list as for edits, as seen from the main checkout once merged: for
- * the root orchid.config.json only its owner keys count, and for ROADMAP.md only the purpose.
+ * the root orchid.config.json only its owner keys count, and for ROADMAP.md only the purpose and release scope.
  * `before`/`after` are the file's text on the base and the branch (undefined: absent). `owner`: the
  * owner-direction files from the main checkout's config (ownerFiles, #343).
  */
@@ -417,7 +420,7 @@ export function protectedChange(rel, before, after, owner) {
         return a !== undefined && a === b ? undefined : hit.why(rel);
     }
     if (hit.partial === "purpose")
-        return purposeOf(before ?? "") === purposeOf(after ?? "") ? undefined : `The purpose section of ${rel} is the owner's.`;
+        return ownerSections(before ?? "") === ownerSections(after ?? "") ? undefined : hit.why(rel);
     return hit.why(rel);
 }
 export function guardedFile(req) {
@@ -441,7 +444,7 @@ export function guardedFile(req) {
         if (hit.partial === "config")
             return { file: real(abs), rel, checkout, kind: "config", part: (t) => ownerKeys(t ?? "{}") };
         if (hit.partial === "purpose")
-            return { file: real(abs), rel, checkout, kind: "purpose", part: (t) => purposeOf(t ?? "") };
+            return { file: real(abs), rel, checkout, kind: "purpose", part: (t) => ownerSections(t ?? "") };
         return { file: real(abs), rel, checkout, kind: "whole", part: (t) => t };
     }
     catch (e) {
@@ -496,8 +499,8 @@ function editProblemIn(req) {
         const readings = readingsOf(req.tool, req.input, current);
         if (typeof readings === "string")
             return cannotTell[readings](rel);
-        if (readings.some((r) => purposeOf(r.after) !== purposeOf(r.before)))
-            return `The purpose section of ${rel} is the owner's (orchid purpose set); leave it as it is.`;
+        if (readings.some((r) => ownerSections(r.after) !== ownerSections(r.before)))
+            return hit.why(rel);
         return undefined;
     }
     return hit.why(rel);

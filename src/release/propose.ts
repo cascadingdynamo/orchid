@@ -3,6 +3,7 @@ import type { Ledger } from "../ledger/ledger.js";
 import { workState } from "../streams/work-state.js";
 import type { Shell } from "../update/update.js";
 import type { ReleaseConfig } from "./config.js";
+import { scopeProblem } from "./scope.js";
 import { planRelease } from "./release.js";
 
 /**
@@ -48,7 +49,7 @@ export function completeMilestones(ledger: Ledger): string[] {
 }
 
 /** Ask about each newly complete milestone. Returns the questions asked. */
-export function proposeReleases(o: { ledger: Ledger; config: ReleaseConfig; root: string; shell: Shell; now?: Date }): Proposal[] {
+export function proposeReleases(o: { ledger: Ledger; config: ReleaseConfig; roadmap?: string; root: string; shell: Shell; now?: Date }): Proposal[] {
   if (!o.config.enabled || !o.config.proposeOnMilestone) return [];
   const list = proposals(o.ledger);
   const asked: Proposal[] = [];
@@ -66,6 +67,8 @@ export function proposeReleases(o: { ledger: Ledger; config: ReleaseConfig; root
       list.push({ milestone, status: "nothing", at, note: plan.reason });
       continue;
     }
+    // A completed phase may still leave a different phase's release commitments open.
+    if (scopeProblem(o, plan.tag)) continue;
     const counted = plan.commits.length;
     const q = o.ledger.askQuestion({
       agent_id: `release:${milestone}`,

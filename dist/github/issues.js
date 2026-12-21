@@ -1,7 +1,9 @@
 import { execRunner } from "../forge/cli.js";
 import { checkLane, laneFor } from "../streams/lane.js";
 import { foundBy } from "../direction/record.js";
+import { NEXT_RELEASE } from "../direction/goals.js";
 import { LINE_BREAK } from "../text/lines.js";
+import { rememberBody, statusComments, watchRunningIssues } from "./running.js";
 /** Whether a forge CLI's failure (gh, glab, tea) means the thing does not exist (HTTP 404), not that the forge can't be reached. */
 export function isNotFound(err) {
     return /\b404\b|Not Found/i.test(String(err?.stderr ?? err?.message ?? err));
@@ -284,6 +286,22 @@ export class FakeIssueSource {
     }
 }
 export const issueTaskId = (n) => `GH-${n}`;
+const milestoneSource = (issue) => `github.milestoneSource:${issue}`;
+export const usesLocalMilestone = (ledger, issue) => ledger.getSetting(milestoneSource(issue)) === "local";
+/** On older ledgers only Orchid's reserved inbox bucket is unambiguously local.
+ * Once the forge has supplied a milestone, including one named like the bucket, it wins. */
+function keepLocalMilestone(ledger, task, issue) {
+    const key = milestoneSource(issue.number);
+    const source = ledger.getSetting(key);
+    if (source === "forge")
+        return false;
+    if (source !== "local" && !ledger.getSetting(`github.created:${issue.number}`))
+        return false;
+    const local = !issue.milestone && (source === "local" || (task.status === "inbox" && task.milestone === NEXT_RELEASE));
+    if (!local || !source)
+        ledger.setSetting(key, local ? "local" : "forge");
+    return local;
+}
 /**
  * A `lane:<x>` label's lane and a `severity:<x>` label's severity. A lane no slot or pacing rule
  * knows (not built in, not in orchid.config.json's `lanes`) is no lane (#315): the task takes
@@ -311,6 +329,7 @@ function laneAndSeverity(labels, lanes) {
 export async function syncIssues(ledger, source, label, lanes = {}) {
     const result = { added: [], dropped: [], promoted: [], closed: [], wroteBack: [] };
     const issues = await source.list(label);
+    await watchRunningIssues(ledger, source, issues);
     for (const issue of issues) {
         const id = issueTaskId(issue.number);
         let task = ledger.getTask(id) ?? ledger.listTasks().find((t) => t.issue === issue.number);
@@ -332,8 +351,7 @@ export async function syncIssues(ledger, source, label, lanes = {}) {
             ledger.logEvent("task.lane_label_unknown", { issue: issue.number, label: `lane:${unknownLane}`.slice(0, 100) }, "github");
         }
         // The body and author, for the task's "Done when" lines, the close checklist and the verify step.
-        if (issue.body !== undefined && ledger.getSetting(`github.body:${issue.number}`) !== issue.body)
-            ledger.setSetting(`github.body:${issue.number}`, issue.body);
+        rememberBody(ledger, issue);
         if (issue.author && ledger.getSetting(`github.author:${issue.number}`) !== issue.author)
             ledger.setSetting(`github.author:${issue.number}`, issue.author);
         // The labels, for what kind of task it is (a bug is reproduced before it is planned).
@@ -350,19 +368,20 @@ export async function syncIssues(ledger, source, label, lanes = {}) {
                 task = ledger.updateTask(task.id, { priority });
             result.added.push(id);
         }
-        else if (issue.state === "open") {
+        else {
             const patch = {};
-            if (task.title !== issue.title)
-                patch.title = issue.title;
-            if (lane && task.lane !== lane)
-                patch.lane = lane;
-            if (severity && task.severity !== severity)
-                patch.severity = severity;
-            // GitHub wins on scope and priority: a retitle, a new milestone, or a priority:<n> label.
-            const priority = priorityLabel(issue.labels);
-            if (priority !== undefined && task.priority !== priority)
-                patch.priority = priority;
-            if (issue.milestone && task.milestone !== issue.milestone)
+            if (issue.state === "open") {
+                if (task.title !== issue.title)
+                    patch.title = issue.title;
+                if (lane && task.lane !== lane)
+                    patch.lane = lane;
+                if (severity && task.severity !== severity)
+                    patch.severity = severity;
+                const priority = priorityLabel(issue.labels);
+                if (priority !== undefined && task.priority !== priority)
+                    patch.priority = priority;
+            }
+            if (issue.milestone !== undefined && !keepLocalMilestone(ledger, task, issue) && issue.milestone !== task.milestone)
                 patch.milestone = issue.milestone;
             if (Object.keys(patch).length) {
                 task = ledger.updateTask(task.id, patch);
@@ -391,13 +410,7 @@ export async function syncIssues(ledger, source, label, lanes = {}) {
                     await source.removeLabel(issue.number, l);
             if (want && !issue.labels.includes(want))
                 await source.addLabels(issue.number, [want]);
-            const stream = task.stream_id ? ` in stream ${task.stream_id}` : "";
-            const text = {
-                running: `Orchid started work on this${stream}.`,
-                verifying: `The work${stream} is built and in review.`,
-                blocked: `Orchid paused this${stream}: it is waiting on a question.`,
-            };
-            await source.comment(issue.number, text[task.status]);
+            await source.comment(issue.number, statusComments(task)[task.status]);
             ledger.setSetting(`github.status:${task.id}`, task.status);
             result.wroteBack.push(task.id);
         }
@@ -421,7 +434,7 @@ export async function publishPromoted(ledger, source, label, taskId) {
     const labels = [label, QUEUED_LABEL, `lane:${task.lane}`, ...(task.severity !== "normal" ? [`severity:${task.severity}`] : [])];
     const issue = await source.create(task.title, `Filed in Orchid as ${task.id}${task.parent ? ` (follow-up to ${task.parent})` : ""}.`, labels);
     ledger.updateTask(task.id, { issue: issue.number });
-    markCreated(ledger, issue.number, task.id);
+    markCreated(ledger, issue, task.id);
     return issue.number;
 }
 /**
@@ -431,5 +444,7 @@ export async function publishPromoted(ledger, source, label, taskId) {
  */
 export function markCreated(ledger, issue, taskId) {
     const by = taskId && foundBy(ledger, taskId) === "owner" ? "owner" : "orchid";
-    ledger.setSetting(`github.created:${issue}`, by);
+    ledger.setSetting(`github.created:${issue.number}`, by);
+    if (taskId)
+        ledger.setSetting(milestoneSource(issue.number), issue.milestone ? "forge" : "local");
 }

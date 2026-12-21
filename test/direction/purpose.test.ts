@@ -84,7 +84,7 @@ describe("the purpose", () => {
     const view = (await orchid(repo, ["roadmap"])).out;
     expect(view).toBe(
       [
-        `Purpose: ${SENTENCE} (set by owner, ${new Date().toISOString().slice(0, 10)})`,
+        `Purpose: ${SENTENCE} (set by you, ${new Date().toISOString().slice(0, 10)})`,
         "",
         "Release goals:",
         "- M3 · 1 built, 1 landed of 3",

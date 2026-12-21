@@ -101,6 +101,13 @@ export function finishTitle(o: FinishOffer): string {
   return `Finish PR #${o.pr} of ${o.stream.id}: ${o.kinds.map((k) => FINISHABLE.get(k)).join("; ")}. Only that PR's open findings; new work goes to the inbox`;
 }
 
+/** The PR and checks Orchid admitted. A task name on its own proves nothing. */
+export function finishCriteria(ledger: Ledger, task: string): string[] {
+  const offer = ledger.listEvents({ kind: FINISH_ADMITTED, task, limit: 1 })[0]?.payload;
+  if (typeof offer?.pr !== "number" || !Array.isArray(offer.kinds)) return [];
+  return offer.kinds.flatMap((k) => FINISHABLE.has(k) ? [`For PR #${offer.pr}, ${FINISHABLE.get(k)}`] : []);
+}
+
 /**
  * Admit the finish task `orchid next` offered for `stream` (the one entry point). The offer is
  * worked out again inside the write, and must be for that stream: otherwise it throws and nothing
