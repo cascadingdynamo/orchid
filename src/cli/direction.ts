@@ -1,6 +1,7 @@
 import path from "node:path";
 import { callerOf, requireOwner, supervision } from "../authority/index.js";
 import type { Command } from "commander";
+import { decisionSource } from "../authority/applied.js";
 import { actorHeld } from "../actors/registry.js";
 import { loadConfig } from "../config.js";
 import { dropGoal, listGoals, NEXT_RELEASE, setGoal } from "../direction/goals.js";
@@ -45,7 +46,7 @@ export function registerDirectionCommands(program: Command, stream: Command, roa
     .action(() => {
       const ledger = ctx.open().ledger;
       const pur = getPurpose(ledger);
-      if (pur) return deps.out([`${pur.sentence} (set by ${pur.set_by}, ${pur.set_at.slice(0, 10)})`, ...(pur.test ? [`Test: ${pur.test}`] : [])].join("\n"));
+      if (pur) return deps.out([`${pur.sentence} ${decisionSource(pur)}`, ...(pur.test ? [`Test: ${pur.test}`] : [])].join("\n"));
       // A purpose question on its way in is the way to set it: pointing at `purpose set` would set it twice (#495).
       const asked = awaitedIntents(ledger).find((q) => q.agent_id === intentTag("purpose"));
       if (asked?.status === "answered") return deps.out(`No purpose yet: you answered #${asked.id} ("${asked.answer}"). Orchid sets it as the purpose within a minute of orchid supervise running.`);
@@ -77,7 +78,7 @@ export function registerDirectionCommands(program: Command, stream: Command, roa
       const goals = listGoals(ledger);
       const pur = getPurpose(ledger);
       const lines = goals.length
-        ? goals.flatMap((g) => [`${g.name}${g.text ? `: ${g.text}` : ""} (set by ${g.set_by}, ${g.set_at.slice(0, 10)})`, ...(g.serves_purpose ? [`  Serves the purpose: ${g.serves_purpose}`] : [])])
+        ? goals.flatMap((g) => [`${g.name}${g.text ? `: ${g.text}` : ""} ${decisionSource(g)}`, ...(g.serves_purpose ? [`  Serves the purpose: ${g.serves_purpose}`] : [])])
         : ["No release goals yet. Agent work waits in Next release until you set one: orchid goal set <milestone>."];
       const badge = precisionBadge(precision(ledger));
       deps.out([`Purpose: ${pur ? pur.sentence : "not set (orchid purpose set)"}`, ...lines, ...(badge ? [`Precision of Orchid-found work: ${badge}`] : [])].join("\n"));

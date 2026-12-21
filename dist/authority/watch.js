@@ -2,7 +2,7 @@ import { repoRelative } from "../git/worktrees.js";
 import { blobAt, commitAt, isAncestor, treeFiles } from "../git/gate-read.js";
 import { lstatSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
-import { ANSWER_USED_EVENT, isOwnerPiece, nextRound, PIECE_PREFIX, takeOwnerWrite, watching } from "./applied.js";
+import { ANSWER_USED_EVENT, isOwnerPiece, nextRound, plainSetting, takeOwnerWrite, watching } from "./applied.js";
 import { OWNER_ACTION_EVENT } from "./owner-only.js";
 import { configValue, OWNER_CONFIG_KEYS, withOwnerKeys } from "./paths.js";
 import { trustConfigOf } from "./trusted-config.js";
@@ -49,31 +49,6 @@ function readWatched(file) {
     catch (err) {
         return err.code === "ENOENT" ? undefined : null;
     }
-}
-/** An owner setting as the owner knows it, for the Idle label and the alert's first words. */
-export function plainSetting(key) {
-    const named = {
-        purpose: "your answer about the purpose",
-        "intent:purpose": "your answer about the purpose",
-        "intent:release": "your answer about the next release",
-        "intent:out-of-scope": "your answer about what is out of scope",
-        idle: "Idle",
-        "idle.hours.override": "your Resume outside working hours",
-        paused: "the pause",
-        "usage.free": "spending freely",
-        "network.hosts": "the sites agents may reach",
-    };
-    if (named[key])
-        return named[key];
-    if (key.startsWith("land.approved:"))
-        return `your yes to merging ${key.slice("land.approved:".length)}`;
-    if (key.startsWith("goal:"))
-        return `the release goal "${key.slice("goal:".length)}"`;
-    if (key.startsWith(`${PIECE_PREFIX}goal/`))
-        return `your answer about the goal "${key.slice(`${PIECE_PREFIX}goal/`.length)}"`;
-    if (key.startsWith(`${PIECE_PREFIX}task/`))
-        return `your answer about the task ${key.slice(`${PIECE_PREFIX}task/`.length)}`;
-    return "an owner setting";
 }
 const OWNED = (row) => row?.answered_by === "owner";
 const sameAnswer = (a, b) => a?.status === b?.status && a?.answer === b?.answer && a?.answered_by === b?.answered_by && a?.answered_at === b?.answered_at;
