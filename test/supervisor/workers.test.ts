@@ -87,7 +87,8 @@ describe("the worker pool (#106)", () => {
 
   it("keeps the plan path and both sets of approved outcomes in the system prompt across compaction", async () => {
     const t = setup();
-    const file = path.join(t.project.paths.dir, "plans", "T1.md");
+    // A path separator on Windows and a literal backslash elsewhere. Both need JSON quoting.
+    const file = path.join(t.project.paths.dir, "plans", "draft\\T1.md");
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, "## Done when\n- rows export as CSV\n## Acceptance criteria\n- AC1: commas are quoted\n");
     t.ledger.updateTask("T1", { plan_path: file });
@@ -97,7 +98,7 @@ describe("the worker pool (#106)", () => {
     await t.pool.start({ agent: "wa", type: "orchid:implementer", prompt: "Do T1." });
     const s = t.runner.current!;
     const prompt = s.options.systemPromptAppend;
-    expect(prompt).toContain(file);
+    expect(prompt).toContain(JSON.stringify(file));
     expect(prompt).toContain("rows export as CSV");
     expect(prompt).toContain("AC1: commas are quoted");
     expect(prompt).not.toContain("edited after ready");
@@ -107,7 +108,7 @@ describe("the worker pool (#106)", () => {
     // A verifier of the same task gets an independent brief.
     t.ledger.registerAgent({ id: "wc", role: "worker", kind: "reviewer", task_id: "T1", worktree_path: t.place("c"), status: "queued" });
     await t.pool.start({ agent: "wc", type: "orchid:verifier", prompt: "Check T1." });
-    expect(t.runner.current!.options.systemPromptAppend).not.toContain(file);
+    expect(t.runner.current!.options.systemPromptAppend).not.toContain(JSON.stringify(file));
     expect(t.runner.current!.options.systemPromptAppend).not.toContain("AC1: commas are quoted");
   });
 
