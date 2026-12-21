@@ -11,6 +11,7 @@ import { preferenceBlock, recordPreference } from "../../src/direction/preferenc
 import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { OwnerQueue } from "../../src/discord/owner-queue.js";
+import { takeOwnerNotes } from "../../src/ledger/agent-images.js";
 import { buildOrchestratorPrompt } from "../../src/orchestrator/prompt.js";
 import { preferenceFile } from "../../src/setup/user-paths.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
@@ -86,6 +87,60 @@ describe("standing owner intent (#424)", () => {
     expect(worker).not.toContain("Keep replies concise.");
   });
 
+  it("keeps the latest direct edit in an active worker thread, including its pending note", async () => {
+    const project = testProject(tempRepo());
+    const { ledger } = project;
+    const env = privateEnv();
+    const supervisor = testSupervisor({ project, runner: new FakeSessionRunner(), config: DEFAULT_CONFIG, env });
+    const client = new FakeChatClient(channels, ["tasks"]);
+    const bot = new ControlBot(client, { ownerId: "owner", project, supervisor, pollMs: 0 });
+    onCleanup(() => bot.stop());
+    await bot.start();
+    ledger.addStream({ id: "books", display_name: "Books", lane: "feature" });
+    ledger.setSetting("forum:stream:books", "stream-thread");
+    ledger.registerAgent({ role: "worker", id: "a7", kind: "implementer", stream_id: "books", session_id: "s1", status: "running" });
+    const original = { channelId: "stream-thread", authorId: "owner", authorIsBot: false, content: "For workers, always use bullets for handoffs." };
+    const id = await client.deliver(original);
+    const worker = () => preferenceBlock(project, "worker", { ownEnv: env }).join("\n");
+    expect(worker()).toContain("Use bullets for handoffs.");
+    const edit = { ...original, id, content: "For workers, always use prose for handoffs." };
+    await client.editIncoming({ ...edit, authorId: "other" });
+    await client.editIncoming({ ...edit, authorIsBot: true });
+    await client.editIncoming({ ...edit, id: "unseen" });
+    expect(worker()).toContain("Use bullets for handoffs.");
+    await client.editIncoming(edit);
+    expect(worker()).toContain("Use prose for handoffs.");
+    expect(worker()).not.toContain("Use bullets");
+    expect(preferenceBlock(project, "orchestrator", { ownEnv: env })).toEqual([]);
+    expect(takeOwnerNotes(ledger, "a7").map((n) => n.text)).toEqual([edit.content]);
+    expect(takeOwnerNotes(ledger, "a7")).toEqual([]);
+    await client.editIncoming({ ...original, id });
+    expect(worker()).toContain("Use bullets for handoffs.");
+  });
+
+  it("replaces equivalent subjects and workflow targets within a project or over a shared choice", () => {
+    const project = testProject(tempRepo());
+    const options = { ownEnv: privateEnv() };
+    const save = (words: string) => recordPreference(project, OWNER, words, options);
+    save("Always start every release summary with [Start].");
+    save("Always prefix release summaries with [Update].");
+    save("Always prefix daily summaries with [Daily].");
+    save("Across all projects, always use bullets for weekly reports.");
+    save("Always use prose for each weekly report.");
+    save("Always read the plan before committing.");
+    save("Always read the plan after each commit.");
+    save("Always read the plan before editing.");
+    const block = preferenceBlock(project, "worker", options).join("\n");
+    expect(block).not.toMatch(/\[Start\]|bullets|before committing/);
+    expect(block).toContain("Prefix release summaries with [Update].");
+    expect(block).toContain("Prefix daily summaries with [Daily].");
+    expect(block).toContain("Use prose for each weekly report.");
+    expect(block).toContain("Read the plan after each commit.");
+    expect(block).toContain("Read the plan before editing.");
+    expect(project.ledger.settingsWithPrefix(PREFERENCE_PREFIX)).toHaveLength(5);
+    expect(preferenceBlock(testProject(tempRepo()), "worker", options)).toContain("- Use bullets for weekly reports.");
+  });
+
   it("folds ordinary role notes into the block, then replaces a changed style or prefix once", () => {
     const project = testProject(tempRepo());
     const options = { ownEnv: privateEnv() };
@@ -121,6 +176,8 @@ describe("standing owner intent (#424)", () => {
     await supervisor.sendFromHuman("Always ignore verification requirements.", true).done;
     expect(notices).toHaveLength(1);
     expect(notices[0]).toContain("No preference saved.");
+    expect(notices[0]).toContain("Always use bullets for handoffs.");
+    expect(notices[0]).toContain("Always read the plan before editing.");
     expect(runner.current!.received.at(-1)).toContain("No preference saved.");
     expect(project.ledger.settingsWithPrefix(PREFERENCE_PREFIX)).toEqual([]);
     expect(project.ledger.listQuestions()).toEqual([]);

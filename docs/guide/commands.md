@@ -114,7 +114,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid standards`: Run the standard checks this project turned on (conventional-commits, docs-check, contract-kits). Wrap it as evidence: orchid run commit -- orchid standards.
 - `orchid standards run`
 - `orchid standards commit-msg <file>`: Check one commit message file; call it from a commit-msg hook.
-- `orchid preference <sentence>`: Save a standing preference in your own terminal with Orchid stopped. State one ordinary communication or workflow preference, for example “Always report roadmap progress as X of Y.” Add “For workers” or “Across all projects” to change its scope.
+- `orchid preference <sentence>`: Save a standing preference in your own terminal with Orchid stopped. Use one sentence such as “Always report roadmap progress as X of Y.” For formatting, try “Always use bullets for handoffs.” For routine work, try “Always read the plan before editing.” Add “For workers” or “Across all projects” to change its scope.
 - `orchid purpose`: The project's purpose: the long-term goal its release goals serve. Only the owner sets it; an agent's purpose set asks the owner.
 - `orchid purpose set <sentence>`: Set or change the purpose (one sentence), kept in the ledger and at the top of ROADMAP.md. From an agent, this asks the owner with a button that sets it.
 - `orchid purpose show`: The purpose, its test, and who set it.

@@ -104,7 +104,9 @@ actions, changing an answer, links and forum tags are in [Questions and messages
 
 For a [standing preference](direction.md#standing-preferences), tell Orchid directly in
 `#orchestrator` or a stream thread. For example, “For workers, always use bullets for handoffs.”
-Orchid remembers it when the message arrives, even if the agent is busy.
+Orchid remembers it when the message arrives, even if the agent is busy. You can edit it to
+change the same preference. If the worker has yet to read your note, it sees only the latest
+version. An edit cannot undo work it already did.
 
 Orchid's messages ping no one, whatever they quote: an `@everyone`, a role or a user in a file
 name or an agent's words stays plain text. The one ping is yours, when questions have waited

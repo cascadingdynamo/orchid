@@ -19,7 +19,7 @@ interface Preference {
   text: string;
 }
 
-export const PREFERENCE_HELP = 'State one ordinary communication or workflow preference, for example “Always report roadmap progress as X of Y.” Add “For workers” or “Across all projects” to change its scope.';
+export const PREFERENCE_HELP = "Use one sentence such as “Always report roadmap progress as X of Y.” For formatting, try “Always use bullets for handoffs.” For routine work, try “Always read the plan before editing.” Add “For workers” or “Across all projects” to change its scope.";
 export const preferenceSaved = (p: Preference) => `Saved for ${p.role === "all" ? "all roles" : p.role === "worker" ? "workers" : "the orchestrator"} in ${p.scope === "global" ? "all projects" : "this project"}.`;
 const RULE = "Preferences cannot change safety rules, permissions, verification requirements or protected settings.";
 const BUDGET = 2000; // Advice only. Never truncate or evict an answer.
@@ -31,23 +31,33 @@ export class PreferenceProblem extends Error {}
  * owner text in a system prompt, even if it starts with "always". The same check is made on read.
  * The topic, not the opening verb or the value, identifies an answer a later turn replaces.
  */
-const subject = (s: string) => s
-  .replace(/^(?:the|your|my|our|each|every|all) /, "")
-  .replace(/^(?:responses?|answers?|replies|reply|messages?|it)$/, "replies")
-  .replace(/^(?:status )?(?:updates?|reports?|messages?)$/, "updates")
-  .replace(/^roadmap (?:status|(?:progress )?(?:updates?|reports?))$/, "roadmap progress")
-  .replace(/^hand-?offs?$/, "handoffs");
-const SUBJECT = /^(?:(?:weekly|daily|final|project|task|release|review|milestone|roadmap|work|build|test|ci|pr|stream|issue|progress|sprint|commit|pull request)(?: #?\d+)? )?(?:roadmap|status|progress|results?|findings?|changes?|plans?|commits?|failures?|summar(?:y|ies)|notes?|reviews?|metrics?|checklists?|checks?|counts?|times?|dates?|durations?|estimates?|replies|messages?|updates|handoffs|reports?|status updates?|progress updates?)(?: #?\d+)?$/;
+const SUBJECT = /^(?:(?:weekly|daily|final|project|task|release|review|milestone|roadmap|work|build|test|ci|pr|stream|issue|progress|sprint|commit|pull request)(?: #?\d+)? )?(?:roadmap|status|progress|results?|findings?|changes?|plans?|commits?|failures?|summar(?:y|ies)|notes?|reviews?|metrics?|checklists?|checks?|counts?|times?|dates?|durations?|estimates?|repl(?:y|ies)|messages?|updates?|hand-?offs?|reports?|status updates?|progress updates?)(?: #?\d+)?$/;
 const LAYOUT = /^(?:bullets?|bullet points?|(?:numbered|bulleted|ordered|unordered) lists?|tables?|markdown(?: tables?)?|plain text|prose|paragraphs?|checklists?|one line|short sentences?|json)$/;
 const STYLE = /^(?:brief|short|concise|terse|succinct|detailed|direct|friendly|formal|informal|conversational|polite|simple|plain|clear|precise|technical|under \d+ (?:words|lines|sentences|bullets))$/;
 const LANG = /^(?:english|spanish|french|german|italian|portuguese|japanese|korean|chinese|mandarin|dutch|polish|russian|swedish|hindi|arabic|plain english|british english|american english)$/;
 const DETAIL = /^(?:a |an |the )?(?:(?:short|one-line|brief|concise|numbered) )?(?:summary|headline|next steps?|blockers?|risks?|progress|test results?|tests run|check results?|file paths?|line numbers?|issue numbers?|pr links?|links?|citations?|examples?|dates?|timestamps?|changes?|findings?|recommendations?|plan|outcome|bottom line|x of y)$/;
 
+/** Normalize only a recognized noun. Keep its qualifiers and number, e.g. milestone 2. */
+function singular(s: string): string {
+  return s.replace(/ #(\d+)/g, " $1").replace(/\b\w+(?= \d+$|$)/, (word) =>
+    /^(?:status|progress)$/.test(word) ? word : word.replace(/ies$/, "y").replace(/s$/, ""));
+}
+
+function subject(s: string): string | undefined {
+  const name = s
+    .replace(/^(?:the|your|my|our|each|every|all) /, "")
+    .replace(/^(?:responses?|answers?|replies|reply|messages?|it)$/, "reply")
+    .replace(/^(?:status )?(?:updates?|reports?|messages?)$/, "update")
+    .replace(/^roadmap (?:status|(?:progress )?(?:updates?|reports?))$/, "roadmap progress")
+    .replace(/\bhand-off/, "handoff");
+  return SUBJECT.test(name) ? singular(name) : undefined;
+}
+
 function topic(text: string): string | undefined {
   const s = text.toLowerCase();
   const format = (what: string, value: string) => {
     const target = subject(what);
-    if (!SUBJECT.test(target)) return;
+    if (!target) return;
     const v = value.replace(/^(?:a|an|the) /, "").replace(/ (?:format|tone|language)$/, "");
     if (LAYOUT.test(v)) return `layout:${target}`;
     if (LANG.test(v)) return `language:${target}`;
@@ -62,26 +72,35 @@ function topic(text: string): string | undefined {
   if (keep) return format(keep[1]!, keep[2]!);
   const role = /^(?:be|stay) (.+)$/.exec(s);
   if (role) return format("replies", role[1]!);
-  if (/^(?:speak|communicate|write|reply|respond|answer) (?:briefly|clearly|concisely|directly|plainly|politely)$/.test(s)) return "style:replies";
+  if (/^(?:speak|communicate|write|reply|respond|answer) (?:briefly|clearly|concisely|directly|plainly|politely)$/.test(s)) return "style:reply";
   const speak = /^(?:reply|respond|write|communicate|speak|answer)(?: to me)? (?:in|with) (.+)$/.exec(s);
   if (speak) return format("replies", speak[1]!);
   const use = /^(?:use |never use |do not use |avoid |no )?(.+?)(?: (?:in|for|on) (.+))?$/.exec(s);
   if (use) {
     const target = subject(use[2] ?? "replies");
-    if (SUBJECT.test(target) && /^(?:emojis?|jargon|exclamation marks?)$/.test(use[1]!)) return `${use[1]!.replace(/s$/, "")}:${target}`;
-    const key = format(target, use[1]!);
+    if (target && /^(?:emojis?|jargon|exclamation marks?)$/.test(use[1]!)) return `${use[1]!.replace(/s$/, "")}:${target}`;
+    const key = format(use[2] ?? "replies", use[1]!);
     if (key) return key;
   }
   const terse = /^(?:write |use |prefer )?(\w+) (.+)$/.exec(s);
   if (terse && STYLE.test(terse[1]!)) return format(terse[2]!, terse[1]!);
   const add = /^(?:include|mention|list|show|provide) (.+?)(?: (?:in|with|on) (.+))?$/.exec(s);
-  if (add && DETAIL.test(add[1]!) && SUBJECT.test(subject(add[2] ?? "replies"))) return `include:${subject(add[2] ?? "replies")}:${add[1]!.replace(/^(?:a|an|the) /, "")}`;
+  if (add && DETAIL.test(add[1]!)) {
+    const target = subject(add[2] ?? "replies");
+    if (target) return `include:${target}:${singular(add[1]!.replace(/^(?:a|an|the) /, "").replace(/^(?:short|one-line|brief|concise|numbered) /, ""))}`;
+  }
   const lead = /^(start|begin|prefix|end|finish)(?: (.+?))? with (.+)$/.exec(s);
   // A quoted single-word label is data. Free-form quoted instructions are not a label.
-  if (lead && (DETAIL.test(lead[3]!) || /^(?:["“']\[?[\w-]+\]?:?["”']|\[[\w-]+\])$/.test(lead[3]!)) && SUBJECT.test(subject(lead[2] ?? "replies")))
-    return `${/^(end|finish)$/.test(lead[1]!) ? "end" : "start"}:${subject(lead[2] ?? "replies")}`;
+  if (lead && (DETAIL.test(lead[3]!) || /^(?:["“']\[?[\w-]+\]?:?["”']|\[[\w-]+\])$/.test(lead[3]!))) {
+    const target = subject(lead[2] ?? "replies");
+    if (target) return `${/^(end|finish)$/.test(lead[1]!) ? "end" : "start"}:${target}`;
+  }
   const step = /^(read (?:the )?(?:plan|task|spec|roadmap)|run (?:the )?(?:tests|checks|test suite)|(?:summari[sz]e|explain|review|list) (?:the )?(?:findings|plan|changes|risks|next steps)) (before|after) (?:you )?(edit(?:ing)?|commit(?:ting)?|implement(?:ing)?|starting work|making changes|each (?:commit|task))$/.exec(s);
-  if (step) return `workflow:${step[1]!.replace(" the ", " ")}:${step[3]!.replace(/^committing$/, "commit").replace(/ing$/, "")}`;
+  if (step) {
+    const action = step[1]!.replace(" the ", " ").replace(/^summarise /, "summarize ").replace(/^run test suite$/, "run tests");
+    const target = step[3]!.replace(/^each /, "").replace(/^committing$/, "commit").replace(/ing$/, "");
+    return `workflow:${action}:${target}`;
+  }
   return undefined;
 }
 

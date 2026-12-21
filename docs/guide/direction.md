@@ -37,6 +37,8 @@ or “For workers” for just one role. Add “Across all projects” to share i
 projects on this machine. A project choice wins over a shared one. Within either scope, the
 role's own choice wins. Say “Going forward, show roadmap progress as a percentage” to replace
 the first example. The next session gets just the new format. No confirmation is needed.
+For example, “Always use prose for each weekly report” replaces “Always use bullets for weekly
+reports” while leaving daily reports alone.
 
 Use a clear cue such as “Always”, “From now on” or “I prefer”. Orchid recognizes ordinary
 formats, reply styles, report contents and simple steps such as reading a plan before editing.
