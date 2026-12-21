@@ -101,6 +101,7 @@ import { findDuplicate, findFinishedDuplicate } from "../ledger/inbox.js";
 import { listTaskPage } from "../ledger/context.js";
 import { registerUpdateCommand } from "./update.js";
 import { registerMaintenanceCommands } from "./maintain.js";
+import { groupCommands } from "./help.js";
 import { registerDirectionCommands } from "./direction.js";
 import { listGoals } from "../direction/goals.js";
 import { getPurpose, withPurposeSection } from "../direction/purpose.js";
@@ -383,9 +384,9 @@ export async function runCli(argv, deps) {
     };
     const program = new Command()
         .name("orchid")
-        .version(orchidVersion(deps.orchidRoot), "-V, --version", "print Orchid's version (and its commit, in a git checkout)")
+        .version(orchidVersion(deps.orchidRoot), "-V, --version", "show the version and checkout revision")
         .enablePositionalOptions()
-        .description("Supervisor ledger for a long-running Claude Code orchestrator.")
+        .description("Plan and supervise work with Claude Code. Try orchid setup to begin.")
         .exitOverride()
         .configureOutput({ writeOut: (s) => deps.out(s.trimEnd()), writeErr: (s) => deps.err(s.trimEnd()) });
     // Every path an agent passes, as an option or an argument, lies inside the project and its
@@ -412,6 +413,8 @@ export async function runCli(argv, deps) {
             }
         });
     }
+    // Commander lists groups in registration order.
+    registerSetupCommands(program, deps, (code) => (hookExit = code));
     program
         .command("status")
         .description("Reconcile with git and live sessions, refresh STATE.md, and print the state.")
@@ -2841,7 +2844,6 @@ export async function runCli(argv, deps) {
     registerMaintenanceCommands(program, { deps, open, json, refresh, setExit: (code) => (hookExit = code) });
     registerDirectionCommands(program, stream, roadmapCommand, { deps, open, refresh, setExit: (code) => (hookExit = code) });
     registerDocsCommands(program, deps, (code) => (hookExit = code));
-    registerSetupCommands(program, deps, (code) => (hookExit = code));
     registerReleaseCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
     registerOpsCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
     registerRegenerateCommand(stream, { deps, open, who, where: (p, task, s) => runLocation(p, deps.cwd, task, s), setExit: (code) => (hookExit = code) });
@@ -3215,6 +3217,7 @@ export async function runCli(argv, deps) {
         if (daemon.discordSkipped)
             setTimeout(() => process.exit(hookExit), 1000).unref();
     });
+    groupCommands(program);
     // `list` is question's default, so a mistyped subcommand would land there and read "too many
     // arguments for 'list'": name the mistake and the commands instead.
     const sub = argv[0] === "question" ? argv[1] : undefined;

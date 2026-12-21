@@ -35,6 +35,14 @@ describe("orchid outside a git repository", () => {
     expect(r.err).toBe("");
     expect(r.code).toBe(0);
     expect(r.out).toContain("Usage: orchid");
+    const [start, daily, project, tools] = r.out.split(/Daily use|Manage your project|Agent and development tools/);
+    expect(start).toMatch(/Start here[\s\S]*setup [\s\S]*adopt [\s\S]*supervise [\s\S]*--no-discord/);
+    expect(daily).toMatch(/status [\s\S]*question [\s\S]*plan [\s\S]*dashboard /);
+    expect(project).toContain("goal ");
+    for (const name of ["hook", "agent", "checkpoint", "prompt", "review", "ratchet", "catalog", "reuse", "warn"]) {
+      expect(tools).toMatch(new RegExp(`^  ${name} `, "m"));
+    }
+    expect(r.out.split("\n").slice(0, 22).join("\n")).toContain("List or answer questions.");
   });
 });
 
