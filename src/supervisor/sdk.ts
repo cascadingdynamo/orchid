@@ -28,7 +28,10 @@ export function sdkOptions(options: StartOptions): Options {
   // API key the supervisor removed) is really gone.
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(options.env)) if (v !== undefined) env[k] = v;
-  const sdkOptions: Options = {
+  // SDK 0.3.345+ asks us to choose. Keep sandbox settings available at launch even on
+  // Claude Code before 2.1.327. The locked 0.3.336 predates this field in Options.
+  const sdkOptions: Options & { settingsDelivery: "argv" } = {
+    settingsDelivery: "argv",
     cwd: options.cwd,
     sessionId: options.sessionId,
     systemPrompt: { type: "preset", preset: "claude_code", append: options.systemPromptAppend },

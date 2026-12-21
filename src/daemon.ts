@@ -542,6 +542,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         options = { ...options, chat: undefined };
       }
     }
+    if (!options.chat && options.projects.some(p => p.supervise !== false && !skipped.has(p.root))) {
+      log(`This window shows progress only. To answer, stop Orchid with Ctrl+C, run orchid question list, then orchid question answer <id> "<answer>". Restart with ${startCommand}.`);
+    }
     for (const [i, entry] of options.projects.entries()) {
       if (skipped.has(entry.root)) continue;
       const project = new Project(projectPaths(entry.root, { ORCHID_ROOT: entry.root }), new PidSessionProbe(), { actor: "supervisor" });

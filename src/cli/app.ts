@@ -103,6 +103,7 @@ import { findDuplicate, findFinishedDuplicate } from "../ledger/inbox.js";
 import { listTaskPage } from "../ledger/context.js";
 import { registerUpdateCommand } from "./update.js";
 import { registerMaintenanceCommands } from "./maintain.js";
+import { groupCommands } from "./help.js";
 import { registerDirectionCommands } from "./direction.js";
 import { listGoals, NEXT_RELEASE } from "../direction/goals.js";
 import { getPurpose, withPurposeSection } from "../direction/purpose.js";
@@ -161,7 +162,7 @@ export interface CliDeps {
   orchidRoot?: string;
   /** The running supervisor keeper's pid, if any (tests). */
   keeper?: () => number | undefined;
-  /** Questions for `orchid setup`; default the terminal. */
+  /** Questions for `orchid setup` and `orchid plan brief`. Defaults to the terminal. */
   ask?: Ask;
   /** Where `orchid release` publishes; default GitHub through gh for github.repo. */
   releases?: ReleasePublisher;
@@ -463,9 +464,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   const program = new Command()
     .name("orchid")
-    .version(orchidVersion(deps.orchidRoot), "-V, --version", "print Orchid's version (and its commit, in a git checkout)")
+    .version(orchidVersion(deps.orchidRoot), "-V, --version", "show the version and checkout revision")
     .enablePositionalOptions()
-    .description("Supervisor ledger for a long-running Claude Code orchestrator.")
+    .description("Plan and supervise work with Claude Code. Try orchid setup to begin.")
     .exitOverride()
     .configureOutput({ writeOut: (s) => deps.out(s.trimEnd()), writeErr: (s) => deps.err(s.trimEnd()) });
 
@@ -491,6 +492,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
     });
   }
+
+  // Commander lists groups in registration order.
+  registerSetupCommands(program, deps, (code) => (hookExit = code));
 
   program
     .command("status")
@@ -2351,7 +2355,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // init leaves the first commit to the owner (docs/decisions/2026-12-10-init-leaves-the-first-commit-to-the-owner.md): said here, once (#489),
       // and "set up" only when nothing is left (#556).
       const first = firstRunProblem(root);
-      deps.out(first ? `Orchid's settings and hooks are in place, but it can't start yet. ${first}` : "Orchid is set up. Start Claude Code in this folder; the orchestrator gets its state on startup and after every /clear.");
+      deps.out(first ? `Orchid's settings and hooks are in place, but it can't start yet. ${first}` : "Orchid is set up. Run orchid supervise --no-discord here to work through the terminal.");
       // The same intent questions setup and adopt ask, unless already open or answered: the first plan starts from the owner (#97, #495).
       const asked = askOwnerIntent(root, deps, { name: path.basename(root) });
       if (asked) deps.out(asked);
@@ -2790,7 +2794,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   registerMaintenanceCommands(program, { deps, open, json, refresh, setExit: (code) => (hookExit = code) });
   registerDirectionCommands(program, stream, roadmapCommand, { deps, open, refresh, setExit: (code) => (hookExit = code) });
   registerDocsCommands(program, deps, (code) => (hookExit = code));
-  registerSetupCommands(program, deps, (code) => (hookExit = code));
   registerReleaseCommands(program, { deps, open, openReadOnly, json, setExit: (code) => (hookExit = code) });
   registerOpsCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
   registerRegenerateCommand(stream, { deps, open, who, where: (p, task, s) => runLocation(p, deps.cwd, task, s), setExit: (code) => (hookExit = code) });
@@ -3150,6 +3153,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // A Discord login given up on may still hold the process open (src/daemon.ts): it ends as a failed start does (src/cli/main.ts).
       if (daemon.discordSkipped) setTimeout(() => process.exit(hookExit), 1000).unref();
     });
+
+  groupCommands(program);
 
   // `list` is question's default, so a mistyped subcommand would land there and read "too many
   // arguments for 'list'": name the mistake and the commands instead.

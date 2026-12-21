@@ -40,6 +40,8 @@ describe.each(SIZES)("supervise --no-discord at $cols x $rows", (size) => {
     await j.expectScreen(new RegExp(READY_TEXT.replace(/\./g, "\\.")), "the orchestrator's first words show once supervise has started", { ms: WAIT.start, inTranscript: true });
     await j.capture("started");
     expect(j.transcript()).toMatch(/\[demo\] supervising /);
+    expect(j.transcript().match(/This window shows progress only/g)).toHaveLength(1);
+    expect(j.transcript()).toMatch(/Ctrl\+C, run orchid question list, then orchid question answer/);
     expect(existsSync(path.join(project, ".orchid", "supervisor.json")), "the supervisor's lock while it runs").toBe(true);
 
     const exit = await j.stop();

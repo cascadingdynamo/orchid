@@ -7,6 +7,9 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 [Agents act through the daemon](authority.md#agents-act-through-the-daemon).
 
 <!-- orchid:generated commands -->
+- `orchid setup`: Set Orchid up for this project in a few answers: prerequisites, a preset, the Claude Code plugin, and Discord if you want it.
+- `orchid adopt`: Bring Orchid to a project that already exists: read it, and draft a roadmap, doc areas, a release preset and a warn-mode config in .orchid/adopt/ for you to review. --apply copies them into place.
+- `orchid doctor`: Check everything Orchid needs on this machine and in this project, with how to fix each problem.
 - `orchid status`: Reconcile with git and live sessions, refresh STATE.md, and print the state.
 - `orchid reconcile`: Compare the ledger with git worktrees and live sessions, and fix agent statuses.
 - `orchid agent`: Register and update agents.
@@ -122,6 +125,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid goal list`: The release goals, who set each, and Orchid's precision (how much of what it found itself was worth fixing).
 - `orchid goal drop <name>`: Owner only: drop a release goal. New work for it waits in Next release.
 - `orchid plan`: The first plan, drafted from the owner's intent as pieces (goals, then the tasks under each), each accepted, changed or dropped by the owner; a goal's Accept takes the tasks its question lists.
+- `orchid plan brief <file>`: Review answers to the open setup questions from one text file. Use your own terminal with Orchid stopped.
 - `orchid plan show`: Each drafted goal with its tasks under it, and where each stands: draft, asked, accepted or dropped.
 - `orchid plan draft-answer <kind> <text>`: Draft the answer to an open setup question (purpose, release or out-of-scope) from what the owner already said. The owner takes it in one press, or answers their own way.
 - `orchid plan propose-goal <name>`: Draft a release goal for the owner to accept, change or drop. It becomes a goal only when they accept it.
@@ -134,9 +138,6 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid docs verify <files>`: Mark docs as checked against their code today (<!-- orchid:verified YYYY-MM-DD -->). Commit them.
 - `orchid docs size`: Lines, growth on this branch, the largest doc and staleness. Informational.
 - `orchid docs walk`: How many reads a fresh agent needs from CLAUDE.md (else README.md) to each doc-map area, following links and backticked paths. Informational.
-- `orchid setup`: Set Orchid up for this project in a few answers: prerequisites, a preset, the Claude Code plugin, and Discord if you want it.
-- `orchid adopt`: Bring Orchid to a project that already exists: read it, and draft a roadmap, doc areas, a release preset and a warn-mode config in .orchid/adopt/ for you to review. --apply copies them into place.
-- `orchid doctor`: Check everything Orchid needs on this machine and in this project, with how to fix each problem.
 - `orchid release`: Versions from Conventional Commits: preview, consistency check, and cutting a release.
 - `orchid release cut`: Release: compute the version, run the checks, write the version files and changelog, tag, push and publish the GitHub release. Where main is protected, the version commit lands through a release PR and is tagged once it merges.
 - `orchid release next`: The version this branch would release, and its notes. Changes nothing.

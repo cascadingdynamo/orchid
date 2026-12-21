@@ -10,12 +10,12 @@ import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { roadmapNotices } from "./roadmap.js";
 import { landsLocally } from "../streams/merge.js";
 import { HOURS, idleLiftText, idleState, idleStatus, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
-import { listGoals } from "../direction/goals.js";
+import { goalKey, listGoals } from "../direction/goals.js";
 import { awaitedIntents, getIntent, intentTag, openSections, type IntentKind } from "../direction/intent.js";
 import { ownerAnswered, supervision } from "../authority/index.js";
 import { isBugReport } from "../streams/lane.js";
 import { listPieces } from "../direction/plan-pieces.js";
-import { firstPlanOpen, fixLaneAdvice } from "./fix-lane.js";
+import { firstPlanOpen, firstPlanTasks, fixLaneAdvice } from "./fix-lane.js";
 import { getPurpose } from "../direction/purpose.js";
 import type { Agent, Ledger } from "../ledger/ledger.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
@@ -403,11 +403,37 @@ export function firstPlanSection(ledger: Ledger, cmd: string, openSections: numb
   const goals = listGoals(ledger);
   const pieces = listPieces(ledger);
   const open = pieces.filter((p) => p.status === "draft" || p.status === "asked");
-  if (goals.length && !open.length) return [];
   const release = getIntent(ledger, "release");
+  const out = getIntent(ledger, "out-of-scope");
+  if (goals.length && !open.length) {
+    // After a terminal approval the next session may have only the short task titles (#495).
+    // Keep the original examples with the accepted wording, never a drafter's Why.
+    if (!release) return [];
+    const planning = firstPlanTasks(ledger, pieces).flatMap(p => {
+      if (p.status !== "accepted" || !p.task || !p.goal) return [];
+      const task = ledger.getTask(p.task);
+      return task?.status === "planned" && task.milestone === p.goal ? [task] : [];
+    });
+    const quote = (text: string) => text.split(LINE_BREAK).map(line => `> ${line}`);
+    const scope = goals.flatMap(goal => {
+      const tasks = planning.filter(t => t.milestone && goalKey(t.milestone) === goalKey(goal.name));
+      if (!tasks.length) return [];
+      return [
+        ...quote(`Goal ${goal.name}${goal.text ? `: ${goal.text}` : ""}`),
+        ...tasks.flatMap(t => quote(`- ${t.id}: ${t.title}`)),
+      ];
+    });
+    if (!scope.length) return [];
+    return [
+      "## Owner's original brief for planning", "",
+      "Keep applicable examples and exact outputs in these tasks' completion criteria. The accepted scope and later owner changes take precedence. The brief authorizes no extra work.",
+      `Release (answer #${release.question}):`, ...quote(release.text),
+      ...(out ? [`Out of scope (answer #${out.question}):`, ...quote(out.text)] : []),
+      "Current goals and tasks to plan:", ...scope,
+    ];
+  }
   const bugReport = !!release && isBugReport(release.text);
   const purpose = getPurpose(ledger);
-  const out = getIntent(ledger, "out-of-scope");
   // Open, or answered and not applied yet: both are still coming (#211).
   const awaited = awaitedIntents(ledger);
   const lines = ["## The first plan", ""];
