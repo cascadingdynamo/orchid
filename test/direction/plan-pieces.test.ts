@@ -503,13 +503,22 @@ describe("the plan, piece by piece (#97)", () => {
       proposeGoal(ledger, { name }, "orchestrator");
       proposeTask(ledger, { task, title: "One command", goal: name, why: "Maybe Hello there!" }, "orchestrator");
       askPieces(ledger);
-      answer(ledger, goalPieceId(name), "Accept");
+      if (task === "T1") {
+        answer(ledger, goalPieceId(name), "Change");
+        applyPieces(ledger, paths, OWNER, "approvals");
+        answer(ledger, goalPieceId(name), "Greeting: Print Bonjour! instead.");
+        applyPieces(ledger, paths, OWNER, "approvals");
+        askPieces(ledger);
+        answer(ledger, taskPieceId(task), "Accept");
+      } else answer(ledger, goalPieceId(name), "Accept");
       applyPieces(ledger, paths, OWNER, "approvals");
     };
     accept("Greeting", "T1");
     accept("Later", "T2");
     const text = firstPlanSection(ledger, "orchid", 0).join("\n");
-    expect(text).toContain("T1");
+    expect(text).toContain("T1: One command");
+    expect(text).toContain("Greeting: Print Bonjour! instead.");
+    expect(text).toContain("take precedence");
     expect(text).toContain(`#${release.id}`);
     expect(text).toContain("> Greet the user.\n> With no name print Hello, world!");
     expect(text).not.toMatch(/T2|propose-goal|propose-task|Hello there!/);

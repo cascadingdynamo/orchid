@@ -29,8 +29,9 @@ In a live terminal journey (#495), a restart after task approval left the orches
 with a short title. It replaced the requested `Hello, world!` with `Hello there!` before
 marking the task ready. Keep the owner's release answer and exclusions in the fresh
 prompt for accepted first-plan tasks still being planned under their original goal.
-Quote the answers once across those tasks. The agent's reason for a proposal carries
-no owner authority. Later owner decisions take precedence. At ready the task's own
+Quote the answers once alongside the current goal wording and task titles. The agent's
+reason for a proposal carries no owner authority. The accepted work and later owner
+decisions take precedence. At ready the task's own
 completion criteria take over.
 
 The same journey on a fresh install printed an SDK deprecation warning on startup.

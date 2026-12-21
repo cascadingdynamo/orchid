@@ -9,7 +9,7 @@ import { roadmapRefs } from "../ledger/context.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
 import { landsLocally } from "../streams/merge.js";
 import { HOURS, idleLiftText, idleState, idleStatus, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
-import { getGoal, listGoals } from "../direction/goals.js";
+import { goalKey, listGoals } from "../direction/goals.js";
 import { awaitedIntents, getIntent, intentTag, openSections, type IntentKind } from "../direction/intent.js";
 import { ownerAnswered, supervision } from "../authority/index.js";
 import { isBugReport } from "../streams/lane.js";
@@ -402,20 +402,29 @@ export function firstPlanSection(ledger: Ledger, cmd: string, openSections: numb
   const out = getIntent(ledger, "out-of-scope");
   if (goals.length && !open.length) {
     // After a terminal approval the next session may have only the short task titles (#495).
-    // Keep the original examples for planning, without reopening pieces or treating a drafter's Why as owner text.
+    // Keep the original examples with the accepted wording, never a drafter's Why.
     if (!release) return [];
     const planning = firstPlanTasks(ledger, pieces).flatMap(p => {
-      if (p.status !== "accepted" || !p.task || !p.goal || !getGoal(ledger, p.goal)) return [];
+      if (p.status !== "accepted" || !p.task || !p.goal) return [];
       const task = ledger.getTask(p.task);
-      return task?.status === "planned" && task.milestone === p.goal ? [p.task] : [];
+      return task?.status === "planned" && task.milestone === p.goal ? [task] : [];
     });
-    if (!planning.length) return [];
     const quote = (text: string) => text.split(LINE_BREAK).map(line => `> ${line}`);
+    const scope = goals.flatMap(goal => {
+      const tasks = planning.filter(t => t.milestone && goalKey(t.milestone) === goalKey(goal.name));
+      if (!tasks.length) return [];
+      return [
+        ...quote(`Goal ${goal.name}${goal.text ? `: ${goal.text}` : ""}`),
+        ...tasks.flatMap(t => quote(`- ${t.id}: ${t.title}`)),
+      ];
+    });
+    if (!scope.length) return [];
     return [
-      `## Owner's original brief for planning ${planning.join(", ")}`, "",
-      "Keep the applicable examples and exact outputs in each task's completion criteria. Stay within the accepted work and follow later owner changes.",
+      "## Owner's original brief for planning", "",
+      "Keep applicable examples and exact outputs in these tasks' completion criteria. The accepted scope and later owner changes take precedence. The brief authorizes no extra work.",
       `Release (answer #${release.question}):`, ...quote(release.text),
       ...(out ? [`Out of scope (answer #${out.question}):`, ...quote(out.text)] : []),
+      "Current goals and tasks to plan:", ...scope,
     ];
   }
   const bugReport = !!release && isBugReport(release.text);
