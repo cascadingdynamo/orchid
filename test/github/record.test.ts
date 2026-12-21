@@ -261,6 +261,26 @@ describe("GitHub as the record", () => {
     expect(ledger.listEvents().some((e) => e.kind === "task.edited_on_github")).toBe(true);
   });
 
+  it("keeps a milestone removal across full syncs, even with a matching roadmap phase (#422)", async () => {
+    const { ledger, config, gh } = setup();
+    seed(ledger);
+    const sync = () => syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
+    await sync();
+    const issue = gh.issues.get(ledger.getTask("T1")!.issue!)!;
+    expect(issue.milestone).toBe("Phase 1: Parser");
+    issue.milestone = null;
+    await sync();
+    await sync();
+    expect(ledger.getTask("T1")!.milestone).toBeNull();
+    issue.milestone = "Phase 2: Web";
+    await sync();
+    expect(ledger.getTask("T1")!.milestone).toBe("Phase 2: Web");
+    issue.state = "closed";
+    issue.milestone = null;
+    await sync();
+    expect(ledger.getTask("T1")!.milestone).toBeNull();
+  });
+
   it("comments on and reopens the issue of a bug that comes back", async () => {
     const { ledger, config, gh } = setup();
     const cfg = { ...config, bugs: { ...config.bugs, rootCauseAt: 1 } };
@@ -299,6 +319,7 @@ describe("GitHub as the record", () => {
     const again = await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
     expect(again.milestones).toEqual(["Phase 2: Web"]);
     expect(again.epics).toEqual(["Phase 2: Web"]);
+    expect(ledger.getTask("I1")!.milestone).toBe("Next release");
   });
 
   it("mirrors tasks onto the Projects board", async () => {
