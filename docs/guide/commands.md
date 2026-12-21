@@ -27,7 +27,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid task show <id>`: A task: status, stream, plan, risk, its effective gate mode, its last runs and reviews, and a finding's evidence (with the class round from pre-merge review round 3).
 - `orchid task list`: List tasks a page at a time, oldest first: the unfinished ones, or with --all every task ever. The prompt and STATE.md list only a bounded selection.
 - `orchid task review <id>`: Record a review of the task's head commit (the orchid:reviewer subagent runs this). A strict task needs a clean adversarial one to be done; gaming flagged by a review counts as a failed attempt.
-- `orchid task selfcheck <id>`: Record proof for each Done when and Acceptance criteria line, likely failure modes and the promises in changed docs.
+- `orchid task selfcheck <id>`: Record the done self-check: each Done when line and acceptance criterion with the test that proves it, the likely ways the change fails, in proportion to it, with their tests, and each changed doc's promises with theirs.
 - `orchid task repro <id>`: The verifier's proof that an issue's problem exists (needed before the task is ready), or that it could not reproduce it. A bug or security fix with no issue takes a proof too: in Maintenance its fix starts only once reproduced.
 - `orchid task checklist <id>`: List the issue points, the plan's completion criteria and the proof a verifier re-runs after landing.
 - `orchid task verify <id>`: Record the verifier's check of landed work on the default branch: the proof it re-ran and each checklist point. The issue closes only when every point is checked.

@@ -75,7 +75,7 @@ export function registerHonestyCommands(program: Command, task: Command, ctx: Ct
 
   task
     .command("selfcheck <id>")
-    .description("Record proof for each Done when and Acceptance criteria line, likely failure modes and the promises in changed docs.")
+    .description("Record the done self-check: each Done when line and acceptance criterion with the test that proves it, the likely ways the change fails, in proportion to it, with their tests, and each changed doc's promises with theirs.")
     .option("--file <path>", "the self-check, as markdown (see --template); - reads it from stdin, so nothing is left in the worktree")
     .option("--template", "print a self-check to fill in, with the task's completion criteria and changed docs")
     .action(async (id: string, opts: { file?: string; template?: boolean }) => {
