@@ -143,6 +143,10 @@ describe("draft plans for roadmap tasks", () => {
     expect(roadmapGaps(plan, [{ roadmap_ref: "Task 1:", title: "Seam" }], "^Task \\d+:")).toEqual(["Task 2: Helpers"]);
   });
 
+  it("keeps Done when and Acceptance criteria with the task that owns them", () => {
+    expect(roadmapGaps("## Phase\n### Parser\n#### Done when\n- read files\n### Writer\n#### Acceptance criteria\n- save files", [])).toEqual(["Parser", "Writer"]);
+  });
+
   it("lists the roadmap sections without a task in every orchestrator prompt until they are added", async () => {
     const repo = await repoWith("warn");
     let prompt = (await orchid(repo, ["prompt"])).out;
