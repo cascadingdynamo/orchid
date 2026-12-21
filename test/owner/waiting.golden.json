@@ -80,7 +80,7 @@
         "from": "API",
         "minutes": 45,
         "command": "orchid stream merge api",
-        "commandTitle": "Merge this stream into the main branch."
+        "commandTitle": "Merge this stream into the default branch."
       },
       {
         "key": "merge:web",
@@ -90,7 +90,7 @@
         "from": "Web",
         "minutes": 35,
         "command": "orchid stream merge web",
-        "commandTitle": "Merge this stream into the main branch."
+        "commandTitle": "Merge this stream into the default branch."
       }
     ]
   },

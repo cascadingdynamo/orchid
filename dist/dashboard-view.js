@@ -37,7 +37,7 @@ export function healthBadges(h) {
         if (!Number.isFinite(spent))
             out.push({ text: "API spend unreadable", tone: "crit", title: "Orchid paused because it cannot count API spending this month." });
         else if (!budget)
-            out.push({ text: "API budget not set", tone: "warn", title: "API use has no spending limit: nothing pauses Orchid before a large bill" });
+            out.push({ text: "API budget not set", tone: "warn", title: "This project has no individual limit on API spending." });
         else
             out.push({ text: `API $${spent.toFixed(2)} of $${budget % 1 ? budget.toFixed(2) : budget}`, tone: spent >= budget ? "crit" : spent >= budget * h.softLimit ? "warn" : "plain", title: "Spent this month" });
     }
@@ -67,7 +67,7 @@ export function waitingRows(src, now, entries = waitingOnOwner({ ledger: src.led
             case "approval":
                 return [{ ...row, kind: "question", command: questionCommand(ledger.withRevision(e.question)), commandTitle: "Review the question and all your choices with orchid question list before answering." }];
             case "merge":
-                return [{ ...row, kind: "question", command: `orchid stream merge ${e.stream.id}`, commandTitle: "Merge this stream into the main branch." }];
+                return [{ ...row, kind: "question", command: `orchid stream merge ${e.stream.id}`, commandTitle: "Merge this stream into the default branch." }];
             case "blocked":
                 // A stream id is a slug (ledger.addStream); a task id is printed only when every shell takes it as it is.
                 return [{ ...row, kind: "blocked", command: plainWord(e.task.id) ? `orchid task show ${e.task.id}` : "orchid task list", commandTitle: "Inspect the blocked task in your terminal." }];

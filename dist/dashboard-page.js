@@ -71,7 +71,7 @@ const STATE_TEXT = {
     paused: { text: "Paused", label: "Paused: resume" },
 };
 const DISABLED_TITLE = {
-    "needs-link": "Open the dashboard from Orchid dashboard in your app menu to change this",
+    "needs-link": "Run orchid dashboard --open on this computer to change this",
     "read-only": "Change this on the computer Orchid runs on",
 };
 /**
@@ -110,7 +110,9 @@ function projectHtml(p, i, canStop, access) {
 /** The whole page. It carries no secret: actions are allowed by the session cookie (src/dashboard.ts). */
 export function renderPage(view, opts) {
     const canStop = opts.access === "act" && opts.canStop;
-    const hint = opts.access === "needs-link" ? `<span class="ro">${READ_ONLY_HINT}</span>` : "";
+    const watching = view.projects.every((p) => !p.control);
+    const hint = watching ? '<span class="ro">Watching only. This run does not start agents.</span>'
+        : opts.access === "needs-link" ? `<span class="ro">${READ_ONLY_HINT}</span>` : "";
     const foot = `<footer class="foot">${hint}${view.queue !== null ? `<span data-region="queue">${escape(view.queue)}</span>` : ""}<a href="/api/status">Raw status (JSON)</a><span class="upd" id="upd" aria-live="off">Updated 0 s ago</span>${opts.signOut ? SIGN_OUT : ""}</footer>`;
     const confirm = canStop
         ? '<dialog id="confirm" aria-labelledby="confirm-h"><p><strong id="confirm-h">Stop Orchid?</strong> Running agents stop, their work is saved, and Orchid exits. Start it again with <code>orchid supervise</code>.</p><div class="row"><button class="btn" type="button" value="cancel" autofocus>Cancel</button><button class="btn stop" type="button" value="stop">Stop</button></div></dialog>'
@@ -124,7 +126,7 @@ export function renderPage(view, opts) {
 /** Signed in with the access key from another device: end that session here (src/dashboard.ts /logout). */
 const SIGN_OUT = '<form class="out" method="post" action="/logout"><button class="btn" type="submit">Sign out</button></form>';
 /** The line a read-only page opened on this machine shows: how to get the button working. */
-const READ_ONLY_HINT = "Read-only: open the dashboard from Orchid dashboard in your app menu, or run <code>orchid dashboard --open</code>.";
+const READ_ONLY_HINT = "Read-only. Sign in with <code>orchid dashboard --open</code> on this computer.";
 /** The page's colours, light and dark: the login page (src/dashboard-login.ts) uses the same. */
 export const PALETTE_CSS = `:root{color-scheme:light dark;--bg:#faf9fc;--ink:#292039;--mut:#6b5f7a;--surf:#f5eafc;--line:#e2d6f2;--acc:#8060b7;--accInk:#fff;--ok:#1f7a4d;--okbg:#e3f4ea;--crit:#a3122a;--critbg:#fde4e7;--warn:#8a5a00;--warnbg:#fbefd5;--track:#e2d6f2;--okL:#1f9d5c;--idleL:#d99a0b;--focus:#8060b7}
 @media (prefers-color-scheme:dark){:root{--bg:#292039;--ink:#F5F1FA;--mut:#C0B5D0;--surf:#35294a;--line:#46365f;--acc:#a78bd4;--accInk:#1d1629;--ok:#8fe0b4;--okbg:#1f3a2d;--crit:#ffb3be;--critbg:#4a1621;--warn:#f3cf7a;--warnbg:#43341a;--track:#4b3b66;--okL:#4fd18b;--idleL:#f3c04a;--focus:#a78bd4}}`;

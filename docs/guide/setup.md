@@ -31,6 +31,8 @@ Gitea or Forgejo, doctor warns until orchid.config.json names the forge (`forge.
 where main really is only from a forge the config names ([Who may do what](authority.md#where-main-really-is)).
 On GitHub, doctor warns when the login Orchid uses is an admin of the repository, and recommends
 a fine-grained token for that one repository ([A narrow GitHub token](github.md#a-narrow-github-token)).
+Doctor and setup show whether the [dashboard](dashboard.md) is running and what setting is
+saved. Use `orchid dashboard` to check it again after starting Orchid.
 Doctor and setup also recommend `pools.test` from the machine's CPU threads and memory, with the reason
 ("8 CPU threads, 16 GB: 3 test slots"); it is a heuristic ([Tests and memory](quality.md#tests-and-memory)).
 Doctor reads the shell Claude Code gives agents (its newest shell snapshot) and warns when your

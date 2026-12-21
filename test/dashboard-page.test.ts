@@ -122,6 +122,10 @@ describe("dashboard page", () => {
     expect(renderPage(view(), { access: "act", canStop: false })).not.toContain("Stop Orchid…");
     const watch = renderPage(view(project({ control: null })), { access: "act", canStop: true });
     expect(watch).not.toContain('class="sb"');
+    expect(watch).toContain("Watching only.");
+    const local = renderPage(view(project({ control: null })), { access: "needs-link", canStop: true });
+    expect(local).toContain("Watching only.");
+    expect(local).not.toMatch(/app menu|--open/);
   });
 
   it("serves the regions the page swaps in on each update", () => {
@@ -139,14 +143,15 @@ describe("dashboard page", () => {
     expect(waitedFor(60 * 50)).toBe("waiting 2 days");
   });
 
-  it("read-only pages disable the button; one opened here says to open it from the app menu", () => {
+  it("read-only pages disable the button and suggest the terminal only on the computer running Orchid", () => {
     const local = renderPage(view(), { access: "needs-link", canStop: true });
     expect(local).toContain('data-state="active" disabled');
     expect(local).not.toContain("Stop Orchid…");
-    expect(local).toContain("Read-only: open the dashboard from Orchid dashboard in your app menu, or run <code>orchid dashboard --open</code>.");
+    expect(local).toContain("Read-only. Sign in with <code>orchid dashboard --open</code> on this computer.");
+    expect(local).not.toContain("app menu");
     const remote = renderPage(view(), { access: "read-only", canStop: true });
     expect(remote).toContain('data-state="active" disabled');
-    expect(remote).not.toContain("Read-only: open the dashboard");
+    expect(remote).not.toMatch(/app menu|--open/);
   });
 
   it("escapes quotes so no text breaks out of an attribute or into markup", () => {

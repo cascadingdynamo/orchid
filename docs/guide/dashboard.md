@@ -4,11 +4,23 @@
 
 ## Turning it on and off
 
-The dashboard is off unless you turn it on. `orchid dashboard on` turns it on for this computer
-only, at `http://127.0.0.1:7420`; `orchid dashboard off` turns it off. A running Orchid follows the
-change within a few seconds: off closes the page and every open tab's connection, and while it is
-off nothing is built or served. `orchid dashboard` on its own says who can see it, and so do
-`orchid doctor` and `orchid setup`.
+Run `orchid dashboard` to see whether the page is running, its address, who can see it and
+what setting is saved. `orchid doctor` and `orchid setup` report the same information.
+
+1. Run `orchid dashboard on` to save your preference. The first time, it defaults to this
+   computer only at `http://127.0.0.1:7420`. The command itself does not start Orchid.
+2. If Orchid is stopped, start it with `orchid supervise` or `orchid supervise --no-discord`.
+   A running Orchid follows the saved setting within a few seconds.
+3. Run `orchid dashboard --open` on the same computer to open the page signed in.
+   Use `orchid dashboard off` to close the page and disconnect open tabs.
+
+To try the page without starting agents or Discord, run
+`orchid supervise --no-discord --watch-only --dashboard 7421`. Check it with
+`orchid dashboard` in a second terminal. **Watching only** has no state button.
+The `--dashboard` flag overrides your saved setting for this run, so `orchid dashboard off`
+will take effect on the next normal start. Stop this run with Ctrl+C.
+
+You can change the saved setting at any time.
 
 - `orchid dashboard on --port 7500` serves it on another port.
 - `orchid dashboard on --network` shares it with other devices on your network
@@ -56,8 +68,10 @@ folder, and `orchid doctor` says why: a record it does not trust, or a stale one
 that is no longer running. No agent of the running Orchid can write its record or its folder; the
 folder of another Orchid with its own `XDG_CONFIG_HOME` is not covered by this one's sandbox.
 
-`orchid supervise --dashboard 7420` still works: it serves the page on `127.0.0.1:7420` for that
-run, with `--dashboard-host` for proxy names, and ignores the setting.
+Once the page starts, Orchid records its port and sharing options in `dashboard-running`
+beside `running-dir`. It removes that record when the page closes. The same checks keep a
+record left by a crashed process from showing a live dashboard. The record contains no
+sign-in link or access key.
 
 ## What it shows
 
@@ -74,7 +88,7 @@ remains and what work is underway.
     you set. **Pacing off** and the temporary **Spending freely** switch still stop new
     work at your cutoff ([Usage pacing](operations.md#usage-pacing)).
   - With API billing enabled and in use, you see this month's spend against your budget.
-    An amber **API budget not set** means there is no spending limit
+    An amber **API budget not set** means this project has no individual spending limit
     ([Claude login and billing](setup.md#claude-login-and-billing)). Orchid checks your
     login every five minutes.
   - If you enable the top model tier, a badge names the model, for example **Fable on**.
@@ -118,8 +132,8 @@ nothing new, as `/orchid idle` does ([Idle](actors.md#idle)); "Active" ends it, 
 then stops agents, saves their work and exits, as Ctrl+C does. Start it again with
 `orchid supervise`.
 
-If an action does not go through, a short notice under the button says why, for example "Your
-session ended. Open the dashboard again from the app menu.", or to reload the page.
+If an action does not go through, a short notice under the button says why. When your session
+ends, run `orchid dashboard --open` again.
 
 ## Opening it
 
@@ -128,8 +142,6 @@ and a plain request cannot act. The state button works only in a browser holding
 cookie a one-time link sets, and that link is never printed: `orchid supervise` often runs as a
 service whose output goes to the system journal, and agents can read the journal.
 
-- **Orchid dashboard** in your app menu opens the page in your browser, signed in. It runs
-  `orchid dashboard --open`, which you can also run yourself.
 - `orchid dashboard --open` reads the link from `~/.config/orchid/dashboard-link`; when there is
   no live link it asks the running dashboard for a new one, then opens your browser. It prints
   nothing secret, and it refuses to run for an agent. The link never goes on a command line,
@@ -151,20 +163,22 @@ service whose output goes to the system journal, and agents can read the journal
   ([On native Windows](authority.md#on-native-windows)).
 - A link works once, within 10 minutes; Orchid swaps the code for a cookie (HttpOnly,
   SameSite=Strict) and takes you to the page without the code in the address. The session lasts
-  12 hours at most and ends after 2 hours without use, or when Orchid restarts; then open the
-  dashboard again from the app menu.
-- `orchid dashboard --link` writes a new link to the file. It is owner-only: while Orchid runs
-  agents it asks you in Discord first, as every owner-only terminal command does.
+  12 hours at most and ends after 2 hours without use or when Orchid restarts. Run
+  `orchid dashboard --open` again to sign back in.
+- To replace an unused link, run `orchid dashboard --link` from the project folder. It asks
+  the running dashboard to write a new private link and leaves it ready for `--open`. This
+  owner action needs confirmation in Discord while agents run here. With agents running
+  without Discord, use `orchid dashboard --open` to sign in directly.
 
-`orchid setup` adds the app-menu entry on Linux
-(`~/.local/share/applications/orchid-dashboard.desktop`, with the Orchid icon); add it again any
-time with `orchid dashboard --install-launcher`. It runs Orchid with the full paths of node and
+On Linux, completing `orchid setup` adds **Orchid dashboard** to your app menu
+(`~/.local/share/applications/orchid-dashboard.desktop`, with the Orchid icon). You can also
+install it with `orchid dashboard --install-launcher`. It runs `orchid dashboard --open` with the full paths of Node and
 Orchid, since an app menu often lacks your terminal's PATH. Agents cannot write the app-menu folder
 (`~/.local/share/applications`, or `$XDG_DATA_HOME/applications`), so none can change what the entry
 runs. On macOS and Windows there is no app-menu entry yet: run `orchid dashboard --open`.
 
-Without a session the page is read-only: the button is disabled and the footer says to open the
-dashboard from the app menu.
+Without a session the page is read-only. If the state button is available, the footer on
+this computer explains how to sign in.
 
 Browsers scope cookies by host name, not by port: any other page on `127.0.0.1` (a dev server an
 agent started on `127.0.0.1:3000`, say) receives the dashboard's cookie when you open that page in

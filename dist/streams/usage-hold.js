@@ -56,7 +56,7 @@ function sentence(b, usage, lane, cmd, plain) {
             return `Held by usage.mode "pace": ${reading(h)}, ahead of an even pace, so ${effect(b, lane)}. To use more before the reset, run ${FREE} or ${MODE_OFF}.`;
         case "soft": {
             if (plain)
-                return `Orchid slows to fixes at ${pct(usage.softLimit ?? 0.75)}. ${reading(h)}. Check your limits with ${cmd} usage.`;
+                return `At ${pct(usage.softLimit ?? 0.75)} usage, Orchid starts only fixes. ${reading(h)}. Check your limits with ${cmd} usage.`;
             const setting = usage.softLimit !== undefined ? `usage.softLimit ${num(usage.softLimit)}` : `usage.mode "fixed" (it slows streams at 75% when usage.softLimit is not set)`;
             return `Held by ${setting}: ${reading(h)}, so ${effect(b, lane)}. Raise usage.softLimit, or ${MODE_OFF}${mode === "pace" ? `, or run ${FREE}` : ""}.`;
         }
