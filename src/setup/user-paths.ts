@@ -21,6 +21,11 @@ export function envDir(value: string | undefined): string | undefined {
   return value && path.isAbsolute(value) ? value : undefined;
 }
 
+/** Claude Code keeps user settings, plugins, skills and session files together. */
+export function claudeConfigDir(env: NodeJS.ProcessEnv = process.env, home = env.HOME || env.USERPROFILE || os.homedir()): string {
+  return env.CLAUDE_CONFIG_DIR ? path.resolve(env.CLAUDE_CONFIG_DIR) : path.join(home, ".claude");
+}
+
 /** Orchid's private user folder, outside every repository: ~/.config/orchid ($XDG_CONFIG_HOME/orchid), or %APPDATA%\orchid on Windows. */
 export function orchidUserDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, home: string = os.homedir()): string {
   const appData = envDir(env.APPDATA);

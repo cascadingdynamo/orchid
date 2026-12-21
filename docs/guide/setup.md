@@ -39,6 +39,11 @@ Doctor reads the shell Claude Code gives agents (its newest shell snapshot) and 
 startup files put a relative folder such as `.` on PATH, or make `cd` a function, as zoxide and rvm
 do ([Who may do what](authority.md)).
 
+If you use a separate Claude Code profile, set `CLAUDE_CONFIG_DIR` to its absolute path
+in the shell you use for setup, doctor and supervise. `orchid skills` lists skills separately
+from installed plugins. If the project enables Orchid's plugin and this profile lacks it,
+the list includes both commands to install it.
+
 Doctor gives each MCP server that failed to start and each plugin that did not load cleanly in the
 last supervised session its own line, with the command to check it. That line is the only place
 they show: Orchid records each change in the ledger but posts nothing to #alerts.

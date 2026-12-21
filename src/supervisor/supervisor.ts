@@ -1,3 +1,4 @@
+import { claudeConfigDir } from "../setup/user-paths.js";
 import { redactSecrets } from "../ledger/redact.js";
 import { own, questionTaskId, reminderPings, type QuestionPart } from "../ledger/questions.js";
 import { checking } from "../streams/blind-review.js";
@@ -1091,7 +1092,7 @@ export class Supervisor {
       }
       return undefined;
     }
-    if (!hit.named || hit.folder !== path.join(os.homedir(), ".claude")) return undefined;
+    if (!hit.named || hit.folder !== claudeConfigDir(this.ownEnv())) return undefined;
     return `Orchid: ${hit.path} may exist. The agent sandbox hides ${hit.folder} from commands, so it reads as missing. Do not report it as missing or not installed.`;
   }
 

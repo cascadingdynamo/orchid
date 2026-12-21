@@ -18,6 +18,10 @@ import { readPrivateFile, TransientReadError } from "./private-file.js";
 export function envDir(value) {
     return value && path.isAbsolute(value) ? value : undefined;
 }
+/** Claude Code keeps user settings, plugins, skills and session files together. */
+export function claudeConfigDir(env = process.env, home = env.HOME || env.USERPROFILE || os.homedir()) {
+    return env.CLAUDE_CONFIG_DIR ? path.resolve(env.CLAUDE_CONFIG_DIR) : path.join(home, ".claude");
+}
 /** Orchid's private user folder, outside every repository: ~/.config/orchid ($XDG_CONFIG_HOME/orchid), or %APPDATA%\orchid on Windows. */
 export function orchidUserDir(env = process.env, platform = process.platform, home = os.homedir()) {
     const appData = envDir(env.APPDATA);
