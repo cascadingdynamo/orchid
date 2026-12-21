@@ -9,7 +9,7 @@ import { orchidEnvFile, readEnvFile, withOrchidEnv, writeEnvFile } from "../setu
 import { runWizard, SAID_AT_THE_END } from "../setup/wizard.js";
 import { orchidRoot, realShell, shellGit } from "../update/update.js";
 import { kindOfHost, makeForge } from "../forge/forge.js";
-import { applyAdopt, surveyProject, writeAdoptDrafts } from "../setup/adopt.js";
+import { applyAdopt, keptDraft, surveyProject, writeAdoptDrafts } from "../setup/adopt.js";
 import { loadConfig } from "../config.js";
 import { askIntent, foundInRepo } from "../direction/intent.js";
 import { Project, projectPaths } from "../ledger/project.js";
@@ -236,11 +236,11 @@ export function registerSetupCommands(program, deps, setExit) {
             const r = applyAdopt(root);
             if (r.copied.length)
                 deps.out(`Applied: ${r.copied.join(", ")}.`);
-            if (r.kept.length)
-                deps.out(`Kept yours (the draft is still in .orchid/adopt/): ${r.kept.join(", ")}.`);
+            for (const file of r.kept)
+                deps.out(keptDraft(root, file));
             if (r.settings)
                 deps.out("Updated .claude/settings.json: Claude Code's credit lines follow attribution.claude.");
-            deps.out("Next: orchid setup (hooks and plugin), orchid health baseline, then orchid supervise.");
+            deps.out("Run orchid setup for hooks and the plugin, then orchid health baseline. For terminal use, start with orchid supervise --no-discord.");
             return;
         }
         let milestones;
