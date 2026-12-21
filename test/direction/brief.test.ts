@@ -30,6 +30,13 @@ describe("one brief, reviewed by the owner (#491)", () => {
     expect(briefDrafts("Purpose: Count.\nNext release: A CLI.\nExclusions: Web.")).toEqual({ purpose: "Count.", release: "A CLI.", "out-of-scope": "Web." });
   });
 
+  it("keeps nested headings under exclusions and returns to requirements at a sibling", () => {
+    const excluded = "### Services\n- Cloud uploads\n### Requirements\n- Account login";
+    expect(briefDrafts("## Purpose\nKeep in touch\n## Requirements\nSend messages\n## Out of scope\n" + excluded + "\n## Storage\nLocal files")).toEqual({
+      purpose: "Keep in touch", release: "Send messages\n## Storage\nLocal files", "out-of-scope": excluded,
+    });
+  });
+
   it("edits one answer, accepts a long one, skips a third and answers only that one on retry", async () => {
     const { cwd, run, review, out } = await project();
     const input = ["edit", "Count orders.", "y", ""];

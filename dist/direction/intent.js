@@ -107,15 +107,24 @@ export function intentQuestions(name, found) {
 export function briefDrafts(brief) {
     const lines = { purpose: [], release: [], "out-of-scope": [] };
     let section = "release";
+    let exclusionDepth = 0;
     for (const line of brief.split(LINE_BREAK)) {
+        const depth = /^(#{1,6})\s/.exec(line.trim())?.[1]?.length ?? 0;
+        // A subheading under "Out of scope" must never turn excluded work into a requirement.
+        if (section === "out-of-scope" && depth > exclusionDepth) {
+            lines[section].push(line);
+            continue;
+        }
         const heading = /^(?:#{1,6}\s+)?(?:\*\*)?(purpose|requirements|next release|release|out[ -]of[ -]scope|exclusions|non[ -]?goals)(?:\*\*)?(?:\s*:\s*(?:\*\*)?(.*))?$/i.exec(line.trim());
         if (heading) {
             section = /^purpose$/i.test(heading[1]) ? "purpose" : /^(out|exclusions|non)/i.test(heading[1]) ? "out-of-scope" : "release";
+            if (section === "out-of-scope")
+                exclusionDepth = depth;
             if (heading[2]?.trim())
                 lines[section].push(heading[2].trim());
         }
         else {
-            if (/^#{1,6}\s/.test(line) || (section === "purpose" && lines.purpose.length))
+            if (depth || (section === "purpose" && lines.purpose.length))
                 section = "release";
             if (line.trim() || lines[section].length)
                 lines[section].push(line);
