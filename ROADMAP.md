@@ -90,7 +90,7 @@ forges, model providers and chat interfaces remain possibilities.
 
 ### A fresh project from the terminal (#495)
 
-Done when an owner starting in an empty folder without a Git identity, a remote or Discord can initialize the project, understand and answer questions, approve work and reach real development through the terminal. Verify the full journey, including recovery instructions and owner authority.
+Done when an owner starting in an empty folder without a Git identity, a remote or Discord can initialize the project, understand and answer questions, approve work and reach real development through the terminal. Verify the full journey, including owner authority, understandable state changes and actionable recovery instructions. No raw internal errors or Discord-only steps should interrupt it.
 
 ### One project brief (#491)
 
@@ -138,11 +138,11 @@ Done when configuration and startup instructions agree on one place for the secr
 
 ### Owner-facing wording (#571)
 
-Done when the dashboard and guides explain work, limits and unavailable features in language an owner can understand without reading configuration keys, agent identifiers or decision records.
+Done when the dashboard and guides explain work, limits and unavailable features in language an owner can understand without reading configuration keys, agent identifiers, issues or decision records.
 
 ### Temporary paths in shell commands (#665)
 
-Done when the checker handles the specified temporary-directory cases, comparison tests show no new unsafe acceptances or unjustified refusals, and following the refusal advice works.
+Done when the checker handles the temporary-directory cases in #665. Compared with main, the security test cases show no new acceptances and the correctness cases show no unjustified refusals. Following each refusal's advice works.
 
 ## H. Planning and continuity
 
@@ -156,7 +156,7 @@ Done when ordinary tasks need meaningful criteria, approved criteria stay fixed 
 
 ### Standing owner preferences (#424)
 
-Done when explicit owner preferences survive fresh sessions, replace earlier values by key and respect project, cross-project and role scope. Only owner input can set them. They cannot relax permissions or verification, and the owner hears when the prompt budget is exceeded.
+Done when explicit owner preferences survive fresh sessions, replace earlier values by key and respect project, cross-project and role scope. Only owner input can set them. Clear communication and workflow preferences take effect without an extra confirmation. They cannot relax permissions or verification, and the owner hears when the prompt budget is exceeded.
 
 ## E. Trust
 
@@ -179,8 +179,10 @@ Done when a worker's own edits cannot determine the trusted settings for its nex
 
 Use a medium-sized project spanning multiple sessions. Agree on the questions, configurations,
 tasks, objective checks and usage budget with the owner before starting. Compare the same
-work under Claude Code and Orchid. Keep the [evaluation bounded](docs/decisions/2026-12-09-a-bounded-evaluation-before-v1.md)
-and preserve every authority and verification boundary.
+work under Claude Code and Orchid. The #133 run can be one comparison if it fits the
+approved design. Keep the [evaluation bounded](docs/decisions/2026-12-09-a-bounded-evaluation-before-v1.md)
+and preserve every authority and verification boundary. Use the results as evidence
+when deciding what to keep.
 
 Done when the published results cover deliverable quality, requirements fidelity, usage, elapsed time, interventions, refusals, regressions, review convergence, rework, recovery and continuity. Give a written recommendation for v1 and wait for the owner to schedule any work it suggests.
 
