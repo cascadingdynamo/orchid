@@ -76,7 +76,7 @@ export function waitingOnOwner(src, now = Date.now()) {
     for (const q of open) {
         const taskId = questionTaskId(q, agentTask);
         const task = taskId ? ledger.getTask(taskId) : undefined;
-        const from = streamName(task?.stream_id) ?? (task ? `${task.id} ${task.title}` : q.agent_id && !q.agent_id.includes(":") ? q.agent_id : "Orchid");
+        const from = streamName(task?.stream_id) ?? (task ? `${task.id} ${task.title}` : "Orchid");
         entries.push({
             key: `q:${q.id}`,
             kind: isApproval(q) ? "approval" : "question",

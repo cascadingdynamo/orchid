@@ -71,7 +71,7 @@ describe("dashboard server", () => {
     daemon.projects[0]!.project.ledger.addTask({ id: "T1", title: "Dashboard <check>" });
     const html = await (await fetch(`${base}/`)).text();
     expect(html).toContain("<span>app</span></h1>");
-    expect(html).toContain("Slots 0 of 4");
+    expect(html).toContain("Open streams 0 of 4");
     expect(html).not.toContain('http-equiv="refresh"');
     const json = await (await fetch(`${base}/api/status`)).json();
     expect(json[0]).toMatchObject({ name: "app", supervisor: { state: "running" } });

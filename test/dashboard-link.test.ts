@@ -39,6 +39,12 @@ async function dashboard(repo: string, file = path.join(tempDir(), "orchid", "da
   return { daemon, server, log, file };
 }
 
+it("explains how to show the dashboard alone without Discord or agents (#571)", async () => {
+  const help = await orchid(tempDir(), ["supervise", "--help"]);
+  expect(help.code).toBe(0);
+  expect(help.out.replace(/\s+/g, " ")).toContain("--watch-only show project status without starting agents. Use --no-discord --dashboard 7420");
+});
+
 describe("orchid dashboard --link", () => {
   it("is refused to an agent", async () => {
     const repo = tempRepo();

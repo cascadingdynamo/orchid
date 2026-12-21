@@ -11,8 +11,8 @@ const project = (over: Partial<ProjectView> = {}): ProjectView => ({
   owner: "Working: 1 worker runs. 2 things wait on you: task T3 is blocked (\"Tag check <fails>\"), and 1 more.",
   health: [{ text: "Context 10%", tone: "plain" }, { text: "5-hour limit 78%", tone: "warn", title: "Resets 14:00 UTC" }],
   waiting: [
-    { key: "t:T3", kind: "blocked", critical: true, title: "T3 Tag check <fails>", from: "Release flow", minutes: 40, command: "orchid task show T3" },
-    { key: "q:1", kind: "question", critical: false, title: "Tag v0.1.0 now?", from: "Orchid", minutes: 12, command: "orchid question answer 1 Approved" },
+    { key: "t:T3", kind: "blocked", critical: true, title: "T3 Tag check <fails>", from: "Release flow", minutes: 40, command: "orchid task show T3", commandTitle: "Inspect the blocked task in your terminal." },
+    { key: "q:1", kind: "question", critical: false, title: "Tag v0.1.0 now?", from: "Orchid", minutes: 12, command: "orchid question answer 1 Approved", commandTitle: "Review your choices." },
   ],
   streams: [
     {
@@ -48,7 +48,8 @@ describe("dashboard page", () => {
     expect(html).toContain('title="Question" aria-label="Question"');
     expect(html).toContain("T3 Tag check &lt;fails&gt;");
     expect(html).toContain("from Release flow · waiting 40 min");
-    expect(html).toContain(">orchid task show T3</code>");
+    expect(html).toContain('title="Inspect the blocked task in your terminal.">orchid task show T3</code>');
+    expect(html).toContain('title="Review your choices.">orchid question answer 1 Approved</code>');
     // A critical task in a stream's list carries a text badge too.
     expect(html).toMatch(/T2<\/b> Palette <span class="b crit">critical<\/span>/);
   });
@@ -154,7 +155,7 @@ describe("dashboard page", () => {
       key: evil,
       name: evil,
       health: [{ text: evil, tone: "plain", title: evil }],
-      waiting: [{ key: evil, kind: "question", critical: false, title: evil, from: evil, minutes: 1, command: evil }],
+      waiting: [{ key: evil, kind: "question", critical: false, title: evil, from: evil, minutes: 1, command: evil, commandTitle: evil }],
       streams: [{ ...project().streams[0]!, key: evil, name: evil, lane: evil, task: { id: evil, title: evil, critical: false, blocked: false } }],
     });
     const html = renderPage(view(p), { access: "act", canStop: true });

@@ -15,8 +15,8 @@ import { FIXTURES, NOW } from "./fixtures.js";
  * "Waiting on you" has one source (#544 slice 2, design §2.4; #317 class 5): Discord's pin and the
  * dashboard's rows are both made from waitingOnOwner, each in its own order (review L1).
  *
- * waiting.golden.json is what both print on these fixture ledgers. The rows are what the dashboard
- * printed before they shared the source (main at 908f9d75), byte for byte. The pin lists every
+ * waiting.golden.json is what both print on these fixture ledgers. The dashboard's rows include
+ * the terminal command and its description (#571). The pin lists every
  * entry since #539 (blocked tasks, and merges whose post is still to come), so its header counts
  * what the bot's status, the board and /orchid status count.
  */

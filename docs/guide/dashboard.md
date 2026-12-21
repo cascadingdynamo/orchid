@@ -61,33 +61,31 @@ run, with `--dashboard-host` for proxy names, and ignores the setting.
 
 ## What it shows
 
-With the dashboard on, Orchid serves a status page on `http://127.0.0.1:7420`. To use its
-state button, open it from **Orchid dashboard** in your app menu, or run `orchid dashboard --open`
-(see [Opening it](#opening-it)). The page answers three questions, top to bottom: is anything waiting
-on me, is everything healthy, what's moving.
-The design and its reasons are in
-[the dashboard redesign](../decisions/2026-12-07-dashboard-redesign.md).
+Run `orchid dashboard --open` on the computer running Orchid to use the state button
+([Opening it](#opening-it)). The page shows what needs your attention, how much capacity
+remains and what work is underway.
 
-- **The header** is the Orchid icon and the project name, the state button, and health badges:
-  the orchestrator's context, stream slots, and only the limits your Claude Code login has. A
-  subscription login shows its 5-hour and weekly limits and nothing about API spend, even with
-  `allowApiBilling` on. API billing (`allowApiBilling` on, and an API login or an API key in
-  Orchid's environment) shows only its budget: this month's spend against `apiBudget.monthlyUsd`,
-  red once reached, or an amber "API budget not set" badge while the budget is 0
-  ([Claude login and billing](setup.md#claude-login-and-billing)). A subscription login also
-  shows the usage mode as the last badge: "Paced", "Pacing fixed" or "Pacing off", or an amber
-  "Spending freely" while that switch is on ([Usage pacing](operations.md#usage-pacing)). While
-  `models.allowTop` is on, a badge names the top tier's model ("Fable on"). The
-  slots badge's tooltip names the setting that lowered the cap and what to change. A badge turns amber or red when
-  its limit is close or reached; hover it for the details. Orchid reads how you are logged in again
-  every 5 minutes, so the badges follow a login change. Gate warning counts, precision,
-  recommendations taken and rework stay in `orchid status`.
+- **The header** shows your project name, the state button and health badges. **Context**
+  shows how much of the current Claude session's memory is in use. **Open streams** counts
+  parallel groups of tasks against the current limit. Hover over a badge for details. Amber
+  means a limit is close or work has slowed. Red means a limit has been reached.
+  - On a subscription, look for the five-hour and weekly limits. **Automatic pacing** slows
+    work when usage runs ahead of an even pace. **Fixed pacing** slows work at a percentage
+    you set. **Pacing off** and the temporary **Spending freely** switch still stop new
+    work at your cutoff ([Usage pacing](operations.md#usage-pacing)).
+  - With API billing enabled and in use, you see this month's spend against your budget.
+    An amber **API budget not set** means there is no spending limit
+    ([Claude login and billing](setup.md#claude-login-and-billing)). Orchid checks your
+    login every five minutes.
+  - If you enable the top model tier, a badge names the model, for example **Fable on**.
 - **Waiting on you** starts with the project's state for you, the same line the supervise window
   and `orchid status` print (Working, Waiting on you (n), Idle, Paused or Blocked). It lists open questions, finished streams waiting for you to merge them, blocked
   tasks and a halted orchestrator, critical ones first. A stream Orchid lands itself through its PR
   is not listed, and a blocked task with its own open question is listed once, as that question. Each row is the question or problem, where it came
-  from and how long it has waited, and the `orchid` command that answers it. Answering from the
-  page is [#167](https://github.com/cascadingdynamo/orchid/issues/167).
+  from and how long it has waited. The page shows terminal commands. It cannot take
+  answers itself. Use `orchid question list` to review all choices before answering.
+  With Discord off, stop Orchid with Ctrl+C, answer in your terminal and restart with
+  `orchid supervise --no-discord`. A blocked task's command shows you the details.
 - **Streams**: one line per stream that is not merged, with its current task, the model its work
   runs on while it runs in a session of its own ([Models per role](models.md)), a six-step track
   (ready, running, in review, built, landed, verified) and the stage. Below 900px wide, a line
@@ -205,8 +203,8 @@ What the other device gets, and what it doesn't:
 - **The sign-in page names no project and shows no status.** Before the key matches, a visitor
   learns only that an Orchid answers there. The page, the view and `/api/status` all need a
   session.
-- **The page is read-only.** The state button shows the state, disabled; acting from another
-  device comes with [#167](https://github.com/cascadingdynamo/orchid/issues/167). **Sign out** at
+- **The page is read-only.** To change the state, run `orchid dashboard --open` on the
+  computer running Orchid. **Sign out** at
   the bottom of the page ends the session on that device.
 - **The session** is a cookie (HttpOnly, SameSite=Strict, and Secure when the page is reached over
   HTTPS through a proxy). It lasts 12 hours at most and ends after 2 hours without use, or when

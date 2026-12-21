@@ -3000,7 +3000,7 @@ export async function runCli(argv, deps) {
         .option("--no-discord", "run without Discord (alerts go to the terminal)")
         .option("--dashboard <port>", "serve the status page on 127.0.0.1:<port> (its state button can idle or stop Orchid; open it with `orchid dashboard --open` to use it)", parseIntStrict)
         .option("--dashboard-host <names>", "other names the status page may be read by, comma-separated, such as your Tailscale name (read-only there)")
-        .option("--watch-only", "mirror the ledger to Discord without running an orchestrator")
+        .option("--watch-only", "show project status without starting agents. Use --no-discord --dashboard 7420 for the dashboard alone")
         .option("--no-keeper", "run the daemon in this process, without the keeper that applies updates and rolls them back")
         .addOption(new Option("--child", "run as the keeper's daemon process").hideHelp())
         .action(async (opts) => {

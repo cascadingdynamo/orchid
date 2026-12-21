@@ -34,7 +34,7 @@ function waitingItem(w: WaitingRow): string {
   return (
     `<div class="it" data-key="${escape(w.key)}"><span class="mk${w.kind === "blocked" ? " crit" : ""}" role="img" title="${kind}" aria-label="${label}">${w.kind === "blocked" ? "!" : "?"}</span>` +
     `<span class="t"><b title="${escape(w.title)}">${escape(w.title)}</b><span class="meta">${meta}</span></span>` +
-    `<span class="act"><code title="Run this to answer, until the page has answer buttons">${escape(w.command)}</code></span></div>`
+    `<span class="act"><code title="${escape(w.commandTitle)}">${escape(w.command)}</code></span></div>`
   );
 }
 

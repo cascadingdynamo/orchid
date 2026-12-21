@@ -33,7 +33,7 @@ export interface WaitingEntry {
   kind: WaitingKind;
   /** One line: the question's first line, the task, or the halt's reason. Agent text, unescaped: each surface makes it safe for where it goes. */
   title: string;
-  /** Where it came from: a stream, a task, an agent, or Orchid. */
+  /** Where it came from in the owner's terms. An agent id alone does not identify the work. */
   from: string;
   /** When it started waiting (ISO). */
   since: string;
@@ -127,7 +127,7 @@ export function waitingOnOwner(src: WaitingSource, now: number = Date.now()): Wa
   for (const q of open) {
     const taskId = questionTaskId(q, agentTask);
     const task = taskId ? ledger.getTask(taskId) : undefined;
-    const from = streamName(task?.stream_id) ?? (task ? `${task.id} ${task.title}` : q.agent_id && !q.agent_id.includes(":") ? q.agent_id : "Orchid");
+    const from = streamName(task?.stream_id) ?? (task ? `${task.id} ${task.title}` : "Orchid");
     entries.push({
       key: `q:${q.id}`,
       kind: isApproval(q) ? "approval" : "question",
