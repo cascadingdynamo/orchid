@@ -64,7 +64,7 @@ import { draftPlan, roadmapPhase, taskFiles } from "../ledger/plans.js";
 import { postImage } from "../ledger/images.js";
 import { asksForNetwork, QUESTION_KINDS } from "../ledger/questions.js";
 import { askForHost } from "../authority/network.js";
-import { approvalTag, checkMove, enforce, planPath, regressionTag, taskWorktree } from "../ledger/gates.js";
+import { approvalTag, checkMove, enforce, PLAN_SECTIONS, planPath, regressionTag, taskWorktree } from "../ledger/gates.js";
 import { refreshReview } from "../ledger/review.js";
 import { SEVERITIES, STREAM_STATUSES, type Severity, type StreamStatus } from "../ledger/schema.js";
 import { admitFinish } from "../streams/finish.js";
@@ -1212,7 +1212,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   task
     .command("ready <id>")
-    .description("planned → ready: checks .orchid/plans/<id>.md (Scope, Risk, Test plan, Files); high risk needs your approval.")
+    .description(`planned → ready. Checks .orchid/plans/<id>.md (${PLAN_SECTIONS.join(", ")}). Spikes need only Scope. High risk needs your approval.`)
     .option("--force", "owner only: move past the gate anyway (logged)")
     .option("--reason <text>", "in warn mode, why it is right to go past the warning (one line, logged)")
     .action((id: string, opts: { force?: boolean; reason?: string }) => {
@@ -2065,7 +2065,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
                 : []),
               `Plan ${t.id}: ${t.title}${next.waiting ? ` (meanwhile ${next.waiting})` : ""}.`,
               ...requestLines(p.ledger, t.id),
-              `${next.exists ? "Its plan" : "Orchid drafted its plan from the roadmap"}: ${file}. Check Scope, Risk, Test plan and Files, delete the draft line if there is one, then run:`,
+              `${next.exists ? "Its plan" : "Orchid drafted its plan from the roadmap"}: ${file}. Check ${PLAN_SECTIONS.join(", ")} (only Scope for a spike). Delete the draft line if there is one, then run:`,
               `${cmd} task ready ${t.id}`,
             ].join("\n"),
           );

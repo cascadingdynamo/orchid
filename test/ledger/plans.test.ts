@@ -74,7 +74,10 @@ describe("draft plans for roadmap tasks", () => {
     const next = await orchid(repo, ["next"], ORCH);
     expect(next.out).toContain("Plan M1: Add sum.js.");
     expect(next.out).toContain(`Its plan: ${file}`);
+    expect(next.out).toContain("Done when");
     expect(next.out).toContain("task ready M1");
+    const help = await orchid(repo, ["task", "ready", "--help"]);
+    expect(help.out).toMatch(/Done\s+when/);
 
     // Block mode: the draft line must go first.
     expect((await orchid(repo, ["task", "ready", "M1"], ORCH)).err).toMatch(/a check of Orchid's draft/);
