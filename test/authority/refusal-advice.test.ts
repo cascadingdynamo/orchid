@@ -188,6 +188,7 @@ describe("one write-target reader (#634)", () => {
     const { verdict } = setup();
     const steps = [
       'echo "${X:-default} ${X%/*} ${#X} ${X/a/b} ${PIPESTATUS[0]}"', "echo $((2*3))", "x=$((1+1))",
+      'echo "${X%$suffix}"', 'echo "${X:-$Y}"', 'echo "${X/a/$replace}"',
       "wait", 'wait "$pid"', "type -a node", "umask 077", "ulimit -n 4096", "kill %1", "jobs", "shift", "set +x", "set -x", "pushd .", "time -p printf -v f x",
     ];
     for (const prefix of ["d=$(mktemp -d)", "d=$TMPDIR/t"])

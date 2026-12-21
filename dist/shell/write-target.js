@@ -78,7 +78,8 @@ function changesState(expansion) {
         return variableArithmetic(expansion.slice(1));
     if (!expansion.startsWith("${"))
         return expansion === "a $ before a line continuation";
-    return !/^\$\{#?(?:[A-Za-z_]\w*|[0-9@*#?$!-])(?:\[(?:\d+|[@*])\])?(?:\}|(?::?[-+?]|##?|%%?|\/\/?|\^\^?|,,?)[^$`]*\})$/.test(expansion);
+    // Defaults, patterns and replacements can read $name too. Keep other nested expansions unknown.
+    return !/^\$\{#?(?:[A-Za-z_]\w*|[0-9@*#?$!-])(?:\[(?:\d+|[@*])\])?(?:\}|(?::?[-+?]|##?|%%?|\/\/?|\^\^?|,,?)(?:[^$`]|\$[A-Za-z_])*\})$/.test(expansion);
 }
 /** A builtin can assign names that aren't among its plain operands. Keep the option reader shared
  * with assignedVariables, and check a declaration's NAME= before quote removal. With a quoted or
