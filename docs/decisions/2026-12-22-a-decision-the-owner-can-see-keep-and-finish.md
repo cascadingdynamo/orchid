@@ -100,7 +100,8 @@ worker. Each would act on something the owner did not see.
 - A request is withdrawn only when nothing can use its answer: the session that asked has ended, no
   other worker of the same work runs, and its task is done or dropped, its stream without a task is
   over, its review or check is recorded, or the review moved to another commit. A verifier works
-  after its task is done, so only its record counts. A new worker proves nothing. The supervisor looks
+  after its task is done, so only its record counts. A reviewer of finished tasks does too: its request
+  ends with their reviews, with new work in the stream, or with the stream. A new worker proves nothing. The supervisor looks
   when a worker ends, at its start and on its idle timer, so Maintenance is covered. Agents started
   without a supervisor have no start record; their requests stay. A worker with neither a task nor a
   stream has no work that can be over, so its request stays too.

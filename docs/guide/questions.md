@@ -181,8 +181,9 @@ because the command is what you decide on.
 - **Requests nothing can use any more go away.** Once the worker that asked has ended and its task is
   done or dropped, or its review is recorded or replaced by one of a newer commit, Orchid withdraws
   the request, so it no longer counts as waiting on you. The question and the reason stay in the
-  ledger. A new worker on the same work withdraws nothing, and while one runs its request stays. No
-  other kind of question is touched.
+  ledger. A reviewer of finished tasks starts when they are done, so its request stays until they are
+  reviewed or work on them begins again. A new worker on the same work withdraws nothing, and while one
+  runs its request stays. No other kind of question is touched.
 
 **Only you answer.** An agent's `orchid question answer` is refused, and a gate reads only
 answers recorded as yours; see [Who may do what](authority.md).

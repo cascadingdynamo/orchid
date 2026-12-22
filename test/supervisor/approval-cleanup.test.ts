@@ -2,9 +2,9 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { enterIdle, ROADMAP_DONE } from "../../src/actors/index.js";
-import { DENY } from "../../src/authority/approval.js";
+import { ALLOW, DENY } from "../../src/authority/approval.js";
 import { runCli } from "../../src/cli/app.js";
-import { DEFAULT_CONFIG } from "../../src/config.js";
+import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { ownerState } from "../../src/owner/snapshot.js";
 import { preMergeReview, requestPreMergeReview } from "../../src/streams/blind-review.js";
 import { recordVerification } from "../../src/streams/verify.js";
@@ -207,6 +207,82 @@ describe("a reviewer's cleanup never holds its review (#709)", () => {
     recordVerification(t.ledger, t.ledger.getTask("T1")!, { commit: "abc", proof: "p => ok", points: [], actor: "owner" }, { id: "owner", kind: "owner" });
     await waitFor(() => t.ledger.getQuestion(q.id)!.status === "cancelled", "the request to be withdrawn");
     expect(existsSync(path.join(place, "scratch"))).toBe(true);
+  });
+
+  describe("a reviewer of finished tasks, which starts once they are done", () => {
+    /** Restricted mode: every command but a read needs the owner's yes, so the review does wait for one. */
+    const RESTRICTED: OrchidConfig = { ...DEFAULT_CONFIG, agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, required: false, restricted: { allow: [] } } };
+    const CHECK = "node build.js";
+    async function finished(config = DEFAULT_CONFIG) {
+      const t = await approvalWorld(config, config === DEFAULT_CONFIG);
+      writeFileSync(path.join(t.place, "build.js"), 'require("node:fs").writeFileSync("built", "");\n');
+      git(t.place, "add", "build.js");
+      git(t.place, "commit", "-qm", "build");
+      for (const id of ["T1", "T2"]) t.ledger.updateTask(id, { status: "done" });
+      const reviewer = async (id: string, task?: string) => {
+        t.ledger.registerAgent({ id, role: "worker", kind: "reviewer", task_id: task, stream_id: "s1", worktree_path: t.place, status: "queued" });
+        await t.supervisor().startWorker({ agent: id, type: "orchid:reviewer", prompt: "Review it." });
+      };
+      const status = (id: number) => t.ledger.getQuestion(id)!.status;
+      return { ...t, get ledger() { return t.ledger; }, reviewer, status };
+    }
+
+    for (const task of ["T1", undefined]) {
+      const of = task ? "one task" : "the whole stream";
+      it(`${of}: the owner stops Orchid, allows its command in the terminal, and the next reviewer runs it once`, async () => {
+        const t = await finished(RESTRICTED);
+        await t.reviewer("r1", task);
+        await t.run("r1", CHECK);
+        const q = t.open()[0]!;
+        await t.supervisor().stop();
+        await t.cli("question", "answer", String(q.id), ALLOW);
+        await t.restart();
+        await t.reviewer("r2", task);
+        expect(said(await t.run("r2", CHECK))).toBe("");
+        expect(existsSync(path.join(t.place, "built"))).toBe(true);
+      });
+
+      it(`${of}: its request goes away once its review is recorded`, async () => {
+        const t = await finished();
+        await t.reviewer("r1", task);
+        mkdirSync(path.join(t.place, "scratch"));
+        writeFileSync(path.join(t.place, "scratch", "notes.txt"), "tried\n");
+        await t.run("r1", RM);
+        const q = t.open()[0]!;
+        await t.as("r1", "task", "review", "T1", "--verdict", "clean");
+        if (!task) await t.as("r1", "task", "review", "T2", "--verdict", "clean");
+        await t.ends("r1");
+        await waitFor(() => t.status(q.id) === "cancelled", "the request to be withdrawn");
+      });
+
+      it(`${of}: its request goes away once the work it reviewed is taken up again`, async () => {
+        const t = await finished(RESTRICTED);
+        await t.reviewer("r1", task);
+        await t.run("r1", CHECK);
+        const q = t.open()[0]!;
+        await t.ends("r1");
+        t.ledger.updateTask("T1", { status: "ready" });
+        await waitFor(() => t.status(q.id) === "cancelled", "the request to be withdrawn");
+        expect(await t.cli("question", "show", String(q.id))).toContain("Withdrawn: T1 was taken up again after the review began and the worker that asked has ended");
+      });
+    }
+
+    it("the whole stream: one task still to review keeps the request; one passed before it began need not be passed again", async () => {
+      const t = await finished(RESTRICTED);
+      await t.reviewer("r1");
+      await t.as("r1", "task", "review", "T1", "--verdict", "clean");
+      await t.run("r1", CHECK);
+      const first = t.open()[0]!;
+      await t.ends("r1");
+      await new Promise((r) => setTimeout(r, 50));
+      expect(t.status(first.id)).toBe("open");
+      await t.reviewer("r2");
+      await t.as("r2", "task", "review", "T2", "--verdict", "clean");
+      await t.run("r2", "npm test");
+      const second = t.open().at(-1)!;
+      await t.ends("r2");
+      await waitFor(() => t.status(first.id) === "cancelled" && t.status(second.id) === "cancelled", "both requests to be withdrawn");
+    });
   });
 
   for (const [name, line] of [
