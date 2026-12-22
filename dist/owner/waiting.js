@@ -30,7 +30,7 @@ function isApproval(q) {
  * files too if a project ever defines its remote there.
  */
 const landing = new StampCache("whether the owner lands finished streams");
-function ownerLands(root, config) {
+export function ownerLands(root, config) {
     const key = JSON.stringify([root, config.merge?.requirePr, remoteOf(config), config.github?.repo, config.forge]);
     const dirs = resolveGitDirs(root);
     const stamp = () => (dirs ? joinStamps(stampPaths([path.join(dirs.common, "config"), ...CI_PATHS.map((p) => path.join(root, p))])) : undefined);
@@ -98,7 +98,7 @@ export function waitingOnOwner(src, now = Date.now()) {
     const ownersToLand = finished.length > 0 && (src.root === undefined || src.config === undefined || ownerLands(src.root, src.config));
     for (const s of ownersToLand ? finished : []) {
         // A review of its tasks is not over (#710): the orchestrator's move, not the owner's.
-        if (reviewHold(ledger, s.id))
+        if (reviewHold(ledger, s.id, src.config))
             continue;
         let held;
         if (ledger.getSetting(`${LAND_APPROVED_PREFIX}${s.id}`)) {

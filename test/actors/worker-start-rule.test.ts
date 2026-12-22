@@ -37,7 +37,8 @@ describe("Idle's worker-start rule has one owner (#170, #317)", () => {
       expect(text, file).not.toMatch(/\b(idleHolds|isFixWork|fixesAllowed|idleRefusal)\(/);
     }
     const callers = all.filter((s) => s.file !== IDLE && /\bworkerStart(Held|Refusal)\(/.test(s.text)).map((s) => s.file).sort();
-    expect(callers).toEqual(["src/cli/app.ts", "src/hooks/handlers.ts", "src/supervisor/spawn.ts", "src/supervisor/supervisor.ts"]);
+    // task-review.ts starts none: it asks whether the reviewer a merge waits for could start, for what the owner is told (#710).
+    expect(callers).toEqual(["src/cli/app.ts", "src/hooks/handlers.ts", "src/streams/task-review.ts", "src/supervisor/spawn.ts", "src/supervisor/supervisor.ts"]);
   });
 
   it("every caller passes the checking fact Orchid set, never an agent's --kind (#433)", () => {

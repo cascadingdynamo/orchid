@@ -3,7 +3,6 @@ import { questionTaskId } from "../ledger/questions.js";
 import type { StreamStatus, TaskStatus } from "../ledger/schema.js";
 import { taskKind } from "../ledger/spec.js";
 import { awaitingMerge } from "../streams/next.js";
-import { reviewHold } from "../streams/task-review.js";
 import { workState } from "../streams/work-state.js";
 
 /**
@@ -67,23 +66,23 @@ export function taskTags(ledger: Ledger, task: Task, waiting = tasksWaitingOnOwn
 
 /**
  * A stream's state: needs you (an open question about one of its tasks or from one of its
- * agents, or a task paused for the owner), blocked, ready to merge (all tasks built; in review while a review of one is not over), in progress,
- * or its status tag.
+ * agents, or a task paused for the owner), blocked, ready to merge (all tasks built; in review while
+ * a review of them holds the owner's merge, `inReview`), in progress, or its status tag.
  */
-export function streamState(ledger: Ledger, stream: Stream, waiting = tasksWaitingOnOwner(ledger)): StateTag {
+export function streamState(ledger: Ledger, stream: Stream, inReview: (s: Stream) => boolean, waiting = tasksWaitingOnOwner(ledger)): StateTag {
   if (stream.status === "merged" || stream.status === "dropped") return STREAM_TAG[stream.status];
   const agents = new Set(ledger.streamAgents(stream.id).map((a) => a.id));
   const tasks = ledger.streamTasks(stream.id);
   if (ledger.listQuestions("open").some((q) => q.agent_id && agents.has(q.agent_id))) return "needs you";
   if (tasks.some((t) => waiting.has(t.id) || t.status === "paused")) return "needs you";
   if (tasks.some((t) => t.status === "blocked") || stream.status === "waiting") return "blocked";
-  if (awaitingMerge(ledger, stream)) return reviewHold(ledger, stream.id) ? "in review" : "ready to merge";
+  if (awaitingMerge(ledger, stream)) return inReview(stream) ? "in review" : "ready to merge";
   return STREAM_TAG[stream.status];
 }
 
-export function streamTags(ledger: Ledger, stream: Stream, waiting?: Set<string>): string[] {
+export function streamTags(ledger: Ledger, stream: Stream, inReview: (s: Stream) => boolean, waiting?: Set<string>): string[] {
   const kind = kindTag(stream.lane);
-  const state = streamState(ledger, stream, waiting);
+  const state = streamState(ledger, stream, inReview, waiting);
   return kind ? [state, kind] : [state];
 }
 

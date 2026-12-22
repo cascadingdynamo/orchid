@@ -66,7 +66,7 @@ const CHANS = { inbox: "i", orchestrator: "o", alerts: "a", activity: "ac" };
 function finishWeb(ledger: Ledger, built?: string, branch?: string): void {
   ledger.addStream({ id: "web", display_name: "Web", lane: "feature", ...(branch ? { branch } : {}) });
   ledger.addTask({ id: "W1", title: "Page", stream_id: "web", status: "done" });
-  if (built) noteBuilt(ledger, "web", built);
+  if (built) noteBuilt(ledger, "web", built, "W1");
 }
 
 /** What every surface says after a sync and a look: the window, `orchid status`, the dashboard, the presence, the pin, and the last merge post. */

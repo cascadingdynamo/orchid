@@ -1,7 +1,6 @@
 import { questionTaskId } from "../ledger/questions.js";
 import { taskKind } from "../ledger/spec.js";
 import { awaitingMerge } from "../streams/next.js";
-import { reviewHold } from "../streams/task-review.js";
 import { workState } from "../streams/work-state.js";
 /**
  * Tags on the tasks forum's posts: a state tag and a kind tag on every post, so the forum filters
@@ -57,10 +56,10 @@ export function taskTags(ledger, task, waiting = tasksWaitingOnOwner(ledger)) {
 }
 /**
  * A stream's state: needs you (an open question about one of its tasks or from one of its
- * agents, or a task paused for the owner), blocked, ready to merge (all tasks built; in review while a review of one is not over), in progress,
- * or its status tag.
+ * agents, or a task paused for the owner), blocked, ready to merge (all tasks built; in review while
+ * a review of them holds the owner's merge, `inReview`), in progress, or its status tag.
  */
-export function streamState(ledger, stream, waiting = tasksWaitingOnOwner(ledger)) {
+export function streamState(ledger, stream, inReview, waiting = tasksWaitingOnOwner(ledger)) {
     if (stream.status === "merged" || stream.status === "dropped")
         return STREAM_TAG[stream.status];
     const agents = new Set(ledger.streamAgents(stream.id).map((a) => a.id));
@@ -72,12 +71,12 @@ export function streamState(ledger, stream, waiting = tasksWaitingOnOwner(ledger
     if (tasks.some((t) => t.status === "blocked") || stream.status === "waiting")
         return "blocked";
     if (awaitingMerge(ledger, stream))
-        return reviewHold(ledger, stream.id) ? "in review" : "ready to merge";
+        return inReview(stream) ? "in review" : "ready to merge";
     return STREAM_TAG[stream.status];
 }
-export function streamTags(ledger, stream, waiting) {
+export function streamTags(ledger, stream, inReview, waiting) {
     const kind = kindTag(stream.lane);
-    const state = streamState(ledger, stream, waiting);
+    const state = streamState(ledger, stream, inReview, waiting);
     return kind ? [state, kind] : [state];
 }
 /** Tag names to the forum's ids, dropping any the forum lacks. */

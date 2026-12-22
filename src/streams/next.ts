@@ -432,7 +432,7 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
   const local = !!root && landsLocally(root, config);
   for (const s of ledger.listStreams()) {
     if (!awaitingMerge(ledger, s) || !ledger.streamTasks(s.id).some((t) => t.status === "done") || isSpikeStream(ledger, s)) continue;
-    const review = local ? reviewHold(ledger, s.id) : undefined;
+    const review = local ? reviewHold(ledger, s.id, config) : undefined;
     if (review) {
       parts.push(`stream ${s.id} is built, and ${review.why}`);
       continue;

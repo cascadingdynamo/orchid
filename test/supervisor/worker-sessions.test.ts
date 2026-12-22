@@ -96,10 +96,11 @@ describe("workers in sessions of their own, under the supervisor (#106)", () => 
     t.ledger.addStream({ id: "web", display_name: "web", lane: "feature" });
     t.ledger.addTask({ id: "T1", title: "Page", status: "done", stream_id: "web" });
     t.ledger.registerAgent({ id: "w2", role: "worker", task_id: "T1", stream_id: "web", worktree_path: t.place });
-    const held = { task: "T1", busy: true, why: "the orchestrator has not read the result of T1 yet, and may start a review of it" };
+    const said = "the orchestrator has not read the result of T1 yet, and may start a review of it";
+    const held = { task: "T1", reason: said, why: said };
     await t.supervisor.startWorker({ agent: "w2", type: "orchid:implementer", prompt: "Do it." });
     // As `orchid task done` and `orchid agent update --status done` leave it, the session's last message still to come.
-    noteUnread(t.ledger, "web", "T1");
+    noteUnread(t.ledger, "T1", t.workers()[0]!.options.sessionId);
     t.ledger.updateAgent("w2", { status: "done" });
     t.supervisor.sendFromHuman("How is it going?", true);
     await settle();
@@ -110,9 +111,36 @@ describe("workers in sessions of their own, under the supervisor (#106)", () => 
     await settle();
     expect(t.orchestrator.received.at(-1)).toContain("worker w2");
     expect(reviewHold(t.ledger, "web")).toEqual(held);
-    // It is sent again, and read.
-    t.runner.script = () => {};
+    // The owner's next turn works, but the result is only now sent again, in a turn still under way.
+    t.runner.script = (m) => (m.includes("Go on.") ? undefined : new Promise<void>((r) => (end = r)));
     t.supervisor.sendFromHuman("Go on.", true);
+    await settle();
+    expect(t.orchestrator.received.at(-1)).toContain("worker w2");
+    expect(reviewHold(t.ledger, "web")).toEqual(held);
+    end();
+    await settle();
+    expect(reviewHold(t.ledger, "web")).toBeUndefined();
+  });
+
+  it("clears no unread result when the orchestrator's turn fails, nor while a message still waits for its turn (#710)", async () => {
+    const t = await setup(() => new Promise(() => {}));
+    t.ledger.addStream({ id: "web", display_name: "web", lane: "feature" });
+    t.ledger.addTask({ id: "T1", title: "Page", status: "done", stream_id: "web" });
+    // The owner's turn in which it called T1 done fails, with nothing to send again.
+    t.runner.script = (_m, s) => (noteUnread(t.ledger, "T1"), s.endTurn(false, "overloaded"));
+    t.supervisor.sendFromHuman("Close T1.", true);
+    await settle();
+    expect(reviewHold(t.ledger, "web")?.why).toContain("has not read the result of T1");
+    // A worker's result that came during a turn is read in the next one.
+    const ends: (() => void)[] = [];
+    t.runner.script = () => new Promise<void>((r) => ends.push(r));
+    t.supervisor.sendFromHuman("How is it going?", true);
+    t.supervisor.sendFromHuman("Orchid: worker w2 finished.");
+    ends[0]!();
+    await settle();
+    expect(t.orchestrator.received.at(-1)).toBe("Orchid: worker w2 finished.");
+    expect(reviewHold(t.ledger, "web")?.why).toContain("has not read the result of T1");
+    ends[1]!();
     await settle();
     expect(reviewHold(t.ledger, "web")).toBeUndefined();
   });
@@ -245,7 +273,7 @@ describe("a starting daemon settles the worker rows an earlier daemon left claim
     const w = world();
     w.ledger.addStream({ id: "s1", display_name: "s1", lane: "feature" });
     w.ledger.addTask({ id: "t2", title: "Page", status: "done", stream_id: "s1" });
-    noteUnread(w.ledger, "s1", "t2");
+    noteUnread(w.ledger, "t2", "s-gone");
     let read!: () => void;
     w.runner.script = () => new Promise<void>((r) => (read = r));
     await w.start();

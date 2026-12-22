@@ -83,7 +83,7 @@ describe("Waiting on you, one source for Discord's pin and the dashboard", () =>
     const finished = (id: string, built = true) => {
       ledger.addStream({ id, display_name: id, lane: "feature" });
       ledger.addTask({ id: `${id}-1`, title: "Work", stream_id: id, status: "done" });
-      if (built) noteBuilt(ledger, id, "1111111111111111111111111111111111111111");
+      if (built) noteBuilt(ledger, id, "1111111111111111111111111111111111111111", `${id}-1`);
     };
     finished("ready");
     // A spike never lands, so there is nothing to merge.
@@ -92,7 +92,7 @@ describe("Waiting on you, one source for Discord's pin and the dashboard", () =>
     // Every task dropped: nothing in it to merge.
     ledger.addStream({ id: "dropped", display_name: "dropped", lane: "feature" });
     ledger.addTask({ id: "dropped-1", title: "Work", stream_id: "dropped", status: "dropped" });
-    noteBuilt(ledger, "dropped", "1111111111111111111111111111111111111111");
+    noteBuilt(ledger, "dropped", "1111111111111111111111111111111111111111", "dropped-1");
     // No commit whose checks passed (finished before v0.6.3 kept one): listed with why it can't merge and the moves that make one.
     finished("unbuilt", false);
     // ✅'d and landing, or held where the stream or Orchid has the next move: nothing for the owner.

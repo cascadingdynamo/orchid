@@ -101,7 +101,7 @@ describe("dashboard project view", () => {
     const ledger = ledgerFor();
     ledger.addStream({ id: "web", display_name: "Web", lane: "feature" });
     ledger.addTask({ id: "W1", title: "Page", stream_id: "web", status: "done" });
-    noteBuilt(ledger, "web", "1111111111111111111111111111111111111111");
+    noteBuilt(ledger, "web", "1111111111111111111111111111111111111111", "W1");
     const merges = (requirePr: boolean) =>
       projectView({ name: "orchid", root: tempRepo(), ledger, config: { ...DEFAULT_CONFIG, merge: { ...DEFAULT_CONFIG.merge, requirePr } }, supervisor: sup() }, NOW).waiting.filter((w) => w.key.startsWith("merge:"));
     expect(merges(false).map((w) => w.title)).toEqual(["Merge Web?"]);

@@ -49,7 +49,7 @@ async function project(streams: string[], config?: object) {
   const done = async (task: string) => {
     const s = ledger.getTask(task)!.stream_id!;
     ledger.updateTask(task, { status: "done" });
-    noteBuilt(ledger, s, git(place(s), "rev-parse", "HEAD"));
+    noteBuilt(ledger, s, git(place(s), "rev-parse", "HEAD"), task);
     bringBackStreams(ledger, repo, "main");
   };
   for (const s of streams.slice(1)) ledger.updateTask(`${s.toUpperCase()}1`, { status: "running" });

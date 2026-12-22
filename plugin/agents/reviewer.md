@@ -32,7 +32,7 @@ For every review:
    silenced inline, logic moved into excluded folders. A worse number needs a one-line reason,
    not necessarily a fix; gaming a number to avoid giving one is the problem.
 4. Record it: `orchid task review <task> --verdict clean|issues|gaming --summary "..."`
-   (add `--adversarial` for a high-risk review). Issues go in the summary, one per line,
+   (add `--adversarial` for a high-risk review), once for each task you reviewed. Issues go in the summary, one per line,
    each with a file and line. `gaming` counts against the task's retry budget, like a
    failed ratchet.
 

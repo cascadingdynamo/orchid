@@ -27,13 +27,13 @@ import { DISCORD_OWNER_LABEL, withOwnerInteraction } from "../authority/applied.
 import { FORUM_TAGS, streamState, streamTags, tagIdsFor, taskTags, tasksWaitingOnOwner } from "./forum-tags.js";
 import { answerBadge, answerFromReply, cardLead, fromSelectValue, questionButtons, questionText, selectOptions } from "./question-view.js";
 import { SETTING_HELD_POST, SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from "./waiting.js";
-import { unbuiltText } from "../owner/waiting.js";
+import { ownerLands, unbuiltText } from "../owner/waiting.js";
 import type { Agent, LedgerEvent, Question, Stream, Task } from "../ledger/ledger.js";
 import type { Project } from "../ledger/project.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { activeEditor, idleWork, nextWork, usageBudget, holdsSlot, awaitingMerge } from "../streams/next.js";
 import { integrationPressure, pressureLines, waitLabel } from "../streams/pressure.js";
-import { reviewHold } from "../streams/task-review.js";
+import { reviewHold, type ReviewHold } from "../streams/task-review.js";
 import { holdLines, holdReason, modeLine, usageLines } from "../streams/usage-hold.js";
 import { warningLine } from "../ledger/warnings.js";
 import type { SupervisorListener, SupervisorState } from "../supervisor/supervisor.js";
@@ -1334,7 +1334,7 @@ export class ControlBot {
       // Where streams land through PRs, Orchid merges them itself (src/streams/land.ts): nothing to ask.
       const how = this.landing();
       // A review of its tasks is not over (#710): asked once it is. The board says what it waits for.
-      if (how === "local" && reviewHold(this.ledger, stream.id)) continue;
+      if (how === "local" && this.reviewOf(stream)) continue;
       let post: string | undefined;
       if (how === "pr") post = await this.sendOrchestrator(`${head} Orchid merges its PR once the checks are green.`);
       else if (how === "hand") post = await this.sendOrchestrator(`${head} Orchid found no CI to wait for, so the orchestrator merges its PR. To merge on this machine without PRs, set merge.requirePr to false.`);
@@ -1420,9 +1420,17 @@ export class ControlBot {
     await this.sync();
   }
 
+  /** The review of its tasks that holds the owner's merge of a finished stream (#710): none where streams land through PRs. */
+  private reviewOf(stream: Stream): ReviewHold | undefined {
+    const root = this.options.project.paths.root;
+    const config = loadConfig(root);
+    return ownerLands(root, config) ? reviewHold(this.ledger, stream.id, config) : undefined;
+  }
+  private readonly inReview = (stream: Stream) => !!this.reviewOf(stream);
+
   /** A stream's state tag (src/discord/forum-tags.ts). */
   streamState(stream: Stream): string {
-    return streamState(this.ledger, stream);
+    return streamState(this.ledger, stream, this.inReview);
   }
 
   /** Re-tag posts whose tags differ from their state: every sync, and so a backfill on start. */
@@ -1432,7 +1440,7 @@ export class ControlBot {
     for (const stream of this.ledger.listStreams()) {
       const thread = this.ledger.getSetting(`forum:stream:${stream.id}`);
       if (!thread) continue;
-      await this.retag(thread, `forum:stream:tag:${stream.id}`, streamTags(this.ledger, stream, waiting));
+      await this.retag(thread, `forum:stream:tag:${stream.id}`, streamTags(this.ledger, stream, this.inReview, waiting));
     }
   }
 
@@ -1512,7 +1520,7 @@ export class ControlBot {
       const mine = tasks.filter((t) => t.stream_id === x.id && t.status !== "dropped");
       const current = mine.find((t) => t.status === "running" || t.status === "verifying") ?? mine.find((t) => t.status === "blocked" || t.status === "paused");
       const state = awaitingMerge(this.ledger, x)
-        ? `built, ${waitLabel(this.ledger, x)}`
+        ? `built, ${this.reviewOf(x)?.why ?? waitLabel(this.ledger, x)}`
         : current && taskHold(this.ledger, current.id)
           ? `${this.taskName(current)} ${statusLabel(this.ledger, current, config.hookCommand)}`
           : current
@@ -2335,7 +2343,7 @@ export class ControlBot {
       ]
         .filter(Boolean)
         .join("\n");
-      const names = streamTags(this.ledger, stream);
+      const names = streamTags(this.ledger, stream, this.inReview);
       const tags = tagIdsFor(this.forum.tags, names);
       const title = `${stream.display_name}`.slice(0, 100);
       // Posted under the stream's name through the forum's webhook (round 4: every thread read "Orchid").
@@ -2402,7 +2410,7 @@ export class ControlBot {
     if (!thread || !this.forum) return;
     const stream = this.ledger.getStream(id);
     try {
-      if (stream) await this.retag(thread, `forum:stream:tag:${id}`, streamTags(this.ledger, stream));
+      if (stream) await this.retag(thread, `forum:stream:tag:${id}`, streamTags(this.ledger, stream, this.inReview));
       if (to.status === "merged" || to.status === "dropped") await this.client.setPostArchived(thread, true);
     } catch (err) {
       console.error("updating stream post failed:", (err as Error).message);
@@ -2418,7 +2426,7 @@ export class ControlBot {
     for (const x of streams) {
       const editor = activeEditor(this.ledger, x.id);
       const tasks = this.ledger.streamTasks(x.id);
-      lines.push(`**${x.display_name}** ${awaitingMerge(this.ledger, x) ? `built, ${waitLabel(this.ledger, x)}` : x.status}, ${x.lane}: ${progressLine(this.ledger, tasks)}${editor ? `, ${editor.id} on ${editor.task_id ?? "?"}` : ""} · gates ${describeStreamModes(this.ledger, config, x.id)}`);
+      lines.push(`**${x.display_name}** ${awaitingMerge(this.ledger, x) ? `built, ${this.reviewOf(x)?.why ?? waitLabel(this.ledger, x)}` : x.status}, ${x.lane}: ${progressLine(this.ledger, tasks)}${editor ? `, ${editor.id} on ${editor.task_id ?? "?"}` : ""} · gates ${describeStreamModes(this.ledger, config, x.id)}`);
       const tight = tasks.filter((t) => t.status !== "done" && t.status !== "dropped").map((t) => [t.id, effectiveMode(this.ledger, config, undefined, t)] as const).filter(([, m]) => m === "strict" || m === "block");
       if (tight.length) lines.push(`  ${tight.map(([id, m]) => `${id} ${m}`).join(", ")}`);
     }
