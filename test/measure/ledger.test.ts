@@ -50,7 +50,7 @@ describe("measureLedger", () => {
     ledger.recordCompaction("orch-s1", 150000);
     ledger.endSession("orch-s1", "clear", 160000);
     ledger.startSession("orch-s2", "clear");
-    ledger.endSession("orch-s2", "crash");
+    ledger.endSession("orch-s2", "crash", 90_000);
     const worker = ledger.registerAgent({ role: "worker" });
     ledger.updateAgent(worker.id, { session_id: "w-1" });
 
@@ -65,6 +65,7 @@ describe("measureLedger", () => {
     const m = measureLedger(file);
     expect(m.interventions).toBe(7);
     expect(m.interventionKinds).toEqual({ "question.answered": 2, "owner.action": 1, "gate.forced": 1, "orchid.paused": 1, "orchid.resumed": 1, "authority.owner_applied": 1 });
+    expect(m.decisions).toEqual({ kinds: { "question.answered": 2, "owner.action": 1, "gate.forced": 1, "orchid.paused": 1, "orchid.resumed": 1, setting: 1 }, answersChanged: 0 });
     expect(m.questionsAnswered).toBe(2);
     expect(m.recommendationTaken).toBe(1);
     expect(m.regressions).toBe(4);
@@ -74,6 +75,7 @@ describe("measureLedger", () => {
     expect(m.verifications).toEqual({ ok: 1, gaps: 1 });
     expect(m.resets).toBe(1);
     expect(m.crashes).toBe(1);
+    expect(m.endings).toEqual({ workersFailed: 0, planned: 0, unknown: 0 });
     expect(m.compactions).toBe(1);
     expect(m.limitWaits).toBe(2);
     expect(m.limitWaitMs).toBe(90 * 60_000);

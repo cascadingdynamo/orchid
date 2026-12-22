@@ -83,16 +83,91 @@ npx tsx scripts/measure.ts report > results.md
 | Hidden tests passed | The task's hidden tests on a copy of the finished tree. A run counts as verified when all pass. |
 | Regression tests failed | The task's regression tests on the same copy. |
 | Rework commits | Commits since the starter that change lines an earlier commit of the run added (the [rework ratio](../guide/honesty.md)'s rule). |
-| Interventions | With a ledger: owner answers, owner actions, forced gates, pauses and resumes, inbox card clicks, and settings applied from Discord. Without one: messages typed in each session after its first (Claude Code's own lines, such as slash-command records, task notifications and interruption markers, are not counted). |
+| Interventions | With a ledger: the owner's decisions, each counted once ([below](#owner-decisions-and-their-ledger-records)). Without one: messages typed in each session after its first (Claude Code's own lines, such as slash-command records, task notifications and interruption markers, are not counted). |
 | Wall time | First to last transcript line. |
 | Limit wait | From each `usage.limited` to its `usage.resumed`, where a ledger recorded them. |
 | Tokens | Input, output, cache write and cache read from the transcripts' usage, for every session and subagent, each message once (by message and request id, even when a resumed session repeats it in another file). The same source for both arms. |
 | Hidden tests named in a transcript | Whether any transcript names the hidden tests' folder or file names: a sign the agent read them. |
-| Harness events | From the ledger: compactions, resets (sessions cleared), crashes, blind reviews, their findings, clean reviews that flagged something anyway, regressions caught, recommendations taken. |
+| Harness events | From the ledger: compactions, resets (sessions cleared), crashes, workers failed, planned stops and unknown endings ([below](#crashes-planned-stops-and-unknown-endings)), blind reviews, their findings, clean reviews that flagged something anyway, regressions caught, recommendations taken. |
 | Owner load | From the ledger: questions asked by kind, questions refused because you had already answered them, inbox card clicks (Promote, Drop, Merge), @owner reminders, Discord posts and push notifications sent, the median time from a question to your answer, and the tasks that waited on a question about them, beside the recommendation take rate. The take rate is context only: a taken recommendation never shows on its own that a question was unneeded. |
 
 Transcript parsing copies no prompt, message, tool input or output: only counts, timestamps and
 token numbers. A malformed line is counted and skipped.
+
+### Owner decisions and their ledger records
+
+Orchid records most decisions more than once: that you were allowed to, then what you did. The
+report counts the decision and shows its records beside it, by kind, so both can be checked.
+
+| You | Ledger records | Decisions |
+|---|---|---|
+| answer a question in the terminal | `owner.action`, `question.answered` | 1 |
+| answer a question in Discord | `owner.action`, `question.answered` | 1 |
+| run an owner command in the terminal | `owner.action` for each permission it needs, and `gate.forced` with `--force` | 1 |
+| press Run on a command's card in Discord | the terminal's records, `owner.action` for the run, then the two of an answer in Discord | 1 |
+| send `/orchid pause` or `/orchid resume` | a setting for each thing it changed, and `orchid.paused` or `orchid.resumed` if that stopped or resumed work | 1 |
+| send `/orchid usage` to spend freely or go back to paced | `owner.action` and a setting | 1 |
+| click Promote, Drop or Merge on an inbox card | `task.promoted`, `task.dropped` or `task.merged` | 1 |
+
+Records are joined by the question, command or Discord interaction they name, not by their times:
+
+- **What you do in Discord or on the dashboard** runs inside `orchid supervise`, so the permission it
+  needs is recorded under that command. It is never counted: the answer or setting that follows is. So
+  `/orchid usage` that changes nothing leaves a record and no decision.
+- **Commands that overlap**, in two terminals or from two cards, are told apart by their words, and one
+  typed in a terminal is never joined to a card's.
+- **Several answers in one stop** are one decision each, even when one command saves them.
+- **A changed answer** revises its question's decision. It adds nothing to the total, and is
+  counted under Answers changed later.
+- **A repeated answer** in the terminal is refused, so it leaves a record and no decision.
+- **A command typed again** is another decision. The ledger does not say whether a command that was
+  let through then did what it was asked.
+- **`orchid agent update` with a new session or worktree and `--status abandoned`** asks for the same
+  permission twice, so it counts as two. Typing it again after a refusal leaves the same records.
+- **A command typed in the terminal and confirmed in Discord** is one decision. If it answers a
+  question, two questions are answered: that one and the card's own.
+
+Not counted, now or before: a task dropped or merged from the terminal, a goal or purpose set there,
+a retry or Not now pressed in Discord, and messages to the orchestrator.
+
+### Crashes, planned stops and unknown endings
+
+When Orchid stops, its workers' sessions are cut off, and the next start records them as crashed.
+The report reads what else the ledger holds before it calls an ending a crash:
+
+| Column | What the ledger shows |
+|---|---|
+| Crashes | An orchestrator session died while Orchid ran: Orchid recorded its last size, or set out to start a new one because of it. |
+| Workers failed | A worker's session failed while Orchid ran (`worker.ended`, not ok). |
+| Planned stops | A worker was cut off, and the orchestrator session it worked for had ended as a `stop`: Ctrl+C or another stop signal, the dashboard's Stop, a pause, a restart for an update, or Orchid closing down after an error in its own start. The ledger does not say which. |
+| Unknown endings | A session recorded as crashed with none of these. |
+
+An ending is unknown when:
+
+- Orchid was killed or the machine went down.
+- A usage limit or the API budget had already cut the worker off, and Orchid was stopped later. This
+  happens to a worker that had reported itself blocked.
+- The orchestrator died before its first turn ended and Orchid did not set out to restart it: crash
+  restart is off (`actors.crashRestart`), it was the third crash in ten minutes, or Orchid was paused.
+  Orchid records nothing more about these. Before v0.6.4 it recorded no size for any crash, so there
+  this holds however long the session had run.
+- You stopped Orchid while it had no orchestrator session, after it halted or while it waited to
+  restart one. Its workers were still running, but no session is left to record the stop.
+
+Ctrl+C in a terminal reaches the Claude sessions too. One that ends before Orchid starts to stop it is
+recorded, and counted, as a crash or a failed worker.
+
+### Comparing with reports from before v0.7.1
+
+Earlier reports counted records as interventions, and every ending recorded as a crash as a crash.
+
+- **Earlier Interventions = Ledger records now**, in the Owner decisions table. An answer counted
+  twice, from the terminal or from Discord, and a command run from its card four times or more, so
+  earlier figures for the two can't be compared with each other. Decisions can.
+- **Earlier Crashes = Crashes + Planned stops + Unknown endings.** Workers failed was not reported.
+- **A run collected earlier** keeps its old figures in `run.json`. The report marks them, leaves
+  its interventions out of the median, and names the run. Collect it again to get the new ones:
+  they are read from the same ledger, which is not changed. The old totals alone can't be converted.
 
 ## The first round (waiting on the owner)
 
