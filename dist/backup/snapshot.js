@@ -253,7 +253,7 @@ const readIfExists = (file) => {
 /**
  * An empty tree is a snapshot of nothing. When files that `add -A` should have taken are there (it
  * leaves none of them behind), the tree is wrong and must never become the latest snapshot: the
- * failure is told and every delete asks until a snapshot works.
+ * failure is told and no delete runs until a snapshot works.
  */
 export function refuseEmptySnapshot(root, worktree, work, skipped, nested) {
     const left = new Set([...skipped, ...nested]);
@@ -335,7 +335,7 @@ function snapshotLocked(root, worktree, options) {
             }
             if (isEmptyTree(tree))
                 refuseEmptySnapshot(root, worktree, work, skipped, nested);
-            return { tree, skipped };
+            return { tree, skipped, nested };
         }
         finally {
             dropJailScratch(scratch.dir);
@@ -353,15 +353,14 @@ function snapshotLocked(root, worktree, options) {
         rmSync(failsFile, { force: true });
         return capture(true);
     };
-    let tree;
-    let skipped;
+    let took;
     try {
-        ({ tree, skipped } = capture(false));
+        took = capture(false);
         rmSync(failsFile, { force: true });
     }
     catch (err) {
         if (missingObject(err) || unreadableIndex(err)) {
-            ({ tree, skipped } = remake());
+            took = remake();
         }
         else if (err?.[AT_WRITE_TREE]) {
             const n = (Number(readIfExists(failsFile)) || 0) + 1;
@@ -370,15 +369,16 @@ function snapshotLocked(root, worktree, options) {
                 throw err;
             }
             options.onRebuild?.(`write-tree failed ${n} times running in ${worktree}; the snapshot index was made again from the files. Last error: ${String(err.message).split(GIT_OUTPUT)[0]}`);
-            ({ tree, skipped } = remake());
+            took = remake();
         }
         else {
             throw err;
         }
     }
+    const { tree, skipped } = took;
     const last = options.latest ? options.latest.get(key) : latestSnapshot(root, key);
     if (last && !options.force && last.tree === tree) {
-        return { ref: last.ref, commit: last.commit, tree, skipped, stored: false };
+        return { ref: last.ref, commit: last.commit, ...took, stored: false };
     }
     // saveTips copies every branch tip in first; a detached HEAD on a commit no branch holds has no parent here.
     let head = options.head ?? worktreeHead(root, worktree);
@@ -398,7 +398,7 @@ function snapshotLocked(root, worktree, options) {
         const ref = n === 1 ? `refs/snapshots/${key}/${at}` : `refs/snapshots/${key}/${at}-${n}`;
         try {
             bgit(root, ["update-ref", ref, commit, ""]);
-            return { ref, commit, tree, skipped, stored: true };
+            return { ref, commit, ...took, stored: true };
         }
         catch (err) {
             if (n >= 50 || !refExists(root, ref))

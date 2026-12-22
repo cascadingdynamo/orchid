@@ -1,10 +1,14 @@
-import { commandPreview, hidesMore, redactSecrets } from "../ledger/redact.js";
+import { commandPreview, hiddenValues, hidesMore, REDACTED, redactSecrets } from "../ledger/redact.js";
 import { createHash } from "node:crypto";
+import { lstatSync } from "node:fs";
+import path from "node:path";
 import { consumeAnswer } from "../ledger/answers.js";
 import type { Ledger, Question } from "../ledger/ledger.js";
 import { own, quotedCommand, renderQuestionText, type QuestionPart } from "../ledger/questions.js";
 import { commandName, isOrchid } from "../shell/command-name.js";
-import { walkCommands } from "../shell/walk.js";
+import { mayExpand } from "../shell/glob.js";
+import { namesText, UNKNOWN, walkCommands } from "../shell/walk.js";
+import { unnamedLoss } from "./destructive.js";
 import { sessionOpen } from "./session-record.js";
 import { ownerAnswered } from "./tags.js";
 
@@ -43,6 +47,10 @@ export interface ApprovalAsk {
   content?: string[];
   /** What the whole place holds (placeContent), for a command that runs the agent's code past no sandbox: a worker that takes over gets the yes only for the same. Null: Orchid couldn't read it. */
   code?: string | null;
+  /** The commit and branch a line that runs git acts on (historyOf), compared as `code` is. */
+  history?: string | null;
+  /** Why the place could not be snapshotted, so a delete there can't be undone (WorkState.unsaved). */
+  unsaved?: string;
   recommend: typeof ALLOW | typeof DENY;
   why: string;
   /** The latest snapshot of the agent's place (src/backup), named so the owner knows what can come back. */
@@ -88,6 +96,7 @@ export function approvalQuestionParts(a: ApprovalAsk): QuestionPart[] {
     own`\nIt: `,
     redactSecrets(a.what),
     ...(a.lost?.length ? [own`\nWould lose: `, redactSecrets(a.lost.slice(0, LOST_SHOWN).join(", "))] : []),
+    ...(unnamedLoss(a.lost) ? [own`\nOrchid can't tell which files that is, so if anything in its folder changes before it runs, you are asked again. The agent was told to name the files instead.`] : []),
     ...(more > 0 ? [own`, and ${more} more (\`orchid question show\` with this question's number lists them all)`] : []),
     ...(a.kind === "destructive" ? [own`\nOn Allow, Orchid saves an undo point before it runs: \`orchid undo\` with this question's number puts things back.`] : []),
     ...(a.snapshot ? [own`\nLatest snapshot: `, a.snapshot] : []),
@@ -97,9 +106,11 @@ export function approvalQuestionParts(a: ApprovalAsk): QuestionPart[] {
 }
 
 export interface ApprovalState {
-  /** withdrawn: the question was taken back while the command waited on it (awaitApproval only). */
-  status: "approved" | "denied" | "pending" | "withdrawn";
+  /** withdrawn: the question was taken back while the command waited on it (awaitApproval only). changing: not asked again, since its files outran two yeses and still change. */
+  status: "approved" | "denied" | "pending" | "withdrawn" | "changing";
   question: Question;
+  /** What the command would lose that is not as it was when the owner last said yes. */
+  changed?: string;
 }
 
 /** The most of a command v0.7.0 showed, with nothing to say it was cut. */
@@ -133,12 +144,48 @@ function endedBefore(ledger: Ledger, me: WorkerWork): WorkerWork[] {
     .filter((w) => w.agent !== me.agent && w.place === me.place && w.type === me.type && !sessionOpen(ledger, String(w.session)));
 }
 
+/** What each file the command would lose holds, as its request records it: enough to tell later which changed. */
+const marksOf = (a: ApprovalAsk) => (a.content ?? []).map((c) => createHash("sha256").update(c).digest("hex").slice(0, 16));
+
+/** The files the command would lose that are not as `marks` has them, for a message; undefined when all are. */
+function changedFiles(a: ApprovalAsk, marks: readonly string[]): string | undefined {
+  const then = new Set(marks);
+  const now = marksOf(a);
+  const names = (a.content ?? []).filter((_, i) => !then.has(now[i]!)).map((c) => c.slice(0, c.indexOf("\0")));
+  if (names.length) return redactSecrets(names.slice(0, 5).join(", ")) + (names.length > 5 ? ` and ${names.length - 5} more` : "");
+  return now.length < then.size ? "some of the files are gone" : undefined;
+}
+
+/** What changed between two looks at the same command, for the agent whose yes no longer fits. */
+export const changedSince = (now: ApprovalAsk, then: ApprovalAsk) => changedFiles(now, marksOf(then)) ?? "what Orchid can tell it does or would lose";
+
 interface Asked {
   q: Question;
-  /** What it was asked about (askDigest); none when the code it would run is not what it was. */
-  about?: string;
   /** Asked for this same work: by this agent, or by one it took over from (#615, #708). */
   same: boolean;
+  /** What is not as it was then, for the owner; undefined when an answer to it covers this run. */
+  differs?: QuestionPart[];
+  /** The files that changed since, of those the command would lose. */
+  changed?: string;
+  /** What those files held then (marksOf). */
+  marks: readonly string[];
+}
+
+/** What of `ask` is not as its request `p` recorded it. One a new worker takes over is compared with the place's code and history too. */
+function difference(ask: ApprovalAsk, p: Record<string, unknown>, takenOver: boolean, same: boolean): Pick<Asked, "differs" | "changed"> {
+  const other = (key: "code" | "history") => takenOver && ask[key] !== undefined && (ask[key] === null || ask[key] !== p[key]);
+  const [code, history] = [other("code"), other("history")];
+  if (same && !code && !history && p.about === askDigest(ask)) return {};
+  if (!Array.isArray(p.content)) return { differs: [own`an older Orchid asked it, and kept less about it`] };
+  const changed = changedFiles(ask, p.content as string[]);
+  const why: QuestionPart[][] = [
+    ...(same ? [] : [[own`it was asked for other work`]]),
+    ...(changed ? [[own`what it would lose changed since: `, changed]] : []),
+    ...(code ? [[own`files in its folder changed since`]] : []),
+    ...(history ? [[own`it runs git, and its folder is at another commit or branch than then`]] : []),
+  ];
+  if (!why.length) why.push([own`what Orchid can tell it does or would lose is not what it was then`]);
+  return { differs: why.flatMap((w, i) => (i ? [own`; `, ...w] : w)), ...(changed ? { changed } : {}) };
 }
 
 /**
@@ -160,8 +207,8 @@ function askedBefore(ledger: Ledger, ask: ApprovalAsk): Asked[] {
     if (q?.agent_id !== approvalTag({ ...ask, agent })) return [];
     const asker = starts.filter((s) => s.work.agent === agent && s.at < e.id).at(-1);
     const takenOver = !!asker && !!last && asker.at !== last.at;
-    const codeChanged = takenOver && ask.code !== undefined && (ask.code === null || ask.code !== e.payload.code);
-    return [{ q, about: codeChanged ? undefined : (e.payload.about as string | undefined), same: !takenOver || sameWork(asker.work, me!) }];
+    const same = !takenOver || sameWork(asker.work, me!);
+    return [{ q, same, marks: Array.isArray(e.payload.content) ? (e.payload.content as string[]) : [], ...difference(ask, e.payload, takenOver, same) }];
   });
 }
 
@@ -169,14 +216,14 @@ function askedBefore(ledger: Ledger, ask: ApprovalAsk): Asked[] {
 const replacedBy = (ledger: Ledger) => new Map(ledger.eventsSince(0, "approval.asked").flatMap((e) => ((e.payload.replaces as number[] | undefined) ?? []).map((id) => [id, Number(e.payload.question)] as const)));
 
 /** Why the owner is asked about a command they were asked about before. */
-function askedAgain(last: Asked | undefined, about: string): QuestionPart[] {
+function askedAgain(last: Asked | undefined): QuestionPart[] {
   if (!last) return [];
   const { q } = last;
-  const changed = last.same && last.about === about ? own`` : own` It is asked again because the work, or what the command would lose, is not exactly what it was then.`;
-  if (q.status === "open") return !last.same ? [] : [own`\nThis replaces your open request (#${q.id}).${changed}`];
+  const why = last.differs ? [own` It is asked again because `, ...last.differs, own`.`] : [];
+  if (q.status === "open") return !last.same ? [] : [own`\nThis replaces your open request (#${q.id}).`, ...why];
   if (!ownerAnswered(q)) return [];
-  if (q.answer !== ALLOW) return [own`\nYou denied this before (#${q.id}).${changed}`];
-  return q.acted_at ? [own`\nYour earlier Allow (#${q.id}) covered one run, and it was used.`] : [own`\nYou allowed this before (#${q.id}) and it never ran.${changed}`];
+  if (q.answer !== ALLOW) return [own`\nYou denied this before (#${q.id}).`, ...why];
+  return q.acted_at ? [own`\nYour earlier Allow (#${q.id}) covered one run, and it was used.`] : [own`\nYou allowed this before (#${q.id}) and it never ran.`, ...why];
 }
 
 /**
@@ -226,17 +273,54 @@ function recordsResult(command: string, cwd: string): string | undefined {
   return more ? result : undefined;
 }
 
+/** Whether a redaction hides the program this line runs, or a file or folder that is there: the owner would decide on `[redacted]` (#707). */
+function hidesName(command: string, cwd: string): boolean {
+  const parts = hiddenValues(command).flatMap((v) => [v, namesText(v), namesText(v).split("/")[0]!]).filter(Boolean);
+  if (!parts.length) return false;
+  const holds = (text: string) => parts.some((v) => text.includes(v));
+  const words = (text: string) => namesText(text).split(/[\s;&|<>()`]+/);
+  const [raw, shown] = [words(command), words(redactSecrets(command).split(REDACTED).join("\0"))];
+  const times = (all: string[], word: string) => all.filter((w) => w === word).length;
+  // Hidden where the owner sees the word fewer times than the line has it, so one shown elsewhere is no excuse.
+  const hidden = (word: string) => (raw.includes(word) ? times(raw, word) > times(shown, word) : holds(word) || redactSecrets(word) !== word);
+  /** Whether `name`, or a folder on the way to it whose name is hidden too, is there. */
+  const there = (dir: string, name: string) => {
+    for (let at = name; at !== path.dirname(at) && (at === name || holds(at)); at = path.dirname(at)) {
+      try {
+        if (lstatSync(path.resolve(dir === UNKNOWN ? cwd : dir, at), { throwIfNoEntry: false })) return true;
+      } catch {
+        // No file has such a name.
+      }
+    }
+    return false;
+  };
+  // A word may also name a file after a sign (`--file=x`, `@x`), or quote its name in code.
+  const names = (dir: string, word: string, source = "") => !!word && hidden(word) && (mayExpand(source) || [word, ...[...word.matchAll(/[=@:,]/g)].map((m) => word.slice(m.index + 1)).filter(holds), ...parts.filter((v) => word.includes(v))].some((name) => there(dir, name)));
+  if (raw.some((word) => names(cwd, word))) return true;
+  return !!walkCommands<true>(
+    command,
+    cwd,
+    (all, at, _depth, _dynamic, _patterns, sources) => hidden(all[0]!) || all.some((w, i) => names(at.dir, w, sources[i])) || Object.entries(at.env).some(([k, v]) => names(at.dir, `${k}=${v}`)) || undefined,
+    () => undefined as unknown as true,
+    0,
+    (r, at) => names(at.dir, r.target.text, r.target.source) || undefined,
+  );
+}
+
 /**
  * Why the owner is not asked about this command at all, or undefined. Both ways to ask check it
  * first. They could not review it, since it is too long or a redaction would cover part of it (#707),
- * or it would hold a check's result until they answer (#709). The agent is told what to run instead.
+ * it would hold a check's result until they answer (#709), or it is a delete Orchid could not undo.
+ * The agent is told what to do instead.
  */
-export function askProblem(ask: Pick<ApprovalAsk, "command" | "cwd">): string | undefined {
+export function askProblem(ask: Pick<ApprovalAsk, "kind" | "command" | "cwd" | "unsaved">): string | undefined {
+  if (ask.kind === "destructive" && ask.unsaved) return `Orchid could not save a snapshot of the files here first (${ask.unsaved}), so it could not undo this command. Nothing was asked, nothing ran, and a yes the owner already gave for it is still unused. If that names a file, let Orchid read it or move it out of this folder. Then run the same command again.`;
   const result = recordsResult(ask.command, ask.cwd);
   if (result) return `This line needs the owner's yes, and it also records a check's result (\`${result}\`), which must not wait for them. Nothing was asked and nothing ran. Record the result on its own first; then run the rest on its own, only if it is still needed.`;
   if (hidesMore(ask.command)) return "This command needs the owner's yes, but hiding the secret in it would hide part of this command from them too (the hidden text has a space, a line break or shell syntax in it), so nothing was asked and nothing ran. Take the secret from an environment variable or a file, so the command shows only its name, and run it again.";
-  if (ask.command.length <= MAX_REVIEW_COMMAND) return undefined;
-  return `This command needs the owner's yes, but at ${ask.command.length} characters it is too long for the owner to review (at most ${MAX_REVIEW_COMMAND}), so nothing was asked and nothing ran. Split it into smaller commands and run each on its own; only the ones that need the owner's yes ask for it.`;
+  if (ask.command.length > MAX_REVIEW_COMMAND) return `This command needs the owner's yes, but at ${ask.command.length} characters it is too long for the owner to review (at most ${MAX_REVIEW_COMMAND}), so nothing was asked and nothing ran. Split it into smaller commands and run each on its own; only the ones that need the owner's yes ask for it.`;
+  if (hidesName(ask.command, ask.cwd)) return "This command needs the owner's yes, but part of it looks like a secret, so they would see only [redacted] where it names the program it runs, or a file or folder that is here. Nothing was asked and nothing ran. Refer to it another way: by a pattern that leaves that part out, or rename it first. If it is a secret, take it from an environment variable or a file.";
+  return undefined;
 }
 
 /** What an approval question's owner may want to know past its text (`orchid question show`): everything it would lose, and what came of it. */
@@ -260,16 +344,14 @@ export function approvalRecord(ledger: Ledger, q: Question): { lost: string[]; s
  * used), an open question (pending), or a new question when there is neither. An answer covers one
  * thing only: the same line, in the same folder, for the same work, losing the same files as they
  * were. It is found by those, so it holds for the worker that takes over (askedBefore) and for no
- * other; anything that differs asks again and says why.
+ * other; anything that differs asks again and says why. The callers check askProblem first.
  */
 export function requestApproval(ledger: Ledger, ask: ApprovalAsk): ApprovalState {
-  const problem = askProblem(ask);
-  if (problem) throw new Error(problem);
   const tag = approvalTag(ask);
   const about = askDigest(ask);
   const before = askedBefore(ledger, ask);
   const replaced = replacedBy(ledger);
-  const live = before.filter((b) => b.same && b.about === about && !replaced.has(b.q.id)).at(-1)?.q;
+  const live = before.filter((b) => !b.differs && !replaced.has(b.q.id)).at(-1)?.q;
   if (live?.status === "open") return { status: "pending", question: live };
   if (ownerAnswered(live)) {
     const denied = live!.answer !== ALLOW;
@@ -281,7 +363,18 @@ export function requestApproval(ledger: Ledger, ask: ApprovalAsk): ApprovalState
       return { status: denied ? "denied" : "approved", question };
     }
   }
-  const again = askedAgain(before.at(-1), about);
+  const last = before.at(-1);
+  const lostYes = (b: Asked) => b.same && !!b.changed && ownerAnswered(b.q) && b.q.answer === ALLOW && !b.q.acted_at;
+  const changed = last && lostYes(last) ? last.changed : undefined;
+  // Files that something keeps writing outrun every yes: after two, the owner is asked again only once two tries in a row find them the same.
+  if (changed && before.length > 1 && lostYes(before.at(-2)!)) {
+    const seen = ledger.eventsSince(0, "approval.held").filter((e) => e.payload.question === last!.q.id).at(-1)?.payload.content ?? last!.marks;
+    if (JSON.stringify(seen) !== JSON.stringify(marksOf(ask))) {
+      ledger.logEvent("approval.held", { question: last!.q.id, agent: ask.agent, content: marksOf(ask) }, "supervisor");
+      return { status: "changing", question: last!.q, changed };
+    }
+  }
+  const again = askedAgain(last);
   // What this request takes the place of: an open question is withdrawn, and a yes nobody used covers nothing any more.
   const replaces = before.filter((b) => b.same && !replaced.has(b.q.id) && (b.q.status === "open" || (ownerAnswered(b.q) && b.q.answer === ALLOW && !b.q.acted_at))).map((b) => b.q.id);
   for (const b of before) if (b.same && b.q.status === "open") ledger.cancelQuestion(b.q.id, "the command, or what it would lose, changed, so it was asked again");
@@ -294,8 +387,8 @@ export function requestApproval(ledger: Ledger, ask: ApprovalAsk): ApprovalState
     why: ask.why,
     unblocks: [ask.agent, own`'s command: `, quotedCommand(commandPreview(normalizeCommand(ask.command), 80), true)],
   });
-  ledger.logEvent("approval.asked", { question: question.id, kind: ask.kind, command: redactSecrets(ask.command), cwd: ask.cwd, agent: ask.agent, about, ...(ask.code ? { code: ask.code } : {}), lost: (ask.lost ?? []).map(redactSecrets), ...(replaces.length ? { replaces } : {}) }, "supervisor");
-  return { status: "pending", question };
+  ledger.logEvent("approval.asked", { question: question.id, kind: ask.kind, command: redactSecrets(ask.command), cwd: ask.cwd, agent: ask.agent, about, content: marksOf(ask), ...(ask.code ? { code: ask.code } : {}), ...(ask.history ? { history: ask.history } : {}), ...(ask.optional ? { optional: true } : {}), lost: (ask.lost ?? []).map(redactSecrets), ...(replaces.length ? { replaces } : {}) }, "supervisor");
+  return { status: "pending", question, ...(changed ? { changed } : {}) };
 }
 
 /** Wait for the owner's answer to this invocation, up to `waitMs`. */
@@ -314,17 +407,23 @@ export async function awaitApproval(ledger: Ledger, ask: ApprovalAsk, options: {
   return state;
 }
 
-/** What the agent is told while (or after) it waits. */
-export function waitingMessage(ask: ApprovalAsk, q: Question): string {
-  const asked = `${commandPreview(normalizeCommand(ask.command), 200)} (question #${q.id})`;
-  if (ask.optional) return `Asked the owner to approve: ${asked}. It has not run. Your review does not wait for this: leave the files where they are, record your findings and verdict now, and finish. If a check really needs it, run exactly the same command again later; it runs only once they chose Allow.`;
-  return `Waiting for the owner to approve: ${asked}. Run exactly the same command again once they answer; it runs only if they chose Allow, and only that once. Meanwhile work on something else.`;
-}
+/** How an agent gets past files that change after each yes. */
+const HOLD_STILL = "Stop what writes there first, or name files that stay as they are.";
 
-export function withdrawnMessage(ask: ApprovalAsk, q: Question): string {
-  return `The owner was not asked to the end about this command (question #${q.id} was withdrawn), so it did not run: ${commandPreview(normalizeCommand(ask.command), 200)}. Run it again if you still need it; that asks anew.`;
-}
+/** What the agent is told when what its command would lose changed between the question and the run. */
+export const changedMessage = (changed: string) => `What this command would lose changed after the owner was asked (${changed}), so it did not run and their yes was not used. ${HOLD_STILL} Look at what changed. If you still need the command, run exactly the same line again: the owner is asked about the files as they are now.`;
 
-export function deniedMessage(ask: ApprovalAsk, q: Question): string {
-  return `The owner denied this command (question #${q.id}): ${commandPreview(normalizeCommand(ask.command), 200)}. Do not run it again; find another way, or ask why with orchid question ask.`;
+/** What the agent is told about a command that may not run now; undefined when it is approved. */
+export function approvalMessage(ask: ApprovalAsk, { status, question: q, changed }: ApprovalState): string | undefined {
+  const line = commandPreview(normalizeCommand(ask.command), 200);
+  if (status === "approved") return undefined;
+  if (status === "denied") return `The owner denied this command (question #${q.id}): ${line}. Do not run it again; find another way, or ask why with orchid question ask.`;
+  if (status === "withdrawn") return `The owner was not asked to the end about this command (question #${q.id} was withdrawn), so it did not run: ${line}. Run it again if you still need it; that asks anew.`;
+  if (status === "changing") return `The owner allowed this command twice, and what it would lose changed each time before it ran (now: ${changed}), so they were not asked again and it did not run: ${line}. ${HOLD_STILL} Then run it twice: once two tries in a row find the same files, the owner is asked.`;
+  const more = [
+    ...(changed ? [` What it would lose changed since their last yes (${changed}). ${HOLD_STILL}`] : []),
+    ...(unnamedLoss(ask.lost) ? [" Orchid can't tell which files this deletes, so any change in this folder before it runs asks them again: name the files instead."] : []),
+  ].join("");
+  if (ask.optional) return `Asked the owner to approve: ${line} (question #${q.id}). It has not run.${more} Your review does not wait for this: leave the files where they are, record your findings and verdict now, and finish. If a check really needs it, run exactly the same command again later; it runs only once they chose Allow.`;
+  return `Waiting for the owner to approve: ${line} (question #${q.id}).${more} Run exactly the same command again once they answer; it runs only if they chose Allow, and only that once. Meanwhile work on something else.`;
 }

@@ -2,12 +2,13 @@ import { commandPreview } from "../ledger/redact.js";
 import { commitAt, commits, remoteBranchesWith, treeFiles } from "../git/gate-read.js";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync } from "node:fs";
+import { resolveGitDirs, stampPaths, stampRefs } from "../fs/stamp-cache.js";
 import { worktreesRoot } from "../git/admin.js";
 import os from "node:os";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
 import { mayExpand, mayStartWith, textSource } from "../shell/glob.js";
-import { UNKNOWN, walkCommands } from "../shell/walk.js";
+import { namesText, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { INSTRUCTIONS, namedCauses } from "../shell/advice.js";
 import { freshChild, holdsNoWork, inSessionTmp, lineTargets, writeTarget } from "../shell/write-target.js";
 import { gitSubcommand, parseGitArgs } from "./git-args.js";
@@ -21,21 +22,63 @@ const LARGE = "; too large for the undo point";
 /** A lost file as the owner's question names it. */
 const lossOf = (c) => `${c.path} (${c.status === "A" ? "never committed" : "uncommitted changes"}${c.large ? LARGE : ""})`;
 const LOSS = new RegExp(` \\((?:never committed|uncommitted changes)(?:${LARGE})?\\)$`);
-/** What the files in `place` a verdict says are lost hold now (#708): their snapshot's blobs or, for one no snapshot keeps (an ignored key, a large file), its size and time. */
+/** A loss whose files Orchid can't name (`rm ./*.tmp`): how every such verdict begins. */
+const UNNAMED = "whatever ";
+export const unnamedLoss = (lost) => (lost ?? []).some((l) => l.startsWith(UNNAMED));
+/** What contentOf calls everything in the place, where a file's name would be. */
+const ANY_FILE = "a file somewhere in its folder";
+/** A file's size and times, for one no snapshot keeps. */
+const sizeAndTimes = (file) => {
+    const s = lstatSync(file, { throwIfNoEntry: false });
+    return s && `${s.size} ${s.mtimeMs} ${s.ctimeMs}`;
+};
+/**
+ * What the files in `place` a verdict says are lost hold now (#708), as `<name>\0<content>`: their
+ * snapshot's blobs or, for one no snapshot keeps (an ignored key, a large file), its size and times.
+ * For files Orchid can't name, everything in the place that a question would name.
+ */
 export function contentOf(state, lost, place) {
     const blobs = new Map((state?.changed ?? []).map((c) => [c.path, c.blob]));
-    return (lost ?? []).flatMap((l) => {
-        const name = l.replace(LOSS, "");
-        const s = blobs.get(name) ? undefined : lstatSync(path.resolve(place, name), { throwIfNoEntry: false });
-        const now = blobs.get(name) ?? (s && `${s.size} ${s.mtimeMs}`);
-        return now ? [`${name}\0${now}`] : [];
-    });
+    const top = tryReal(place) ?? place;
+    const all = state && unnamedLoss(lost) ? [`${ANY_FILE}\0${placeContent(state, place)}`, ...secretsAt(top, { root: top, base: "", state }).map((f) => `${f}\0${sizeAndTimes(path.join(top, f))}`)] : [];
+    return [...all, ...(lost ?? []).flatMap((l) => {
+            const name = l.replace(LOSS, "");
+            const now = blobs.get(name) ?? sizeAndTimes(path.resolve(place, name));
+            return now ? [`${name}\0${now}`] : [];
+        })];
 }
-/** Everything a place holds, as one digest: its commit and what differs from it. Null when Orchid could not read it. Files git ignores are not in it. */
-export function placeContent(state) {
-    if (!state?.head)
+/**
+ * Everything a place holds, as one digest, the same whether it was committed or not: the snapshot's
+ * files, those too large for it, and every file of a git repository inside it by its size and times.
+ * Files git ignores are not in it. Null when Orchid could not read it.
+ */
+export function placeContent(state, place) {
+    if (!state?.tree)
         return null;
-    return createHash("sha256").update(JSON.stringify([state.head, state.changed.map((c) => [c.path, c.status, c.blob ?? null]).sort()])).digest("hex");
+    const files = (dir) => {
+        try {
+            return readdirSync(dir).filter((f) => f !== ".git").sort().map((f) => path.join(dir, f));
+        }
+        catch {
+            return [];
+        }
+    };
+    const nested = (state.nested ?? []).map((dir) => [dir, stampPaths(files(path.join(place, dir))).text]);
+    return createHash("sha256").update(JSON.stringify([state.tree, state.large ?? [], nested])).digest("hex");
+}
+/**
+ * For a line that runs git or gh, which acts on history and not only on files: the place's branch and
+ * commit, and those of the repositories inside it. Undefined for any other line, null when Orchid
+ * can't read them. A script that runs git itself is not seen.
+ */
+export function historyOf(command, cwd, state, place) {
+    const git = /\b(git|gh)\b/i.test(namesText(command)) || walkCommands(command, cwd, (_words, _at, _depth, dynamic, _patterns, sources) => dynamic[0] || mayExpand(sources[0]) || undefined, () => true);
+    if (!git)
+        return undefined;
+    const nested = (state?.nested ?? []).map((dir) => stampRefs(resolveGitDirs(path.join(place, dir)), ["refs/heads"])?.text);
+    if (!state?.head || nested.includes(undefined))
+        return null;
+    return createHash("sha256").update(JSON.stringify([state.branch ?? null, state.head, nested])).digest("hex");
 }
 /** Whether `p` is in `dir`, as written: both must already be resolved (resolvePath, place). */
 const within = (dir, p) => {
@@ -151,6 +194,19 @@ const BLIND = new Set(["busybox", "dd", "install", "patch", "shred", "truncate",
 /** Whether a command takes files away from where they are. */
 const deletes = (name, args) => ["rm", "rmdir", "unlink"].includes(name) || (name === "find" && findDeletes(args)) || (name === "rsync" && args.some((a) => a.startsWith("--delete"))) || (name === "git" && ["clean", "rm"].includes(gitSubcommand(args[parseGitArgs(args).end]) ?? ""));
 const findDeletes = (args) => args.includes("-delete") || args.some((a, i) => (a === "-exec" || a === "-execdir" || a === "-ok") && ["rm", "unlink", "shred"].includes(commandName(args[i + 1] ?? "")));
+/** Whether a line does nothing but delete: a check needs none of it to finish (#709). */
+export function onlyDeletes(command, cwd) {
+    let some = false;
+    const other = walkCommands(command, cwd, (words) => {
+        const name = commandName(words[0] ?? "");
+        if (["rm", "rmdir", "unlink", "find", "git"].includes(name) && deletes(name, words.slice(1)))
+            some = true;
+        else if (!["cd", "echo", "true", ":"].includes(name))
+            return true;
+        return undefined;
+    }, () => true);
+    return some && !other;
+}
 /** Whether a command moves files, so what a later delete on its line loses isn't where Orchid last saw it. */
 const moves = (name, args) => ["mv", "ln", "rename"].includes(name) || (name === "git" && ["mv", "stash"].includes(gitSubcommand(args[parseGitArgs(args).end]) ?? ""));
 const isFolder = (p) => lstatSync(p, { throwIfNoEntry: false })?.isDirectory() ?? false;
@@ -537,9 +593,7 @@ export function gitWorkState(root, input) {
     // is archived), the range as holding commits (so the owner is asked), and a stash as there.
     const head = input.head;
     return {
-        changed: input.changed,
-        head,
-        branch: input.branch,
+        ...input,
         tracked: (rel) => {
             if (!head)
                 return [];

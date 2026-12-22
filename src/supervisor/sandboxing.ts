@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { prepareSecretsFile } from "../setup/env.js";
-import { agentCacheDir, askProblem, awaitApproval, deniedMessage, gitWorkState, sandboxPlan, useApproval, waitingMessage, withdrawnMessage, worktreesRoot, type ApprovalAsk, type SandboxPlan, type SandboxSupport, type SessionSandbox, type WorkState } from "../authority/index.js";
-import { backupDir, backupNow, clonePlaces, failureCategory, latestSnapshots, pruneBackups, snapshotChanges, snapshotWorktree, withBackupLease, worktreeBranch, worktreeHead, type FailureCategory } from "../backup/index.js";
+import { agentCacheDir, approvalMessage, askProblem, awaitApproval, gitWorkState, sandboxPlan, useApproval, worktreesRoot, type ApprovalAsk, type SandboxPlan, type SandboxSupport, type SessionSandbox, type WorkState } from "../authority/index.js";
+import { backupDir, backupNow, clonePlaces, failureCategory, largeFiles, latestSnapshots, pruneBackups, snapshotChanges, snapshotWorktree, withBackupLease, worktreeBranch, worktreeHead, type FailureCategory } from "../backup/index.js";
 import { agentReach, projectWritable, type PlanInput } from "../authority/sandbox.js";
 import { prepareWorkerTmp, prepareWorkerTmpRoots, tmpFits, tmpLimit } from "../authority/worker-tmp.js";
 import { agentPlaceOf } from "../git/daemon-git.js";
@@ -188,7 +188,7 @@ export function snapshotFailed(ledger: Ledger, root: string, place: string, err:
   const cause = CATEGORY_WORDS[category];
   return (
     `Orchid could not snapshot ${place} before an agent's command: ${cause}. ` +
-    `Until a snapshot works there again, every delete an agent makes there asks you first. ` +
+    `Until a snapshot works there again, every delete an agent makes there is refused, since it could not be undone: the agent is told why, and you are not asked. ` +
     (category === "lease"
       ? `Orchid tries again before each command. If this keeps happening, restart Orchid (a process that has ended holds nothing), and report this message.`
       : `Orchid tries again before each command. If this keeps happening, check that git can write ${backupDir(root)}, and report this message.`)
@@ -202,7 +202,7 @@ export function snapshotWorked(ledger: Ledger, place: string): void {
 
 /**
  * Snapshot an agent's place before its command and say what is uncommitted there. Fails closed:
- * without a snapshot every delete asks. A failure is told through `tell`, once per place and cause
+ * without a snapshot every delete counts as losing work, and none is asked about or runs (askProblem). A failure is told through `tell`, once per place and cause
  * (snapshotFailed).
  */
 export function before(root: string, place: string, config: OrchidConfig, ledger: Ledger, tell: (text: string) => void): { state: WorkState; snapshot?: string } {
@@ -236,14 +236,22 @@ export function before(root: string, place: string, config: OrchidConfig, ledger
     });
     // Commits and branches are read where they are: the clone (through its mirror), or the main repository.
     const repo = agentPlaceOf(place) ? place : root;
-    const state = gitWorkState(repo, { head, branch: worktreeBranch(place), changed: changed.filter((c) => !snap!.skipped.includes(c.path)) });
-    // A file too large to snapshot is work all the same: the owner is told it would be lost (#707).
-    for (const file of snap?.skipped ?? []) state.changed.push({ path: file, status: state.tracked(file).length ? "M" : "A", large: true });
+    // A changed file too large to snapshot is work all the same: the owner is told it would be lost (#707).
+    const large = largeFiles(ledger, repo, place, head, snap?.skipped ?? []);
+    const left = new Set(snap?.skipped);
+    const state = gitWorkState(repo, {
+      head,
+      branch: worktreeBranch(place),
+      changed: [...changed.filter((c) => !left.has(c.path)), ...large.flatMap((f) => (f.status ? [{ path: f.path, status: f.status, large: true }] : []))],
+      ...(snap ? { tree: snap.tree, nested: snap.nested } : { unsaved: "its folder is not there" }),
+      large: large.map((f) => [f.path, f.id] as const),
+    });
     return { state, snapshot: snap?.ref };
   } catch (err) {
     failed(place, err);
-    // Without a snapshot Orchid cannot tell what a delete loses, so every delete asks.
-    return { state: gitWorkState(root, { changed: [{ path: "*", status: "A" }] }) };
+    const file = /open\("(.+)"\): |unable to index file '(.+)'/.exec(`${(err as { stderr?: unknown }).stderr ?? ""}\n${(err as Error).message}`);
+    // Without a snapshot Orchid cannot tell what a delete loses, nor put it back.
+    return { state: gitWorkState(root, { changed: [{ path: "*", status: "A" }], unsaved: file ? `git could not read ${file[1] ?? file[2]}` : CATEGORY_WORDS[failureCategory(err)] }) };
   }
 }
 
@@ -256,9 +264,8 @@ export async function approve(ledger: Ledger, root: string, ask: ApprovalAsk & {
   const problem = askProblem(ask);
   if (problem) return { allow: false, message: problem };
   const state = await awaitApproval(ledger, ask, ask.optional ? { ...options, waitMs: 0 } : options);
-  if (state.status === "pending") return { allow: false, message: waitingMessage(ask, state.question) };
-  if (state.status === "denied") return { allow: false, message: deniedMessage(ask, state.question) };
-  if (state.status === "withdrawn") return { allow: false, message: withdrawnMessage(ask, state.question) };
+  const message = approvalMessage(ask, state);
+  if (message) return { allow: false, message };
   const held = await options.ready();
   if (held) {
     ledger.unmarkActed(state.question.id);

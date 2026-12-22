@@ -36,8 +36,8 @@ export function taskWaitsFor(ledger, task, open = ledger.listQuestions("open")) 
         return a?.task_id === task.id && (a.status === "done" || a.status === "abandoned");
     });
 }
-/** The questions that ask to delete something. A reviewer never waits for one: its files may stay where they are (#709). */
-const deletesAsked = (ledger) => new Set(ledger.eventsSince(0, "approval.asked").filter((e) => e.payload.kind === "destructive").map((e) => e.payload.question));
+/** The questions that ask only to delete something, whatever kind of approval that needs. A reviewer never waits for one: its files may stay where they are (#709). */
+const deletesAsked = (ledger) => new Set(ledger.eventsSince(0, "approval.asked").filter((e) => e.payload.optional === true || e.payload.kind === "destructive").map((e) => e.payload.question));
 /**
  * The open questions that reviewers `of` picks ended to wait for. Starting reviewer after reviewer would
  * only ask them again (#708).

@@ -119,6 +119,28 @@ describe("git processes per session launch and per judged command (#284, #193)",
     await t.supervisor.stop();
   });
 
+  it("files too large for a snapshot cost one git together, however many are committed there (#707)", async () => {
+    useTrace();
+    clockAhead();
+    forceJail(null);
+    const t = setup({ backups: { ...DEFAULT_CONFIG.backups, maxFileMb: 0.001 } });
+    for (let i = 0; i < 20; i++) writeFileSync(path.join(t.repo, `large${i}.bin`), Buffer.alloc(2000, i));
+    git(t.repo, "add", "-A");
+    git(t.repo, "commit", "-qm", "large");
+    await t.supervisor.start();
+    const place = addStreamWorktree(t.repo, "s1", "feat/s1", "refs/heads/main");
+    t.ledger.registerAgent({ id: "w0", role: "worker", session_id: "sub-0", worktree_path: place });
+    const ask = t.runner.current!.options.canUseTool!;
+    for (let i = 0; i < 3; i++) await ask("Bash", { command: "ls" }, { agentId: "sub-0" });
+    const steady = await gitsOf(() => ask("Bash", { command: "ls" }, { agentId: "sub-0" }));
+    expect(steady.filter((c) => c.includes("cat-file --batch-check"))).toHaveLength(1);
+    const each = steady.filter((c) => /large\d+\.bin/.test(c) && !c.includes(" add -A "));
+    expect(each, each.join("\n")).toEqual([]);
+    // Two places, each with its listing (and an add that leaves the large files out), and what every command reads.
+    expect(steady.length, steady.join("\n")).toBeLessThanOrEqual(2 * 5 + 3 + 1);
+    await t.supervisor.stop();
+  });
+
   it("a relaunch remakes the orchestrator's place with no git for unchanged tips", async () => {
     useTrace();
     clockAhead();

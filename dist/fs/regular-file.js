@@ -38,32 +38,37 @@ export function readRegularBytes(file, max = 1 << 20, o = {}) {
         closeSync(fd);
     }
 }
-/**
- * Copy the regular file `file` to `to` as readRegularBytes reads it (O_NONBLOCK, O_NOFOLLOW, fstat on
- * the descriptor, at most `max` bytes), in pieces, so a large pack file is never held whole. Written
- * beside `to` and renamed over it. Anything but a regular file throws.
- */
-export function copyRegularFile(file, to, max) {
+/** Read the regular file `file` as readRegularBytes does (O_NONBLOCK, O_NOFOLLOW, fstat on the descriptor, at most `max` bytes), in pieces, so a large one is never held whole. Each piece is only good inside `take`. */
+export function eachPiece(file, max, take) {
     const fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
-    const part = `${to}.orchid-part`;
     try {
         const st = fstatSync(fd);
         if (!st.isFile())
             throw new Error(`${file} is not a regular file (it is ${kindOf(st)})`);
         if (st.size > max)
             throw new Error(`${file} is larger than Orchid copies here (${max} bytes)`);
+        const buf = Buffer.alloc(1 << 20);
+        for (let at = 0;;) {
+            const n = readSync(fd, buf, 0, buf.length, at);
+            if (n === 0)
+                break;
+            take(buf.subarray(0, n));
+            at += n;
+            if (at > max)
+                throw new Error(`${file} grew past what Orchid copies here (${max} bytes)`);
+        }
+    }
+    finally {
+        closeSync(fd);
+    }
+}
+/** Copy the regular file `file` to `to` as eachPiece reads it. Written beside `to` and renamed over it. Anything but a regular file throws. */
+export function copyRegularFile(file, to, max) {
+    const part = `${to}.orchid-part`;
+    try {
         const out = openSync(part, "w");
         try {
-            const buf = Buffer.alloc(1 << 20);
-            for (let at = 0;;) {
-                const n = readSync(fd, buf, 0, buf.length, at);
-                if (n === 0)
-                    break;
-                writeSync(out, buf, 0, n);
-                at += n;
-                if (at > max)
-                    throw new Error(`${file} grew past what Orchid copies here (${max} bytes)`);
-            }
+            eachPiece(file, max, (piece) => void writeSync(out, piece));
         }
         finally {
             closeSync(out);
@@ -73,9 +78,6 @@ export function copyRegularFile(file, to, max) {
     catch (err) {
         rmSync(part, { force: true });
         throw err;
-    }
-    finally {
-        closeSync(fd);
     }
 }
 /** What a path that is not a regular file is, in words: "a folder", "a named pipe" or "not a regular file". */

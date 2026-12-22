@@ -804,7 +804,7 @@ export class Ledger {
       const outcome = q.acted_at ? ("relay" as const) : ("replaced" as const);
       this.db.prepare("UPDATE questions SET answer = ?, recommend_taken = ?, answered_by = 'owner' WHERE id = ?").run(answer, takenFlag(q, answer), id);
       // Telling a worker No used up nothing: a command that never ran, allowed after all, may still run once (#708).
-      if (q.agent_id?.startsWith("approval:") && from === "Deny" && !this.eventsSince(0, "approval.used").some((e) => e.payload.question === id)) this.unmarkActed(id);
+      if (q.agent_id?.startsWith("approval:") && from === "Deny") this.unmarkActed(id);
       this.event("question.answer_changed", { id, from, to: answer, outcome });
       this.ownerWrote(`question:${id}`);
       return { question: this.getQuestion(id)!, outcome, from };
@@ -816,8 +816,9 @@ export class Ledger {
     this.db.prepare("UPDATE questions SET acted_at = COALESCE(acted_at, ?) WHERE id = ?").run(this.ts(), id);
   }
 
-  /** An answer taken for something that then did not happen: it is unused again, in the ledger, so a restart keeps it. */
+  /** An answer taken for something that then did not happen: it is unused again, in the ledger, so a restart keeps it. A yes a run has used stays used. */
   unmarkActed(id: number): void {
+    if (this.eventsSince(0, "approval.used").some((e) => e.payload.question === id)) return;
     this.db.prepare("UPDATE questions SET acted_at = NULL WHERE id = ?").run(id);
   }
 

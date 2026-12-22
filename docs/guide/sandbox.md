@@ -577,8 +577,9 @@ They are kept in `<project>/.orchid/backup.git`:
 - refs `refs/snapshots/<worktree>/<time>` and `refs/tips/<time>/...`;
 - objects copied in, not borrowed, so a gc in the project cannot remove them;
 - unchanged snapshots are skipped;
-- files over `backups.maxFileMb` (20) are skipped and noted, and a question about deleting one says it
-  is too large for the undo point;
+- files over `backups.maxFileMb` (20) are skipped and noted. One that differs from the last commit, or
+  was never committed, is uncommitted work like any other, and a question about deleting it says it is
+  too large for the undo point;
 - a repository nested in the worktree (a submodule too) is skipped: its files are its own
   repository's, and git in it would read config an agent wrote;
 - kept `backups.retentionDays` (14) days.
@@ -594,8 +595,10 @@ Agents cannot write there: the OS sandbox keeps their shell out of it, and the E
 (it is the daemon's state under `.orchid/`; see [authority.md](authority.md#files-no-agent-edits)).
 
 If a snapshot fails, you get one alert in #alerts (or the terminal) for that place and cause. It
-names the cause and says that every delete an agent makes there asks you until a snapshot works
-again. Orchid tries again before each command; a later, different failure is told again. The same
+names the cause. Until a snapshot works again, every delete an agent makes there, and any other command
+that could lose work, is refused, since it could not be undone. You are not asked. The agent is told
+why, with the file git could not read when that was the cause, and an Allow you already gave stays
+unused. Orchid tries again before each command; a later, different failure is told again. The same
 failure in the same place is told at most once an hour, even if snapshots work in between.
 
 `orchid restore --worktree <name> --at <time> [--ref <branch>]` puts a worktree's files back as

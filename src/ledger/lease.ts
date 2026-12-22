@@ -49,7 +49,7 @@ import { inWriteTransaction, waitingUntil } from "./open.js";
  * - **Waiting** reads the row a few times a second, each read its own short read transaction, up
  *   to `waitMs`, timed on the monotonic clock (a wall-clock step neither ends the wait early nor
  *   makes it endless); past that it throws an error with `code` LEASE_WAIT, and the caller fails
- *   as a failed write would (a snapshot that fails makes every delete ask, and says another Orchid
+ *   as a failed write would (a snapshot that fails lets no delete run, and says another Orchid
  *   process held backup.git).
  * - A ledger that cannot be read, or a free lease that cannot be written, fails the same way, with
  *   the reason. A ledger reset (the row gone) is like a holder that crashed: the next claim takes

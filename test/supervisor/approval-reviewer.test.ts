@@ -1,4 +1,4 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { ALLOW, DENY } from "../../src/authority/approval.js";
@@ -10,7 +10,7 @@ import { approvalWorld as world, said } from "./approval-world.js";
 
 describe("a blind reviewer, which has a stream and no task (#708)", () => {
   /** No sandbox here, so a reviewer's own script needs the owner's yes: work the review may need, not cleanup. */
-  const RESTRICTED: OrchidConfig = { ...DEFAULT_CONFIG, agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, required: false, restricted: { allow: [] } } };
+  const RESTRICTED: OrchidConfig = { ...DEFAULT_CONFIG, workerBash: [...DEFAULT_CONFIG.workerBash, "rm"], agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, required: false, restricted: { allow: [] } } };
   const NEEDS = "node build.js";
   async function reviewed() {
     const t = await world(RESTRICTED, false);
@@ -37,6 +37,18 @@ describe("a blind reviewer, which has a stream and no task (#708)", () => {
     expect((await t.run("r2", NEEDS)).allow).toBe(true);
     expect(existsSync(path.join(place, "built"))).toBe(true);
     expect((await t.run("r2", NEEDS)).allow).toBe(false);
+  });
+
+  it.each([true, false])("a delete that needs the yes any command needs here holds no review either; one that also runs code (%s) does", async (code) => {
+    const t = await reviewed();
+    t.answer(t.q.id, DENY)();
+    mkdirSync(path.join(t.review, "out"));
+    const r = said(await t.run("r1", `rm -rf out${code ? ` && ${NEEDS}` : ""}`));
+    expect(r.includes("Your review does not wait for this")).toBe(!code);
+    expect(t.open()[0]!.text.includes("The review does not wait for this")).toBe(!code);
+    await t.restart();
+    expect(t.offered().includes(`waits for the owner's answer to question #${t.open()[0]!.id}`)).toBe(code);
+    expect(t.offered().includes("agent register --role worker --kind reviewer")).toBe(!code);
   });
 
   it("a Deny holds for the next reviewer of the same commit", async () => {

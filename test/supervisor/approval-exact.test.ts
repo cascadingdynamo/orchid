@@ -1,10 +1,11 @@
-import { chmodSync, existsSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ALLOW, DENY } from "../../src/authority/approval.js";
-import { OWNER } from "../../src/authority/index.js";
+import { getUndoPoint, OWNER } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { requestPreMergeReview } from "../../src/streams/blind-review.js";
+import { approve } from "../../src/supervisor/sandboxing.js";
 import { git, shq } from "../helpers.js";
 import { approvalWorld, said } from "./approval-world.js";
 
@@ -15,6 +16,8 @@ import { approvalWorld, said } from "./approval-world.js";
  */
 
 const RESTRICTED: OrchidConfig = { ...DEFAULT_CONFIG, agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, required: false, restricted: { allow: [] } } };
+/** Restricted, with every program these lines name listed, so only the owner's yes is left to ask for. */
+const OPEN: OrchidConfig = { ...RESTRICTED, workerBash: [...DEFAULT_CONFIG.workerBash, "bash", "sh", ".", "curl", "auth=pwn.sh", "./auth=pwn.sh"] };
 const RM = "rm -rf health";
 const writes = (name: string) => `require("node:fs").writeFileSync(${JSON.stringify(name)}, "");\n`;
 type World = Awaited<ReturnType<typeof approvalWorld>>;
@@ -49,13 +52,56 @@ describe("nothing a redaction covers can run unread (#707)", () => {
     expect(has(t, "health")).toBe(false);
   });
 
+  it.each([
+    ["the folder it deletes", "rm -rf sk-learn-experiments-2026", "sk-learn-experiments-2026/run.sh"],
+    ["the folder a file it deletes is in", "rm sk-learn-experiments-2026/run.sh", "sk-learn-experiments-2026/run.sh"],
+    ["a file it deletes, shown elsewhere on the line", "echo password=pwn.sh.; rm password=pwn.sh", "password=pwn.sh"],
+    ["a pattern that names it", "rm -rf sk-learn-experiments-20*", "sk-learn-experiments-2026/run.sh"],
+    ["a file after a sign", "rm notes; cat --file=sk-learn-experiments-2026/run.sh", "sk-learn-experiments-2026/run.sh"],
+  ])("%s: the owner is not asked to decide on [redacted], and the agent is told to name it another way", async (_name, command, file) => {
+    const t = await approvalWorld({ ...DEFAULT_CONFIG, workerBash: [...DEFAULT_CONFIG.workerBash, "rm"] });
+    mkdirSync(path.dirname(path.join(t.place, file)), { recursive: true });
+    put(t, file, "x\n");
+    put(t, "notes", "x\n");
+    await t.worker("w1");
+    const r = said(await t.run("w1", command));
+    expect(r).toMatch(/would see only \[redacted\] where it names.*Refer to it another way/s);
+    expect(r).not.toMatch(/sk-learn|pwn/);
+    expect(t.ledger.listQuestions()).toEqual([]);
+    expect(has(t, file)).toBe(true);
+    // Named another way, it is asked about and runs.
+    renameSync(path.join(t.place, file.split("/")[0]!), path.join(t.place, "experiments"));
+    await t.run("w1", "rm -rf experiments");
+    t.answer(t.open()[0]!.id, ALLOW)();
+    expect((await t.run("w1", "rm -rf experiments")).allow).toBe(true);
+  });
+
+  it.each(["./auth=pwn.sh", "bash token=pwn.sh", ". ./token=pwn.sh", "bash --password pwn.sh", "cd sub && bash token=in.sh", "bash <<X\nsh token=pwn.sh\nX", "node -e 'require(\"./token=pwn.sh\")'"])("restricted: %s hides what it runs, so the owner is not asked", async (command) => {
+    const t = await approvalWorld(OPEN, false);
+    mkdirSync(path.join(t.place, "sub"));
+    for (const name of ["auth=pwn.sh", "token=pwn.sh", "pwn.sh", "sub/token=in.sh"]) put(t, name, "touch pwned\n");
+    await t.worker("w1");
+    expect(said(await t.run("w1", command))).toContain("would see only [redacted] where it names the program it runs");
+    expect(t.ledger.listQuestions()).toEqual([]);
+  });
+
+  it.each(["node build.js --token hunter2secret", "node build.js src --token s", "curl -H 'Authorization: Bearer abc.def12345' https://example.com/src"])("restricted: an ordinary secret in %s is redacted and asked about", async (command) => {
+    const t = await approvalWorld(OPEN, false);
+    mkdirSync(path.join(t.place, "src"));
+    put(t, "build.js", writes("built"));
+    await t.worker("w1");
+    expect(said(await t.run("w1", command))).toContain("Waiting for the owner");
+    expect(t.open()[0]!.text).toContain("[redacted]");
+  });
+
   it("a password in what the command does, or in a file's name, is redacted there too", async () => {
     const t = await approvalWorld();
     git(t.repo, "remote", "add", "origin", t.repo);
     await t.worker("w1");
     await t.run("w1", "git push -f https://me:hunter2secret@example.com/r.git HEAD:topic");
     put(t, "api_token=hunter2secret", "x\n");
-    await t.run("w1", "rm api_token=hunter2secret");
+    put(t, "notes", "x\n");
+    await t.run("w1", "git clean -f");
     expect(t.open()).toHaveLength(2);
     expect(JSON.stringify(t.open())).not.toContain("hunter2secret");
     expect(JSON.stringify(t.ledger.eventsSince(0, "approval.asked"))).not.toContain("hunter2secret");
@@ -193,20 +239,75 @@ describe("the owner can tell what ran (#708)", () => {
     expect((await t.run("w1", RM)).allow).toBe(false);
   });
 
-  // A file no one can read fails the snapshot; Windows has no such mode.
-  it.skipIf(process.platform === "win32")("a yes whose undo point could not be saved is unused, and nothing ran", async () => {
-    const t = await approvalWorld();
-    put(t, "health", "x\n");
-    put(t, "locked", "x\n");
-    chmodSync(path.join(t.place, "locked"), 0o000);
-    await t.worker("w1");
+  it.each([[DENY], [DENY, ALLOW]])("the owner changes their Allow while the run is being checked (%s, %s): it never runs on the old answer, and never twice", async (...changes) => {
+    const t = await asked();
+    t.answer(t.q.id, ALLOW)();
+    const consumed = t.ledger.markActed.bind(t.ledger);
+    let first = true;
+    vi.spyOn(t.ledger, "markActed").mockImplementation((id) => {
+      consumed(id);
+      // Right after the run took the answer, before it goes on.
+      if (first) for (const a of changes) t.ledger.changeAnswer(id, a!, 60 * 60_000, OWNER);
+      first = false;
+    });
+    const ran: boolean[] = [];
+    for (let i = 0; i < 2; i++) {
+      put(t, "health", "x\n");
+      ran.push((await t.run("w1", RM)).allow);
+    }
+    vi.restoreAllMocks();
+    expect(ran).toEqual(changes.length === 1 ? [false, false] : [true, false]);
+    expect(t.ledger.eventsSince(0, "approval.used")).toHaveLength(changes.length - 1);
+    // A used yes is asked about anew at once; a Deny is not.
+    expect(t.open()).toHaveLength(changes.length - 1);
+  });
+
+  it("a yes that was replaced covers nothing, though the files are again what it was for", async () => {
+    const t = await asked();
+    t.answer(t.q.id, ALLOW)();
+    put(t, "health", "other\n");
     await t.run("w1", RM);
-    const q = t.open()[0]!;
-    t.answer(q.id, ALLOW)();
-    expect(said(await t.run("w1", RM))).toContain("could not save an undo point");
+    const second = t.open()[0]!;
+    put(t, "health", "x\n");
+    expect((await t.run("w1", RM)).allow).toBe(false);
     expect(has(t, "health")).toBe(true);
+    // The question that is open now is for the file as it is now, and its yes runs it.
+    expect(t.open().map((q) => q.id)).not.toContain(second.id);
+    t.answer(t.open()[0]!.id, ALLOW)();
+    expect((await t.run("w1", RM)).allow).toBe(true);
+  });
+
+  it("a waiting run whose question is withdrawn ends without asking again; run again, it asks", async () => {
+    const t = await approvalWorld(DEFAULT_CONFIG, true, 60_000);
+    put(t, "health", "x\n");
+    await t.worker("w1");
+    const running = t.run("w1", RM);
+    await vi.waitFor(() => expect(t.open()).toHaveLength(1), { timeout: 8000 });
+    t.ledger.cancelQuestion(t.open()[0]!.id, "the owner withdrew it");
+    expect(said(await running)).toContain("was withdrawn");
+    expect(t.ledger.listQuestions()).toHaveLength(1);
+    void t.run("w1", RM).catch(() => undefined);
+    await vi.waitFor(() => expect(t.open()).toHaveLength(1), { timeout: 8000 });
+  });
+
+  // A file no one can read fails the undo point's own snapshot; Windows has no such mode, and root reads everything.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a yes whose undo point could not be saved is unused: once it can be, the same command runs on it", async () => {
+    const t = await asked();
+    const locked = path.join(t.place, "locked");
+    const ask = (): Parameters<typeof approve>[2] => ({ kind: "destructive", command: RM, cwd: t.place, agent: "w1", stream: "s1", what: "x", risk: "deletes work for good", recommend: ALLOW, why: "x", place: t.place });
+    const go = (ready = async () => undefined as string | undefined) => approve(t.ledger, t.repo, ask(), { waitMs: 0, ready });
+    await go();
+    const q = t.open().at(-1)!;
+    t.answer(q.id, ALLOW)();
+    // It breaks after the last check and before the undo point.
+    const failed = await go(async () => (put(t, "locked", "x\n"), void chmodSync(locked, 0o000)));
+    expect(failed).toMatchObject({ allow: false, message: expect.stringMatching(/could not save an undo point.*the yes is still unused/s) });
     expect(await lastState(t, q.id)).toBe("Allowed; it has not run yet.");
-    chmodSync(path.join(t.place, "locked"), 0o644);
+    expect(getUndoPoint(t.ledger, q.id)).toBeUndefined();
+    chmodSync(locked, 0o644);
+    expect(await go()).toEqual({ allow: true });
+    expect(getUndoPoint(t.ledger, q.id)).toBeDefined();
+    expect((await go()).allow).toBe(false);
   });
 });
 
