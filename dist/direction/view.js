@@ -1,3 +1,4 @@
+import { decisionSource } from "../authority/applied.js";
 import { progressLine } from "../streams/work-state.js";
 import { goalKey, listGoals, NEXT_RELEASE } from "./goals.js";
 import { getPurpose } from "./purpose.js";
@@ -15,7 +16,7 @@ export function roadmapView(ledger) {
     const purpose = getPurpose(ledger);
     const out = [];
     if (purpose) {
-        out.push(`Purpose: ${purpose.sentence} (set by ${purpose.set_by}, ${purpose.set_at.slice(0, 10)})`);
+        out.push(`Purpose: ${purpose.sentence} ${decisionSource(purpose)}`);
         if (purpose.test)
             out.push(`  Test: ${purpose.test}`);
     }

@@ -101,3 +101,35 @@ export const ANSWER_USED_EVENT = "owner.answer_used";
 export function isOwnerEvent(kind, actor) {
     return actor === DISCORD_OWNER_LABEL || kind === "authority.owner_applied" || kind.startsWith("owner.");
 }
+/** An owner setting as the owner knows it, for the Idle label and the alert's first words. */
+export function plainSetting(key) {
+    const named = {
+        purpose: "the project's purpose",
+        "intent:purpose": "your answer about the purpose",
+        "intent:release": "your answer about the next release",
+        "intent:out-of-scope": "your answer about what is out of scope",
+        idle: "Idle",
+        "idle.hours.override": "your Resume outside working hours",
+        paused: "the pause",
+        "usage.free": "spending freely",
+        "network.hosts": "the sites agents may reach",
+    };
+    if (named[key])
+        return named[key];
+    if (key.startsWith("land.approved:"))
+        return `your yes to merging ${key.slice("land.approved:".length)}`;
+    if (key.startsWith("goal:"))
+        return `the release goal "${key.slice("goal:".length)}"`;
+    if (key.startsWith(`${PIECE_PREFIX}goal/`))
+        return `your answer about the goal "${key.slice(`${PIECE_PREFIX}goal/`.length)}"`;
+    if (key.startsWith(`${PIECE_PREFIX}task/`))
+        return `your answer about the task ${key.slice(`${PIECE_PREFIX}task/`.length)}`;
+    return "an owner setting";
+}
+/** Both plan apply and the daemon record "approvals" when they use the owner's answer. */
+export function decisionSource(value) {
+    const source = value.set_by === "approvals" ? "from your answer"
+        : value.set_by === DISCORD_OWNER_LABEL ? "set by you in Discord"
+            : value.set_by === "owner" ? "set by you" : "recorded";
+    return `(${source}, ${value.set_at.slice(0, 10)})`;
+}

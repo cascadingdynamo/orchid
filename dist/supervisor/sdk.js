@@ -20,7 +20,10 @@ export function sdkOptions(options) {
     for (const [k, v] of Object.entries(options.env))
         if (v !== undefined)
             env[k] = v;
+    // SDK 0.3.345+ asks us to choose. Keep sandbox settings available at launch even on
+    // Claude Code before 2.1.327. The locked 0.3.336 predates this field in Options.
     const sdkOptions = {
+        settingsDelivery: "argv",
         cwd: options.cwd,
         sessionId: options.sessionId,
         systemPrompt: { type: "preset", preset: "claude_code", append: options.systemPromptAppend },

@@ -136,6 +136,29 @@ describe("orchid adopt", () => {
     expect(() => applyAdopt(tempRepo())).toThrow(/Run `orchid adopt` first/);
   });
 
+  it.each([true, false])("explains why the roadmap draft stayed put, with answers applied first = %s (#557)", async (answers) => {
+    const cwd = tempRepo();
+    const lines: string[] = [];
+    const run = (...args: string[]) => runCli(args, { cwd, env: {}, out: t => lines.push(t), err: t => lines.push(t) });
+    if (!answers) write(cwd, "ROADMAP.md", "# Keep my roadmap\n");
+    expect(await run("adopt")).toBe(0);
+    if (answers) {
+      for (const [i, text] of ["Count widgets.", "Count CSV rows.", "No cloud."].entries()) {
+        expect(await run("question", "answer", String(i + 1), text)).toBe(0);
+      }
+      expect(await run("plan", "apply")).toBe(0);
+    }
+    const roadmap = () => readFileSync(path.join(cwd, "ROADMAP.md"), "utf8");
+    const before = roadmap();
+    expect(before).toContain(answers ? "Count widgets." : "Keep my roadmap");
+    lines.length = 0;
+    expect(await run("adopt", "--apply")).toBe(0);
+    expect(roadmap()).toBe(before);
+    expect(lines.join("\n")).toContain(answers ? "Orchid uses for your answers" : "Kept the existing ROADMAP.md");
+    expect(lines.join("\n")).toContain(".orchid/adopt/ROADMAP.md");
+    expect(existsSync(path.join(cwd, ".orchid/adopt/ROADMAP.md"))).toBe(true);
+  });
+
   it("runs from the command line, reading GitHub milestones through the issue source", async () => {
     const repo = existing();
     const issues = new FakeIssueSource();

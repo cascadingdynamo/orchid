@@ -66,6 +66,9 @@ confirm it, so the command refuses and prints what works: stop Orchid (Ctrl-C in
 agents stop with it), run the command again, then start Orchid again with
 `orchid supervise --no-discord` ([In the terminal](questions.md#in-the-terminal)).
 With no supervisor running there are no agents, and your terminal acts as before.
+`orchid plan brief <file>` is interactive and only works in your own terminal with Orchid
+stopped. It records the answers you select through the same owner check as
+`orchid question answer`. A file or piped input alone cannot answer the questions.
 
 ## Agents act through the daemon
 

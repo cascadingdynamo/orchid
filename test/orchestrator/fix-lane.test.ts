@@ -162,7 +162,9 @@ describe("the fix-lane guard keeps to the first plan, and goes once it is settle
     askPieces(ledger);
     accept(t, "t1");
     expect(ledger.getTask("t1")).toMatchObject({ lane: "feature", status: "planned" });
-    expect(section(ledger)).toBe("");
+    // Planning still needs the owner's original examples, without asking for another fix.
+    expect(section(ledger)).toContain("> Fix the crash on export");
+    expect(section(ledger)).not.toMatch(/--lane fix|plan propose-|No task piece|bug report/);
   });
 
   it("the owner dropping the fix silences it, with a feature accepted and nothing else open", () => {

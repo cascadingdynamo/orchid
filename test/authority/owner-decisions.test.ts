@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { decisionSource, DISCORD_OWNER_LABEL, OWNER_SETTINGS, plainSetting } from "../../src/authority/applied.js";
 import { OWNER } from "../../src/authority/index.js";
 import { idleState } from "../../src/actors/idle.js";
 import { runCli } from "../../src/cli/app.js";
@@ -60,6 +61,24 @@ async function daemonFor(repo: string, chat?: { client: FakeChatClient; ownerId:
 }
 
 describe("owner decisions apply only for the owner's own authority (#495)", () => {
+  it("names protected settings and the actual source of a decision without exposing internal actors (#554)", async () => {
+    for (const key of [...OWNER_SETTINGS, "intent:purpose", "intent:release", "intent:out-of-scope", "goal:v1", "piece:goal/v1", "piece:task/T1", "land.approved:ship"]) {
+      expect(plainSetting(key)).not.toBe("an owner setting");
+    }
+    expect(plainSetting("intent:purpose")).toBe("your answer about the purpose");
+    expect(plainSetting("purpose")).toBe("the project's purpose");
+    const at = (set_by: string) => decisionSource({ set_by, set_at: "2026-12-10T12:12:00Z" });
+    expect(at(DISCORD_OWNER_LABEL)).toBe("(set by you in Discord, 2026-12-10)");
+    expect(at("unknown-process")).toBe("(recorded, 2026-12-10)");
+    const { repo } = await answeredRepo();
+    expect((await orchid(repo, ["plan", "apply"])).code).toBe(0);
+    for (const command of ["purpose", "roadmap"]) {
+      expect((await orchid(repo, [command, "show"])).out).toContain(`${ANSWER} (from your answer,`);
+    }
+    expect((await orchid(repo, ["purpose", "set", "A new aim"])).code).toBe(0);
+    expect((await orchid(repo, ["purpose", "show"])).out).toContain("A new aim (set by you,");
+  });
+
   it("an agent's `orchid plan apply` writes no owner setting; the daemon's next pass applies the owner's answer exactly once", async () => {
     const { repo, question } = await answeredRepo();
     const { daemon, r } = await daemonFor(repo);
@@ -140,11 +159,11 @@ describe("owner decisions apply only for the owner's own authority (#495)", () =
       const said = lines.filter((l) => l.includes("outside Orchid's own process"));
       expect(said).toHaveLength(1);
       expect(said[0]).not.toMatch(/Discord/);
-      expect(said[0]).toMatch(/^>> \[app\] Your answer about the purpose was written outside Orchid's own process, so Orchid undid it: setting purpose \(.*\); setting intent:purpose/);
+      expect(said[0]).toMatch(/^>> \[app\] 2 owner decisions \(the project's purpose, your answer about the purpose\) were written outside Orchid's own process, so Orchid undid them: setting purpose \(.*\); setting intent:purpose/);
       expect(said[0]).toContain("stop Orchid (Ctrl+C where `orchid supervise` runs; its agents stop with it), do it again in your terminal, run `orchid idle off`, then start Orchid again with `orchid supervise --no-discord`.");
       expect(said[0]).toContain("`orchid idle off`");
       expect(idleState(ledger)!.by).not.toMatch(/Discord/);
-      expect(idleState(ledger)!.by).toBe("Orchid, after your answer about the purpose was written outside Orchid's own process");
+      expect(idleState(ledger)!.by).toBe("Orchid, after 2 owner decisions (the project's purpose, your answer about the purpose) were written outside Orchid's own process");
 
       daemon.approvals();
       expect(getPurpose(ledger)).toMatchObject({ sentence: ANSWER, set_by: "approvals" });
@@ -205,8 +224,8 @@ describe("nothing an agent puts on the watch's path stops the watch (#506 review
         const said = lines.filter((l) => l.includes("outside Orchid's own process"));
         expect(said).toHaveLength(1);
         // A note about the file is no owner decision: only the purpose is named.
-        expect(said[0]).toContain("Your answer about the purpose was written outside Orchid's own process");
-        expect(idleState(ledger)!.by).toBe("Orchid, after your answer about the purpose was written outside Orchid's own process");
+        expect(said[0]).toContain("The project's purpose was written outside Orchid's own process");
+        expect(idleState(ledger)!.by).toBe("Orchid, after the project's purpose was written outside Orchid's own process");
         expect(getPurpose(ledger)).toBeUndefined();
         expect(() => daemon.checkOwners()).not.toThrow();
         rawSetting(repo, "paused", "1");
