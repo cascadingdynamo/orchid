@@ -340,6 +340,24 @@ describe("destructive commands: permanent deletion", () => {
     expect(judge("git commit -m -- --amend")).toMatchObject({ class: "ask", kind: "history" });
     expect(judge("git restore --staged -W -- a.txt")).toMatchObject({ class: "ask" });
   });
+  // GNU coreutils: `-t DIR` copies every operand into DIR, `-T` takes the last operand as the file or folder itself. macOS has neither.
+  it("GNU cp and mv: `-t <folder>` over work is sent back to be written folder last, and `-T` is judged by what the folder holds", () => {
+    const repo = tempRepo();
+    const place = addWorktree(repo, "w5");
+    for (const f of ["a.txt", "clean/c.txt", "d/a.txt", "d/e.txt", "e/e.txt", "e/new.txt", "keys/.env"]) (mkdirSync(path.dirname(path.join(place, f)), { recursive: true }), writeFileSync(path.join(place, f), "x\n"));
+    const s = state({ changed: [{ path: "d/a.txt", status: "M" }, { path: "d/e.txt", status: "A" }] });
+    // As the hook and restricted mode ask it, for a program the owner listed, and for one they didn't.
+    const modes = [undefined, () => false, () => true];
+    const judge = (command: string, unlisted?: () => boolean) => destructiveCommand(command, { root: repo, worktree: place, cwd: place, base: "main", state: s, tmp: "/nowhere", ...(unlisted ? { unlisted } : {}) });
+    for (const command of ["cp -t d a.txt", "cp -td a.txt", "cp -vt d a.txt", "cp a.txt -t d", "cp --target-directory=d a.txt", "cp --target-directory d a.txt", "cp --target-dir=d a.txt", "cp -t d -- a.txt", "mv -t d a.txt", "mv --target-directory=d a.txt", "cp -t keys a.txt", "ls | xargs cp -t clean", "cp --target-directory=clean d/a.txt", "cp --target-directory=.. a.txt"])
+      for (const mode of modes) expect(judge(command, mode), command).toMatchObject({ class: "never", problem: expect.stringContaining("with the folder last, not with -t") });
+    const lost: Record<string, string> = { "cp a.txt d/": "d/a.txt (uncommitted changes)", "mv a.txt d": "d/a.txt (uncommitted changes)", "cp -T a.txt d/a.txt": "d/a.txt (uncommitted changes)", "cp -rT e d": "d/e.txt (never committed)", "cp -r -T e d": "d/e.txt (never committed)", "cp -r --no-target-dir e d": "d/e.txt (never committed)", "mv --no-target-directory e d": "d/e.txt (never committed)" };
+    for (const [command, file] of Object.entries(lost)) for (const mode of modes) expect(judge(command, mode), command).toMatchObject({ class: "ask", lost: [file] });
+    for (const mode of modes) for (const command of ["cp a.txt clean/", "cp -r e d", "cp -r e clean", "cp -rT e clean", "cp -rT e fresh", "cp -T a.txt clean/c.txt", "cp -n -t d a.txt", "mv -T a.txt b.txt"]) expect(judge(command, mode), command).toBeUndefined();
+    for (const mode of modes) expect(judge('cp --target-directory=clean "$f"', mode)?.class).toBe(mode?.() ? "never" : "ask");
+    // Nothing at stake in any word: a sandboxed worker alone is told to write it folder last, as before.
+    for (const command of ["cp -t clean a.txt", "cp --target-directory=clean a.txt e/e.txt", "mv -t clean a.txt"]) for (const mode of modes) expect(judge(command, mode)?.class, command).toBe(mode?.() ? "never" : undefined);
+  });
   it("reads through sh -c and git -C", () => {
     const s = state({ changed: [{ path: "a.txt", status: "A" }] });
     expect(worker("sh -c 'rm a.txt'", s)).toMatchObject({ class: "ask" });

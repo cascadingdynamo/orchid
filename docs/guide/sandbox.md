@@ -486,7 +486,7 @@ In every mode, Orchid reads each agent command for three kinds of loss before it
 - `find -delete` and `find -exec rm`;
 - `git rm` and `git clean`;
 - `rsync --delete`;
-- mv and cp over an existing file;
+- mv and cp over an existing file. GNU's `-t <folder>` is refused where a file or folder it names has something to lose, and always for a sandboxed worker: write the folder last;
 - `>` over a file.
 
 What happens depends on the files:
@@ -533,7 +533,7 @@ interpreter (`node`, `python`) deletes or writes; snapshots are what covers that
 - `git reset --hard`, `--merge` and `--keep`;
 - `git checkout -- <path>` and `git restore`;
 - `git switch -f`;
-- `git stash drop` and `git stash clear`;
+- `git stash drop` and `git stash clear`, also of a stash made earlier on the same line;
 - `git worktree remove --force`.
 
 These are free when nothing would be lost, and ask otherwise.

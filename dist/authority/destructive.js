@@ -12,6 +12,7 @@ import { commandName } from "../shell/command-name.js";
 import { globUnescape, mayExpand, mayStartWith, textSource } from "../shell/glob.js";
 import { expandWord, namesText, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { INSTRUCTIONS, namedCauses } from "../shell/advice.js";
+import { readings } from "../shell/options.js";
 import { freshChild, holdsNoWork, inSessionTmp, lineTargets, sourceOf, writeTarget } from "../shell/write-target.js";
 import { cleanArgs, gitSubcommand, parseGitArgs } from "./git-args.js";
 import { checkedDecision, tryReal } from "./real-path.js";
@@ -545,6 +546,13 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
             del(p.at(-1), args.some((a) => a.startsWith("--delete")) ? "rsync --delete into" : "rsync into");
     }
     else if ((name === "mv" || name === "cp") && !optionsOf(args).some((a) => a === "-n" || a === "--no-clobber")) {
+        // As GNU lets them be written: `-rT`, `-td`, `--target-dir=d`.
+        const given = (...names) => readings(name, args).flatMap((r) => r.options.filter((o) => o.could.some((c) => names.includes(c))));
+        // Which names land in a folder that isn't last is not worked out: where a word on the line has work to lose, it is sent back.
+        const folders = given("-t", "--target-directory").map((o) => o.value ?? "");
+        const atStake = (w) => !["archive", undefined].includes(deleteVerdict(resolvePath(dir, w, sourceOf(w)), w, scope, name)?.class);
+        if (unlisted ? args.some((a) => /^-[a-zA-Z]*t|^--t/.test(a)) : folders.length && [...positional(args), ...folders].some(atStake))
+            return [refuse(`Write \`${name}\` with the folder last, not with -t, so Orchid can tell what it writes over.`)];
         const p = positional(args);
         const target = p.at(-1);
         if (p.length >= 2 && target) {
@@ -553,9 +561,6 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
             const tmp = place(scope.tmp ?? os.tmpdir());
             // Overwriting a file that holds uncommitted work loses it; a folder target only receives.
             const holdsWork = (f) => changedIn(scope.state, (c) => c.status !== "D" && boundary !== undefined && place(path.join(boundary, c.path)) === f, f).length > 0;
-            // Which names land there is unknown: any file there may be written over.
-            if (unlisted && args.some((a) => /^-[a-zA-Z]*t|^--target-directory/.test(a)))
-                return [refuse(`Write \`${name}\` with the folder last, not with -t, so Orchid can tell what it writes over.`)];
             const copied = p.slice(0, -1);
             const over = file === undefined && free(target, copied) ? undefined : deleteVerdict(file, target, scope, "cp over");
             // A source in the session's own temp folder is a backup being restored (#634): judged by what the target holds, as any copy.
@@ -572,7 +577,7 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
         const top = place(scope.worktree ?? scope.root);
         if (folder && top && isFolder(folder))
             for (const w of p.slice(0, -1)) {
-                const into = args.includes("-T") || args.includes("--no-target-directory") ? folder : resolvePath(folder, path.basename(w), undefined);
+                const into = given("-T", "--no-target-directory").length ? folder : resolvePath(folder, path.basename(w), undefined);
                 const from = resolvePath(dir, w, sourceOf(w));
                 if (!into || into === LOOP)
                     continue;
@@ -583,7 +588,7 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
                     continue;
                 const secrets = from && !isFolder(from) && isFolder(into) ? [] : secretsAt(into, scope);
                 const work = changedIn(scope.state, (c) => {
-                    const at = scope.unlisted && place(path.join(top, c.path));
+                    const at = place(path.join(top, c.path));
                     return !!at && c.status !== "D" && (at === into || (from !== undefined && from !== LOOP && within(into, at) && existsSync(path.join(from, path.relative(into, at)))));
                 });
                 if (secrets.length)
