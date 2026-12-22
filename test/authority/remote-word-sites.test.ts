@@ -30,6 +30,7 @@ const EXEMPT: { file: string; holds: string; why: string }[] = [
   { file: "authority/approval.ts", holds: "names(at.dir, w, sources[i])", why: "refuses a line that hides a file's name; a word on another host that also names a file here is refused too, never let through (#707)" },
   { file: "authority/destructive.ts", holds: "dynamic[0] || mayExpand(sources[0]!)", why: "reads only whether the program's name can be read (#708)" },
   { file: "authority/destructive.ts", holds: "deletes(name, words.slice(1))) some = true", why: "reads rm, rmdir, unlink, find -delete, git clean and git rm only, none of which takes a word on another host (#709)" },
+  { file: "authority/destructive.ts", holds: "=> look(words, dynamic, sources), () =>", why: "looks for a name git's ignore rules live under; a word on another host that holds one only makes a later git clean run alone (#707)" },
   { file: "streams/landing.ts", holds: 'x === "stream" && words[i + 1] === "merge"', why: "looks for `orchid stream merge` only" },
   { file: "supervisor/restricted.ts", holds: "assignedVariables(words, dynamic).length", why: "reads variables and builtins only (lineSetsEnv)" },
   { file: "shell/write-target.ts", holds: '["alias", "hash", "enable", "source", ".", "eval"].includes(name)', why: "reads which variables the line sets, the links it may make and the program's name only, to tell whether $TMPDIR and mktemp are the session's own (#617, #634)" },

@@ -499,6 +499,11 @@ What happens depends on the files:
 | A sandboxed worker's command whose loss Orchid can't see: files named only when the line runs (`rm "$f"`, `rm *.log`, `> "$f"`), a delete after an `mv`, or a program like `dd`, `patch` or `unzip` | Refused, with what to do instead. A program you listed in `workerBash` asks as before |
 | Anything outside the agent's worktree, the worktree itself, the project, or `.git` | Never |
 
+Orchid works out only plain paths for `git clean`, `git checkout` and `git restore`. A pattern (`'*.ts'`,
+`':!docs'`) counts as every file, so the question may name files that would stay. A `git clean` after a
+command that may change what git ignores or tracks (`git checkout old && git clean -fd`) is refused if
+that could cost more files; the agent is told to run it as its own command.
+
 For redirects, deletes and plain copies, a sandboxed worker can name the folder with a variable
 set once earlier on the line to `$TMPDIR/...` or `$(mktemp -d)`. For example, `d=$(mktemp -d) && cp README.md "$d/"`
 copies the file into a fresh folder. The path must stay known. Orchid checks for changes to

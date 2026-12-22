@@ -74,10 +74,11 @@ describe("an unknown state never reads as nothing to lose (#708)", () => {
     for (const command of discards) expect(judge(at, command, []), command).toBeUndefined();
     const changed: WorkState["changed"] = [{ path: "a.txt", status: "M" }, { path: "d/b.txt", status: "M" }, { path: "n.tmp", status: "A" }];
     const lost = (command: string) => (judge(at, command, changed) as { lost?: string[] } | undefined)?.lost;
-    for (const command of ["git checkout a.txt", "git checkout HEAD a.txt", "git checkout -- a.txt", "git checkout -- :/a.txt", "git restore 'a.*'", "cd d && git checkout ../a.txt"]) expect(lost(command), command).toEqual(["a.txt (uncommitted changes)"]);
-    for (const command of ["git checkout .", "git checkout -- :/", "git restore '*.txt'"]) expect(lost(command), command).toEqual(["a.txt (uncommitted changes)", "d/b.txt (uncommitted changes)"]);
+    for (const command of ["git checkout a.txt", "git checkout HEAD a.txt", "git checkout -- a.txt", "git checkout -- :/a.txt", "cd d && git checkout ../a.txt"]) expect(lost(command), command).toEqual(["a.txt (uncommitted changes)"]);
+    // A pattern is not worked out: it may take any changed file.
+    for (const command of ["git checkout .", "git checkout -- :/", "git restore '*.txt'", "git restore 'a.*'"]) expect(lost(command), command).toEqual(["a.txt (uncommitted changes)", "d/b.txt (uncommitted changes)"]);
     expect(lost("git clean -f '*.tmp'")).toEqual(["n.tmp (never committed)"]);
-    for (const command of ["git checkout b.txt", "git checkout main", "git checkout -b d", "git restore '*.md'", "git clean -f '*.log'"]) expect(lost(command), command).toBeUndefined();
+    for (const command of ["git checkout b.txt", "git checkout main", "git checkout -b d", "git restore docs", "git clean -f logs"]) expect(lost(command), command).toBeUndefined();
   });
 });
 
@@ -116,7 +117,7 @@ describe("destructive commands: permanent deletion", () => {
     };
     const exact = [
       "-fd", "-fdx", "-fdX", "-fd -e build", "-fd --excl build", "-fd --exclude=build", "-fd -ebuild", "-fd -ebin", "-fd -enode", "-fde node", "-fd -e -n", "-fd --exclude -n", "-fd -en", "-fd -e build -e bin", "-fd -ebin src",
-      "-fd -e build -- src", "-fdq -enotes.txt", "-d --forc", "-n -fd", "-fd --dry", "-fd -n --no-dry-run", "-fdx -e .env", "-fdx -e.env -e notes.txt", "-fdxe conf", "-fdX -e notes.txt", "-fdX -enotes.txt src", "-fd -- -n", "-evendor -d --force",
+      "-fd -e build -- src", "-fdq -enotes.txt", "-d --forc", "-n -fd", "-fd --dry", "-fd -n --no-dry-run", "-fdx -e .env", "-fdx -e.env -e notes.txt", "-fdxe conf", "-fdX -e notes.txt", "-fdX -enotes.txt src", "-fd -- -n", "-evendor -d --force", "-fdx :/", "-fd ./src",
     ];
     for (const options of exact) {
       const { asked, gone } = read(options);
@@ -125,11 +126,66 @@ describe("destructive commands: permanent deletion", () => {
     // git needs no -f where its settings say so, nor to be told which files by hand.
     for (const command of ["git -c clean.requireForce=false clean -d", "git clean -d", "echo 1 | git clean -id"]) expect(worker(command, s), command).toMatchObject({ class: "ask", lost: expect.arrayContaining(["notes.txt (never committed)"]) });
     for (const command of ["git clean -n", "git clean -nd", "git -c clean.requireForce=false clean -dn", "git clean --dry-run -x"]) expect(worker(command, s), command).toBeUndefined();
+    const keys = (command: string) => {
+      for (const f of files) (mkdirSync(path.dirname(path.join(wt, f)), { recursive: true }), writeFileSync(path.join(wt, f), "x\n"));
+      const v = destructiveCommand(command, { root: repo, worktree: wt, cwd: wt, base: "main", tmp: "/nowhere", state: s });
+      return v?.class === "ask" ? v.lost.map((l) => l.replace(" (never committed)", "")).sort() : v?.class;
+    };
+    // The line may change what git ignores or tracks before the clean runs: it is sent back to be run alone.
+    for (const command of ["echo '*' > .gitignore && git clean -fdX", "echo '*' >> src/.gitignore; git clean -fdX", "F=.gitignore; echo '*' >> \"$F\"; git clean -fdX", "rm .gitignore && git clean -fd", "rm -f \".git\"ignore && git clean -fd", "sed -i '' d .giti* && git clean -fd", "F=.gitignore; rm \"$F\"; git clean -fd", "git checkout old && git clean -fd", "git checkout list && git clean -fd", "git checkout -b new old && git clean -fd", "git \"checkout\" old && git clean -fd", "git reset --hard HEAD~1; git clean -fdq", "git bisect start HEAD HEAD~2; git clean -fd", "git diff --output=.gitignore; git clean -fd", "git log -p --outp .gitignore; git clean -fd", "git clean -fx conf/.gitignore; git clean -fd conf", "git -c core.excludesFile=/dev/null clean -fd", "git -c core.ignoreCase=false clean -fd", "git config core.excludesFile x; git clean -fd", "for i in 1 2; do git clean -fd; git checkout old; done"]) expect(keys(command), command).toBe("never");
+    // What puts back the commit it is on, only reads, or comes later changes nothing for it.
+    for (const command of ["git checkout -- . && git clean -fd", "git checkout -- src/t.ts && git clean -fd", "git reset --hard && git clean -fd", "git reset -q --hard HEAD; git clean -fd", "git restore . && git clean -fd", "git status && git clean -fd", "git log --oneline -1 && git clean -fd", "git reset -q; git clean -fd", "git reset HEAD && git clean -fd", "git checkout -b new && git clean -fd", "git switch -c new && git clean -fd", "git worktree list; git clean -fd", "cd \"$(git rev-parse --show-toplevel)\" && git clean -fd .", "ls | awk '{print $2}'; git clean -fd", "git -c color.ui=never clean -fd", "cat .gitignore; git clean -fd", "git add x && git commit -qm x && git clean -fd", "git clean -fd && git checkout -b new", "git clean -fd; echo x > .gitignore"]) expect(keys(command), command).toEqual([...open].sort());
+    // Another work tree or repository than the folder's own is refused; git's -C is read.
+    for (const command of ["git --work-tree=src clean -fd", "git --work-tree src clean -fd", "cd src && git --git-dir=../.git clean -fd"]) expect(keys(command), command).toBe("never");
+    // It is held to the folder it runs in.
+    for (const command of ["git -C conf clean -fdx .", "git -C conf clean -fdx", "cd conf && git clean -fdx"]) expect(keys(command), command).toEqual(["conf/.env", "conf/a.txt"]);
+    // Asking git how it works deletes nothing.
+    for (const command of ["git clean -h", "git clean --help"]) expect(keys(command), command).toBeUndefined();
     // A pattern is not worked out: what it may keep is asked about too.
-    for (const options of ["-fd -e '*.txt'", "-fdx -e /build", "-fd -e notes.txt -e '!notes.txt'", "-fdX -e '*.txt'", "-fdX -e NOTES.TXT"]) {
+    for (const options of ["-fd -e '*.txt'", "-fdx -e /build", "-fd -e notes.txt -e '!notes.txt'", "-fdX -e '*.txt'", "-fdX -e NOTES.TXT", "-fX -e /src 'sr?'", "-fdX -ebuild -e /src '*a*'", "-fX -e conf '*.txt'", "-fdx -e conf 'con*'", "-fdx '*.env'", "-fdx '**/.env'", "-fdx :/conf", "-fdx 'con*'", "-fd 's*/*'", "-fd 'con*/'", "-fd -e .env 'con*/'", "-fd 'conf?'", "-fd 'con*[/]'", "-fd -e a.txt 'conf?'", "-fd ':(glob)*/'", "-f './not*'", "-fd :/!conf", "-fd :/^conf", "-fdx :/:conf"]) {
       const { asked, gone } = read(options);
       expect(asked, options).toEqual(expect.arrayContaining(gone));
     }
+    for (const command of ["cd src && git clean -f 'a*'", "git -C src clean -fd '../con*'", "git --icase-pathspecs clean -fd 'NOT*'", "git --glob-pathspecs clean -fd '**/a.ts'", "git --icase-pathspecs clean -fd SRC"]) expect(keys(command), command).toEqual([...open, ".env", "conf/.env"].sort());
+    expect(keys("cd src && git clean -f '$a.ts'")).toEqual([...open].sort());
+    // git refuses a path outside the repository, so the check looks at none.
+    writeFileSync(path.join(path.dirname(wt), ".env"), "x\n");
+    for (const command of ["git clean -fdx ..", "git clean -fdx /", "cd src && git clean -fdx ../.."]) expect(keys(command), command).toBeUndefined();
+  });
+  it("the owner's own files Orchid copies into a worker's place are no work a clean loses there; in the main checkout they are theirs", () => {
+    const s = state({ changed: [{ path: "CLAUDE.local.md", status: "A" }, { path: ".claude/settings.local.json", status: "A" }] });
+    expect(worker("git clean -fd", s)).toBeUndefined();
+    expect(destructiveCommand("git clean -fd", { root: "/p", cwd: "/p", base: "main", tmp: "/nowhere", state: s })).toMatchObject({ class: "ask" });
+  });
+  it("a file the line stops tracking before a clean is no longer safe from it; one nothing touched stays free", () => {
+    const s = state({ changed: [{ path: "src/t.ts", status: "M" }] });
+    for (const command of ["git rm --cached -f src/t.ts; git clean -f src/t.ts", "git update-index --force-remove src/t.ts && git clean -fd src", "git reset -q HEAD~1 && git clean -fd"]) expect(worker(command, s), command).toMatchObject({ class: "never", problem: expect.stringContaining("Run it as its own command") });
+    expect(worker("git clean -fd", s)).toBeUndefined();
+    expect(worker("git rm --cached -f src/t.ts; git clean -fd docs", s)).toBeUndefined();
+    expect(worker("git checkout old && git clean -fd", state({ changed: [] }))).toBeUndefined();
+  });
+  it("a line that only writes to the session's own temp folder before a clean is judged as it is", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w1");
+    writeFileSync(path.join(wt, ".env"), "K=1\n");
+    const judge = (command: string) => destructiveCommand(command, { root: repo, worktree: wt, cwd: wt, base: "main", tmp: "/nowhere", ownTmp: tempDir(), state: state() });
+    for (const command of ["ls > \"$TMPDIR/out.txt\"; git clean -fd", "mkdir -p \"$TMPDIR/a\"; git clean -fd"]) expect(judge(command), command).toBeUndefined();
+    for (const command of ["ls > \"$X\"; git clean -fd", "touch \"$X\"; git clean -fd"]) expect(judge(command), command).toMatchObject({ class: "never" });
+  });
+  it("a checkout or restore by pattern counts every changed file, from any folder and with or without `--`", () => {
+    const s = state({ changed: [{ path: "src/t.ts", status: "M" }] });
+    for (const command of ["cd src && git restore 't*'", "cd src && git checkout -- 't*'", "git checkout '*.ts'", "git checkout HEAD '*.ts'", "git checkout ':/'", "git checkout HEAD :/src/t.ts", "git restore ':/!conf'", "git --icase-pathspecs checkout -- SRC"]) expect(worker(command, s), command).toMatchObject({ class: "ask", lost: ["src/t.ts (uncommitted changes)"] });
+    for (const command of ["git checkout main", "git checkout HEAD~1", "git restore docs", "git checkout -- docs", "git checkout -- :/docs/a.ts"]) expect(worker(command, s), command).toBeUndefined();
+  });
+  it("a pathspec with an escaped character takes every file, and many paths over many files are read at once", () => {
+    const s = state({ changed: [{ path: "app/[id]/page.tsx", status: "M" }, { path: "app/[id]/new.tsx", status: "A" }, { path: `${"a".repeat(3000)}c`, status: "A" }] });
+    expect(worker("git checkout -- 'app/\\[id\\]/page.tsx'", s)).toMatchObject({ class: "ask", lost: ["app/[id]/page.tsx (uncommitted changes)"] });
+    expect(worker("git clean -f 'app/\\[id\\]/new.tsx'", s)).toMatchObject({ class: "ask", lost: expect.arrayContaining(["app/[id]/new.tsx (never committed)"]) });
+    const began = performance.now();
+    expect(worker("git clean -f '*a*a*a*a*a*a*b'", s)).toMatchObject({ class: "ask" });
+    const many = state({ changed: Array.from({ length: 5000 }, (_, i) => ({ path: `src/f${i}.ts`, status: "A" as const })) });
+    expect(worker(`git clean -f ${Array.from({ length: 300 }, (_, i) => `docs/p${i}`).join(" ")}`, many)).toBeUndefined();
+    expect(performance.now() - began).toBeLessThan(4000);
   });
   it("lets an ignored build output go without asking", () => {
     expect(worker("rm -rf dist")).toBeUndefined();
