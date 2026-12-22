@@ -114,7 +114,8 @@ describe("git processes per session launch and per judged command (#284, #193)",
     writeFileSync(path.join(places[1]!, "new.md"), "x\n");
     git(places[0]!, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "moved");
     const changed = await gitsOf(() => ask("Bash", { command: "ls" }, { agentId: "sub-0" }));
-    expect(changed.filter((c) => c.includes("commit-tree"))).toHaveLength(1);
+    // The commit's place too: what is uncommitted there is read against the snapshot's parent.
+    expect(changed.filter((c) => c.includes("commit-tree"))).toHaveLength(2);
     expect(changed.some((c) => c.includes("refs/tips/") && c.includes("/places/s1/heads/feat/s1"))).toBe(true);
     await t.supervisor.stop();
   });
