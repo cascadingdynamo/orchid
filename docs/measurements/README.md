@@ -120,6 +120,8 @@ Records are joined by the question, command or Discord interaction they name, no
 - **A changed answer** revises its question's decision. It adds nothing to the total, and is
   counted under Answers changed later.
 - **A repeated answer** in the terminal is refused, so it leaves a record and no decision.
+- **`/orchid pause` or `/orchid resume` sent again**, when it changes nothing, is no decision. A resume
+  while Orchid waits for a usage limit, is over its API budget or has halted is one each time: it tries again.
 - **A command typed again** is another decision. The ledger does not say whether a command that was
   let through then did what it was asked.
 - **`orchid agent update` with a new session or worktree and `--status abandoned`** asks for the same
