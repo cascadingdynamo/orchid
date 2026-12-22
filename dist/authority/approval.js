@@ -27,6 +27,10 @@ export const MAX_REVIEW_COMMAND = 10_000;
 const LOST_SHOWN = 15;
 /** A file's name as a sentence shows it: a line break in one would read as Orchid's next line. */
 const oneLineName = (name) => visible(name).replace(/\n/g, "<U+000A>");
+/** The same for a name an agent picked, quoted where it holds a space, so it never reads as Orchid's own words. */
+const quotedName = (name) => (/\s/.test(name) ? `"${oneLineName(name).replaceAll('"', '\\"')}"` : oneLineName(name));
+/** The file a loss starts with, and what Orchid says of it (destructive.ts lossOf). */
+const lostName = (l) => l.replace(/^(.*?)( \((?:never committed|uncommitted changes)[^()]*\))?$/s, (_, name, how) => (how ? quotedName(name) + how : oneLineName(name)));
 export const normalizeCommand = (c) => c.trim().replace(/\s+/g, " ");
 /** The tag a request's question carries: one per exact command, folder and agent. */
 export function approvalTag(a) {
@@ -60,7 +64,7 @@ export function approvalQuestionParts(a) {
         redactSecrets(a.cwd),
         own `\nIt: `,
         redactSecrets(oneLineName(a.what)),
-        ...(a.lost?.length ? [own `\nWould lose: `, redactSecrets(a.lost.slice(0, LOST_SHOWN).map(oneLineName).join(", "))] : []),
+        ...(a.lost?.length ? [own `\nWould lose: `, redactSecrets(a.lost.slice(0, LOST_SHOWN).map(lostName).join(", "))] : []),
         ...(more > 0 ? [own `, and ${more} more (\`orchid question show\` with this question's number lists them all)`] : []),
         ...(unnamedLoss(a.lost) ? [own `\nOrchid can't tell which files that is, so if anything in its folder changes before it runs, you are asked again. The agent was told to name the files instead.`] : []),
         ...(a.kind === "destructive" ? [own `\nOn Allow, Orchid saves an undo point before it runs: \`orchid undo\` with this question's number puts things back.`] : []),
@@ -89,7 +93,7 @@ export const usedYeses = (ledger) => new Set([...ledger.eventsSince(0, "approval
 /** What each thing the command would lose holds, as its request records it: enough to tell later which changed. */
 const marksOf = (a) => (a.content ?? []).map((c) => createHash("sha256").update(c).digest("hex").slice(0, 16));
 /** A few names, then a count, for a message. */
-const some = (names) => redactSecrets(names.slice(0, 5).map(oneLineName).join(", ")) + (names.length > 5 ? ` and ${names.length - 5} more` : "");
+const some = (names) => redactSecrets(names.slice(0, 5).map(quotedName).join(", ")) + (names.length > 5 ? ` and ${names.length - 5} more` : "");
 /** The files the command names, as its request records them. */
 const namesOf = (a) => (a.code?.named ?? []).map(([name, id]) => [redactSecrets(name), id]);
 /**
