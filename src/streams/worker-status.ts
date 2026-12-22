@@ -68,16 +68,31 @@ export function reviewWaitsFor(ledger: Ledger, r: BlindReview, open?: Question[]
 function workOver(ledger: Ledger, w: WorkerWork, since: number): string | undefined {
   if (isBoundReviewer(ledger, w.agent)) return reviewOf(ledger, w.agent) ? undefined : "the review it was asked for is over";
   const t = w.task ? ledger.getTask(w.task) : undefined;
-  if (!t) {
-    const s = ledger.getStream(ledger.getAgent(w.agent)?.stream_id ?? "");
-    return s && (s.status === "dropped" || s.status === "merged") ? `stream ${s.id} was ${s.status}` : undefined;
+  const s = ledger.getStream((t ? t.stream_id : ledger.getAgent(w.agent)?.stream_id) ?? "");
+  if (t?.status === "dropped") return `${t.id} was dropped`;
+  if (w.type === "orchid:reviewer" || !t) {
+    if (s && (s.status === "dropped" || s.status === "merged")) return `stream ${s.id} was ${s.status}`;
+    return w.type === "orchid:reviewer" ? taskReviewOver(ledger, w, since, s ? ledger.streamTasks(s.id) : t ? [t] : []) : undefined;
   }
-  if (t.status === "dropped") return `${t.id} was dropped`;
   const recorded = (kind: string, by?: string) => ledger.eventsSince(since, kind).some((e) => e.payload.task === t.id && (!by || e.actor === by));
   // A verifier's check comes after its task is done, so only its record ends it.
   if (w.type === "orchid:verifier") return ["task.verified", "task.reproduced", "task.cant_reproduce"].some((k) => recorded(k)) ? `the check of ${t.id} is recorded` : undefined;
-  if (recorded("task.reviewed", w.type === "orchid:reviewer" ? undefined : w.agent)) return `the review of ${t.id} is recorded`;
+  if (recorded("task.reviewed", w.agent)) return `the review of ${t.id} is recorded`;
   return t.status === "done" ? `${t.id} is done` : undefined;
+}
+
+/**
+ * Why the review of finished tasks `w` was started for is over: each has its verdict, or work began again in
+ * their stream, so the next review is of another commit. That they are done is where it starts, not its end.
+ */
+function taskReviewOver(ledger: Ledger, w: WorkerWork, since: number, tasks: Task[]): string | undefined {
+  const again = ledger.eventsSince(since, "task.updated").find((e) => ["ready", "running"].includes(String((e.payload.to as Partial<Task> | undefined)?.status)) && tasks.some((t) => t.id === e.payload.id));
+  if (again) return `${String(again.payload.id)} was taken up again after the review began`;
+  const asked = tasks.filter((t) => (w.task ? t.id === w.task : t.status === "done"));
+  const reviews = ledger.eventsSince(0, "task.reviewed");
+  // One of the whole stream that spoke need not repeat a verdict that was there when it began.
+  const spoke = !w.task && reviews.some((e) => e.id > since && e.actor === w.agent);
+  return asked.length && asked.every((t) => reviews.some((e) => e.payload.task === t.id && (spoke || e.id > since))) ? `the review of ${asked.map((t) => t.id).join(", ")} is recorded` : undefined;
 }
 
 /**
