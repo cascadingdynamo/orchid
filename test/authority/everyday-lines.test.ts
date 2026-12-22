@@ -328,6 +328,24 @@ describe("everyday lines through both checks, sandboxed (#598, #599)", () => {
     for (const [, command] of PLAIN) for (const kind of ["worker", "orchestrator"] as const) expect(shellAuthorityProblem(command, { kind, root, worktree: kind === "worker" ? root : undefined, cwd: root }), `${kind}: ${command}`).toBeUndefined();
   });
 
+  it.skipIf(process.platform === "win32")("a loop's folder is known only when it runs, so nothing is cleaned or deleted there unasked", () => {
+    const { root, place, tmp } = repo();
+    const dirty = { ...state, changed: [{ path: "src/s.ts", status: "A" as const }] };
+    const run = (command: string, kind: "worker" | "orchestrator", sandboxed: boolean) => {
+      const scope = { root, worktree: kind === "worker" ? place : undefined, cwd: kind === "worker" ? place : root, sandboxed };
+      return { hook: shellAuthorityProblem(command, { kind, ...scope }), callback: decidePermission("Bash", { command }, { ...scope, agentId: scope.worktree && "w", state: dirty, tmp }, DEFAULT_CONFIG).allow };
+    };
+    for (const kind of ["worker", "orchestrator"] as const) for (const sandboxed of [true, false]) {
+      for (const command of ["for d in src sub; do (cd $d && git clean -fd); done", 'for d in src sub; do (cd "$d" && git clean -fd); done', "for d in src sub; do (cd $d && rm -rf .); done"]) {
+        expect(run(command, kind, sandboxed).hook, `${kind} ${command}`).toBeDefined();
+        expect(run(command, kind, sandboxed).callback, `${kind} ${command}`).toBe(false);
+      }
+      for (const command of ["for d in src sub; do cd $d && git clean -fd; cd ..; done", "for d in src sub; do git -C $d clean -fd; done"]) expect(run(command, kind, sandboxed).callback, `${kind} ${command}`).toBe(false);
+      // The main checkout's own files are never an orchestrator's to clean.
+      if (kind === "worker") for (const command of [...(sandboxed ? ["for d in src sub; do ls $d; done"] : []), "cd sub && git clean -fd", "git clean -fd sub"]) expect(run(command, kind, sandboxed), `${kind} ${command}`).toEqual({ hook: undefined, callback: true });
+    }
+  });
+
   it.skipIf(process.platform === "win32")("asks before a worker loses uncommitted work or history, and lets it remove its other files", () => {
     const { root, place } = repo();
     const asks = (command: string) => {
