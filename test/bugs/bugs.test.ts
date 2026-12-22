@@ -506,6 +506,19 @@ describe("mixed results on one commit (#712)", () => {
     l.close();
   });
 
+  it("lists a bug once, though one of its failures on that commit is older than the report", async () => {
+    const { repo, install } = repoWithDependency({ "check.js": 'import { existsSync } from "node:fs";\nif (!existsSync("node_modules")) throw new Error("wrong count");\n' });
+    const run = () => orchid(repo, ["run", "test", "--", "node check.js"]);
+    await runFailed(run());
+    const l = ledgerOf(repo);
+    l.db.prepare("UPDATE bug_hits SET at = ?").run(new Date(Date.now() - 9 * 86_400_000).toISOString());
+    await runFailed(run());
+    install();
+    await runPassed(run());
+    expect(bugReport(l, 7)).toMatchObject({ flaky: [{ bug: { title: "Error: wrong count" }, hits: 1 }], setup: [] });
+    l.close();
+  });
+
   it("warns where it points to missing setup that a log may hold another failure too", async () => {
     const { repo, install } = repoWithDependency({
       "check.js": 'import { existsSync, writeFileSync } from "node:fs";\nif (!existsSync(".pass")) { writeFileSync(".pass", ""); console.error("AssertionError: race: expected 1 to equal 2"); process.exitCode = 1; }\nawait import("word-count").catch((e) => { console.error(String(e)); process.exitCode = 1; });\n',

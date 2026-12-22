@@ -2542,7 +2542,7 @@ export class ControlBot {
     this.ledger.setSetting("discord.bugReportAt", new Date(now).toISOString());
     if (!last) return; // start the clock the first time
     const config = loadConfig(this.options.project.paths.root);
-    // Run numbers without their logs' paths, which name the home folder; `orchid bug report` has those.
+    // Run numbers without their commands and logs, which can name the home folder; `orchid bug report` has those.
     const bugs = formatBugReport(bugReport(this.ledger, days, new Date(now), false));
     await this.post("activity", bugs);
     // The review slot: a server event an hour from now, with the week's reports in its description.

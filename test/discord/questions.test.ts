@@ -165,7 +165,7 @@ describe("the weekly review", () => {
     expect(Date.parse(t.client.events[0]!.start)).toBeGreaterThan(Date.now());
   });
 
-  it("keeps the usage and gate lines in the event however long the bug report is, and posts run numbers but no log path, which names the home folder", async () => {
+  it("keeps the usage and gate lines in the event however long the bug report is, and posts run numbers but no command or log path, which can name the home folder", async () => {
     const t = await setup();
     for (const [i, word] of ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"].entries()) {
       const commit_sha = String(i).repeat(40);
@@ -175,6 +175,12 @@ describe("the weekly review", () => {
         t.ledger.finishRun(run.id, code, 1);
         if (code) recordBug(t.ledger, DEFAULT_CONFIG, { text: `AssertionError: ${word} ${"x".repeat(80)}`, kind: "test", source: "orchid-run", run_id: run.id, commit_sha, flaky: true });
       }
+    }
+    // One whose failed log had no error line, so no bug names it.
+    for (const code of [1, 0]) {
+      const run = t.ledger.startRun({ kind: "lint", command: "HOME_DIR=/Users/someone sh /srv/work/quiet.sh", cwd: t.repo, commit_sha: "f".repeat(40), clean: true });
+      t.ledger.finishRun(run.id, code, 1);
+      if (!code) t.ledger.logEvent("run.mixed", { run: run.id });
     }
     t.ledger.setSetting("discord.bugReportAt", new Date(Date.now() - 8 * 86_400_000).toISOString());
     await t.bot.sync();
@@ -186,5 +192,7 @@ describe("the weekly review", () => {
     const posted = t.client.sent.filter((m) => m.channelId === CHANNELS.activity).map((m) => m.content).join("\n");
     expect(posted).toContain("run #1 failed and run #2 passed on the same commit");
     expect(posted).not.toContain(".log");
+    expect(posted).toContain("- `orchid run lint`: 1 failure(s); run #13 failed and run #14 passed on the same commit");
+    for (const text of [said, posted]) expect(text).not.toMatch(/quiet\.sh|\/Users\/|\/srv\//);
   });
 });

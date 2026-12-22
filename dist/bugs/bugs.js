@@ -270,8 +270,8 @@ export function addLesson(ledger, orchidDir, bugId, lesson, now = new Date()) {
     ledger.logEvent("bug.lesson", { bug: bugId, stream: stream ?? null, lesson });
     return getBug(ledger, bugId);
 }
-/** The weekly report: top recurring classes, which areas produce bugs, fixes that did not hold, and failures whose command also passed on that commit. `logs`: with the paths of those runs' logs (besidePass). */
-export function bugReport(ledger, days, now = new Date(), logs = true) {
+/** The weekly report: top recurring classes, which areas produce bugs, fixes that did not hold, and failures whose command also passed on that commit. `paths`: with those runs' logs (besidePass) and commands, both of which can name folders of this computer. */
+export function bugReport(ledger, days, now = new Date(), paths = true) {
     const since = new Date(now.getTime() - days * 86_400_000).toISOString();
     const hits = ledger.db.prepare("SELECT * FROM bug_hits WHERE at >= ?").all(since);
     const byBug = new Map();
@@ -299,12 +299,10 @@ export function bugReport(ledger, days, now = new Date(), logs = true) {
     const said = ledger.db
         .prepare(`SELECT DISTINCT f.* FROM events e JOIN runs m ON m.id = json_extract(e.payload, '$.run')
        JOIN runs f ON f.kind = m.kind AND f.command = m.command AND f.commit_sha = m.commit_sha AND f.clean = 1 AND f.exit_code != 0
-       WHERE e.kind = 'run.mixed' AND (e.ts >= ? OR f.ended_at >= ?) ORDER BY f.id`)
+       WHERE e.kind = 'run.mixed' AND (e.ts >= ? OR f.ended_at >= ?) AND NOT EXISTS (SELECT 1 FROM bug_hits h WHERE h.run_id = f.id) ORDER BY f.id`)
         .all(since, since);
-    const listed = new Set(hits.map((h) => h.run_id));
     for (const run of said)
-        if (!listed.has(run.id))
-            add(shownTitle(run.command.replaceAll(homedir() + path.sep, "~/")), run);
+        add(shownTitle(run.command.replaceAll(homedir() + path.sep, "~/")), run);
     const flaky = [];
     const setup = [];
     for (const [key, failures] of seen) {
@@ -315,9 +313,9 @@ export function bugReport(ledger, days, now = new Date(), logs = true) {
         const unclean = failures.filter((f) => f.run && f.run.clean !== 1);
         const mark = unclean.length ? `${unclean.length} with uncommitted changes${unclean.some((f) => f.run.clean === null) ? " or a tree Orchid couldn't read" : ""}, so the code may have differed` : "";
         (unexplained || !clean.length ? flaky : setup).push({
-            ...(typeof key === "number" ? { bug: getBug(ledger, key) } : { command: key }),
+            ...(typeof key === "number" ? { bug: getBug(ledger, key) } : { command: paths ? key : `orchid run ${run.kind}` }),
             hits: failures.length,
-            runs: [mark, mixed ? besidePass(mixed, run, logs) : ""].filter(Boolean).join("; "),
+            runs: [mark, mixed ? besidePass(mixed, run, paths) : ""].filter(Boolean).join("; "),
         });
     }
     for (const list of [flaky, setup])
