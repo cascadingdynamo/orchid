@@ -13,7 +13,7 @@ import { globUnescape, mayExpand, mayStartWith, textSource } from "../shell/glob
 import { expandWord, namesText, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { INSTRUCTIONS, namedCauses } from "../shell/advice.js";
 import { freshChild, holdsNoWork, inSessionTmp, lineTargets, sourceOf, writeTarget } from "../shell/write-target.js";
-import { gitSubcommand, parseGitArgs } from "./git-args.js";
+import { cleanArgs, gitSubcommand, parseGitArgs } from "./git-args.js";
 import { checkedDecision, tryReal } from "./real-path.js";
 import { shellWriteProblem } from "./paths.js";
 import { LINE_BREAK } from "../text/lines.js";
@@ -21,6 +21,8 @@ import { localPathWords } from "./remote.js";
 /** What a destructive command does, as the owner's question says it (src/authority/approval.ts): one wording for every caller. */
 export const destructiveRisk = (kind) => (kind === "history" ? "rewrites or deletes git history" : kind === "discard" ? "throws away uncommitted work" : "deletes work for good");
 const LARGE = "; too large for the undo point";
+/** A name an agent picked, quoted where it holds a space, so a sentence never reads it as Orchid's own words. */
+export const quotedName = (name) => (/\s/.test(name) ? `"${name.replace(/[\\"]/g, "\\$&")}"` : name);
 /** A lost file as the owner's question names it. */
 const lossOf = (c) => `${c.path} (${c.status === "A" ? "never committed" : "uncommitted changes"}${c.large ? LARGE : ""})`;
 const LOSS = new RegExp(` \\((?:never committed|uncommitted changes)(?:${LARGE})?\\)$`);
@@ -336,7 +338,7 @@ function closedVerdict(file, scope, shown) {
     const rel = dir && (nameIn(boundary, dir) || ".");
     return rel ? refuse(`Orchid can't list the folder ${commandPreview(rel, 80)}, so it can't tell what \`${commandPreview(shown, 80)}\` would lose there, or save it first. Nothing was asked and nothing ran. Make the folder readable in a command of its own, \`chmod u+rx ${/^[\w./-]+$/.test(rel) ? rel : "<that folder>"}\`; then run this again.`) : undefined;
 }
-const secretsAsk = (how, secrets) => ({ class: "ask", kind: "delete", what: `${how}: ${secrets.join(", ")} may hold keys, and no snapshot keeps an ignored file`, lost: secrets, ownWork: false });
+const secretsAsk = (how, secrets) => ({ class: "ask", kind: "delete", what: `${how}: ${secrets.map(quotedName).join(", ")} may hold keys, and no snapshot keeps an ignored file`, lost: secrets, ownWork: false });
 /**
  * A worker can write the names out, so a delete Orchid can't place is refused with that advice; the owner isn't asked.
  * Given the word Orchid can't place, the advice names every unknown part of the line, each with a fixed
@@ -422,7 +424,7 @@ function deleteVerdict(file, word, scope, how) {
         return {
             class: "ask",
             kind: "delete",
-            what: `${how} ${rel}: ${[untracked.length && `${untracked.length} file(s) never committed`, modified.length && `${modified.length} file(s) with uncommitted changes`].filter(Boolean).join(" and ")}`,
+            what: `${how} ${quotedName(rel)}: ${[untracked.length && `${untracked.length} file(s) never committed`, modified.length && `${modified.length} file(s) with uncommitted changes`].filter(Boolean).join(" and ")}`,
             lost: lost.map(lossOf).concat(secrets),
             ownWork: Boolean(scope.worktree) && !secrets.length,
         };
@@ -433,7 +435,7 @@ function deleteVerdict(file, word, scope, how) {
         if (tracked.length)
             return { class: "archive", paths: tracked };
     }
-    return secrets.length ? secretsAsk(`${how} ${rel}`, secrets) : undefined;
+    return secrets.length ? secretsAsk(`${how} ${quotedName(rel)}`, secrets) : undefined;
 }
 /** The programs commandVerdicts reads the options of to tell what they delete. */
 const DELETERS = new Set(["rm", "rmdir", "unlink", "shred", "truncate", "find", "rsync", "mv", "cp"]);
@@ -558,9 +560,9 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
                     return !!at && c.status !== "D" && (at === into || (from !== undefined && from !== LOOP && within(into, at) && existsSync(path.join(from, path.relative(into, at)))));
                 });
                 if (secrets.length)
-                    out.push(secretsAsk(`${name} over ${path.basename(into)}`, secrets));
-                else if (work.length)
-                    out.push({ class: "ask", kind: "delete", what: `${name} over ${path.basename(into)}: uncommitted work`, lost: work.map(lossOf), ownWork: Boolean(scope.worktree) });
+                    out.push(secretsAsk(`${name} over ${quotedName(path.basename(into))}`, secrets));
+                if (work.length)
+                    out.push({ class: "ask", kind: "delete", what: `${name} over ${quotedName(path.basename(into))}: uncommitted work`, lost: work.map(lossOf), ownWork: Boolean(scope.worktree) });
             }
         if (name === "mv")
             for (const w of p.slice(0, -1)) {
@@ -617,20 +619,23 @@ function gitVerdicts(all, dir0, scope, sourceOf) {
                 return v ? [v] : [];
             });
         case "clean": {
-            if (!(has("-f", "--force") || short(/f/)) || has("-n", "--dry-run") || short(/n/))
+            const { deletes, paths, patterns, ignored } = cleanArgs(args);
+            if (!deletes)
                 return [];
-            // The word after `-e` names what stays.
-            const options = args.includes("--") ? args.indexOf("--") : args.length;
-            const paths = positional(args.filter((_, i) => i > options || !/^(-[a-zA-Z]*e|--ex[clude]*)$/.test(args[i - 1] ?? "")));
             const top = place(scope.worktree ?? scope.root) ?? "";
+            const at = (paths.length ? paths.map(rel) : ["."]).map((p) => path.join(top, p));
             // A folder Orchid can't list git can't either, and leaves alone, unless the line opens it first.
-            const shut = !scope.opens ? undefined : (paths.length ? paths.map(rel) : ["."]).map((p) => closedVerdict(path.join(top, p), scope, `git clean ${args.join(" ")}`)).find((v) => v);
+            const shut = scope.opens ? at.map((p) => closedVerdict(p, scope, `git clean ${args.join(" ")}`)).find((v) => v) : undefined;
             if (shut)
                 return [shut];
-            const lost = changedIn(st, (c) => c.status === "A" && (!paths.length || paths.some((p) => takes(p, c.path)))).map(lossOf);
+            // Files `-e` names stay, but with -X they go too. Only a plain name is worked out; for any other pattern each file is asked about.
+            const plain = patterns.every((p) => /^[\w.-]+$/.test(p));
+            const named = (file) => file.split("/").some((part) => patterns.some((p) => (ignored === "only" ? p.toLowerCase() === part.toLowerCase() : p === part)));
+            const goes = (file) => (ignored === "only" ? patterns.length > 0 && (!plain || named(file)) : !plain || !named(file));
+            const lost = changedIn(st, (c) => c.status === "A" && goes(c.path) && (!paths.length || paths.some((p) => takes(p, c.path)))).map(lossOf);
             // -x and -X delete ignored files too.
-            const ignored = short(/[xX]/) ? (paths.length ? paths.map(rel) : ["."]).flatMap((p) => secretsAt(path.join(top, p), scope)) : [];
-            return ignored.length ? [secretsAsk("git clean", ignored)] : discard("git clean: deletes files that were never committed", lost);
+            const secrets = ignored ? at.flatMap((p) => secretsAt(p, scope)).filter((f) => (ignored === "only" || goes(f)) && !st.changed.some((c) => c.path === f && c.status === "A")) : [];
+            return [...(secrets.length ? [secretsAsk("git clean", secrets)] : []), ...discard("git clean: deletes files that were never committed", lost)];
         }
         case "reset": {
             const target = positional(args)[0];
@@ -727,14 +732,14 @@ function destructiveDecision(command, scope) {
     const found = [];
     let moved = false;
     const targets = lineTargets(command, start, scope.ownTmp);
-    let now = { ...scope, targets };
+    // Anywhere on the line: `find -exec chmod`, a loop's last command and code (`os.chmod`) open one too.
+    // shortcut: a script file that opens a folder isn't seen; look for it in files the line names if that ever bites.
+    let now = { ...scope, targets, opens: /\b(chmod|chown|chgrp|setfacl)\b/.test(command) };
     walkCommands(command, start, (words, at, _depth, _dynamic, _patterns, sources) => {
         const name = commandName(words[0] ?? "");
         const args = words.slice(1);
         const verdicts = commandVerdicts(words, at.dir, now, sources, { dirKnown: at.dir !== UNKNOWN, ...(at.lastCd ? { cd: at.lastCd } : {}) });
         found.push(...(moved && (deletes(name, args) || verdicts.some((v) => v.class === "ask" && v.kind === "delete")) ? [runAlone(words.join(" "))] : verdicts));
-        if (["chmod", "chown", "chgrp", "setfacl"].includes(name))
-            now = { ...now, opens: true };
         if (!scope.unlisted || !moves(name, args))
             return undefined;
         moved = true;

@@ -262,7 +262,7 @@ function readsOnly(sub, args, read) {
     if (sub === "lfs track")
         return args.length === 0;
     if (sub === "clean")
-        return args.some((a) => a === "--dry-run" || /^-[a-zA-Z]*n/.test(a)) && !args.some((a) => /^-[a-zA-Z]*f/.test(a) || a === "--force");
+        return !read.options.some((o) => o.name === "--force" || o.name.startsWith("--no-")) && read.options.some((o) => o.name === "--dry-run");
     return false;
 }
 /** Whether `dir` is in the main checkout, and not in a worktree nested inside it. Unknown counts as the main checkout. */

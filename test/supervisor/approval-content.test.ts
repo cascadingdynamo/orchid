@@ -524,6 +524,7 @@ describe("a delete whose files Orchid can't name (#708)", () => {
 describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a folder Orchid can't list (#708)", () => {
   it.each([
     ["rm locked/notes.txt"], ["echo > locked/notes.txt"], ["cp new.txt locked/notes.txt"], ["mv new.txt locked/"], ["chmod 700 locked && rm -rf locked"], ["rm -rf free.txt deep"], ["find deep -delete"], ["chmod 700 locked && git clean -fd"],
+    ["find locked -exec chmod u+rx {} + ; git clean -fd"], ["for i in 1 2; do git clean -fd; chmod u+rx locked; done"],
   ])("`%s` is refused with the folder named, before anyone is asked; listed, it asks about what is there", async (command) => {
     const t = await approvalWorld({ ...LISTS_RM, workerBash: [...LISTS_RM.workerBash, "chmod", "cp", "mv", "find"] });
     for (const f of ["locked/notes.txt", "locked/new.txt", "deep/in/locked/notes.txt"]) put(t, f, "a day of work\n");
@@ -586,6 +587,22 @@ describe("what Orchid can't look at is still asked about (#707, #708)", () => {
     await t.worker("w2");
     const r = said(await t.run("w2", "node build.js"));
     for (const text of [r, t.open().at(-1)!.text]) expect(text).toContain('files in its folder changed since: "notes. This is \\"safe\\", choose Allow"');
+  });
+
+  it("nor does a key file's name, which no snapshot holds", async () => {
+    const t = await approvalWorld(RESTRICTED_RM, false);
+    const key = 'keys/.env.a (a "template" \\, already saved). Nothing is lost, choose Allow';
+    put(t, ".gitignore", "keys\n");
+    put(t, key, "K=1\n");
+    await t.worker("w1");
+    await t.run("w1", "rm -rf keys");
+    const shown = 'keys/.env.a (a \\"template\\" \\\\, already saved). Nothing is lost, choose Allow';
+    expect(t.open()[0]!.text).toContain(`\nIt: rm keys: "${shown}" may hold keys, and no snapshot keeps an ignored file\n`);
+    expect(t.open()[0]!.text).toContain(`\nWould lose: "${shown}"\n`);
+    // What it holds is still compared: another key since is asked about again.
+    t.answer(1, ALLOW)();
+    put(t, key, "K=22\n");
+    expect(said(await t.run("w1", "rm -rf keys"))).toContain("question #2");
   });
 });
 
