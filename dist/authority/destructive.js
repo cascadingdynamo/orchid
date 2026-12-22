@@ -644,17 +644,18 @@ function gitVerdicts(all, dir0, scope, sourceOf) {
             if (shut)
                 return [shut];
             const keys = () => at.flatMap((p) => secretsAt(p, scope)).filter((f) => takes(f) && !st.changed.some((c) => c.path === f && c.status === "A"));
-            // Files `-e` names stay, but with -X they go too. Only a plain name is worked out; for any other pattern each file is asked about.
+            // Files `-e` names stay. Only a plain name is worked out; for any other pattern each file is asked about.
             const plain = patterns.every((p) => /^[\w.-]+$/.test(p));
-            const kept = (file) => file.split("/").some((part) => patterns.some((p) => (ignored === "only" ? p.toLowerCase() === part.toLowerCase() : p === part)));
+            const kept = (file) => file.split("/").some((part) => patterns.includes(part));
             // A pattern may take a whole folder, with what `-e` or .gitignore names in it.
             const whole = paths.some(loose);
-            const goes = (file) => whole || (ignored === "only" ? patterns.length > 0 && (!plain || kept(file)) : !plain || !kept(file));
+            // With -X any file here may be an ignored one: git also reads rules the state doesn't, such as .git/info/exclude.
+            const goes = (file) => whole || ignored === "only" || !plain || !kept(file);
             // A worker's place gets the owner's own files anew as its next session starts.
             const inReach = changedIn(st, (c) => c.status !== "D" && takes(c.path) && !(scope.worktree && OWNER_FILES.has(c.path)));
             const lost = inReach.filter((c) => c.path === "*" || (c.status === "A" && goes(c.path)));
             // -x and -X delete ignored files too.
-            const secrets = ignored || whole ? keys().filter((f) => ignored === "only" || goes(f)) : [];
+            const secrets = ignored || whole ? keys().filter(goes) : [];
             const reignores = scope.reignores || head.options.some((o) => o.name === "-c" && /^core\./i.test(o.value ?? ""));
             if (reignores && (lost.length < inReach.length || secrets.length < keys().length))
                 return [refuse(`\`${commandPreview(`git clean ${args.join(" ")}`, 80)}\` runs on a line that may change which files git ignores or tracks, so Orchid can't tell what it deletes. Run it as its own command.`)];
@@ -751,11 +752,11 @@ export function destructiveCommand(command, scope) {
     return checkedDecision(() => destructiveDecision(command, scope), refuse);
 }
 /** git subcommands after which `git clean` deletes what it would have before them, or less. */
-const KEEPS_CLEAN = new Set(["status", "diff", "log", "show", "fetch", "push", "add", "commit", "branch", "tag", "remote", "rev-parse", "ls-files", "describe", "blame", "grep"]);
-const READERS = new Set(["cd", "cat", "ls", "echo", "printf", "grep", "rg", "head", "tail", "test", "[", "diff", "wc"]);
+const KEEPS_CLEAN = new Set(["status", "diff", "log", "show", "fetch", "push", "add", "commit", "branch", "tag", "remote", "rev-parse", "rev-list", "merge-base", "ls-files", "ls-tree", "cat-file", "check-ignore", "describe", "shortlog", "blame", "grep"]);
+const READERS = new Set(["cd", "pwd", "cat", "ls", "echo", "printf", "grep", "rg", "head", "tail", "test", "[", "[[", "diff", "wc", "cut", "tr", "jq", "stat", "which", "basename", "dirname", "sleep", "kill", "wait"]);
 const IGNORE_FILE = /gitignore|info\/exclude|excludesfile/i;
 /** A line whose commands may not run in the order they are written. */
-const ANY_ORDER = /\b(for|while|until|function|trap|coproc)\b|\(\)|(?<![&>])&(?![&>\d])/;
+const ANY_ORDER = /(?:^|[;&|(){}\n!]|\b(?:do|then|else|time|builtin|command)\s)\s*(?:for|while|until|select|function|trap|coproc)\b|\(\)|(?<![&>])&(?![&>\d])/;
 /**
  * Whether a command may change which files a later `git clean` on its line deletes: an ignore file, or what git tracks.
  * shortcut: a script that edits .gitignore isn't seen; look for it in files the line names if that ever bites.
@@ -768,7 +769,7 @@ function shiftsClean(words, state, dynamic, free) {
     const args = words.slice(1);
     const at = parseGitArgs(args).end;
     const sub = gitSubcommand(args[at]) ?? "";
-    const rest = args.slice(at + 1);
+    const rest = args.slice(at + 1).filter((a) => a !== "-q" && a !== "--quiet");
     // `git diff --output=<file>` writes one.
     if (KEEPS_CLEAN.has(sub))
         return rest.some((a) => a.startsWith("--ou"));
@@ -776,8 +777,11 @@ function shiftsClean(words, state, dynamic, free) {
     const form = `${sub} ${rest[0]}`;
     if (form === "worktree list" || form === "stash list" || (rest.length === 2 && (form === "checkout -b" || form === "switch -c")))
         return false;
+    const cleaned = cleanArgs(rest);
+    if (sub === "clean" && !cleaned.deletes)
+        return false;
     // These put back what git has already, or delete what it doesn't: only an uncommitted ignore file changes.
-    const back = (sub === "clean" && !cleanArgs(rest).ignored) ||
+    const back = (sub === "clean" && !cleaned.ignored) ||
         (sub === "reset" && rest.every((a) => a.startsWith("-") || a === "HEAD")) ||
         (sub === "checkout" && (rest[0] === "--" || rest.join(" ") === ".")) ||
         (sub === "restore" && !rest.some((a) => /^-(?:-s|[a-zA-Z]*[sS])/.test(a)));
