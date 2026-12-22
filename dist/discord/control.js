@@ -1499,7 +1499,7 @@ export class ControlBot {
             return;
         // Discord refuses a longer message, and with it every later edit: room is left for the two lines below.
         const [shown, ...rest] = splitMessage(text, MAX_MESSAGE - 100);
-        const more = rest.join("\n").split("\n").length;
+        const more = rest.join("\n").split(LINE_BREAK).length;
         const stamped = `${shown}${rest.length ? `\n…and ${more} more line${more === 1 ? "" : "s"}: /orchid streams lists every stream.` : ""}\n-# Updated <t:${Math.floor(Date.now() / 1000)}:R>`;
         try {
             if (id) {
