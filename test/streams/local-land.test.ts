@@ -28,6 +28,8 @@ import { budget } from "../time-budget.js";
  * and everything that must stop it. The whole journey is test/local-landing.journey.test.ts.
  */
 
+const HEAVY = budget(30_000, "one or two tasks built, reviewed and offered in a stream clone, through some twenty real commands");
+
 async function orchid(cwd: string, argv: string[], env: NodeJS.ProcessEnv = {}) {
   const out: string[] = [];
   const err: string[] = [];
@@ -617,12 +619,28 @@ describe("a merge is offered only once the review of its tasks is over (#710)", 
     withheld(t, before === "crashed" ? /ended without a verdict on T1$/ : /asked for changes, and no reviewer that started since has passed it$/);
     expect((await commands(t)).next).toContain("--kind reviewer --task");
     // The orchestrator, told of the answer, is told where the review stands too.
-    expect(ownerDecisions(t.ledger, "orchid", 0, Date.now()).text).toContain(`"Allow". Its reviewer w-two has ended: \`orchid next\` says whether T1 needs a new one.`);
+    expect(ownerDecisions(t.ledger, "orchid", 0, Date.now()).text).toContain(`"Allow". Its reviewer w-two has ended: if neither it nor a later one gave T1 a verdict, start a new one.`);
     // One that passes it since frees it.
     await reviewer(t, "w-three");
     await verdict(t, "w-three", "clean");
     ended(t, "w-three");
     offered(t);
+  }, HEAVY);
+
+  it.each([true, false])("where a stream lands through PRs (requirePr %s), the answer to a reviewer that ended says so, for `orchid next` says nothing of a review there; to one with its session open it says nothing", async (requirePr) => {
+    const t = await built();
+    writeFileSync(path.join(t.repo, "orchid.config.json"), JSON.stringify({ merge: { requirePr } }));
+    await reviewer(t, "w-one");
+    const id = t.ledger.askQuestion({ agent_id: "w-one", text: "May I use the staging key?", options: ["Allow", "Deny"], recommend: "Allow", why: "x" }).id;
+    t.ledger.answerQuestion(id, "Allow", OWNER);
+    const told = () => ownerDecisions(t.ledger, "orchid", 0, Date.now()).text;
+    for (const status of ["running", "blocked"] as const) {
+      t.ledger.updateAgent("w-one", { status });
+      expect(told(), status).toContain('"Allow".');
+      expect(told(), status).not.toContain("has ended");
+    }
+    ended(t, "w-one");
+    expect(told()).toContain("Its reviewer w-one has ended: if neither it nor a later one gave T1 a verdict, start a new one.");
   });
 
   it("a replacement reviewer holds it until its own verdict, and the one it replaced never frees it", async () => {
@@ -663,7 +681,7 @@ describe("a merge is offered only once the review of its tasks is over (#710)", 
     await verdict(t, "w-two", "clean");
     ended(t, "w-two");
     offered(t);
-  });
+  }, HEAVY);
 
   it("a clean review of an earlier commit does not speak for a new one", async () => {
     const t = await built();
@@ -678,7 +696,7 @@ describe("a merge is offered only once the review of its tasks is over (#710)", 
     const over = await yes({ repo: t.repo, sha: newer });
     expect(over.out).toMatch(/Merged without waiting for its task review: no reviewer that started since the last round of work on T1/);
     expect(t.main()).toBe(newer);
-  });
+  }, HEAVY);
 
   it("each task answers for its own commit: later work in the stream leaves a clean review standing", async () => {
     const t = await built();
@@ -702,7 +720,7 @@ describe("a merge is offered only once the review of its tasks is over (#710)", 
     await verdict(t, "w-one", "clean");
     expect(landApproved(t.env)).toMatchObject([{ landing: { merged: true } }]);
     expect(t.main()).toBe(t.sha);
-  });
+  }, HEAVY);
 
   it("Discord posts no ✅ to press while a review runs, and one for the reviewed commit after", async () => {
     const t = await built();
@@ -718,7 +736,7 @@ describe("a merge is offered only once the review of its tasks is over (#710)", 
     await bot.sync();
     await bot.sync();
     expect(posts()).toEqual([expect.objectContaining({ content: expect.stringContaining(t.sha.slice(0, 7)) })]);
-  });
+  }, HEAVY);
 
   it("a reviewer of the stream (--stream web) holds it until it has given a verdict on each task", async () => {
     const t = await built();
@@ -742,7 +760,7 @@ describe("a merge is offered only once the review of its tasks is over (#710)", 
     await reviewer(t, "w-last", ["--task", "T2"]);
     await verdict(t, "w-last", "clean", "T2");
     expect(landApproved(t.env)).toMatchObject([{ landing: { merged: true } }]);
-  });
+  }, HEAVY);
 
   it("a reviewer of the stream need not repeat a verdict another gave, and its end brings the offer", async () => {
     const t = await built();
@@ -755,7 +773,7 @@ describe("a merge is offered only once the review of its tasks is over (#710)", 
     withheld(t, /w-group is reviewing T1/);
     ended(t, "w-group");
     offered(t);
-  });
+  }, HEAVY);
 
   for (const status of ["stalled", "paused"] as const) {
     it(`a ${status} reviewer holds it only for a task it has given no verdict on`, async () => {
@@ -767,7 +785,7 @@ describe("a merge is offered only once the review of its tasks is over (#710)", 
       withheld(t, new RegExp(`w-group \\(${status}\\) has yet to review T1`));
       await verdict(t, "w-group", "clean", "T1");
       offered(t);
-    });
+    }, HEAVY);
   }
 
   it("each reviewer owes its own verdict: another's clean one ends neither its hold nor, after 20 quiet minutes, the way to end it", async () => {
@@ -788,7 +806,7 @@ describe("a merge is offered only once the review of its tasks is over (#710)", 
     await reviewer(t, "w-c");
     expect((await yes(t)).out).toContain("Merged without waiting for its task review: w-c is reviewing T1");
     expect(t.main()).toBe(t.sha);
-  });
+  }, HEAVY);
 
   it("a slow reviewer of the first commit neither settles a request for changes nor passes the fix it never saw", async () => {
     const t = await built();
@@ -806,7 +824,7 @@ describe("a merge is offered only once the review of its tasks is over (#710)", 
     await reviewer(t, "w-new");
     await verdict(t, "w-new", "clean");
     offered(t);
-  });
+  }, HEAVY);
 
   it("two reviewers of one commit: a clean verdict after the other asked for changes leaves the request standing", async () => {
     const t = await built();

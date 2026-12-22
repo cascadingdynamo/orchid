@@ -4,6 +4,7 @@ import { listPieces } from "../direction/plan-pieces.js";
 import { DISCORD_OWNER_LABEL } from "../authority/applied.js";
 import { ORCHID_SUPERVISOR_ASKER } from "../authority/index.js";
 import { TERMINAL_ASKER } from "../ledger/answer-how.js";
+import { AGENT_STATUS_HOLDS_SESSION } from "../ledger/schema.js";
 import { draftCommands, firstPlanWaiting } from "../orchestrator/prompt.js";
 import { reviewOf } from "../streams/blind-review.js";
 import { askedAbout, questionAgent, taskWaitsFor } from "../streams/worker-status.js";
@@ -83,9 +84,9 @@ export function ownerDecisions(ledger, cmd, since, now) {
                 const goesOn = waited?.status === "paused" && !taskWaitsFor(ledger, waited).length ? ` ${waited.id} waited for this and its worker has ended: start a new one with \`${cmd} next\`.` : "";
                 const asker = questionAgent(ledger, q);
                 const review = waited ? undefined : reviewOf(ledger, asker?.id ?? "");
-                const reviewed = !asker || asker.status === "running" ? ""
+                const reviewed = !asker || AGENT_STATUS_HOLDS_SESSION[asker.status] ? ""
                     : review ? ` The blind review of ${review.stream} waited for this and its reviewer has ended: start a new one with \`${cmd} next\`.`
-                        : asker.kind === "reviewer" && !goesOn ? ` Its reviewer ${asker.id} has ended: \`${cmd} next\` says whether ${asker.task_id ?? asker.stream_id ?? "its work"} needs a new one.`
+                        : asker.kind === "reviewer" && !goesOn ? ` Its reviewer ${asker.id} has ended: if neither it nor a later one gave ${asker.task_id ?? asker.stream_id ?? "its work"} a verdict, start a new one.`
                             : "";
                 lines.push(`The human answered question #${q.id} ("${q.text}"): "${q.answer ?? ""}".${notes}${applies}${goesOn}${reviewed}`);
                 answered.push(q);

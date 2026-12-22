@@ -20,6 +20,7 @@ main. For each finished task of the stream it asks what each reviewer's last ses
 | The offer waits while | Until | Who is told what to do |
 |---|---|---|
 | a reviewer's session is open and has given no verdict of its own on a task it covers | it gives one, or ends | nobody while it shows signs of life; after `stallMinutes` without one, everyone: how to end it |
+| a reviewer asked the owner something its review needs, and ended, with no answer yet | the owner answers; then a reviewer that began later passes the task | the owner, by the question. Once it is answered the orchestrator: start a review |
 | a request for changes stands | a reviewer that began after it passes the task | the orchestrator, by `orchid next`: start a review. In Idle the owner: lift Idle, or record the review |
 | a reviewer that began for finished work ended without a verdict, or one is registered and not started | a reviewer that began later passes the task | the same |
 | the task was reviewed, but by no reviewer that began since its last round of work | such a reviewer passes the task | the same |
