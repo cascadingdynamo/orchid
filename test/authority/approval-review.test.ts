@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { ALLOW, approvalTag, DENY, MAX_REVIEW_COMMAND, requestApproval, type ApprovalAsk } from "../../src/authority/approval.js";
 import { OWNER } from "../../src/authority/index.js";
@@ -7,6 +8,7 @@ import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { MemoryNotifier } from "../../src/discord/notify.js";
 import { questionBlock } from "../../src/ledger/answer-how.js";
+import { own, quotedCommand } from "../../src/ledger/questions.js";
 import { commandPreview } from "../../src/ledger/redact.js";
 import { approve } from "../../src/supervisor/sandboxing.js";
 import { tempRepo, testEnv, testProject } from "../helpers.js";
@@ -37,7 +39,7 @@ async function cli(cwd: string, ...args: string[]) {
 const unquoted = (shown: string) => shown.split("\n").map((l) => l.replace(/^(>> )? *\| ?/, "")).join("\n");
 
 describe("the owner sees the whole command before Allow (#707)", () => {
-  it("shows a 3,143-character command to its last action in the list, its JSON, the window's block and STATE.md", async () => {
+  it("shows a 3,143-character command to its last action in the list, its JSON and the window's block", async () => {
     const repo = tempRepo();
     const p = testProject(repo);
     const command = longCommand();
@@ -76,6 +78,30 @@ describe("the owner sees the whole command before Allow (#707)", () => {
     const p = testProject(tempRepo());
     const q = requestApproval(p.ledger, ask("rm -rf build\t/work/other\u200b && echo ok\rdone")).question;
     expect(q.text).toContain("rm -rf build    /work/other<U+200B> && echo ok<U+000D>done");
+    p.close();
+  });
+
+  it.each(["\u200B", "\u3164", "\u115F", "\u2800", "\uFE0F"])("writes out the character %j, which shows as nothing", (c) => {
+    const p = testProject(tempRepo());
+    const shown = requestApproval(p.ledger, ask(`rm -rf a${c}b`)).question.text;
+    expect(shown).toContain(`rm -rf a<U+${c.codePointAt(0)!.toString(16).toUpperCase()}>b`);
+    p.close();
+  });
+
+  it("a yes v0.7.0 got for a command it cut short does not count: the whole one is asked about", () => {
+    const p = testProject(tempRepo());
+    for (const [command, counts] of [[longCommand(), false], ["rm -rf rv", true]] as const) {
+      const a = ask(command);
+      const tag = approvalTag(a);
+      // As v0.7.0 recorded it.
+      const about = createHash("sha256").update(JSON.stringify([a.kind, a.command, a.cwd, a.stream ?? null, a.what, a.risk, a.lost ?? []])).digest("hex");
+      const q = p.ledger.askQuestion({ agent_id: tag, subject: tag, text: [own`Allow?\n`, quotedCommand(command.slice(0, 1500))], options: [ALLOW, DENY], recommend: ALLOW, why: a.why });
+      p.ledger.logEvent("approval.asked", { question: q.id, kind: a.kind, command: command.slice(0, 500), cwd: a.cwd, agent: a.agent, about }, "supervisor");
+      p.ledger.answerQuestion(q.id, ALLOW, OWNER);
+      const now = requestApproval(p.ledger, a);
+      expect(now.status).toBe(counts ? "approved" : "pending");
+      if (!counts) expect(now.question.text).toContain(command);
+    }
     p.close();
   });
 

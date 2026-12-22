@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { prepareSecretsFile } from "../setup/env.js";
-import { agentCacheDir, askProblem, awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage, withdrawnMessage } from "../authority/index.js";
+import { agentCacheDir, askProblem, awaitApproval, deniedMessage, gitWorkState, sandboxPlan, useApproval, waitingMessage, withdrawnMessage } from "../authority/index.js";
 import { backupDir, backupNow, clonePlaces, failureCategory, latestSnapshots, pruneBackups, snapshotChanges, snapshotWorktree, withBackupLease, worktreeBranch, worktreeHead } from "../backup/index.js";
 import { agentReach, projectWritable } from "../authority/sandbox.js";
 import { prepareWorkerTmp, prepareWorkerTmpRoots, tmpFits, tmpLimit } from "../authority/worker-tmp.js";
@@ -227,7 +227,11 @@ export function before(root, place, config, ledger, tell) {
         });
         // Commits and branches are read where they are: the clone (through its mirror), or the main repository.
         const repo = agentPlaceOf(place) ? place : root;
-        return { state: gitWorkState(repo, { head, branch: worktreeBranch(place), changed }), snapshot: snap?.ref };
+        const state = gitWorkState(repo, { head, branch: worktreeBranch(place), changed: changed.filter((c) => !snap.skipped.includes(c.path)) });
+        // A file too large to snapshot is work all the same: the owner is told it would be lost (#707).
+        for (const file of snap?.skipped ?? [])
+            state.changed.push({ path: file, status: state.tracked(file).length ? "M" : "A", large: true });
+        return { state, snapshot: snap?.ref };
     }
     catch (err) {
         failed(place, err);
@@ -256,13 +260,8 @@ export async function approve(ledger, root, ask, options) {
         ledger.unmarkActed(state.question.id);
         return { allow: false, message: held };
     }
-    if (ask.kind === "destructive") {
-        const point = saveUndoPoint(ledger, root, { id: state.question.id, command: ask.command, cwd: ask.cwd, agent: ask.agent, place: ask.place });
-        ledger.logEvent("approval.used", { question: state.question.id, undo: point.id }, "supervisor");
-        return { allow: true };
-    }
-    ledger.logEvent("approval.used", { question: state.question.id }, "supervisor");
-    return { allow: true };
+    const failed = useApproval(ledger, root, state.question.id, ask, "supervisor");
+    return failed ? { allow: false, message: failed } : { allow: true };
 }
 /** Timed snapshots of every worktree agents work in, and the daily prune. */
 export function backupTick(ledger, root, config, now = new Date()) {

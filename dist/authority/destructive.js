@@ -1,5 +1,6 @@
 import { commandPreview } from "../ledger/redact.js";
 import { commitAt, commits, remoteBranchesWith, treeFiles } from "../git/gate-read.js";
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { worktreesRoot } from "../git/admin.js";
 import os from "node:os";
@@ -16,10 +17,25 @@ import { LINE_BREAK } from "../text/lines.js";
 import { localPathWords } from "./remote.js";
 /** What a destructive command does, as the owner's question says it (src/authority/approval.ts): one wording for every caller. */
 export const destructiveRisk = (kind) => (kind === "history" ? "rewrites or deletes git history" : kind === "discard" ? "throws away uncommitted work" : "deletes work for good");
-/** What the files a verdict says are lost hold now, as their snapshot's blobs (#708). A file no snapshot keeps (an ignored key) has none. */
-export function contentOf(state, lost) {
-    const names = new Set((lost ?? []).map((l) => l.replace(/ \((?:never committed|uncommitted changes)\)$/, "")));
-    return (state?.changed ?? []).filter((c) => c.blob && names.has(c.path)).map((c) => `${c.path}\0${c.blob}`);
+const LARGE = "; too large for the undo point";
+/** A lost file as the owner's question names it. */
+const lossOf = (c) => `${c.path} (${c.status === "A" ? "never committed" : "uncommitted changes"}${c.large ? LARGE : ""})`;
+const LOSS = new RegExp(` \\((?:never committed|uncommitted changes)(?:${LARGE})?\\)$`);
+/** What the files in `place` a verdict says are lost hold now (#708): their snapshot's blobs or, for one no snapshot keeps (an ignored key, a large file), its size and time. */
+export function contentOf(state, lost, place) {
+    const blobs = new Map((state?.changed ?? []).map((c) => [c.path, c.blob]));
+    return (lost ?? []).flatMap((l) => {
+        const name = l.replace(LOSS, "");
+        const s = blobs.get(name) ? undefined : lstatSync(path.resolve(place, name), { throwIfNoEntry: false });
+        const now = blobs.get(name) ?? (s && `${s.size} ${s.mtimeMs}`);
+        return now ? [`${name}\0${now}`] : [];
+    });
+}
+/** Everything a place holds, as one digest: its commit and what differs from it. Null when Orchid could not read it. Files git ignores are not in it. */
+export function placeContent(state) {
+    if (!state?.head)
+        return null;
+    return createHash("sha256").update(JSON.stringify([state.head, state.changed.map((c) => [c.path, c.status, c.blob ?? null]).sort()])).digest("hex");
 }
 /** Whether `p` is in `dir`, as written: both must already be resolved (resolvePath, place). */
 const within = (dir, p) => {
@@ -182,7 +198,7 @@ function deleteVerdict(file, word, scope, how) {
             class: "ask",
             kind: "delete",
             what: `${how} ${rel}: ${[untracked.length && `${untracked.length} file(s) never committed`, modified.length && `${modified.length} file(s) with uncommitted changes`].filter(Boolean).join(" and ")}`,
-            lost: lost.map((c) => `${c.path}${c.status === "A" ? " (never committed)" : " (uncommitted changes)"}`).concat(secrets),
+            lost: lost.map(lossOf).concat(secrets),
             ownWork: Boolean(scope.worktree) && !secrets.length,
         };
     }
@@ -346,7 +362,7 @@ function gitVerdicts(all, dir0, scope, sourceOf) {
     const st = scope.state;
     const own = Boolean(scope.worktree) && st.branch !== undefined && st.branch !== scope.base && !st.headPushed();
     const history = (what, lost, ownWork = own) => ({ class: "ask", kind: "history", what, lost: lost.length ? lost : ["(no commits found that only this holds)"], ownWork });
-    const changedLost = (paths) => st.changed.filter((c) => c.status !== "A" && (!paths || paths.some((p) => p === "." || c.path === p || c.path.startsWith(`${p.replace(/\/$/, "")}/`)))).map((c) => `${c.path} (uncommitted changes)`);
+    const changedLost = (paths) => st.changed.filter((c) => c.status !== "A" && (!paths || paths.some((p) => p === "." || c.path === p || c.path.startsWith(`${p.replace(/\/$/, "")}/`)))).map(lossOf);
     const discard = (what, lost) => (lost.length ? [{ class: "ask", kind: "discard", what, lost, ownWork: Boolean(scope.worktree) }] : []);
     const rel = (p) => {
         const abs = resolvePath(dir, p, sourceOf(p));
@@ -365,7 +381,7 @@ function gitVerdicts(all, dir0, scope, sourceOf) {
             if (!(has("-f", "--force") || short(/f/)) || has("-n", "--dry-run") || short(/n/))
                 return [];
             const paths = positional(args).map(rel);
-            const lost = st.changed.filter((c) => c.status === "A" && (!paths.length || paths.some((p) => p === "." || c.path === p || c.path.startsWith(`${p}/`)))).map((c) => `${c.path} (never committed)`);
+            const lost = st.changed.filter((c) => c.status === "A" && (!paths.length || paths.some((p) => p === "." || c.path === p || c.path.startsWith(`${p}/`)))).map(lossOf);
             // -x and -X delete ignored files too.
             const ignored = short(/[xX]/) ? (paths.length ? paths : ["."]).flatMap((p) => secretsAt(path.join(place(scope.worktree ?? scope.root) ?? "", p), scope)) : [];
             return ignored.length ? [secretsAsk("git clean", ignored)] : discard("git clean: deletes files that were never committed", lost);
@@ -397,7 +413,7 @@ function gitVerdicts(all, dir0, scope, sourceOf) {
         case "switch":
             return has("-f", "--force", "--discard-changes") ? discard("git switch --discard-changes: throws away uncommitted changes", changedLost()) : [];
         case "stash":
-            return ["drop", "clear"].includes(args[0] ?? "") && st.hasStash() ? [history(`git stash ${args[0]}: deletes saved stash entries`, ["stash entries"], false)] : [];
+            return ["drop", "clear"].includes(args[0] ?? "") && st.hasStash() ? [history(`git stash ${args[0]}: deletes saved stash entries`, [`stash entries${st.stashTip?.() ? ` (the latest is ${st.stashTip().slice(0, 10)})` : ""}`], false)] : [];
         case "worktree":
             if (args[0] === "prune")
                 return [history("git worktree prune: forgets worktrees whose folders are gone", ["worktree records"], false)];
@@ -522,6 +538,7 @@ export function gitWorkState(root, input) {
     const head = input.head;
     return {
         changed: input.changed,
+        head,
         branch: input.branch,
         tracked: (rel) => {
             if (!head)
@@ -548,6 +565,10 @@ export function gitWorkState(root, input) {
         hasStash: () => {
             const r = commitAt(root, "refs/stash");
             return !r.ok || r.out !== undefined;
+        },
+        stashTip: () => {
+            const r = commitAt(root, "refs/stash");
+            return r.ok ? r.out : undefined;
         },
     };
 }

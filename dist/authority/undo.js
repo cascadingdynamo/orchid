@@ -1,6 +1,7 @@
 import { redactSecrets } from "../ledger/redact.js";
 import { isAncestor as gateIsAncestor } from "../git/gate-read.js";
 import { backupDir, backupNow, currentTips, saveTips, latestSnapshot, restoreFiles, restoreRef, savedTips, withBackupLease, worktreeKey } from "../backup/index.js";
+import { LINE_BREAK } from "../text/lines.js";
 const key = (id) => `undo:${id}`;
 export function saveUndoPoint(ledger, root, input, now = new Date()) {
     const snap = backupNow(ledger, root, input.place, { now, force: true, label: `undo ${input.id}` });
@@ -8,6 +9,22 @@ export function saveUndoPoint(ledger, root, input, now = new Date()) {
     ledger.setSetting(key(input.id), JSON.stringify(point));
     ledger.logEvent("undo.saved", { id: input.id, place: input.place, snapshot: point.snapshot, command: redactSecrets(input.command).slice(0, 300) }, "supervisor");
     return point;
+}
+/**
+ * Spend the owner's yes on the run that follows: a delete's undo point first, then the record that
+ * it is used. When the point can't be saved nothing may run, and the yes stays unused (#708):
+ * returns why.
+ */
+export function useApproval(ledger, root, question, ask, by) {
+    try {
+        const undo = ask.kind === "destructive" ? { undo: saveUndoPoint(ledger, root, { id: question, command: ask.command, cwd: ask.cwd, agent: ask.agent, place: ask.place }).id } : {};
+        ledger.logEvent("approval.used", { question, ...undo }, by);
+        return undefined;
+    }
+    catch (err) {
+        ledger.unmarkActed(question);
+        return `The owner allowed this command (question #${question}), but Orchid could not save an undo point (${err.message.split(LINE_BREAK)[0]}), so it did not run and the yes is still unused. Fix that, then run exactly the same command again.`;
+    }
 }
 export function getUndoPoint(ledger, id) {
     const raw = ledger.getSetting(key(id));

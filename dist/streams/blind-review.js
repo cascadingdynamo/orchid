@@ -408,7 +408,8 @@ export const isPreMergeFix = (ledger, taskId) => findingEvidence(ledger, taskId)
  * finding; flagged with no findings is recorded as approved anyway (#107).
  */
 export function finishBlindReview(ledger, stream, actor, flagged = [], by) {
-    const r = activeReview(ledger, stream) ?? preMergeReview(ledger, stream);
+    const past = preMergeReview(ledger, stream);
+    const r = activeReview(ledger, stream) ?? (past?.status === "done" ? past : undefined);
     if (!r)
         throw new Error(`Stream ${stream} has no blind review to finish.`);
     checkHead(r, by);

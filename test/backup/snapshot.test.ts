@@ -186,7 +186,7 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     const edited = backupNow(rootLedger(repo), repo, wt, { now: new Date(Date.now() + 6000) })!;
     expect(edited.stored).toBe(true);
     // Only a.txt: a tracked file core.autocrlf converted on checkout (Windows) is not a change (#320).
-    expect(snapshotChanges(repo, edited.commit)).toEqual([{ path: "a.txt", status: "M" }]);
+    expect(snapshotChanges(repo, edited.commit)).toMatchObject([{ path: "a.txt", status: "M" }]);
     // Rewritten with the same bytes: the same tree, nothing stored.
     writeFileSync(path.join(wt, "a.txt"), "two\n");
     expect(backupNow(rootLedger(repo), repo, wt, { now: new Date(Date.now() + 8000) })!.stored).toBe(false);
@@ -247,12 +247,12 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     writeFileSync(path.join(wt, "new.md"), "n\n");
     rmSync(path.join(wt, "README.md"));
     const snap = backupNow(rootLedger(repo), repo, wt)!;
-    expect(snapshotChanges(repo, snap.commit).sort((a, b) => (a.path < b.path ? -1 : 1))).toEqual([
+    expect(snapshotChanges(repo, snap.commit).sort((a, b) => (a.path < b.path ? -1 : 1))).toMatchObject([
       { path: "README.md", status: "D" },
       { path: "new.md", status: "A" },
     ]);
     const orphan = git(repo, "-c", "user.name=T", "-c", "user.email=t@example.com", "--git-dir", path.join(repo, ".orchid", "backup.git"), "commit-tree", snap.tree, "-m", "no parent");
-    expect(snapshotChanges(repo, orphan).sort((a, b) => (a.path < b.path ? -1 : 1))).toEqual([
+    expect(snapshotChanges(repo, orphan).sort((a, b) => (a.path < b.path ? -1 : 1))).toMatchObject([
       { path: ".gitignore", status: "A" },
       { path: "new.md", status: "A" },
     ]);
@@ -273,7 +273,7 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     const snap = backupNow(rootLedger(repo), repo, w)!;
     // What is stored is the bytes on disk, CRs and all.
     expect(execFileSync("git", ["--git-dir", backupDir(repo), "cat-file", "-p", `${snap.commit}:README.md`], { encoding: "utf8" })).toBe("test\r\n");
-    expect(snapshotChanges(repo, snap.commit).sort((a, b) => (a.path < b.path ? -1 : 1))).toEqual([
+    expect(snapshotChanges(repo, snap.commit).sort((a, b) => (a.path < b.path ? -1 : 1))).toMatchObject([
       { path: "bin.dat", status: "M" },
       { path: "edit.txt", status: "M" },
       { path: "mixed.txt", status: "M" },
@@ -282,7 +282,7 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     if (process.platform === "win32") return;
     chmodSync(path.join(w, "README.md"), 0o755);
     const moded = backupNow(rootLedger(repo), repo, w, { now: new Date(Date.now() + 2000) })!;
-    expect(snapshotChanges(repo, moded.commit).filter((c) => c.path === "README.md")).toEqual([{ path: "README.md", status: "M" }]);
+    expect(snapshotChanges(repo, moded.commit).filter((c) => c.path === "README.md")).toMatchObject([{ path: "README.md", status: "M" }]);
   });
 
   it("snapshots again after a prune deleted every object the worktree's snapshot index named", () => {

@@ -281,7 +281,7 @@ export function cantEdit(err: unknown): boolean {
 }
 
 /**
- * The same, for text with ``` blocks: a block cut in two is closed in one message and opened again in
+ * splitMessage, for text with ``` blocks: a block cut in two is closed in one message and opened again in
  * the next, and a line cut in two says so, so no half of it reads as a line of its own (#707).
  */
 export function splitFenced(text: string, max = MAX_MESSAGE): string[] {
