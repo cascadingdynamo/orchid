@@ -36,6 +36,7 @@ import { savedPr, workState } from "../streams/work-state.js";
 import { splitCommand } from "../ledger/owner-actions.js";
 import { bringBackStreams } from "../streams/bring-back.js";
 import { builtCommit, landLocally, noteBuilt } from "../streams/local-land.js";
+import { reviewHold, reviewHolds } from "../streams/task-review.js";
 import { runTreeNote, type AgentPatch, type Ledger, type Question, type Run, type Task } from "../ledger/ledger.js";
 import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe, type ReconcileResult, type SessionProbe } from "../ledger/reconcile.js";
@@ -533,7 +534,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const models = modelsLine(modelsInUse(p.ledger));
       // A running daemon that started without Discord because its login did not answer (#526).
       const skipped = supervised ? p.ledger.getSetting(DISCORD_SKIPPED_KEY) : undefined;
-      const notes = [...(skipped ? [`Orchid is running without Discord: ${skipped}.`] : []), ...(models ? [models] : []), ...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...workerStatuses(p.ledger, supervised).map((w) => `${workerLine(w, ago)}.`), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...pressureLines(integrationPressure(p.ledger, loadConfig(p.paths.root))), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
+      const notes = [...(skipped ? [`Orchid is running without Discord: ${skipped}.`] : []), ...(models ? [models] : []), ...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...workerStatuses(p.ledger, supervised).map((w) => `${workerLine(w, ago)}.`), ...reviewHolds(p.ledger).map((h) => `Stream ${h.stream} is built, and ${h.hold.text}.`), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...pressureLines(integrationPressure(p.ledger, loadConfig(p.paths.root))), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
       deps.out(`State: ${owner.line}\n`);
       if (notes.length) deps.out(notes.join("\n") + "\n");
       deps.out(renderStateMarkdown(snapshot));
@@ -839,7 +840,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     const place = to === "done" && task.status !== "done" && task.stream_id ? p.ledger.getStream(task.stream_id)?.worktree : undefined;
     // Record the criteria with the ready move, just as the built commit belongs to the done move.
     const unread = p.ledger.transaction(() => {
-      if (place && judged?.commit && samePlace(judged.cwd, place)) noteBuilt(p.ledger, task.stream_id!, judged.commit);
+      if (place && judged?.commit && samePlace(judged.cwd, place)) noteBuilt(p.ledger, task.stream_id!, judged.commit, id);
       // Orchid's own self-check for its merge-main task, made only now the move happens (#638).
       result.record?.();
       // The gate's patch field by field, never spread: every updateTask patch names its fields (#332 item 5).
@@ -1871,8 +1872,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         // Which commit comes before the owner's yes: a yes that names none is never asked for (#613 review).
         bringBackStreams(p.ledger, p.paths.root, baseOf(config), deps.err);
         const sha = builtCommit(p.ledger, p.paths.root, name);
-        if (sha && !opts.commit) throw new Error(`${name} is ready to merge at commit ${sha.slice(0, 10)}. To merge it: orchid stream merge ${name} --commit ${sha.slice(0, 10)}`);
-        if (sha && !(opts.commit!.length >= 7 && sha.startsWith(opts.commit!))) throw new Error(`Refused: ${name} is now at commit ${sha.slice(0, 10)}, not ${opts.commit}. To merge it: orchid stream merge ${name} --commit ${sha.slice(0, 10)}`);
+        // A task review not over yet (#710): no offer, and still the owner's to overrule by naming the commit.
+        const review = reviewHold(p.ledger, name);
+        const how = `${review ? `It is not ready: ${review.text}. To merge it anyway, without that review` : "To merge it"}: orchid stream merge ${name} --commit ${sha?.slice(0, 10)}`;
+        if (sha && !opts.commit) throw new Error(`${name} is ${review ? "built" : "ready to merge"} at commit ${sha.slice(0, 10)}. ${how}`);
+        if (sha && !(opts.commit!.length >= 7 && sha.startsWith(opts.commit!))) throw new Error(`Refused: ${name} is now at commit ${sha.slice(0, 10)}, not ${opts.commit}. ${how}`);
         requireOwner(who(), "stream.merged");
         const r = sha ? landLocally({ ledger: p.ledger, root: p.paths.root, config }, name, sha) : undefined;
         if (!r?.merged) {
@@ -1882,6 +1886,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         }
         refresh();
         for (const l of r.lines) deps.out(l);
+        if (review) deps.out(`Merged without waiting for its task review: ${review.text}.`);
         return deps.out(`Merged ${name} into ${r.base}.`);
       }
       const { env, ci } = mergeEnv();

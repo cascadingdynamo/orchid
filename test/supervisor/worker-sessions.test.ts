@@ -14,6 +14,7 @@ import { AGENT_STATUS_HOLDS_SESSION, AGENT_STATUSES } from "../../src/ledger/sch
 import { LOST_REASON } from "../../src/supervisor/supervisor.js";
 import { WORKER_STARTING } from "../../src/supervisor/workers.js";
 import { HANDLERS } from "../../src/hooks/handlers.js";
+import { reviewHold } from "../../src/streams/task-review.js";
 
 const isWorker = (s: FakeSession) => s.options.env.ORCHID_ROLE === "worker";
 const settle = (ms = 30) => new Promise((r) => setTimeout(r, ms));
@@ -87,6 +88,24 @@ describe("workers in sessions of their own, under the supervisor (#106)", () => 
     expect(t.ledger.getAgent("w1")!.status).toBe("done");
     expect(t.orchestrator.received.at(-1)).toBe("Orchid: worker w1 (orchid:implementer) finished. Its last message:\n\nLexer built; tests pass on the branch.");
     expect(t.ledger.spent(monthOf(Date.now()), "subscription")).toBeCloseTo(0.25);
+  });
+
+  it("keeps a finished stream's merge back until a turn that worked has read the worker's result (#710)", async () => {
+    const t = await setup();
+    t.ledger.addStream({ id: "web", display_name: "web", lane: "feature" });
+    t.ledger.addTask({ id: "T1", title: "Page", status: "done", stream_id: "web" });
+    t.ledger.updateAgent("w1", { task_id: "T1" });
+    // The turn that carries the result fails: the orchestrator has read nothing.
+    t.runner.script = (_m, s) => (isWorker(s) ? undefined : s.endTurn(false, "overloaded"));
+    await t.supervisor.startWorker({ agent: "w1", type: "orchid:implementer", prompt: "Do it." });
+    await settle();
+    expect(t.orchestrator.received.at(-1)).toContain("worker w1");
+    expect(reviewHold(t.ledger, "web")).toMatchObject({ task: "T1", text: expect.stringContaining("has not finished reading the result of T1") });
+    // It is sent again, and read.
+    t.runner.script = () => {};
+    t.supervisor.sendFromHuman("Go on.", true);
+    await settle();
+    expect(reviewHold(t.ledger, "web")).toBeUndefined();
   });
 
   it("stops worker sessions when Orchid stops, and pauses their agents when the owner pauses", async () => {
@@ -165,7 +184,7 @@ describe("a starting daemon settles the worker rows an earlier daemon left claim
       await settle();
       return supervisor;
     };
-    return { repo, project, ledger, place, start };
+    return { repo, project, ledger, runner, place, start };
   }
 
   /** `old` left `status` in s1 on t1, as a daemon killed after its pool marked the row running leaves it. */
@@ -212,6 +231,22 @@ describe("a starting daemon settles the worker rows an earlier daemon left claim
       await expect(t.supervisor.startWorker({ agent: "w1", type: "orchid:implementer", prompt: "Do it." })).resolves.toMatchObject({ agent: "w1" });
     });
   }
+
+  it("keeps the merge of a stream back whose worker finished its task as the earlier daemon stopped, until the new orchestrator's first turn ends (#710)", async () => {
+    const w = world();
+    w.ledger.addStream({ id: "s1", display_name: "s1", lane: "feature" });
+    w.ledger.addTask({ id: "t2", title: "Page", status: "done", stream_id: "s1" });
+    w.ledger.registerAgent({ id: "old", role: "worker", task_id: "t2", worktree_path: w.place, session_id: "s-old", status: "running" });
+    w.ledger.logEvent(WORKER_STARTING, { agent: "old", session: "s-old" }, "supervisor");
+    let read!: () => void;
+    w.runner.script = () => new Promise<void>((r) => (read = r));
+    await w.start();
+    expect(w.ledger.getAgent("old")!.status).toBe("abandoned");
+    expect(reviewHold(w.ledger, "s1")?.text).toContain("has not finished reading the result of t2");
+    read();
+    await settle();
+    expect(reviewHold(w.ledger, "s1")).toBeUndefined();
+  });
 
   it("leaves a running row whose recorded process is alive, and its place stays taken", async () => {
     const t = await leftBehind("running", process.pid);

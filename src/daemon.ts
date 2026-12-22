@@ -9,6 +9,7 @@ import type { CiSource } from "./github/ci.js";
 import { baseOf, landsLocally, releaseGates, remoteOf } from "./streams/merge.js";
 import { retryUnclosed } from "./streams/verify.js";
 import { awaitingMerge } from "./streams/next.js";
+import { reviewHold } from "./streams/task-review.js";
 import { builtCommit, landApproved, LAND_APPROVED_PREFIX, waitsForOwner } from "./streams/local-land.js";
 import { landReady } from "./streams/land.js";
 import { LAND_PASS_MS, landPassDone } from "./streams/pressure.js";
@@ -363,12 +364,18 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const { ledger, paths } = r.project;
     for (const s of ledger.listStreams()) {
       if (!awaitingMerge(ledger, s)) continue;
-      const key = `${r.entry.name} ${s.id} ${ledger.getSetting(`stream.built:${s.id}`) ?? ""}`;
+      // A task review not over yet (#710): what it waits for is said once, and the offer comes after.
+      const review = reviewHold(ledger, s.id);
+      const key = `${r.entry.name} ${s.id} ${review?.text ?? ledger.getSetting(`stream.built:${s.id}`) ?? ""}`;
       if (mergeTold.has(key)) continue;
       const cfg = configOf(r);
       if (!cfg) return;
       mergeTold.add(key);
       if (!waitsForOwner({ ledger, root: paths.root, config: cfg }, s.id)) continue;
+      if (review) {
+        log(`[${r.entry.name}] Stream ${terminalSafe(s.id)} is built, and ${review.text}. Orchid tells you when it is ready to merge.`);
+        continue;
+      }
       const sha = builtCommit(ledger, paths.root, s.id);
       if (!sha) continue;
       const name = `${terminalSafe(s.id)} --commit ${sha.slice(0, 10)}`;

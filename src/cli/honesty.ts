@@ -17,7 +17,8 @@ import type { Project } from "../ledger/project.js";
 import { changedPromiseDocs, parseSelfCheck, recordSelfCheck, selfCheckProblemsAt, selfCheckTemplate, taskDoneWhen, unreadDoneWhen } from "../ledger/selfcheck.js";
 import { blindBrief, finishBlindReview, reviewedFiles, pendingBlindReviews, recordFinding, reviewCaller, type FindingInput } from "../streams/blind-review.js";
 import { baseOf, landedRef } from "../streams/landed.js";
-import { prRequired } from "../streams/merge.js";
+import { landsLocally, prRequired } from "../streams/merge.js";
+import { reviewHolds } from "../streams/task-review.js";
 import { commitAt } from "../git/gate-read.js";
 import { awaitingVerification, CANT_REPRODUCE_LABEL, checkRecorderProblem, closeQuestion, independenceProblem, recordVerification, ownerFiled, parseVerification, recordCantReproduce, recordReproduction, reproduction, taskChecklist, uncheckedPoints } from "../streams/verify.js";
 import { statusLabel } from "../streams/work-state.js";
@@ -53,6 +54,10 @@ export function freshAgentWork(p: Project, cmd: string): string[] {
   const toVerify = awaitingVerification(p.ledger);
   if (toVerify.length) {
     out.push(`Also: ${toVerify.length} landed task(s) wait for a verifier (an issue closes only after): ${toVerify.slice(0, 3).map((t) => (t.issue ? `${t.id} (issue #${t.issue})` : t.id)).join(", ")}. Register it with \`${cmd} agent register --role worker --kind reviewer --verify <id>\` (Orchid makes its worktree on the default branch) and start an orchid:verifier worker there with \`${cmd} task checklist <id>\`; it records \`${cmd} task verify <id> --file -\`, the report on stdin.`);
+  }
+  const unreviewed = reviewHolds(p.ledger).filter((h) => !h.hold.busy);
+  if (unreviewed.length && landsLocally(p.paths.root, loadConfig(p.paths.root))) {
+    out.push(`Also: ${unreviewed.length} finished stream(s) wait for a task review before Orchid asks the owner to merge: ${unreviewed.slice(0, 3).map((h) => `${h.stream} (${h.hold.text})`).join(", ")}. If the work needs changes, send the task back first (\`${cmd} task update <id> --status ready\`). Then register a reviewer with \`${cmd} agent register --role worker --kind reviewer --task <id>\` and start a fresh orchid:reviewer worker; it records \`${cmd} task review <id> --verdict clean|issues\`.`);
   }
   const pending = pendingBlindReviews(p.ledger);
   const spawn = `Register it with \`${cmd} agent register --role worker --kind reviewer --review <stream>\` (Orchid makes its worktree at the commit under review) and start a fresh orchid:blind-reviewer worker there with only the output of \`${cmd} review brief <stream>\`, nothing else.`;

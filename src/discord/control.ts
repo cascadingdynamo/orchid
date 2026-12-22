@@ -33,6 +33,7 @@ import type { Project } from "../ledger/project.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { activeEditor, idleWork, nextWork, usageBudget, holdsSlot, awaitingMerge } from "../streams/next.js";
 import { integrationPressure, pressureLines, waitLabel } from "../streams/pressure.js";
+import { reviewHold } from "../streams/task-review.js";
 import { holdLines, holdReason, modeLine, usageLines } from "../streams/usage-hold.js";
 import { warningLine } from "../ledger/warnings.js";
 import type { SupervisorListener, SupervisorState } from "../supervisor/supervisor.js";
@@ -1332,6 +1333,8 @@ export class ControlBot {
       const head = `Stream ${thread ? this.links.thread(stream.display_name, thread) : stream.display_name} has finished all its tasks and waits to be merged (branch ${stream.branch ?? "?"}${pr ? `, ${this.links.pr(pr.number)}` : ""}). Its slot is free.`;
       // Where streams land through PRs, Orchid merges them itself (src/streams/land.ts): nothing to ask.
       const how = this.landing();
+      // A review of its tasks is not over (#710): asked once it is. The board says what it waits for.
+      if (how === "local" && reviewHold(this.ledger, stream.id)) continue;
       let post: string | undefined;
       if (how === "pr") post = await this.sendOrchestrator(`${head} Orchid merges its PR once the checks are green.`);
       else if (how === "hand") post = await this.sendOrchestrator(`${head} Orchid found no CI to wait for, so the orchestrator merges its PR. To merge on this machine without PRs, set merge.requirePr to false.`);

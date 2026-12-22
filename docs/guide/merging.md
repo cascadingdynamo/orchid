@@ -259,7 +259,8 @@ candidate, so every job runs. Your own CI should do the same if it reads the lab
 With no remote, no forge or no CI files, and with `"merge": {"requirePr": false}` (for a repository
 whose CI you don't want to wait on), streams land on local main without a PR (#609).
 
-1. When a stream's last task is done, Orchid asks you in #orchestrator. Your **✅** is a yes to one
+1. When a stream's last task is done and [no review of its tasks is open](#a-task-review-comes-before-the-question),
+   Orchid asks you in #orchestrator. Your **✅** is a yes to one
    commit, the one its checks passed on. Commits an agent adds later are not merged by it: when the
    next task in the stream is done, Orchid asks again. Without Discord the terminal prints what to
    do: stop Orchid, run `orchid stream merge <stream> --commit <sha>`, start it again.
@@ -289,3 +290,22 @@ If you merge the branch yourself, ✅ records it. With a remote, Orchid pushes n
 
 `merge.base` names the branch streams land on when it isn't `release.branch` (by default the
 base branch found as above).
+
+### A task review comes before the question
+
+A reviewer the orchestrator starts on a finished task (`orchid:reviewer`) works in the stream's
+worktree, which a merge cleans up. So nothing offers the merge while that review is open (#710): no
+✅ post or terminal notice, no entry in "Waiting on you", and `orchid next`, `orchid status`,
+`orchid stream list`, the board and the forum tag say what it waits for instead. One rule decides it for all of them
+(src/streams/task-review.ts). The merge waits while:
+
+- the orchestrator is still reading the finished worker's result, since that is when it starts a review;
+- a reviewer is at work on the task, a replacement included, until its own verdict on the commit;
+- the last review asked for changes, or was of another commit than the one that would land;
+- a reviewer ended without a verdict. `orchid next` tells the orchestrator to start a fresh one.
+
+A clean review of the commit brings the question, once. Work the orchestrator starts no review for
+(documentation, say) is offered as soon as it has read the result. A ✅ you gave before a review started waits for
+that review and still counts if the commit stays the same. `orchid stream merge <stream>` names the
+review it waits for; with `--commit <sha>` it merges without waiting, which is yours to decide. The
+[blind review](honesty.md#blind-review-of-landed-streams) comes after landing, so it never holds this.

@@ -1,5 +1,6 @@
 import { awaitingMerge, holdsSlot, ownsPath, planFiles, streamArea } from "./next.js";
 import { changedAgainstBase, unknownChanges } from "./pre-merge.js";
+import { reviewHold } from "./task-review.js";
 import { savedPr } from "./work-state.js";
 /**
  * Finish before starting (#319): integration pressure. When more of Orchid's own PRs are stuck
@@ -279,7 +280,7 @@ export function waitLabel(ledger, stream) {
         return "waiting on CI capacity";
     if (kinds.includes("ci-running"))
         return "CI running";
-    return "waiting to merge";
+    return reviewHold(ledger, stream.id)?.text ?? "waiting to merge";
 }
 /** Orchid's open PRs with a fresh record: the head the land pass saw and the files it changes (conflicts.ts). */
 export function recordedHeads(ledger) {
