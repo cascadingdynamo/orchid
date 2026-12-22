@@ -119,7 +119,8 @@ import { refusalAdvice } from "../maintenance/health.js";
 import { formatShare, maintenanceShare } from "../maintenance/sweep.js";
 import { ALL, describeStreamModes, effectiveMode, RANK, setStreamMode, setTaskMode } from "../ledger/modes.js";
 import { pluginHookDuplicate } from "../plugin/plugin.js";
-import { installedVersion, installKind, orchidRoot, RESTART_CODE } from "../update/update.js";
+import { formatChecks, runSteps, wslStep } from "../setup/doctor.js";
+import { installedVersion, installKind, orchidRoot, realShell, RESTART_CODE } from "../update/update.js";
 import { LINE_BREAK, readText, rewriteText } from "../text/lines.js";
 import { refusalText } from "../text/refusal.js";
 import { spawnProblem } from "../supervisor/spawn.js";
@@ -3008,8 +3009,15 @@ export async function runCli(argv, deps) {
         // yet or git has no name and email to commit with: one plain sentence naming what to run,
         // never git's own error (#489). A setup problem: the keeper does not restart it.
         supervising = true;
+        const warnWSL = (projects) => {
+            const checks = runSteps([wslStep({ shell: deps.shell ?? realShell, env: deps.env }, projects.map((p) => p.root))]);
+            if (checks.length)
+                deps.err(formatChecks(checks, false));
+        };
         if (!opts.watchOnly) {
             const roots = opts.projects ? (await import("../daemon.js")).loadProjects(path.resolve(deps.cwd, opts.projects)).filter((p) => p.supervise !== false) : [{ name: "", root: projectPaths(deps.cwd, deps.env).root }];
+            if (!opts.child)
+                warnWSL(roots);
             const problems = roots.flatMap((p) => {
                 const problem = firstRunProblem(p.root);
                 return problem ? [opts.projects ? `${p.name}: ${problem}` : problem] : [];
@@ -3021,7 +3029,7 @@ export async function runCli(argv, deps) {
         if (opts.keeper && !opts.child) {
             const { spawn } = await import("node:child_process");
             const { childExit, runKeeper } = await import("../update/keeper.js");
-            const { writeKeeperPid, realShell, orchidRoot } = await import("../update/update.js");
+            const { writeKeeperPid, orchidRoot } = await import("../update/update.js");
             writeKeeperPid(process.pid, deps.env);
             let child;
             // A stop asked of the keeper reaches the child, and ends a wait before a restart with no new child (#489 review).
@@ -3109,9 +3117,11 @@ export async function runCli(argv, deps) {
         const projects = opts.projects
             ? loadProjects(path.resolve(deps.cwd, opts.projects))
             : [{ name: path.basename(projectPaths(deps.cwd, deps.env).root), root: projectPaths(deps.cwd, deps.env).root }];
-        if (opts.watchOnly)
+        if (opts.watchOnly) {
+            warnWSL(projects);
             for (const p of projects)
                 p.supervise = false;
+        }
         let chat;
         if (opts.discord) {
             const env = withOrchidEnv(deps.env);

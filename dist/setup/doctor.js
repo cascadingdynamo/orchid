@@ -14,7 +14,8 @@ import { listSkills } from "../skills/skills.js";
 import { authProblem, billingKind, loginKind, parseAuthStatus } from "../supervisor/auth.js";
 import { usd } from "../streams/spend.js";
 import { modeText } from "../streams/usage-hold.js";
-import { shellGit } from "../update/update.js";
+import { tryReal } from "../authority/real-path.js";
+import { ORCHID_SOURCE, orchidRoot, shellGit } from "../update/update.js";
 import { claudeVersionProblem, parseClaudeVersion } from "../update/versions.js";
 import { orchidEnvFile, readEnvFile, SECRET_VARS } from "./env.js";
 import { dashboardStatus } from "../dashboard-status.js";
@@ -170,6 +171,38 @@ function once(make) {
     let done;
     return () => (done ??= { v: make() }).v;
 }
+const INSTALL_ORCHID = `npm install -g "${ORCHID_SOURCE}#semver:*"`;
+/** The all-Windows case never reaches Node. The README checks it in the shell (#551). */
+export function wslStep(o, roots = o.root ? [o.root] : []) {
+    return {
+        name: "WSL",
+        run: () => {
+            if ((o.platform ?? process.platform) !== "linux" || !(o.env.WSL_DISTRO_NAME || /microsoft/i.test(os.release() + os.version())))
+                return [];
+            const out = [];
+            const warn = (name, paths, fix) => {
+                for (const file of paths) {
+                    if (!file)
+                        continue;
+                    const drive = [file, tryReal(file)].find((p) => p && /^\/mnt\/[a-z](?:\/|$)/i.test(p));
+                    if (drive) {
+                        out.push({ name: "WSL", level: "warn", detail: `${name} is on a Windows drive (${drive})`, fix });
+                        break;
+                    }
+                }
+            };
+            const first = (name) => which(o.shell, name, o.env);
+            const node = "Install Linux Node.js 22.13+ with npm inside WSL (nvm install --lts), then reopen the WSL terminal.";
+            warn("node", [process.execPath, first("node")], node);
+            warn("npm", [first("npm")], node);
+            warn("claude", [first("claude")], "Use the Claude Code Linux installer in WSL (https://code.claude.com/docs/en/setup) and log in there.");
+            warn("orchid", [process.argv[1], orchidRoot(), first("orchid")], `Use Linux npm inside WSL to run ${INSTALL_ORCHID}, then run hash -r.`);
+            for (const root of roots)
+                warn("Project", [root], "Work in a checkout under your WSL home folder, for example ~/projects.");
+            return out;
+        },
+    };
+}
 /** The machine's checks, each a step (runSteps). */
 export function machineSteps(o) {
     // Read the project config once, on first use: a bad config is its own line, never a login or version problem.
@@ -177,6 +210,7 @@ export function machineSteps(o) {
     const config = () => read().config;
     return [
         { name: "Config", blocking: true, run: () => read().check },
+        wslStep(o),
         {
             name: "Node.js",
             blocking: true,
@@ -207,7 +241,7 @@ export function machineSteps(o) {
                 const orchid = which(o.shell, "orchid", o.env);
                 return orchid
                     ? { name: "orchid on PATH", level: "ok", detail: orchid }
-                    : { name: "orchid on PATH", level: "fail", detail: "Claude Code's hooks call `orchid`, which is not on PATH", fix: "npm install -g github:cascadingdynamo/orchid (or `npm link` in your Orchid checkout)." };
+                    : { name: "orchid on PATH", level: "fail", detail: "Claude Code's hooks call `orchid`, which is not on PATH", fix: INSTALL_ORCHID + " (or `npm link` in your Orchid checkout)." };
             },
         },
         { name: "Claude Code", blocking: true, run: () => claudeChecks(o, config()) },

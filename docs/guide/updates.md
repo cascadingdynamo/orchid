@@ -94,7 +94,12 @@ way to exclude one code; leave `KeepAlive` off, or check the log when it keeps r
 
 Updates follow release tags, not main: `orchid update` moves to the newest `v*` tag on
 Orchid's repository (`orchid update --ref <tag-or-branch>` picks another, never one behind what you run). A git checkout
-fetches the tag and fast-forwards; an npm install (`npm install -g github:cascadingdynamo/orchid`)
+fetches the tag and fast-forwards. The [first npm install](../../README.md#quickstart-5-minutes)
+also follows numbered tags (`#semver:*`). For a specific version replace `semver:*` with its
+tag, for example `v0.6.4`. GitHub marks these versions as pre-releases until v1.
+Use [all releases](https://github.com/cascadingdynamo/orchid/releases) or
+`gh release list -R cascadingdynamo/orchid` to find one, then
+`gh release view <tag> -R cascadingdynamo/orchid` to read its notes. On update Orchid
 reinstalls at the tag, smoke-tests it, and reinstalls the old version if that fails.
 
 While `orchid supervise` runs, it checks for a new tag once a day (cached in
