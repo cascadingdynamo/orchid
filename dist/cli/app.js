@@ -2227,7 +2227,7 @@ export async function runCli(argv, deps) {
         .description("Print the prompt a fresh orchestrator would get.")
         .action(() => {
         const p = open();
-        deps.out(buildOrchestratorPrompt(p, loadConfig(p.paths.root), { discord: ownerOnDiscord(p.paths.dir), preview: true }));
+        deps.out(buildOrchestratorPrompt(p, loadConfig(p.paths.root), { discord: ownerOnDiscord(p.paths.dir), preview: true, ownEnv: deps.env, preferenceNotice: deps.err }));
     });
     let hookExit = 0;
     /** Set when `orchid supervise` runs its daemon here: a setup problem then exits EXIT_CONFIG, which nothing restarts. */

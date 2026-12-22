@@ -20,6 +20,13 @@ leaves these notices for the next session.
 When working hours start, the supervisor also reminds the active orchestrator to
 check its work against the plan. Routine schedule changes send you no alert.
 
+## Owner preferences
+
+Fresh orchestrators and workers get your [standing preferences](direction.md#standing-preferences)
+directly below their role heading. Each sees only the choices that apply to it. The orchestrator
+also gets the project's optional `roleNote` there. Preferences stay out of checkpoint decisions.
+If the block grows past 2,000 characters, Orchid tells you and keeps every entry.
+
 ## The task list
 
 The Tasks table lists, in this order:

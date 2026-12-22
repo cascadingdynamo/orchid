@@ -18,6 +18,7 @@ import * as userPaths from "../../src/setup/user-paths.js";
 const SECRET_PATHS: Record<string, Record<string, unknown>> = {
   orchidEnvFile: userPaths,
   orchidUserDir: userPaths,
+  preferenceFile: userPaths,
   orchidPrivateDirs: userPaths,
   runningUserDirRecord: userPaths,
   runningRecordFiles: userPaths,

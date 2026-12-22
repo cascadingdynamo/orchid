@@ -15,7 +15,7 @@ import { GITHUB_LOGIN_VARS } from "../setup/env.js";
  * project, or open the dashboard signed in, and are the owner's, from their own terminal. Hooks run in Claude Code's own process,
  * outside the agent's sandbox, and are never sent here.
  */
-export const OWNER_TERMINAL_COMMANDS = ["supervise", "update", "init", "setup", "adopt", "discord", "hook", "dashboard"];
+export const OWNER_TERMINAL_COMMANDS = ["supervise", "update", "init", "setup", "adopt", "discord", "hook", "dashboard", "preference"];
 /** Variables that say who calls or where: taken from the call (as labels), never from the daemon's own environment. */
 const CALLER_VARS = ["ORCHID_ROLE", "ORCHID_SESSION_ID", "ORCHID_AGENT_ID", "ORCHID_TASK_ID", "ORCHID_SUPERVISED", OWNER_LABEL_VAR, SESSION_KEY_VAR, "ORCHID_JOB_HELD", UNCONFIRMED_VAR, "ORCHID_ROOT", "ORCHID_PLUGIN_DIR", SOCKET_VAR];
 /** The first word of the command, skipping options (`orchid --json status` is `status`). */

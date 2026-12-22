@@ -39,6 +39,7 @@ export function groupCommands(program: Command): void {
     discord: "Create the Discord channels Orchid uses.",
     update: "Check for or install Orchid updates.",
     purpose: "Read or set the project's purpose.",
+    preference: "Set a standing work or communication preference.",
     goal: "Manage goals for a release.",
     release: "Prepare and publish releases.",
     schedule: "Manage scheduled jobs.",

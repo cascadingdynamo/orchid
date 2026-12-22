@@ -65,6 +65,8 @@ export const OWNER_CONFIG_KEYS = [
   // Which file is the roadmap (#343): the protected paths follow it, so moving it would unprotect
   // the roadmap Orchid plans from and protect a file of the agent's choosing.
   "roadmap",
+  // The orchestrator's role note appears with the owner's preferences (#424).
+  "roleNote",
 ] as const;
 /**
  * The only places under `.orchid/` an agent edits with the Edit tools: task plans, stream notes,
@@ -330,7 +332,7 @@ export const PROTECTED: readonly Protected[] = [
     match: () => false,
     files: () => [CONFIG_NAME],
     why: () =>
-      `${OWNER_CONFIG_KEYS.slice(0, 6).join(", ")}, the permission lists, the forge and merge settings, and what Orchid may spend (maxStreams, lanes, usage, allowApiBilling or apiBudget), the models it runs on (model, models) and the generated paths a merge rebuilds (generated) in orchid.config.json are the owner's, as is which file is the roadmap (roadmap): change other keys only, with the Edit tool.`,
+      `${OWNER_CONFIG_KEYS.slice(0, 6).join(", ")}, the permission lists, the forge and merge settings, and what Orchid may spend (maxStreams, lanes, usage, allowApiBilling or apiBudget), the models it runs on (model, models) and the generated paths a merge rebuilds (generated) in orchid.config.json are the owner's, as are the roadmap path (roadmap) and role note (roleNote). Change other keys only, with the Edit tool.`,
     partial: "config",
   },
   // The roadmaps the config names (#343): where Orchid reads the purpose and the plan from.

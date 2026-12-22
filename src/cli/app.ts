@@ -2222,7 +2222,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .description("Print the prompt a fresh orchestrator would get.")
     .action(() => {
       const p = open();
-      deps.out(buildOrchestratorPrompt(p, loadConfig(p.paths.root), { discord: ownerOnDiscord(p.paths.dir), preview: true }));
+      deps.out(buildOrchestratorPrompt(p, loadConfig(p.paths.root), { discord: ownerOnDiscord(p.paths.dir), preview: true, ownEnv: deps.env, preferenceNotice: deps.err }));
     });
 
   let hookExit = 0;

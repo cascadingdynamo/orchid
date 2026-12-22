@@ -118,11 +118,17 @@ describe("SessionStart hook", () => {
     expect(events).toContain("worker-1");
   });
 
-  it("does nothing for a worker session in a linked worktree", async () => {
+  it("gives a plain linked worker only the applicable preferences, and otherwise nothing", async () => {
     const repo = tempRepo();
     const wt = addWorktree(repo, "wt-a");
     const r = await hook(wt, "session-start", { source: "startup" });
     expect(r).toMatchObject({ code: 0, out: "" });
+    expect((await orchid(repo, ["preference", "For workers, always answer in Dutch."])).code).toBe(0);
+    const worker = await hook(wt, "session-start", { source: "startup" });
+    const context = JSON.parse(worker.out).hookSpecificOutput.additionalContext;
+    expect(context).toContain("Answer in Dutch.");
+    expect(context).not.toContain("You are the Orchid orchestrator");
+    expect((await hook(wt, "session-start", {}, { ORCHID_SUPERVISED: "1" })).out).toBe("");
   });
 });
 
@@ -153,6 +159,25 @@ describe("PreToolUse hook", () => {
     const r = await hook(repo, "pre-tool-use", { tool_name: "Agent", tool_input: { prompt: "do the thing" } });
     expect(decision(r.out)).toBe("deny");
     expect(JSON.parse(r.out).hookSpecificOutput.permissionDecisionReason).toMatch(/orchid agent register/);
+  });
+
+  it("supplies standing preferences to the right unsupervised role exactly once (#424)", async () => {
+    const repo = tempRepo();
+    expect((await orchid(repo, ["preference", "For workers, always use bullets for handoffs."])).code).toBe(0);
+    expect((await orchid(repo, ["preference", "For the orchestrator, always reply in German."])).code).toBe(0);
+    const start = await hook(repo, "session-start", {});
+    const plain = JSON.parse(start.out).hookSpecificOutput.additionalContext;
+    expect(plain).toContain("Reply in German.");
+    expect(plain).not.toContain("Use bullets for handoffs.");
+    expect((await hook(repo, "session-start", {}, { ORCHID_SUPERVISED: "1" })).out).toBe("");
+    expect((await hook(repo, "subagent-start", { agent_id: "explore", agent_type: "Explore" })).out).toBe("");
+    const id = (await orchid(repo, ["agent", "register", "--role", "worker", "--task", "T1"])).out;
+    await hook(repo, "pre-tool-use", { tool_name: "Agent", tool_input: { prompt: `[orchid:${id}] Write the parser.` } });
+    const worker = await hook(repo, "subagent-start", { agent_id: "sub-abc", agent_type: "general-purpose" });
+    const context = JSON.parse(worker.out).hookSpecificOutput;
+    expect(context.hookEventName).toBe("SubagentStart");
+    expect(context.additionalContext).toContain("Use bullets for handoffs.");
+    expect(context.additionalContext).not.toContain("Reply in German.");
   });
 
   it("tracks a worker from spawn to stop through SubagentStart and SubagentStop", async () => {

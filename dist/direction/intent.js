@@ -13,6 +13,8 @@ import { roadmapPath } from "../authority/owner-files.js";
 export const INTENT_KINDS = ["purpose", "release", "out-of-scope"];
 export const intentTag = (kind) => `intent:${kind}`;
 const KEY = (kind) => `intent:${kind}`;
+/** Standing preferences use the same owner-only settings, without asking a setup question (#424). */
+export const PREFERENCE_PREFIX = KEY("preference:");
 const NOTHING_YET = "Nothing yet";
 /**
  * The files openSections reads, for start's check that each is a regular file (#514): the roadmap

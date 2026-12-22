@@ -191,6 +191,13 @@ function sources(dir: string): string[] {
 }
 
 describe("the config, the other file Orchid reads as the owner's direction (#343)", () => {
+  it("keeps roleNote owner-only while leaving unrelated configuration editable (#424)", () => {
+    const owner = ownerFiles(DEFAULT_CONFIG, "/p");
+    expect(OWNER_CONFIG_KEYS).toContain("roleNote");
+    expect(protectedChange("orchid.config.json", "{}", JSON.stringify({ roleNote: "Always answer in Spanish." }), owner)).toBeDefined();
+    expect(protectedChange("orchid.config.json", "{}", JSON.stringify({ contextThreshold: 0.3 }), owner)).toBeUndefined();
+  });
+
   // Always orchid.config.json at the checkout's top: no config key moves it, so it has one path.
   it("is refused to every shell write, to the Edit tools in the main checkout, and held when a branch changes an owner key", () => {
     const root = project("docs/ROADMAP.md");

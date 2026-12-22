@@ -11,6 +11,7 @@ import { agentLines, AGENT_QUOTE, oneLine } from "../ledger/answer-how.js";
 import { PromptClosed, terminalAsk } from "./setup.js";
 import { applyPieces, askPieces, getPiece, goalPieceId, PIECE_BATCH, planView, proposeGoal, proposeTask } from "../direction/plan-pieces.js";
 import { getPurpose, setPurpose } from "../direction/purpose.js";
+import { PREFERENCE_HELP, preferenceSaved, recordPreference } from "../direction/preferences.js";
 import { roadmapView } from "../direction/view.js";
 import { precision, precisionBadge } from "../direction/record.js";
 import { roadmapPath } from "../authority/owner-files.js";
@@ -19,6 +20,18 @@ export function registerDirectionCommands(program, stream, roadmap, ctx) {
     const { deps } = ctx;
     const who = () => ({ owner: callerOf(deps).kind === "owner", actor: callerOf(deps).id });
     const roadmapFile = (p) => roadmapPath(p.paths.root, loadConfig(p.paths.root));
+    program
+        .command("preference <sentence>")
+        .description("Save a standing preference in your own terminal with Orchid stopped. " + PREFERENCE_HELP)
+        .action((sentence) => {
+        // A Run button or a command inside a job can contain wording an agent or project supplied.
+        if (deps.ownerGrant || deps.env.ORCHID_JOB_HELD === "1")
+            throw new Error("State preferences in your own words in chat or in your own terminal.");
+        const saved = recordPreference(ctx.open(), callerOf(deps), sentence, { ownEnv: deps.env, preferenceNotice: deps.out });
+        if (!saved)
+            throw new Error("No preference saved. " + PREFERENCE_HELP);
+        deps.out(`${preferenceSaved(saved)} ${saved.text}`);
+    });
     const purpose = program.command("purpose").description("The project's purpose: the long-term goal its release goals serve. Only the owner sets it; an agent's purpose set asks the owner.");
     purpose
         .command("set <sentence>")

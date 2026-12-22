@@ -104,6 +104,11 @@ export function queueOwnerNote(ledger, note) {
     if (by)
         ledger.logEvent("authority.owner_applied", { what: `event:${ledger.lastEventId()}`, interaction: by.id, via: by.via }, "supervisor");
 }
+/** An edit can follow a note before or after the agent has read it. */
+export function latestOwnerNote(ledger, channelId, messageId) {
+    const event = ledger.eventsSince(0, OWNER_NOTE).reverse().find((e) => e.actor === DISCORD_OWNER_LABEL && e.payload.channelId === channelId && e.payload.messageId === messageId);
+    return event?.payload;
+}
 /** Notes for `agentId` the owner wrote that are neither handed to it nor passed on yet. */
 function pendingNotes(ledger, agentId) {
     const done = new Set(ledger
@@ -126,7 +131,12 @@ export function takeOwnerNotes(ledger, agentId, to = "agent") {
         const events = pendingNotes(ledger, agentId);
         if (!events.length)
             return [];
-        const notes = events.map((e) => e.payload);
+        // A pending note and its edits are one message. Mark every version handed over,
+        // but give the agent (or the orchestrator on fallback) only the latest words.
+        const notes = [...new Map(events.map((e) => {
+                const note = e.payload;
+                return [note.messageId, note];
+            })).values()];
         ledger.logEvent(OWNER_NOTE_DELIVERED, { agent: agentId, to, notes: events.map((e) => e.id), messages: notes.map((n) => ({ channelId: n.channelId, messageId: n.messageId })) }, to === "agent" ? "hook" : "discord");
         return notes;
     })

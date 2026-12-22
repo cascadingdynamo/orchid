@@ -51,7 +51,7 @@ import { actorRuns, HOURS, idleStatus, ownerIdle, ownerLeaveIdle, ownerResume, o
 import { TraceBatch } from "./trace-batch.js";
 import { IDLE_RESUME, idleNotice } from "./idle-notice.js";
 import { AgentImagePosts, imagePostRef } from "./agent-images.js";
-import { IMAGE_SEEN, OWNER_NOTE_DELIVERED, pruneAgentImages, queueOwnerNote, takeOwnerNotes } from "../ledger/agent-images.js";
+import { IMAGE_SEEN, OWNER_NOTE_DELIVERED, latestOwnerNote, pruneAgentImages, queueOwnerNote, takeOwnerNotes } from "../ledger/agent-images.js";
 import { everyTick } from "../db/ticks.js";
 import { LINE_BREAK } from "../text/lines.js";
 import { SENT_EVENTS } from "../measure/ledger.js";
@@ -593,6 +593,7 @@ export class ControlBot {
         const ref = m.replyToId ? imagePostRef(this.ledger, m.replyToId) : undefined;
         const agent = ref ? this.ledger.listAgents().find((a) => a.id === ref.agent && a.status === "running") : activeEditor(this.ledger, streamId);
         if (agent) {
+            this.options.supervisor?.captureOwnerPreference?.(discordActor(m.authorId, this.options.ownerId), text);
             queueOwnerNote(this.ledger, { agent: agent.id, text: words, channelId: m.channelId, messageId: m.id, ...(ref ? { about: ref.names.join(", ") } : {}) });
             return;
         }
@@ -657,13 +658,13 @@ export class ControlBot {
         // Saved before it is sent, so a task the turn files for it can already name it (#620).
         if (!card)
             this.saveRelay(m.id, { channelId: m.channelId, text: original, done: false });
-        const ticket = sup.sendFromHuman(linked(text), true);
+        const ticket = sup.sendFromHuman(linked(text), true, restored ? null : m.content ?? null);
         if (!restored && !card)
             this.ledger.setSetting(`relay.latest:${m.channelId}`, m.id);
         if (!ticket)
             return;
         const seq = this.queue.add({ id: m.id, channelId: m.channelId, text, original, mode });
-        this.tickets.set(m.id, { ...ticket, edit: (t) => ticket.edit(linked(t)) });
+        this.tickets.set(m.id, { ...ticket, edit: (t, words) => ticket.edit(linked(t), words ?? null) });
         void this.acks.follow(m, ticket, mode === "new" && !restored ? this.queuedLine() : undefined, (reply) => this.postAnswer(m, reply, mode, since));
         void ticket.done.then((result) => {
             if (this.tickets.get(m.id)?.done === ticket.done)
@@ -763,14 +764,23 @@ export class ControlBot {
         if (!isFromOwner(m, this.options.ownerId))
             return;
         const r = this.relayState(m.id);
-        if (!r)
+        // An active worker gets a note directly, without an orchestrator relay. Match the
+        // original message, but only the authenticated edit supplies new preference text.
+        const note = !r && this.streamOfThread(m.channelId) ? latestOwnerNote(this.ledger, m.channelId, m.id) : undefined;
+        if ((r ?? note)?.channelId !== m.channelId)
             return;
         // The relayed text carries the files, so removing one is an edit like changing a word.
         const text = withAttachments(m.content.trim(), await this.attach(m, true));
-        if (!text || text === r.text)
+        if (!text || text === (r ?? note)?.text)
             return;
+        if (!r) {
+            this.options.supervisor?.captureOwnerPreference?.(discordActor(m.authorId, this.options.ownerId), m.content);
+            if (note && this.ledger.listAgents().some((a) => a.id === note.agent && a.status === "running"))
+                queueOwnerNote(this.ledger, { ...note, text });
+            return;
+        }
         this.saveRelay(m.id, { ...r, text });
-        if (this.tickets.get(m.id)?.edit(text)) {
+        if (this.tickets.get(m.id)?.edit(text, m.content)) {
             this.queue.edit(m.id, text);
             return;
         }

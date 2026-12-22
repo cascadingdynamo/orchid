@@ -10,6 +10,7 @@ import type { OrchidConfig } from "../config.js";
 import { isClosedDbError } from "../db/ticks.js";
 import { workerSocketPath, type AgentServer, type BoundIdentity, type SocketPath } from "../daemon/rpc.js";
 import { copyOwnerSessionFiles, orchestratorPlace } from "../git/admin.js";
+import { preferenceBlock, type PreferenceOptions } from "../direction/preferences.js";
 import { placesIn } from "../git/daemon-git.js";
 import { agentIdProblem, type Agent, type Ledger } from "../ledger/ledger.js";
 import { claimReviewerSession, isBoundReviewer, releaseReviewerSession } from "../streams/blind-review.js";
@@ -160,7 +161,7 @@ export interface WorkerEnd {
   cause?: "sandbox";
 }
 
-export interface WorkerPoolOptions {
+export interface WorkerPoolOptions extends PreferenceOptions {
   project: Project;
   config: OrchidConfig;
   runner: SessionRunner;
@@ -169,8 +170,6 @@ export interface WorkerPoolOptions {
   claudeExecutable?: string;
   /** The supervisor's extra environment for sessions (the account database). */
   env?: Record<string, string | undefined>;
-  /** The environment Orchid's own files are resolved from, for the sandbox plan (#221). */
-  ownEnv?: NodeJS.ProcessEnv;
   /** Serve a socket bound to one worker (src/daemon/rpc.ts). Without it the worker has no socket. */
   serve?: (socket: SocketPath, bound: BoundIdentity) => Promise<AgentServer>;
   /**
@@ -379,6 +378,7 @@ export class WorkerPool {
             plan.mode === "sandboxed" ? networkRule(config.agentSandbox.allowedDomains, ledger, config.hookCommand) : undefined,
             agent.task_id ? carriedApprovals(ledger, agent.task_id, place, agent.id) : [],
             agent.task_id && type.type === IMPLEMENTER_TYPE ? implementationBrief(project, agent.task_id, config) : [],
+            preferenceBlock(project, "worker", this.o),
           ),
           firstMessage: req.prompt,
           life,
@@ -634,13 +634,14 @@ function implementationBrief(project: Project, id: string, config: OrchidConfig)
 }
 
 /** What a worker session is told about itself, after its type's brief. */
-export function workerPrompt(type: WorkerType, agent: Agent, cmd: string, network?: string, carried: { command: string; cwd: string }[] = [], task: string[] = []): string {
+export function workerPrompt(type: WorkerType, agent: Agent, cmd: string, network?: string, carried: { command: string; cwd: string }[] = [], task: string[] = [], preferences: string[] = []): string {
   const what = [agent.task_id ? `task ${agent.task_id}` : undefined, agent.stream_id ? `stream ${agent.stream_id}` : undefined].filter(Boolean).join(", ");
   return [
     type.brief,
     "",
     `## You are Orchid worker ${agent.id}`,
     "",
+    ...preferences,
     `Orchid started this Claude Code session for you alone${what ? ` (${what})` : ""}, in ${agent.worktree_path}.`,
     "Your sandbox writes only this folder, your own cache and your temp folder. Every `" + cmd + "` command you run acts as you.",
     ...(network ? [network] : []),

@@ -120,6 +120,8 @@ export function plainSetting(key) {
         return `your yes to merging ${key.slice("land.approved:".length)}`;
     if (key.startsWith("goal:"))
         return `the release goal "${key.slice("goal:".length)}"`;
+    if (key.startsWith("intent:preference:"))
+        return "your standing preferences";
     if (key.startsWith(`${PIECE_PREFIX}goal/`))
         return `your answer about the goal "${key.slice(`${PIECE_PREFIX}goal/`.length)}"`;
     if (key.startsWith(`${PIECE_PREFIX}task/`))

@@ -22,7 +22,7 @@ import { inboxLines, TASK_RECOMMENDED } from "../direction/inbox-card.js";
 import { getGoal } from "../direction/goals.js";
 import { ARTIFACT_POSTED, COMPRESSED, gzipCopy, type ArtifactPost } from "../ledger/artifacts.js";
 import { proveClaims } from "../streams/claims.js";
-import { discordActor, EDIT_RESTORED, OWNER, ownerOnlyProblem } from "../authority/index.js";
+import { discordActor, EDIT_RESTORED, OWNER, ownerOnlyProblem, type Actor } from "../authority/index.js";
 import { DISCORD_OWNER_LABEL, withOwnerInteraction } from "../authority/applied.js";
 import { FORUM_TAGS, streamState, streamTags, tagIdsFor, taskTags, tasksWaitingOnOwner } from "./forum-tags.js";
 import { answerBadge, answerFromReply, fromSelectValue, questionButtons, questionText, selectOptions } from "./question-view.js";
@@ -57,7 +57,7 @@ import { actorRuns, HOURS, idleStatus, type HoursSource, ownerIdle, ownerLeaveId
 import { TraceBatch } from "./trace-batch.js";
 import { IDLE_RESUME, idleNotice } from "./idle-notice.js";
 import { AgentImagePosts, imagePostRef, type AgentImageOptions } from "./agent-images.js";
-import { IMAGE_SEEN, OWNER_NOTE_DELIVERED, pruneAgentImages, queueOwnerNote, takeOwnerNotes, type SeenImage } from "../ledger/agent-images.js";
+import { IMAGE_SEEN, OWNER_NOTE_DELIVERED, latestOwnerNote, pruneAgentImages, queueOwnerNote, takeOwnerNotes, type SeenImage } from "../ledger/agent-images.js";
 import { everyTick, type Tick } from "../db/ticks.js";
 import { LINE_BREAK } from "../text/lines.js";
 import { SENT_EVENTS } from "../measure/ledger.js";
@@ -102,7 +102,8 @@ export interface SupervisorControl {
   };
   on(listener: SupervisorListener): void;
   /** The ticket lets Discord acknowledge the message; a supervisor without one gets 👀 only. */
-  sendFromHuman(text: string, owner?: boolean): HumanTicket | void;
+  sendFromHuman(text: string, owner?: boolean, ownerWords?: string | null): HumanTicket | void;
+  captureOwnerPreference?(caller: Actor, words: string): void;
   /** Whether the orchestrator has read, or is reading, the owner's answer to this question. */
   heardAnswer(id: number): boolean;
   requestClear(): void;
@@ -733,6 +734,7 @@ export class ControlBot {
     const ref = m.replyToId ? imagePostRef(this.ledger, m.replyToId) : undefined;
     const agent = ref ? this.ledger.listAgents().find((a) => a.id === ref.agent && a.status === "running") : activeEditor(this.ledger, streamId);
     if (agent) {
+      this.options.supervisor?.captureOwnerPreference?.(discordActor(m.authorId, this.options.ownerId), text);
       queueOwnerNote(this.ledger, { agent: agent.id, text: words, channelId: m.channelId, messageId: m.id, ...(ref ? { about: ref.names.join(", ") } : {}) });
       return;
     }
@@ -786,7 +788,7 @@ export class ControlBot {
    * Send the owner's words to the orchestrator and follow them to the answer. "new" posts the
    * answer as a reply; "revise" edits the earlier answer to this message in place.
    */
-  private relay(m: Pick<ChatMessage, "channelId" | "id">, text: string, mode: "new" | "revise", original = text, restored = false): void {
+  private relay(m: Pick<ChatMessage, "channelId" | "id"> & Partial<Pick<ChatMessage, "content">>, text: string, mode: "new" | "revise", original = text, restored = false): void {
     const sup = this.options.supervisor;
     if (!sup) return;
     const since = this.ledger.lastEventId();
@@ -797,11 +799,11 @@ export class ControlBot {
     // Never a question's card: its text is Orchid's, and a saved relay stands for the owner's own message (src/direction/serves.ts).
     // Saved before it is sent, so a task the turn files for it can already name it (#620).
     if (!card) this.saveRelay(m.id, { channelId: m.channelId, text: original, done: false });
-    const ticket = sup.sendFromHuman(linked(text), true);
+    const ticket = sup.sendFromHuman(linked(text), true, restored ? null : m.content ?? null);
     if (!restored && !card) this.ledger.setSetting(`relay.latest:${m.channelId}`, m.id);
     if (!ticket) return;
     const seq = this.queue.add({ id: m.id, channelId: m.channelId, text, original, mode });
-    this.tickets.set(m.id, { ...ticket, edit: (t) => ticket.edit(linked(t)) });
+    this.tickets.set(m.id, { ...ticket, edit: (t, words) => ticket.edit(linked(t), words ?? null) });
     void this.acks.follow(m, ticket, mode === "new" && !restored ? this.queuedLine() : undefined, (reply) => this.postAnswer(m, reply, mode, since));
     void ticket.done.then((result) => {
       if (this.tickets.get(m.id)?.done === ticket.done) this.tickets.delete(m.id);
@@ -897,12 +899,21 @@ export class ControlBot {
   private async onOwnerEdit(m: ChatMessage): Promise<void> {
     if (!isFromOwner(m, this.options.ownerId)) return;
     const r = this.relayState(m.id);
-    if (!r) return;
+    // An active worker gets a note directly, without an orchestrator relay. Match the
+    // original message, but only the authenticated edit supplies new preference text.
+    const note = !r && this.streamOfThread(m.channelId) ? latestOwnerNote(this.ledger, m.channelId, m.id) : undefined;
+    if ((r ?? note)?.channelId !== m.channelId) return;
     // The relayed text carries the files, so removing one is an edit like changing a word.
     const text = withAttachments(m.content.trim(), await this.attach(m, true));
-    if (!text || text === r.text) return;
+    if (!text || text === (r ?? note)?.text) return;
+    if (!r) {
+      this.options.supervisor?.captureOwnerPreference?.(discordActor(m.authorId, this.options.ownerId), m.content);
+      if (note && this.ledger.listAgents().some((a) => a.id === note.agent && a.status === "running"))
+        queueOwnerNote(this.ledger, { ...note, text });
+      return;
+    }
     this.saveRelay(m.id, { ...r, text });
-    if (this.tickets.get(m.id)?.edit(text)) {
+    if (this.tickets.get(m.id)?.edit(text, m.content)) {
       this.queue.edit(m.id, text);
       return;
     }
