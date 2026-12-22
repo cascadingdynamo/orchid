@@ -94,6 +94,8 @@ remains and what work is underway.
   - If you enable the top model tier, a badge names the model, for example **Fable on**.
   - A red **Config does not load** means `orchid.config.json` has a mistake; its tooltip says which. Until
     it is mended, the page shows default limits and billing, and lists no merges.
+    `orchid status`, `/orchid streams` and the Discord board do the same and name the mistake. Your
+    question cards keep coming.
 - **Waiting on you** starts with the project's state for you, the same line the supervise window
   and `orchid status` print (Working, Waiting on you (n), Idle, Paused or Blocked). It lists open questions, finished streams waiting for you to merge them, blocked
   tasks and a halted orchestrator, critical ones first. A stream Orchid lands itself through its PR

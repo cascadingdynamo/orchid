@@ -965,7 +965,7 @@ export class ControlBot {
   }
 
   private async syncOnce(): Promise<void> {
-    if (!actorRuns(this.ledger, loadConfig(this.options.project.paths.root), "discordSync")) return;
+    if (!actorRuns(this.ledger, configOrDefaults(this.options.project.paths.root), "discordSync")) return;
     const last = Number(this.ledger.getSetting("discord.lastEvent") ?? "0");
       for (const event of this.ledger.eventsSince(last)) {
         await this.handleEvent(event);
@@ -1423,7 +1423,7 @@ export class ControlBot {
   /** The review of its tasks that holds the owner's merge of a finished stream (#710): none where streams land through PRs. */
   private reviewOf(stream: Stream): ReviewHold | undefined {
     const root = this.options.project.paths.root;
-    const config = loadConfig(root);
+    const config = configOrDefaults(root);
     return ownerLands(root, config) ? reviewHold(this.ledger, stream.id, config) : undefined;
   }
   private readonly inReview = (stream: Stream) => !!this.reviewOf(stream);
@@ -1501,14 +1501,20 @@ export class ControlBot {
     return this.links.message(label, this.ids.orchestrator, this.ledger.getSetting("discord.boardMessage"));
   }
 
+  /** The config behind a list of the project's state; one that does not load is named in `problem` (#432). */
+  private shownConfig(problem: string[]): OrchidConfig {
+    return configOrDefaults(this.options.project.paths.root, (text) => problem.push(`⚠️ ${text} Until it loads, limits shown here are Orchid's defaults, not yours.`));
+  }
+
   boardText(live = true): string {
-    const config = loadConfig(this.options.project.paths.root);
+    const problem: string[] = [];
+    const config = this.shownConfig(problem);
     const tasks = this.ledger.listTasks();
     const streams = this.ledger.listStreams().filter((x) => x.status !== "merged" && x.status !== "dropped");
     const budget = usageBudget(this.ledger, config);
     const holding = streams.filter((x) => holdsSlot(this.ledger, x)).length;
     // What holds work back, and the spend-freely switch while it is on, in the shared words (usage-hold.ts, #232).
-    const lines = [`**Orchid board**${this.label}`, `Stream slots: ${holding} of ${budget.cap} in use${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`, ...holdLines(budget, config.usage, config.hookCommand), ...pressureLines(integrationPressure(this.ledger, config))];
+    const lines = [`**Orchid board**${this.label}`, ...problem, `Stream slots: ${holding} of ${budget.cap} in use${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`, ...holdLines(budget, config.usage, config.hookCommand), ...pressureLines(integrationPressure(this.ledger, config))];
     const idle = this.idleLine(config);
     if (idle) lines.push(idle);
     const workers = workerStatuses(this.ledger);
@@ -1627,11 +1633,11 @@ export class ControlBot {
   }
 
   private changeWindowMs(): number {
-    return loadConfig(this.options.project.paths.root).questions.changeWindowMinutes * 60_000;
+    return configOrDefaults(this.options.project.paths.root).questions.changeWindowMinutes * 60_000;
   }
 
   private noteWindowMs(): number {
-    return loadConfig(this.options.project.paths.root).questions.noteWindowMinutes * 60_000;
+    return configOrDefaults(this.options.project.paths.root).questions.noteWindowMinutes * 60_000;
   }
 
   private canNote(q: Question): boolean {
@@ -2063,7 +2069,7 @@ export class ControlBot {
     }
     if (due.length) {
       const list = due.map((q) => this.links.message(`#${q}`, this.ids.inbox, this.ledger.getQuestion(q)?.discord_message_id)).join(", ");
-      const minutes = loadConfig(this.options.project.paths.root).questionReminderMinutes;
+      const minutes = configOrDefaults(this.options.project.paths.root).questionReminderMinutes;
       const waiting = this.links.message("Waiting on you", this.ids.inbox, this.ledger.getSetting("discord.waitingMessage"));
       await this.post("inbox", `<@${this.options.ownerId}> ${list} ${due.length === 1 ? "has" : "have"} waited ${minutes}+ minutes and the orchestrator is idle. See ${waiting}.`, undefined, [this.options.ownerId]);
     }
@@ -2401,11 +2407,12 @@ export class ControlBot {
   }
 
   streamsText(): string {
-    const config = loadConfig(this.options.project.paths.root);
+    const problem: string[] = [];
+    const config = this.shownConfig(problem);
     const streams = this.ledger.listStreams().filter((x) => x.status !== "merged" && x.status !== "dropped");
     const budget = usageBudget(this.ledger, config);
     const holding = streams.filter((x) => holdsSlot(this.ledger, x)).length;
-    const lines = [`Stream slots: ${holding} of ${budget.cap}${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`, ...usageLines(budget, config.usage, config.hookCommand)];
+    const lines = [...problem, `Stream slots: ${holding} of ${budget.cap}${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`, ...usageLines(budget, config.usage, config.hookCommand)];
     for (const x of streams) {
       const editor = activeEditor(this.ledger, x.id);
       const tasks = this.ledger.streamTasks(x.id);
@@ -2554,13 +2561,13 @@ export class ControlBot {
   /** In warn mode, once a day: how many moves block mode would have refused. */
   /** Once every `bugs.reportDays` days, the bug report goes to #activity. */
   private async postWeeklyBugReport(): Promise<void> {
-    const days = loadConfig(this.options.project.paths.root).bugs.reportDays;
+    const days = configOrDefaults(this.options.project.paths.root).bugs.reportDays;
     const last = this.ledger.getSetting("discord.bugReportAt");
     const now = Date.now();
     if (last && now - Date.parse(last) < days * 86_400_000) return;
     this.ledger.setSetting("discord.bugReportAt", new Date(now).toISOString());
     if (!last) return; // start the clock the first time
-    const config = loadConfig(this.options.project.paths.root);
+    const config = configOrDefaults(this.options.project.paths.root);
     // Run numbers without their commands and logs, which can name the home folder; `orchid bug report` has those.
     const bugs = formatBugReport(bugReport(this.ledger, days, new Date(now), false));
     await this.post("activity", bugs);
@@ -2592,7 +2599,7 @@ export class ControlBot {
   }
 
   private async postDailyTally(): Promise<void> {
-    const config = loadConfig(this.options.project.paths.root);
+    const config = configOrDefaults(this.options.project.paths.root);
     if (config.enforcement !== "warn") return;
     const today = new Date().toISOString().slice(0, 10);
     const last = this.ledger.getSetting("discord.tallyDate");

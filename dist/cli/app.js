@@ -42,7 +42,7 @@ import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe } from "../ledger/reconcile.js";
 import { AGENT_ROLES, AGENT_STATUSES, TASK_STATUSES } from "../ledger/schema.js";
 import { renderStateMarkdown } from "../ledger/state.js";
-import { ConfigError, gateMode, loadConfig } from "../config.js";
+import { ConfigError, configOrDefaults, gateMode, loadConfig } from "../config.js";
 import { EXIT_CONFIG, EXIT_START, SetupProblem, StartProblem } from "../setup/setup-problem.js";
 import { isUnborn } from "../git/process.js";
 import { firstRunProblem } from "../git/first-run.js";
@@ -439,7 +439,8 @@ export async function runCli(argv, deps) {
         // The owner's state leads (#539): while Orchid runs, the line its window printed last, since only
         // its process knows a turn, a halt or a limit; otherwise the same builder, from the ledger.
         const supervised = (deps.supervision ?? supervision)(p.paths.dir).running;
-        const owner = ownerStateOutside({ ledger: p.ledger, root: p.paths.root, config: loadConfig(p.paths.root), running: supervised });
+        const config = configOrDefaults(p.paths.root, (problem) => deps.err(`${problem} Until it loads, this can't tell your settings: limits shown are Orchid's defaults, and no merge is said to wait on you.`));
+        const owner = ownerStateOutside({ ledger: p.ledger, root: p.paths.root, config, running: supervised });
         if (opts.json) {
             json({ owner, ...snapshot, sandbox: p.ledger.getSetting(MODE_SETTING) ?? null, models: modelsInUse(p.ledger), reconcile: result ?? null });
             return;
@@ -460,7 +461,7 @@ export async function runCli(argv, deps) {
         const models = modelsLine(modelsInUse(p.ledger));
         // A running daemon that started without Discord because its login did not answer (#526).
         const skipped = supervised ? p.ledger.getSetting(DISCORD_SKIPPED_KEY) : undefined;
-        const notes = [...(skipped ? [`Orchid is running without Discord: ${skipped}.`] : []), ...(models ? [models] : []), ...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...workerStatuses(p.ledger, supervised).map((w) => `${workerLine(w, ago)}.`), ...reviewHolds(p.ledger, p.paths.root, loadConfig(p.paths.root)).map((h) => `Stream ${h.stream} is built, and ${h.hold.why}.`), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...pressureLines(integrationPressure(p.ledger, loadConfig(p.paths.root))), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
+        const notes = [...(skipped ? [`Orchid is running without Discord: ${skipped}.`] : []), ...(models ? [models] : []), ...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...workerStatuses(p.ledger, supervised).map((w) => `${workerLine(w, ago)}.`), ...reviewHolds(p.ledger, p.paths.root, config).map((h) => `Stream ${h.stream} is built, and ${h.hold.why}.`), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, config), config.usage, config.hookCommand), ...pressureLines(integrationPressure(p.ledger, config)), ...apiStatusLines(p.ledger, config.apiBudget), ...queueWaitLines(p.paths.root), ...rework];
         deps.out(`State: ${owner.line}\n`);
         if (notes.length)
             deps.out(notes.join("\n") + "\n");

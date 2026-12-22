@@ -197,6 +197,23 @@ describe("ControlBot", () => {
     }
   });
 
+  it("a config that stops loading keeps the owner's questions and the board coming, and the board says so (#432)", async () => {
+    const t = await setup();
+    const file = path.join(t.repo, "orchid.config.json");
+    writeFileSync(file, JSON.stringify({ contextThreshold: 5 }));
+    t.ledger.addStream({ id: "web", display_name: "Web", lane: "feature" });
+    const q = t.ledger.askQuestion({ text: "Which port?", options: ["80", "8080"], recommend: "80", why: "x" });
+    await t.bot.sync();
+    expect(t.client.inChannel("inbox").at(-1)!.content).toContain("Which port?");
+    expect(t.bot.boardText()).toContain("orchid.config.json: contextThreshold must be between 0 and 1, got 5.");
+    expect(t.bot.streamsText()).toContain("orchid.config.json: contextThreshold must be between 0 and 1, got 5.");
+    // The answer lands too.
+    await t.client.command("answer", OWNER, { id: q.id, text: "80" });
+    expect(t.ledger.getQuestion(q.id)).toMatchObject({ status: "answered", answer: "80" });
+    writeFileSync(file, "{}");
+    expect(t.bot.boardText()).not.toContain("orchid.config.json");
+  });
+
   it("shows API spend in /status for API billing only, and a budget stop in its own words (#142)", async () => {
     const project = testProject(tempRepo());
     const client = new FakeChatClient(CHANNELS, ["tasks"]);
