@@ -486,16 +486,17 @@ In every mode, Orchid reads each agent command for three kinds of loss before it
 - `find -delete` and `find -exec rm`;
 - `git rm` and `git clean`;
 - `rsync --delete`;
-- mv and cp over an existing file;
+- mv and cp over an existing file. GNU's `-t <folder>` is refused where a file or folder it names has something to lose, and always for a sandboxed worker: write the folder last;
 - `>` over a file.
 
 What happens depends on the files:
 
 | Files | What happens |
 | --- | --- |
-| Ignored files and the temp folder | Free, apart from `.env` files. A sandboxed worker can write under `"$TMPDIR/..."` or after `cd "$TMPDIR" &&`. Copying a backup from there over a file with uncommitted work asks you first |
+| Ignored files and the temp folder | Free, apart from `.env` files and git repositories outside the temp folder. A sandboxed worker can write under `"$TMPDIR/..."` or after `cd "$TMPDIR" &&`. Copying a backup from there over a file with uncommitted work asks you first |
 | Tracked files in the main checkout | The archive flow, as before |
 | Uncommitted or untracked files (anything a snapshot shows changed) | Asks you |
+| A folder that is, or holds, a git repository of its own (a `.git` folder), ignored or not | Asks you, and says that no snapshot keeps it. A linked worktree or a submodule (a `.git` file) isn't looked for |
 | A sandboxed worker's command whose loss Orchid can't see: files named only when the line runs (`rm "$f"`, `rm *.log`, `> "$f"`), a delete after an `mv`, or a program like `dd`, `patch` or `unzip` | Refused, with what to do instead. A program you listed in `workerBash` asks as before |
 | Anything outside the agent's worktree, the worktree itself, the project, or `.git` | Never |
 
@@ -524,7 +525,7 @@ line); restricted mode is never pointed at `"$TMPDIR/…"`, never a
 rewritten command
 (`src/shell/advice.ts`, `test/authority/refusal-advice.test.ts`).
 
-A `.env` under `node_modules` or `.git` isn't looked for. Orchid can't see what a script or an
+A `.env` or a git repository under `node_modules` or `.git` isn't looked for. Orchid can't see what a script or an
 interpreter (`node`, `python`) deletes or writes; snapshots are what covers that.
 
 **Throwing away uncommitted work.** This covers:
@@ -532,7 +533,7 @@ interpreter (`node`, `python`) deletes or writes; snapshots are what covers that
 - `git reset --hard`, `--merge` and `--keep`;
 - `git checkout -- <path>` and `git restore`;
 - `git switch -f`;
-- `git stash drop` and `git stash clear`;
+- `git stash drop` and `git stash clear`, also of a stash made earlier on the same line;
 - `git worktree remove --force`.
 
 These are free when nothing would be lost, and ask otherwise.

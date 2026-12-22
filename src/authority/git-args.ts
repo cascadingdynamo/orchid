@@ -302,8 +302,8 @@ export function parseGitArgs(words: readonly string[], sub?: string): GitArgs {
   return out;
 }
 
-/** What `git clean <words>` does: whether it deletes (without -f too, as clean.requireForce may be off), the folders it is held to, and the patterns `-e` gives. */
-export function cleanArgs(words: readonly string[]): { deletes: boolean; paths: string[]; patterns: string[]; ignored: "too" | "only" | undefined } {
+/** What `git clean <words>` does: whether it deletes (without -f too, as clean.requireForce may be off), the folders it is held to, the patterns `-e` gives, and whether -f is given twice (repositories inside go too). */
+export function cleanArgs(words: readonly string[]): { deletes: boolean; paths: string[]; patterns: string[]; ignored: "too" | "only" | undefined; twice: boolean } {
   const read = parseGitArgs(words, "clean");
   const has = (name: string) => read.options.some((o) => o.name === name);
   // A prefix that could also be an option of another command took no value: the word after it is no path then.
@@ -313,5 +313,6 @@ export function cleanArgs(words: readonly string[]): { deletes: boolean; paths: 
     paths: unread ? [] : read.plain,
     patterns: read.options.flatMap((o) => (o.name === "--exclude" ? [o.value ?? ""] : [])),
     ignored: has("-x") ? "too" : has("-X") ? "only" : undefined,
+    twice: read.options.filter((o) => o.name === "--force").length > 1,
   };
 }

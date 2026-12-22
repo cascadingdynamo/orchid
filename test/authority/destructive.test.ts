@@ -209,6 +209,38 @@ describe("destructive commands: permanent deletion", () => {
       expect(judge(command), command).toBe("ask");
     for (const command of ["rm a/x.txt", "rm -rf dist", "rm -rf t", "rm t/.env.example", "mv .env .env.bak", "echo x > a/new.txt", "cp .env .env.copy", "git clean -fd"]) expect(judge(command), command).toBeUndefined();
   });
+  it("asks before a git repository inside the place goes, which no snapshot keeps, and not before a build folder or scratch space", () => {
+    const repo = tempRepo();
+    const place = addWorktree(repo, "w7");
+    writeFileSync(path.join(place, ".gitignore"), "cache\ndist\nnode_modules\n");
+    git(place, "add", "-A");
+    git(place, "commit", "-qm", "ignores");
+    const tmp = tempDir();
+    const ownTmp = tempDir();
+    const inner = (dir: string) => (mkdirSync(dir, { recursive: true }), git(dir, "init", "-q"), writeFileSync(path.join(dir, "work.txt"), "x\n"));
+    for (const dir of ["vendor/x", "deep/a/b", "cache/y", "node_modules/p"]) inner(path.join(place, dir));
+    for (const dir of [tmp, ownTmp]) inner(path.join(dir, "clone"));
+    git(repo, "worktree", "add", "-q", "-b", "check", path.join(tmp, "check"));
+    for (const f of ["dist/o.js", "e/a.txt", "plain/.git/notes"]) (mkdirSync(path.dirname(path.join(place, f)), { recursive: true }), writeFileSync(path.join(place, f), "x\n"));
+    const snap = backupNow(rootLedger(repo), repo, place)!;
+    const s = { ...state(), changed: snapshotChanges(repo, snap.commit).filter((c) => c.path !== "e/a.txt"), nested: snap.nested };
+    // The snapshot holds nothing of them, so only the disk tells.
+    expect(s.changed).toEqual([]);
+    const judge = (command: string, over: Partial<WorkState> = {}) => destructiveCommand(command, { root: repo, worktree: place, cwd: place, base: "main", state: { ...s, ...over }, tmp, ownTmp });
+    const lost: Record<string, string[]> = {
+      "rm -rf vendor/x": ["vendor/x"], "rm -rf vendor": ["vendor/x"], "rm -rf ./deep": ["deep/a/b"], "rm -rf vendor/x/.git": ["vendor/x"], "rm -rf dist cache": ["cache/y"], "find vendor -delete": ["vendor/x"],
+      "rsync -a --delete e/ vendor/": ["vendor/x"], "git clean -ffd": ["deep/a/b", "vendor/x"], "git clean -ffd vendor": ["vendor/x"], "git clean -d --force -f -e vendor": ["deep/a/b"], "git clean -ffdx": ["cache/y", "deep/a/b", "vendor/x"],
+    };
+    for (const [command, names] of Object.entries(lost)) {
+      const v = judge(command);
+      expect(v, command).toMatchObject({ class: "ask", what: expect.stringContaining("no snapshot keeps"), ownWork: false });
+      expect((v as { lost: string[] }).lost.sort(), command).toEqual(names);
+    }
+    // With other work beside it, both are named.
+    expect(judge("rm -rf vendor", { changed: [{ path: "vendor/new.ts", status: "A" }] })).toMatchObject({ class: "ask", what: expect.stringContaining("no snapshot keeps"), lost: ["vendor/new.ts (never committed)", "vendor/x"], ownWork: false });
+    // git clean leaves such a repository unless told twice, and git rm what it doesn't track.
+    for (const command of ["rm -rf dist", "rm -rf dist node_modules", "rm -rf plain", "rm -rf e", "git clean -fd", "git clean -fdx dist", "git clean -ffd e", "git rm -r vendor", `rm -rf ${bashPath(path.join(tmp, "clone"))} ${bashPath(path.join(tmp, "check"))} ${bashPath(path.join(ownTmp, "clone"))}`]) expect(judge(command), command).toBeUndefined();
+  });
   it("refuses a sandboxed worker what it can't see the loss of, as main refuses the program, and doesn't ask the owner", () => {
     const repo = tempRepo();
     const place = addWorktree(repo, "w8");
@@ -221,7 +253,7 @@ describe("destructive commands: permanent deletion", () => {
     // The worker's own temp folder, as the supervisor knows it: `$TMPDIR` paths are judged in it.
     const scope = { root: repo, worktree: place, cwd: place, base: "main", state: s, tmp: "/tmp", ownTmp: tempDir() };
     const judge = (command: string, unlisted: ((p: string) => boolean) | undefined = () => true) => destructiveCommand(command, { ...scope, unlisted });
-    for (const command of ['rm "$f"', "rm *.log", "rm ./*.log", "ls | xargs rm", "find . -name '*.orig' -delete", 'mv "$f" out/', 'cp "$f" work/', 'cp "$f" keys/', 'cp "$f" .', 'cp out/a.txt "$d"'])
+    for (const command of ['rm "$f"', "rm *.log", "rm ./*.log", "ls | xargs rm", "find . -name '*.orig' -delete", "find -name '*.orig' -delete", 'mv "$f" out/', 'cp "$f" work/', 'cp "$f" keys/', 'cp "$f" .', 'cp out/a.txt "$d"'])
       expect(judge(command), command).toMatchObject({ class: "never", problem: expect.stringMatching(/name them: `rm a\.log b\.log`|`\$[fd]` in `[^`]*` is known only when the line runs/) });
     // Moved first, so the check can't see what goes; programs it can't read; names known only when the line runs.
     for (const command of ["mv sub other && rm -rf other", "mv work/new.txt out/ && rm -rf out", "ln -s work l && rm -rf l/", "mv work/new.txt t; mv out/a.txt t", "mv work/new.txt out/ && echo x > out/new.txt",
@@ -282,6 +314,50 @@ describe("destructive commands: permanent deletion", () => {
     expect(worker("echo hi > src/a.ts", s)).toMatchObject({ class: "ask" });
     expect(worker("echo hi > src/fresh.ts", s)).toBeUndefined();
   });
+  it("find's start folders are read past its options and `--`, and are `.` when none is named", () => {
+    const s = state({ changed: [{ path: "src/new.ts", status: "A" }, { path: "docs/new.md", status: "A" }] });
+    const asks: Record<string, string[]> = {
+      "find -H src -delete": ["src/new.ts"], "find -L src -type f -delete": ["src/new.ts"], "find -- src -delete": ["src/new.ts"], "find -Px src -name '*.ts' -exec rm {} ;": ["src/new.ts"], "find -D tree src -delete": ["src/new.ts"], "find -f src -delete": ["src/new.ts"],
+      "find -f src docs -delete": ["src/new.ts", "docs/new.md"], "find -H src docs -delete": ["src/new.ts", "docs/new.md"], "cd src && find -type f -delete": ["src/new.ts"], "cd src && find -name '*.ts' -delete": ["src/new.ts"],
+    };
+    for (const [command, lost] of Object.entries(asks)) expect(worker(command, s), command).toMatchObject({ class: "ask", lost: lost.map((f) => `${f} (never committed)`) });
+    // No folder named is the one it runs in, as `find .` is: the whole place here.
+    for (const command of ["find -type f -delete", "find -H -type f -delete", "find ! -name x -delete", "find -delete", "find . -type f -delete"]) expect(worker(command, s), command).toMatchObject({ class: "never" });
+    for (const command of ["find src -name '*.ts'", "find -H src -type f", "find -type f", "find -- src", "find -H dist -delete", "find -- dist -type f -delete", "cd dist && find -type f -delete"]) expect(worker(command, s), command).toBeUndefined();
+  });
+  it("a word after `--` is a file, never an option that spares one", () => {
+    const repo = tempRepo();
+    const place = addWorktree(repo, "w6");
+    const files = ["--cached", "--staged", "-a", "-n", "a.txt"];
+    for (const f of files) writeFileSync(path.join(place, f), "x\n");
+    const s = state({ changed: files.map((p) => ({ path: p, status: "M" as const })) });
+    const judge = (command: string) => destructiveCommand(command, { root: repo, worktree: place, cwd: place, base: "main", state: s, tmp: "/nowhere", unlisted: () => true });
+    const asks: Record<string, string[]> = { "cp -- -n a.txt": ["a.txt"], "mv -- -n a.txt": ["a.txt"], "cp a.txt -- -n": ["-n"], "git rm -f a.txt -- --cached": ["a.txt", "--cached"], "git rm -f -- a.txt --cached": ["a.txt", "--cached"], "git restore -- --staged": ["--staged"], "git restore -- a.txt --staged": ["--staged", "a.txt"] };
+    for (const [command, lost] of Object.entries(asks)) expect(judge(command), command).toMatchObject({ class: "ask", lost: lost.map((f) => `${f} (uncommitted changes)`) });
+    for (const command of ["tee -- -a", "tee a.txt -- -a", "patch -- --dry-run"]) expect(judge(command), command).toMatchObject({ class: "never" });
+    // Before it, or where a `--` is another option's value, the option counts.
+    for (const command of ["cp -n b.txt a.txt", "cp -n -- b.txt a.txt", "mv --no-clobber -- b.txt a.txt", "tee -a a.txt", "tee -a -- -n", "git rm --cached a.txt", "git rm --cached -- a.txt", "git restore --staged -- a.txt", "patch --dry-run -i p", "cp -- b.txt new.txt"]) expect(judge(command), command).toBeUndefined();
+    expect(judge("git commit -m -- --amend")).toMatchObject({ class: "ask", kind: "history" });
+    expect(judge("git restore --staged -W -- a.txt")).toMatchObject({ class: "ask" });
+  });
+  // GNU coreutils: `-t DIR` copies every operand into DIR, `-T` takes the last operand as the file or folder itself. macOS has neither.
+  it("GNU cp and mv: `-t <folder>` over work is sent back to be written folder last, and `-T` is judged by what the folder holds", () => {
+    const repo = tempRepo();
+    const place = addWorktree(repo, "w5");
+    for (const f of ["a.txt", "clean/c.txt", "d/a.txt", "d/e.txt", "e/e.txt", "e/new.txt", "keys/.env"]) (mkdirSync(path.dirname(path.join(place, f)), { recursive: true }), writeFileSync(path.join(place, f), "x\n"));
+    const s = state({ changed: [{ path: "d/a.txt", status: "M" }, { path: "d/e.txt", status: "A" }] });
+    // As the hook and restricted mode ask it, for a program the owner listed, and for one they didn't.
+    const modes = [undefined, () => false, () => true];
+    const judge = (command: string, unlisted?: () => boolean) => destructiveCommand(command, { root: repo, worktree: place, cwd: place, base: "main", state: s, tmp: "/nowhere", ...(unlisted ? { unlisted } : {}) });
+    for (const command of ["cp -t d a.txt", "cp -td a.txt", "cp -vt d a.txt", "cp a.txt -t d", "cp --target-directory=d a.txt", "cp --target-directory d a.txt", "cp --target-dir=d a.txt", "cp -t d -- a.txt", "mv -t d a.txt", "mv --target-directory=d a.txt", "cp -t keys a.txt", "ls | xargs cp -t clean", "cp --target-directory=clean d/a.txt", "cp --target-directory=.. a.txt"])
+      for (const mode of modes) expect(judge(command, mode), command).toMatchObject({ class: "never", problem: expect.stringContaining("with the folder last, not with -t") });
+    const lost: Record<string, string> = { "cp a.txt d/": "d/a.txt (uncommitted changes)", "mv a.txt d": "d/a.txt (uncommitted changes)", "cp -T a.txt d/a.txt": "d/a.txt (uncommitted changes)", "cp -rT e d": "d/e.txt (never committed)", "cp -r -T e d": "d/e.txt (never committed)", "cp -r --no-target-dir e d": "d/e.txt (never committed)", "mv --no-target-directory e d": "d/e.txt (never committed)" };
+    for (const [command, file] of Object.entries(lost)) for (const mode of modes) expect(judge(command, mode), command).toMatchObject({ class: "ask", lost: [file] });
+    for (const mode of modes) for (const command of ["cp a.txt clean/", "cp -r e d", "cp -r e clean", "cp -rT e clean", "cp -rT e fresh", "cp -T a.txt clean/c.txt", "cp -n -t d a.txt", "mv -T a.txt b.txt"]) expect(judge(command, mode), command).toBeUndefined();
+    for (const mode of modes) expect(judge('cp --target-directory=clean "$f"', mode)?.class).toBe(mode?.() ? "never" : "ask");
+    // Nothing at stake in any word: a sandboxed worker alone is told to write it folder last, as before.
+    for (const command of ["cp -t clean a.txt", "cp --target-directory=clean a.txt e/e.txt", "mv -t clean a.txt"]) for (const mode of modes) expect(judge(command, mode)?.class, command).toBe(mode?.() ? "never" : undefined);
+  });
   it("reads through sh -c and git -C", () => {
     const s = state({ changed: [{ path: "a.txt", status: "A" }] });
     expect(worker("sh -c 'rm a.txt'", s)).toMatchObject({ class: "ask" });
@@ -301,6 +377,24 @@ describe("destructive commands: discarding uncommitted work", () => {
     expect(worker("git stash drop", state({ hasStash: () => true }))).toMatchObject({ class: "ask" });
     // #164 review: git's own options that take a value do not hide the subcommand.
     for (const c of ["git --attr-source HEAD reset --hard", "git --config-env a.b=C reset --hard", "git --shallow-file x checkout -- .", "git --no-pager --namespace n restore a.ts"]) expect(worker(c, dirty), c).toMatchObject({ class: "ask" });
+  });
+  it("asks before a line drops the work it just stashed, and not before a stash alone or one it puts back", () => {
+    const s = state({ changed: [{ path: "a.ts", status: "M" }, { path: "n.ts", status: "A" }] });
+    const lost = ["a.ts (uncommitted changes)", "n.ts (never committed)"];
+    for (const command of ["git stash -u && git stash drop", "git stash push -u -m wip; git stash clear", "git stash; git stash drop", "git stash save wip && git stash drop -q", "sh -c 'git stash -u; git stash drop'", "for i in 1 2; do git stash drop; git stash -u; done"])
+      for (const unlisted of [undefined, () => true]) expect(destructiveCommand(command, { root, worktree: wt, cwd: wt, base: "main", state: s, tmp: "/tmp", ...(unlisted ? { unlisted } : {}) }), command).toMatchObject({ class: "ask", kind: "discard", lost, ownWork: true });
+    for (const command of ["git stash -u", "git stash push -m wip", "git stash -u && npm test; git stash pop", "git stash list; git stash drop", "git stash pop; git stash drop"]) expect(worker(command, s), command).toBeUndefined();
+    expect(worker("git stash -u && git stash drop")).toBeUndefined();
+    // The owner's older stash is still named: with nothing to stash, the drop takes that one.
+    expect(worker("git stash -u && git stash drop", { ...s, hasStash: () => true })).toMatchObject({ class: "ask", lost: [...lost, "stash entries"], ownWork: false });
+  });
+  it("a stash of ignored files too (-a) takes the keys, which no snapshot keeps", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w1");
+    writeFileSync(path.join(wt, ".env"), "K=1\n");
+    const judge = (command: string) => destructiveCommand(command, { root: repo, worktree: wt, cwd: wt, base: "main", tmp: "/nowhere", state: state() });
+    for (const command of ["git stash -a && git stash drop", "git stash push -qa; git stash clear", "git stash --all && git stash drop"]) expect(judge(command), command).toMatchObject({ class: "ask", lost: [".env"], ownWork: false });
+    for (const command of ["git stash -a", "git stash -u && git stash drop"]) expect(judge(command), command).toBeUndefined();
   });
 });
 

@@ -12,6 +12,7 @@ import { commandName } from "../shell/command-name.js";
 import { globUnescape, mayExpand, mayStartWith, textSource } from "../shell/glob.js";
 import { expandWord, namesText, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { INSTRUCTIONS, namedCauses } from "../shell/advice.js";
+import { readings } from "../shell/options.js";
 import { freshChild, holdsNoWork, inSessionTmp, lineTargets, sourceOf, writeTarget } from "../shell/write-target.js";
 import { cleanArgs, gitSubcommand, parseGitArgs } from "./git-args.js";
 import { checkedDecision, tryReal } from "./real-path.js";
@@ -220,6 +221,11 @@ const place = (p) => tryReal(p);
 /** The arguments that are no options: after a `--`, every one. */
 const positional = (args) => args.filter((a, i) => !a.startsWith("-") || (args.indexOf("--") > -1 && i > args.indexOf("--")));
 /**
+ * The arguments up to a `--`, for an option that spares files: a word after it is a file. One that
+ * loses them is looked for in every word, since a `--` may be another option's value (`git commit -m -- --amend`).
+ */
+const optionsOf = (args) => args.slice(0, args.indexOf("--") + 1 || undefined);
+/**
  * Where `word` (from `dir`) really leads, links followed as the OS walks them, so a link into the
  * project is judged as the project; undefined when it cannot be told before it runs, LOOP when it
  * goes through a symlink loop.
@@ -269,12 +275,14 @@ function mergeArchive(vs) {
 /** A file of settings and keys: usually ignored, so neither git nor a snapshot holds it. */
 const SECRETS = /^\.env(\..+)?$/i;
 const TEMPLATE = /\.(example|sample|template|dist)$/i;
-/** The `.env` files at or under `file`, links not followed; node_modules and .git are not searched, and a tracked template (`.env.example`) is not one. */
-function secretsAt(file, scope) {
+/** The `.env` files at or under `file`, links not followed; node_modules and .git are not searched, and a tracked template (`.env.example`) is not one. Each git repository met on the way, but no linked worktree or submodule (a `.git` file), goes into `repos`. */
+function secretsAt(file, scope, repos = []) {
     const boundary = place(scope.worktree ?? scope.root) ?? "";
     const out = [];
     const visit = (at) => {
         const name = path.basename(at);
+        if (name === ".git" && existsSync(path.join(at, "HEAD")))
+            repos.push(nameIn(boundary, path.dirname(at)));
         if (name === "node_modules" || name === ".git")
             return;
         try {
@@ -339,6 +347,7 @@ function closedVerdict(file, scope, shown) {
     return rel ? refuse(`Orchid can't list the folder ${commandPreview(rel, 80)}, so it can't tell what \`${commandPreview(shown, 80)}\` would lose there, or save it first. Nothing was asked and nothing ran. Make the folder readable in a command of its own, \`chmod u+rx ${/^[\w./-]+$/.test(rel) ? rel : "<that folder>"}\`; then run this again.`) : undefined;
 }
 const secretsAsk = (how, secrets) => ({ class: "ask", kind: "delete", what: `${how}: ${secrets.map(quotedName).join(", ")} may hold keys, and no snapshot keeps an ignored file`, lost: secrets, ownWork: false });
+const reposAsk = (how, repos) => (repos.length ? [{ class: "ask", kind: "delete", what: `${how}: it holds a git repository of its own, which no snapshot keeps, so it can't be put back`, lost: repos, ownWork: false }] : []);
 /**
  * A worker can write the names out, so a delete Orchid can't place is refused with that advice; the owner isn't asked.
  * Given the word Orchid can't place, the advice names every unknown part of the line, each with a fixed
@@ -364,6 +373,22 @@ const BLIND = new Set(["busybox", "dd", "install", "patch", "shred", "truncate",
 /** Whether a command takes files away from where they are. */
 const deletes = (name, args) => ["rm", "rmdir", "unlink"].includes(name) || (name === "find" && findDeletes(args)) || (name === "rsync" && args.some((a) => a.startsWith("--delete"))) || (name === "git" && ["clean", "rm"].includes(gitSubcommand(args[parseGitArgs(args).end]) ?? ""));
 const findDeletes = (args) => args.includes("-delete") || args.some((a, i) => (a === "-exec" || a === "-execdir" || a === "-ok") && ["rm", "unlink", "shred"].includes(commandName(args[i + 1] ?? "")));
+/** The folders find starts from: the words after its own options (`-f <folder>` names one more) up to its expression, or `.`. */
+function findRoots(args) {
+    const roots = [];
+    let i = 0;
+    for (; i < args.length; i++) {
+        if (args[i] === "-f")
+            roots.push(args[++i] ?? ".");
+        else if (args[i] === "-D" || args[i] === "-S")
+            i++;
+        else if (!/^-([HLPEXdsx-]+|O\d*|j\d+)$/.test(args[i]))
+            break;
+    }
+    while (i < args.length && !/^(-|[(!]$)/.test(args[i]))
+        roots.push(args[i++]);
+    return roots.length ? roots : ["."];
+}
 /** Whether a line does nothing but delete: a check needs none of it to finish (#709). */
 export function onlyDeletes(command, cwd) {
     let some = false;
@@ -413,7 +438,10 @@ function deleteVerdict(file, word, scope, how) {
     const shut = closedVerdict(file, scope, `${how} ${word}`);
     if (shut)
         return shut;
-    const secrets = secretsAt(file, scope);
+    const repos = [];
+    const secrets = secretsAt(file, scope, repos);
+    // git rm leaves what git doesn't track.
+    const inner = how === "git rm" ? [] : reposAsk(`${how} ${quotedName(rel)}`, repos);
     // `.env` may itself be a link to a file of another name.
     if (!secrets.length && SECRETS.test(path.basename(word)) && !TEMPLATE.test(word) && existsSync(file))
         secrets.push(rel);
@@ -421,13 +449,13 @@ function deleteVerdict(file, word, scope, how) {
     if (lost.length) {
         const untracked = lost.filter((c) => c.status === "A").map((c) => c.path);
         const modified = lost.filter((c) => c.status === "M").map((c) => c.path);
-        return {
-            class: "ask",
-            kind: "delete",
-            what: `${how} ${quotedName(rel)}: ${[untracked.length && `${untracked.length} file(s) never committed`, modified.length && `${modified.length} file(s) with uncommitted changes`].filter(Boolean).join(" and ")}`,
-            lost: lost.map(lossOf).concat(secrets),
-            ownWork: Boolean(scope.worktree) && !secrets.length,
-        };
+        return mergeAsks([{
+                class: "ask",
+                kind: "delete",
+                what: `${how} ${quotedName(rel)}: ${[untracked.length && `${untracked.length} file(s) never committed`, modified.length && `${modified.length} file(s) with uncommitted changes`].filter(Boolean).join(" and ")}`,
+                lost: lost.map(lossOf).concat(secrets),
+                ownWork: Boolean(scope.worktree) && !secrets.length,
+            }, ...inner]);
     }
     // Committed files in a worktree come back from git; in the main checkout they go through the archive.
     if (!scope.worktree) {
@@ -435,7 +463,7 @@ function deleteVerdict(file, word, scope, how) {
         if (tracked.length)
             return { class: "archive", paths: tracked };
     }
-    return secrets.length ? secretsAsk(`${how} ${quotedName(rel)}`, secrets) : undefined;
+    return mergeAsks([...(secrets.length ? [secretsAsk(`${how} ${quotedName(rel)}`, secrets)] : []), ...inner]);
 }
 /** The programs commandVerdicts reads the options of to tell what they delete. */
 const DELETERS = new Set(["rm", "rmdir", "unlink", "shred", "truncate", "find", "rsync", "mv", "cp"]);
@@ -484,7 +512,7 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
         if (v)
             out.push(v);
     };
-    if (unlisted && ((BLIND.has(name) && !args.includes("--dry-run") && !(name === "unzip" && args[0] === "-l")) || (name === "ln" && args.some((a) => /^-[a-zA-Z]*f|^--force/.test(a) || resolvePath(dir, a, sourceOf(a)) === undefined))))
+    if (unlisted && ((BLIND.has(name) && !optionsOf(args).includes("--dry-run") && !(name === "unzip" && args[0] === "-l")) || (name === "ln" && args.some((a) => /^-[a-zA-Z]*f|^--force/.test(a) || resolvePath(dir, a, sourceOf(a)) === undefined))))
         return [refuse(`\`${name}\` may write over or delete files Orchid can't see. Use cp, mv, rm or the Edit tool, and name each file.`)];
     if (name === "tee" || (name === "sed" && args.some((a) => /^-[a-zA-Z]*i|^--in-place/.test(a))))
         for (const w of positional(args)) {
@@ -492,7 +520,7 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
             const secrets = file && file !== LOOP && isFolder(file) === false ? secretsAt(file, scope) : [];
             if (secrets.length)
                 out.push(secretsAsk(`${name} ${quotedName(w)}`, secrets));
-            else if (unlisted && name === "tee" && !args.includes("-a") && !/^\/dev\//.test(w) && !free(w) && (file === undefined || (file !== LOOP && existsSync(file) && within(place(scope.worktree ?? scope.root) ?? "", file))))
+            else if (unlisted && name === "tee" && !optionsOf(args).includes("-a") && !/^\/dev\//.test(w) && !free(w) && (file === undefined || (file !== LOOP && existsSync(file) && within(place(scope.worktree ?? scope.root) ?? "", file))))
                 out.push(file === undefined ? nameThem(`tee ${w}`, w, true) : teeOver(`tee ${w}`));
             else if (scope.unlisted && file === undefined && /\.env/.test(w))
                 out.push(nameThem(`${name} ${w}`, w));
@@ -504,7 +532,7 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
         for (const w of positional(args).filter((_, i, a) => a[i - 1] !== "-s"))
             del(w);
     else if (name === "find" && findDeletes(args)) {
-        for (const w of args.slice(0, Math.max(1, args.findIndex((a) => a.startsWith("-")))).filter((a) => !a.startsWith("-"))) {
+        for (const w of findRoots(args)) {
             // `find . -name '*.orig' -delete` takes files of that name, not the folder.
             if (unlisted && (args.includes("-name") || args.includes("-iname")) && local(w) && resolvePath(dir, w, sourceOf(w)) === place(scope.worktree ?? scope.root))
                 out.push(nameThem(words.join(" ")));
@@ -517,7 +545,14 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
         if (p.length)
             del(p.at(-1), args.some((a) => a.startsWith("--delete")) ? "rsync --delete into" : "rsync into");
     }
-    else if ((name === "mv" || name === "cp") && !args.includes("-n") && !args.includes("--no-clobber")) {
+    else if ((name === "mv" || name === "cp") && !optionsOf(args).some((a) => a === "-n" || a === "--no-clobber")) {
+        // As GNU lets them be written: `-rT`, `-td`, `--target-dir=d`.
+        const given = (...names) => readings(name, args).flatMap((r) => r.options.filter((o) => o.could.some((c) => names.includes(c))));
+        // Which names land in a folder that isn't last is not worked out: where a word on the line has work to lose, it is sent back.
+        const folders = given("-t", "--target-directory").map((o) => o.value ?? "");
+        const atStake = (w) => !["archive", undefined].includes(deleteVerdict(resolvePath(dir, w, sourceOf(w)), w, scope, name)?.class);
+        if (unlisted ? args.some((a) => /^-[a-zA-Z]*t|^--t/.test(a)) : folders.length && [...positional(args), ...folders].some(atStake))
+            return [refuse(`Write \`${name}\` with the folder last, not with -t, so Orchid can tell what it writes over.`)];
         const p = positional(args);
         const target = p.at(-1);
         if (p.length >= 2 && target) {
@@ -526,9 +561,6 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
             const tmp = place(scope.tmp ?? os.tmpdir());
             // Overwriting a file that holds uncommitted work loses it; a folder target only receives.
             const holdsWork = (f) => changedIn(scope.state, (c) => c.status !== "D" && boundary !== undefined && place(path.join(boundary, c.path)) === f, f).length > 0;
-            // Which names land there is unknown: any file there may be written over.
-            if (unlisted && args.some((a) => /^-[a-zA-Z]*t|^--target-directory/.test(a)))
-                return [refuse(`Write \`${name}\` with the folder last, not with -t, so Orchid can tell what it writes over.`)];
             const copied = p.slice(0, -1);
             const over = file === undefined && free(target, copied) ? undefined : deleteVerdict(file, target, scope, "cp over");
             // A source in the session's own temp folder is a backup being restored (#634): judged by what the target holds, as any copy.
@@ -545,7 +577,7 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
         const top = place(scope.worktree ?? scope.root);
         if (folder && top && isFolder(folder))
             for (const w of p.slice(0, -1)) {
-                const into = args.includes("-T") || args.includes("--no-target-directory") ? folder : resolvePath(folder, path.basename(w), undefined);
+                const into = given("-T", "--no-target-directory").length ? folder : resolvePath(folder, path.basename(w), undefined);
                 const from = resolvePath(dir, w, sourceOf(w));
                 if (!into || into === LOOP)
                     continue;
@@ -556,7 +588,7 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
                     continue;
                 const secrets = from && !isFolder(from) && isFolder(into) ? [] : secretsAt(into, scope);
                 const work = changedIn(scope.state, (c) => {
-                    const at = scope.unlisted && place(path.join(top, c.path));
+                    const at = place(path.join(top, c.path));
                     return !!at && c.status !== "D" && (at === into || (from !== undefined && from !== LOOP && within(into, at) && existsSync(path.join(from, path.relative(into, at)))));
                 });
                 if (secrets.length)
@@ -589,7 +621,9 @@ function gitVerdicts(all, dir0, scope, sourceOf) {
     }
     const sub = gitSubcommand(all[head.end]);
     const args = all.slice(head.end + 1);
-    const has = (...flags) => args.some((a) => flags.includes(a) || flags.some((f) => f.startsWith("--") && a.startsWith(`${f}=`)));
+    const given = (words, flags) => words.some((a) => flags.includes(a) || flags.some((f) => f.startsWith("--") && a.startsWith(`${f}=`)));
+    const has = (...flags) => given(args, flags);
+    const spares = (...flags) => given(optionsOf(args), flags);
     const short = (letters) => args.some((a) => /^-[a-zA-Z]+$/.test(a) && letters.test(a.slice(1)));
     const st = scope.state;
     const own = Boolean(scope.worktree) && st.branch !== undefined && st.branch !== scope.base && !st.headPushed();
@@ -620,14 +654,14 @@ function gitVerdicts(all, dir0, scope, sourceOf) {
     };
     switch (sub) {
         case "rm":
-            if (has("--cached"))
+            if (spares("--cached"))
                 return [];
             return positional(args).flatMap((w) => {
                 const v = deleteVerdict(resolvePath(dir, w, sourceOf(w)), w, scope, "git rm");
                 return v ? [v] : [];
             });
         case "clean": {
-            const { deletes, paths: named, patterns, ignored } = cleanArgs(args);
+            const { deletes, paths: named, patterns, ignored, twice } = cleanArgs(args);
             if (!deletes)
                 return [];
             const elsewhere = head.options.find((o) => o.name === "--work-tree" || o.name === "--git-dir");
@@ -659,7 +693,13 @@ function gitVerdicts(all, dir0, scope, sourceOf) {
             const reignores = scope.reignores || head.options.some((o) => o.name === "-c" && /^core\./i.test(o.value ?? ""));
             if (reignores && (lost.length < inReach.length || secrets.length < keys().length))
                 return [refuse(`\`${commandPreview(`git clean ${args.join(" ")}`, 80)}\` runs on a line that may change which files git ignores or tracks, so Orchid can't tell what it deletes. Run it as its own command.`)];
-            return [...(secrets.length ? [secretsAsk("git clean", secrets)] : []), ...discard("git clean: deletes files that were never committed", lost.map(lossOf))];
+            // Told twice, it deletes the repositories inside too; without -x, none that git ignores (the snapshot lists the others).
+            const repos = [];
+            if (twice)
+                for (const p of at)
+                    secretsAt(p, scope, repos);
+            const inner = repos.filter((r) => r && takes(r) && goes(r) && (ignored || whole || (st.nested?.includes(r) ?? true)));
+            return [...(secrets.length ? [secretsAsk("git clean", secrets)] : []), ...reposAsk("git clean", inner), ...discard("git clean: deletes files that were never committed", lost.map(lossOf))];
         }
         case "reset": {
             const target = positional(args)[0];
@@ -675,7 +715,7 @@ function gitVerdicts(all, dir0, scope, sourceOf) {
         }
         case "checkout":
         case "restore": {
-            if (sub === "restore" && has("--staged", "-S") && !has("--worktree", "-W"))
+            if (sub === "restore" && spares("--staged", "-S") && !has("--worktree", "-W"))
                 return [];
             const dash = args.indexOf("--");
             // Without `--`, a checkout's word that is a file here is one: git refuses a line that could mean a branch of that name too.
@@ -690,7 +730,9 @@ function gitVerdicts(all, dir0, scope, sourceOf) {
         case "switch":
             return has("-f", "--force", "--discard-changes") ? discard("git switch --discard-changes: throws away uncommitted changes", changedLost()) : [];
         case "stash":
-            return ["drop", "clear"].includes(args[0] ?? "") && st.hasStash() ? [history(`git stash ${args[0]}: deletes saved stash entries`, [`stash entries${st.stashTip?.() ? ` (the latest is ${st.stashTip().slice(0, 10)})` : ""}`], false)] : [];
+            if (!["drop", "clear"].includes(args[0] ?? ""))
+                return [];
+            return [...(scope.stashed ?? []), ...(st.hasStash() ? [history(`git stash ${args[0]}: deletes saved stash entries`, [`stash entries${st.stashTip?.() ? ` (the latest is ${st.stashTip().slice(0, 10)})` : ""}`], false)] : [])];
         case "worktree":
             if (args[0] === "prune")
                 return [history("git worktree prune: forgets worktrees whose folders are gone", ["worktree records"], false)];
@@ -708,7 +750,7 @@ function gitVerdicts(all, dir0, scope, sourceOf) {
         case "commit":
             return has("--amend") ? [history("git commit --amend: rewrites the last commit", st.commits("HEAD~1..HEAD"))] : [];
         case "rebase":
-            return has("--abort", "--continue", "--skip", "--quit", "--show-current-patch", "--edit-todo") ? [] : [history(`git rebase ${args.join(" ")}: rewrites commits`, st.commits(`${positional(args)[0] ?? "@{upstream}"}..HEAD`))];
+            return spares("--abort", "--continue", "--skip", "--quit", "--show-current-patch", "--edit-todo") ? [] : [history(`git rebase ${args.join(" ")}: rewrites commits`, st.commits(`${positional(args)[0] ?? "@{upstream}"}..HEAD`))];
         case "filter-repo":
         case "filter-branch":
             return [history(`git ${sub}: rewrites the whole history`, ["every commit"], false)];
@@ -791,6 +833,17 @@ function shiftsClean(words, state, dynamic, free) {
         (sub === "restore" && !rest.some((a) => /^-(?:-s|[a-zA-Z]*[sS])/.test(a)));
     return !back || state.changed.some((c) => c.path === "*" || path.basename(c.path) === ".gitignore");
 }
+/** What a `git stash` that saves work takes, for a drop later on its line: any changed file, and with -a the ignored keys. Undefined for any other command. */
+function stashTakes(words, scope) {
+    const args = commandName(words[0] ?? "") === "git" ? words.slice(1) : [];
+    const at = parseGitArgs(args).end;
+    const rest = args.slice(at + 1);
+    if (gitSubcommand(args[at]) !== "stash" || !/^(?:-.*|push|save|)$/s.test(rest[0] ?? ""))
+        return undefined;
+    const lost = changedIn(scope.state, () => true).map(lossOf);
+    const keys = rest.some((a) => /^-[a-zA-Z]*a|^--a/.test(a)) ? secretsAt(place(scope.worktree ?? scope.root) ?? "", scope) : [];
+    return [...(lost.length ? [{ class: "ask", kind: "discard", what: "deletes the stash this line makes", lost, ownWork: Boolean(scope.worktree) }] : []), ...(keys.length ? [secretsAsk("git stash -a", keys)] : [])];
+}
 function destructiveDecision(command, scope) {
     const start = scope.cwd ?? scope.worktree ?? scope.root;
     const found = [];
@@ -801,7 +854,13 @@ function destructiveDecision(command, scope) {
     let now = { ...scope, targets, opens: /chmod|chown|chgrp|setfacl/i.test(command) };
     const shifts = () => (now = { ...now, reignores: true });
     const ignores = (r) => void (r.op.includes(">") && (IGNORE_FILE.test(r.target.text) || (/[$`]/.test(r.target.text) && !holdsNoWork(r.target, targets))) && shifts());
-    const look = (words, dynamic, sources) => void (shiftsClean(words, scope.state, dynamic, (i) => holdsNoWork({ text: words[i], source: sources[i] }, targets)) && shifts());
+    const look = (words, dynamic, sources) => {
+        if (shiftsClean(words, scope.state, dynamic, (i) => holdsNoWork({ text: words[i], source: sources[i] }, targets)))
+            shifts();
+        const stashed = stashTakes(words, scope);
+        if (stashed)
+            now = { ...now, stashed };
+    };
     if (anyOrder(command))
         walkCommands(command, start, (words, _at, _depth, dynamic, _patterns, sources) => look(words, dynamic, sources), () => undefined, 0, (r) => ignores(r), undefined, { targets });
     walkCommands(command, start, (words, at, _depth, dynamic, _patterns, sources) => {
