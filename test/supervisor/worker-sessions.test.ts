@@ -1,7 +1,8 @@
 import { mkdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { enterIdle } from "../../src/actors/index.js";
 import { worktreesRoot } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { saveLoaded } from "../../src/skills/skills.js";
@@ -19,11 +20,11 @@ import { noteUnread, reviewHold } from "../../src/streams/task-review.js";
 const isWorker = (s: FakeSession) => s.options.env.ORCHID_ROLE === "worker";
 const settle = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 
-async function setup(workerScript: (message: string, s: FakeSession) => void | Promise<void> = () => {}, config: OrchidConfig = DEFAULT_CONFIG) {
+async function setup(workerScript: (message: string, s: FakeSession) => void | Promise<void> = () => {}, config: OrchidConfig = DEFAULT_CONFIG, idleCheckMs = 60_000) {
   const repo = tempRepo();
   const project = testProject(repo);
   const runner = new FakeSessionRunner((m, s) => (isWorker(s) ? workerScript(m, s) : undefined));
-  const supervisor = testSupervisor({ project, config, runner, idleCheckMs: 60_000, pluginDir: path.resolve("plugin"), approvalWaitMs: 50, approvalPollMs: 10 });
+  const supervisor = testSupervisor({ project, config, runner, idleCheckMs, pluginDir: path.resolve("plugin"), approvalWaitMs: 50, approvalPollMs: 10 });
   const place = path.join(worktreesRoot(repo), "s1");
   mkdirSync(place, { recursive: true });
   project.ledger.registerAgent({ id: "w1", role: "worker", worktree_path: place, status: "queued" });
@@ -143,6 +144,62 @@ describe("workers in sessions of their own, under the supervisor (#106)", () => 
     ends[1]!();
     await settle();
     expect(reviewHold(t.ledger, "web")).toBeUndefined();
+  });
+
+  for (const idle of [false, true]) {
+    it(`a worker that crashes between task done and its report keeps the merge back until the orchestrator has read that${idle ? ", in Idle too, where the hold names the ways out" : ""} (#710)`, async () => {
+      let crash!: () => void;
+      const t = await setup((_m, s) => new Promise<void>(() => (crash = () => s.crash("API error"))), DEFAULT_CONFIG, 300);
+      t.ledger.addStream({ id: "web", display_name: "web", lane: "feature" });
+      t.ledger.addTask({ id: "T1", title: "Page", status: "done", stream_id: "web" });
+      t.ledger.registerAgent({ id: "w2", role: "worker", task_id: "T1", stream_id: "web", worktree_path: t.place });
+      await t.supervisor.startWorker({ agent: "w2", type: "orchid:implementer", prompt: "Do it." });
+      noteUnread(t.ledger, "T1", t.workers()[0]!.options.sessionId);
+      if (idle) enterIdle(t.ledger, "owner");
+      // The owner's turn on something else is under way as it crashes: that turn reads no failure.
+      const [others, reads]: (() => void)[][] = [[], []];
+      t.runner.script = (m) => {
+        const wait = m.includes("worker w2 failed") ? reads! : m.includes("How is it going?") ? others! : undefined;
+        return wait && new Promise<void>((r) => wait.push(r));
+      };
+      const heard = (text: string) => vi.waitFor(() => expect(t.orchestrator.received.join("\n")).toContain(text), { timeout: 8_000 });
+      const turn = t.supervisor.sendFromHuman("How is it going?", true).done;
+      await heard("How is it going?");
+      crash();
+      await vi.waitFor(() => expect(t.ledger.getAgent("w2")!.status).toBe("failed"));
+      others!.forEach((r) => r());
+      await turn;
+      const why = reviewHold(t.ledger, "web")?.why;
+      expect(why).toContain("the orchestrator has not read the result of T1 yet");
+      if (idle) expect(why).toMatch(/`orchid idle off`.*`orchid task review T1 --verdict clean`$/);
+      await heard("worker w2 failed on T1");
+      expect(reviewHold(t.ledger, "web")).toBeDefined();
+      reads!.forEach((r) => r());
+      await vi.waitFor(() => expect(reviewHold(t.ledger, "web")).toBeUndefined());
+    });
+  }
+
+  it("a worker that hangs after its task is done keeps the merge back no longer than stallMinutes (#710)", async () => {
+    const t = await setup(() => new Promise(() => {}));
+    t.ledger.addStream({ id: "web", display_name: "web", lane: "feature" });
+    t.ledger.addTask({ id: "T1", title: "Page", status: "done", stream_id: "web" });
+    t.ledger.registerAgent({ id: "w2", role: "worker", task_id: "T1", stream_id: "web", worktree_path: t.place });
+    await t.supervisor.startWorker({ agent: "w2", type: "orchid:implementer", prompt: "Do it." });
+    noteUnread(t.ledger, "T1", t.workers()[0]!.options.sessionId);
+    t.ledger.updateAgent("w2", { status: "done" });
+    const start = Date.now();
+    const after = async (minutes: number) => {
+      vi.useFakeTimers({ toFake: ["Date"], now: start + minutes * 60_000 });
+      await t.supervisor.sendFromHuman("How is it going?", true).done;
+      return reviewHold(t.ledger, "web")?.why;
+    };
+    try {
+      expect(await after(DEFAULT_CONFIG.stallMinutes - 1)).toContain("has not read the result of T1");
+      expect(await after(DEFAULT_CONFIG.stallMinutes + 1)).toBeUndefined();
+      expect(await after(72 * 60)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("stops worker sessions when Orchid stops, and pauses their agents when the owner pauses", async () => {

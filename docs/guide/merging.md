@@ -294,27 +294,34 @@ base branch found as above).
 ### A task review comes before the question
 
 A reviewer the orchestrator starts on a finished task (`orchid:reviewer`) may still find something to
-fix. So nothing offers the merge while that review is open (#710): no
-✅ post or terminal notice, no entry in "Waiting on you", and `orchid next`, `orchid status`,
-`orchid stream list`, the board and the forum tag say what it waits for instead. One rule decides it for all of them
-(src/streams/task-review.ts). The merge waits while:
+fix. So nothing offers the merge until every reviewer of the stream's finished tasks has given its verdict
+and each reviewed task has passed (#710): no ✅ post or terminal notice, no entry in "Waiting on you", and `orchid next`, `orchid status`,
+`orchid stream list`, the board and the forum tag say what it waits for instead. The merge waits while:
 
-- the orchestrator is still reading the finished worker's result, since that is when it starts a review;
-- a reviewer's session is open, whatever it has recorded so far: one reviewer may cover several tasks.
-  One that has given every verdict it owes and then shows no sign of life for `stallMinutes` (20 by
-  default) no longer counts; with `stallMinutes` 0, end it with `orchid agent update <id> --status done`;
-- the last review asked for changes, or was made before the task was last called done;
-- a reviewer ended, stalled or was paused without a verdict on a task it was to review. `orchid next`
-  tells the orchestrator to start a fresh one;
-- the last clean review was of a later commit than the one the task was called done at, and only the
-  latter would land. A new review would be of the later commit again, so `orchid next` says to send the
-  task back to ready and have it called done again there.
+- a reviewer is at work and has not given its own verdict. One registered with `--task` covers that task;
+  one registered with `--stream` owes a verdict on each finished task of the stream;
+- a reviewer asked for changes;
+- a reviewer ended, stalled or was paused without a verdict, or is registered and was never started;
+- the task was reviewed before its last round of work, or at another commit than the one that would land;
+- the orchestrator has not read the finished worker's result, since that is when it starts a review. If that worker
+  crashed or hangs, this ends `stallMinutes` (20 by default) after its last sign of life.
 
-A clean review of the commit brings the question, once the reviewer has ended. In Idle, where Orchid
-starts no reviewer, the hold says what you can do: lift Idle, or record the review yourself with
-`orchid task review <task> --verdict clean`. A stream finished before Orchid kept each task's commit
-(v0.7.0 or earlier) is offered on a clean review of any commit of it. Work the orchestrator starts no review for
-(documentation, say) is offered as soon as it has read the result. A ✅ you gave before a review started waits for
-that review and still counts if the commit stays the same. `orchid stream merge <stream>` names the
-review it waits for; with `--commit <sha>` it merges without waiting, which is yours to decide. The
+A clean verdict ends the wait when its reviewer started after all of that: after the last round of work,
+the request for changes and the reviewer that gave no verdict. `orchid next` tells the orchestrator to start
+that review. If the last clean review was of a commit made after the task was called done, `orchid next` has the
+task called done again first, since only the commit it was called done at would land.
+
+A reviewer that has started nothing new for `stallMinutes` (20 minutes if you set it to 0) may be stuck. The hold then
+says how to end it: `orchid agent update <id> --status abandoned`. (`--status done` only changes what its row says, and
+leaves its session open.) After that a fresh reviewer takes its place.
+
+In Idle Orchid starts no reviewer, so the hold says what you can do: lift Idle, or record the review
+yourself with `orchid task review <task> --verdict clean` (where the task has to be called done again, only
+lifting Idle helps). While Orchid is stopped, paused or at a limit, a review goes
+on when Orchid does.
+
+Work nobody reviews (documentation, say) is offered as soon as the orchestrator has read the result. A ✅ you gave
+before a review started waits for that review and still counts if the commit stays the same.
+`orchid stream merge <stream>` names the review it waits for; with `--commit <sha>` it merges without
+waiting, which is yours to decide. The
 [blind review](honesty.md#blind-review-of-landed-streams) comes after landing, so it never holds this.

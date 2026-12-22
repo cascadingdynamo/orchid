@@ -2261,8 +2261,8 @@ export class Supervisor {
                 if (!agent || agent.role !== "worker")
                     continue;
                 // A fresh agent is new development: in Idle the task waits, and resuming picks it up.
-                // When the roadmap is done, a fix task still gets one.
-                if (workerStartHeld(ledger, agent.task_id, checking(ledger, agent.id, agent.task_id))) {
+                // When the roadmap is done, a fix task still gets one. A finished task gets none in any case: that is told now, for its review (#710).
+                if (ledger.getTask(agent.task_id ?? "")?.status !== "done" && workerStartHeld(ledger, agent.task_id, checking(ledger, agent.id, agent.task_id))) {
                     trace(ledger, "supervisorTimer", `${agent.id} ${to.status}${agent.task_id ? ` on ${agent.task_id}` : ""}; no fresh agent while Orchid is idle`);
                     continue;
                 }
