@@ -1,16 +1,17 @@
 import { commandPreview } from "../ledger/redact.js";
 import { commitAt, commits, remoteBranchesWith, treeFiles } from "../git/gate-read.js";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, statSync } from "node:fs";
+import { eachPiece, readRegularFile } from "../fs/regular-file.js";
 import { resolveGitDirs, stampPaths, stampRefs } from "../fs/stamp-cache.js";
 import { worktreesRoot } from "../git/admin.js";
 import os from "node:os";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
-import { mayExpand, mayStartWith, textSource } from "../shell/glob.js";
-import { namesText, UNKNOWN, walkCommands } from "../shell/walk.js";
+import { globUnescape, mayExpand, mayStartWith, textSource } from "../shell/glob.js";
+import { expandWord, namesText, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { INSTRUCTIONS, namedCauses } from "../shell/advice.js";
-import { freshChild, holdsNoWork, inSessionTmp, lineTargets, writeTarget } from "../shell/write-target.js";
+import { freshChild, holdsNoWork, inSessionTmp, lineTargets, sourceOf, writeTarget } from "../shell/write-target.js";
 import { gitSubcommand, parseGitArgs } from "./git-args.js";
 import { checkedDecision, tryReal } from "./real-path.js";
 import { shellWriteProblem } from "./paths.js";
@@ -22,37 +23,35 @@ const LARGE = "; too large for the undo point";
 /** A lost file as the owner's question names it. */
 const lossOf = (c) => `${c.path} (${c.status === "A" ? "never committed" : "uncommitted changes"}${c.large ? LARGE : ""})`;
 const LOSS = new RegExp(` \\((?:never committed|uncommitted changes)(?:${LARGE})?\\)$`);
-/** A loss whose files Orchid can't name (`rm ./*.tmp`): how every such verdict begins. */
-const UNNAMED = "whatever ";
-export const unnamedLoss = (lost) => (lost ?? []).some((l) => l.startsWith(UNNAMED));
-/** What contentOf calls everything in the place, where a file's name would be. */
-const ANY_FILE = "a file somewhere in its folder";
+/** Whether a verdict lost files Orchid can't name (`rm ./*.tmp`): how every such loss reads (deleteVerdict, commandVerdicts), and no named file does. */
+export const unnamedLoss = (lost) => (lost ?? []).some((l) => /^whatever .*( names|` deletes)$/s.test(l));
+/**
+ * The changed files `hit` picks, and "*" with them: the state is unknown then (no snapshot), so any
+ * file may hold work. Every reader of the list goes through here, so none takes it for "nothing"
+ * (#708). `over` is the one file written over: with none there, nothing can be lost.
+ */
+const changedIn = (state, hit, over) => state.changed.filter((c) => (c.path === "*" ? over === undefined || (existsSync(over) && !isFolder(over)) : hit(c)));
 /** A file's size and times, for one no snapshot keeps. */
 const sizeAndTimes = (file) => {
     const s = lstatSync(file, { throwIfNoEntry: false });
     return s && `${s.size} ${s.mtimeMs} ${s.ctimeMs}`;
 };
 /**
- * What the files in `place` a verdict says are lost hold now (#708), as `<name>\0<content>`: their
- * snapshot's blobs or, for one no snapshot keeps (an ignored key, a large file), its size and times.
- * For files Orchid can't name, everything in the place that a question would name.
+ * What a verdict says is lost, as `<name>\0<what it holds now>` (#708): a file's snapshot blob or, for
+ * one no snapshot keeps (an ignored key, a large file), its size and times; nothing for what is no
+ * file (a commit, a stash). With files Orchid can't name, the keys among them; placeOf holds the rest.
  */
 export function contentOf(state, lost, place) {
     const blobs = new Map((state?.changed ?? []).map((c) => [c.path, c.blob]));
     const top = tryReal(place) ?? place;
-    const all = state && unnamedLoss(lost) ? [`${ANY_FILE}\0${placeContent(state, place)}`, ...secretsAt(top, { root: top, base: "", state }).map((f) => `${f}\0${sizeAndTimes(path.join(top, f))}`)] : [];
-    return [...all, ...(lost ?? []).flatMap((l) => {
-            const name = l.replace(LOSS, "");
-            const now = blobs.get(name) ?? sizeAndTimes(path.resolve(place, name));
-            return now ? [`${name}\0${now}`] : [];
-        })];
+    const keys = state && unnamedLoss(lost) ? secretsAt(top, { root: top, base: "", state }) : [];
+    return [...(lost ?? []), ...keys].map((l) => {
+        const name = l.replace(LOSS, "");
+        return `${name}\0${blobs.get(name) ?? sizeAndTimes(path.resolve(place, name)) ?? ""}`;
+    });
 }
-/**
- * Everything a place holds, as one digest, the same whether it was committed or not: the snapshot's
- * files, those too large for it, and every file of a git repository inside it by its size and times.
- * Files git ignores are not in it. Null when Orchid could not read it.
- */
-export function placeContent(state, place) {
+/** Null when Orchid could not read the place. */
+export function placeOf(state, place) {
     if (!state?.tree)
         return null;
     const files = (dir) => {
@@ -63,27 +62,137 @@ export function placeContent(state, place) {
             return [];
         }
     };
-    const nested = (state.nested ?? []).map((dir) => [dir, stampPaths(files(path.join(place, dir))).text]);
-    return createHash("sha256").update(JSON.stringify([state.tree, state.large ?? [], nested])).digest("hex");
+    return {
+        tree: state.tree,
+        large: (state.large ?? []).map(([file, id]) => [file, id, sizeAndTimes(path.join(place, file)) ?? ""]),
+        nested: (state.nested ?? []).map((dir) => [dir, createHash("sha256").update(stampPaths(files(path.join(place, dir))).text).digest("hex")]),
+    };
+}
+/** The files and inner repositories that differ between two looks at a place; `between` names those of two trees. */
+export function placeChanges(then, now, between) {
+    const other = (a, b) => {
+        const was = new Map(a.map((x) => [x[0], x]));
+        // One identity of it is enough: a commit gives a large file another id, a fresh clone other times.
+        const same = b.filter((x) => x.slice(1).some((v, i) => v && was.get(x[0])?.[i + 1] === v)).map((x) => x[0]);
+        return [...new Set([...a, ...b].map((x) => x[0]))].filter((name) => !same.includes(name));
+    };
+    const tree = then.tree === now.tree ? [] : between(then.tree, now.tree);
+    if (then.tree !== now.tree && !tree.length)
+        tree.push("which ones, Orchid can no longer tell");
+    return [...tree, ...other(then.large, now.large), ...other(then.nested, now.nested)];
+}
+/** The largest named file whose content is read to tell it from another; a larger one goes by its size and times. */
+const NAMED_MAX = 64 << 20;
+/**
+ * The files a line names (`build.js` in `node build.js`), each with what it holds: what the owner
+ * looks at before they allow it. Not one it only writes over. A key, or a file outside the place, goes
+ * by its size and times, so no agent can check a guess at its content against the ledger. A pattern
+ * (`src/*.ts`) names no one file: the owner looks at the pattern, and work on what it matches goes on.
+ */
+export function namedFiles(command, cwd) {
+    const out = new Map();
+    const top = tryReal(cwd) ?? cwd;
+    const see = (dir, source) => {
+        const words = [source, source.slice(source.indexOf("=") + 1)].map((s) => expandWord(dir, s, { match: false }));
+        for (const p of words.flatMap((w) => ("paths" in w ? w.paths : []))) {
+            const file = p.includes("\0") ? undefined : tryReal(globUnescape(p));
+            if (!file || out.has(file) || !statSync(file, { throwIfNoEntry: false })?.isFile())
+                continue;
+            const hash = createHash("sha256");
+            let id = sizeAndTimes(file);
+            try {
+                if (within(top, file) && !SECRETS.test(path.basename(file)))
+                    (eachPiece(file, NAMED_MAX, (piece) => void hash.update(piece)), (id = hash.digest("hex")));
+            }
+            catch {
+                // Too large, or not readable.
+            }
+            out.set(file, id);
+        }
+    };
+    walkCommands(command, cwd, (words, at, _depth, _dynamic, _patterns, sources) => {
+        const local = localPathWords(words, sources);
+        words.forEach((w, i) => {
+            if (!local(w))
+                return;
+            see(at.dir, sources[i] ?? textSource(w));
+        });
+    }, () => undefined, 0, (r, at) => void (r.op === "<" && see(at.dir, sourceOf(r.target))));
+    return [...out].map(([file, id]) => [within(top, file) ? nameIn(top, file) : file, id]);
+}
+/** git's commands that act on files or only read, whatever the commit; the rest act on history. */
+const GIT_FILES = new Set("add apply blame cat-file check-ignore clean describe diff grep help log ls-files ls-tree mv rev-list rev-parse rm shortlog show status version".split(" "));
+/** Programs that run code written into the line, and git as a word of such code, not as part of a file's name. */
+const INTERPRETERS = /^(node|deno|bun|python[\d.]*|ruby|perl|php)$/;
+const GIT_IN_CODE = /(?<![\w./-])(git|gh)(?![\w./-])/i;
+/** Whether a line acts on git's history, and not only on files: what it does then depends on the commit, the branch and the tags. A script that runs git itself is not seen. */
+function actsOnHistory(command, cwd) {
+    return !!walkCommands(command, cwd, (words, where, _depth, dynamic, _patterns, sources) => {
+        const name = commandName(words[0] ?? "");
+        if (dynamic[0] || mayExpand(sources[0]) || name === "gh")
+            return true;
+        if (name !== "git")
+            return (INTERPRETERS.test(name) && GIT_IN_CODE.test(words.join(" "))) || undefined;
+        const all = words.slice(1);
+        const at = parseGitArgs(all).end;
+        const sub = gitSubcommand(all[at]) ?? "";
+        const args = all.slice(at + 1);
+        const [first] = positional(args);
+        const source = /(^| )(-s ?|--source[= ])(?!HEAD( |$))/.test(args.join(" "));
+        if (GIT_FILES.has(sub) || (sub === "stash" && first !== "branch") || (sub === "restore" && !source))
+            return undefined;
+        // Files, or a target of HEAD, move nothing.
+        const target = args.slice(0, args.includes("--") ? args.indexOf("--") : undefined).filter((a) => a !== "HEAD" && !/^(-f|-q|--force|--quiet|--hard|--soft|--mixed|--merge|--keep)$/.test(a) && !existsSync(path.resolve(where.dir, a)));
+        return !((sub === "reset" || sub === "checkout") && !target.length) || undefined;
+    }, () => GIT_IN_CODE.test(namesText(command)) || undefined, 0, 
+    // The walk skips what a here-document holds, which may be code.
+    (r) => (r.op.startsWith("<<") && GIT_IN_CODE.test(namesText(command))) || undefined);
+}
+/** The tags of the repository at `place`, read from its files as they are: a pack that moves one changes nothing. */
+function tagsOf(place) {
+    const dirs = resolveGitDirs(place);
+    if (!dirs)
+        return null;
+    const read = (file) => {
+        try {
+            return readRegularFile(file, 64 << 20, { noFollow: true });
+        }
+        catch {
+            return "";
+        }
+    };
+    const tags = new Map([...read(path.join(dirs.common, "packed-refs")).matchAll(/^([0-9a-f]+) refs\/tags\/(.+)$/gm)].map((m) => [m[2], m[1]]));
+    const loose = path.join(dirs.common, "refs", "tags");
+    for (const e of existsSync(loose) ? readdirSync(loose, { recursive: true, withFileTypes: true }) : []) {
+        const file = path.join(e.parentPath, e.name);
+        if (e.isFile())
+            tags.set(nameIn(loose, file), read(file).trim());
+    }
+    return [[...tags].sort(), stampPaths([path.join(dirs.common, "reftable")]).text];
 }
 /**
- * For a line that runs git or gh, which acts on history and not only on files: the place's branch and
- * commit, and those of the repositories inside it. Undefined for any other line, null when Orchid
- * can't read them. A script that runs git itself is not seen.
+ * For a line that acts on history: the place's commit, branch and tags, and the branches and tags of
+ * the repositories inside it, as one digest. Undefined for any other line, null when Orchid can't
+ * read them.
  */
 export function historyOf(command, cwd, state, place) {
-    const git = /\b(git|gh)\b/i.test(namesText(command)) || walkCommands(command, cwd, (_words, _at, _depth, dynamic, _patterns, sources) => dynamic[0] || mayExpand(sources[0]) || undefined, () => true);
-    if (!git)
+    if (!actsOnHistory(command, cwd))
         return undefined;
-    const nested = (state?.nested ?? []).map((dir) => stampRefs(resolveGitDirs(path.join(place, dir)), ["refs/heads"])?.text);
-    if (!state?.head || nested.includes(undefined))
+    const nested = (state?.nested ?? []).map((dir) => stampRefs(resolveGitDirs(path.join(place, dir)), ["refs/heads", "refs/tags"])?.text);
+    const tags = tagsOf(place);
+    if (!state?.head || tags === null || nested.includes(undefined))
         return null;
-    return createHash("sha256").update(JSON.stringify([state.branch ?? null, state.head, nested])).digest("hex");
+    return createHash("sha256").update(JSON.stringify([state.branch ?? null, state.head, tags, nested])).digest("hex");
 }
 /** Whether `p` is in `dir`, as written: both must already be resolved (resolvePath, place). */
 const within = (dir, p) => {
     const rel = path.relative(dir, p);
     return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+};
+/** `file`'s name in `dir` as git spells it: with `/`, and on macOS, which keeps either, with its accents composed. */
+const nameIn = (dir, file) => {
+    const name = path.relative(dir, file).split(path.sep).join("/");
+    return process.platform === "darwin" ? name.normalize("NFC") : name;
 };
 /** What resolvePath returns for a path that goes through a symlink loop: never judged as written. */
 const LOOP = "\0loop";
@@ -116,7 +225,7 @@ function afterScratchCd(places, target, scope) {
     const fallback = resolvePath(places[0], target.text, target.source);
     if (!own || !boundary || !fallback || fallback === LOOP || !within(boundary, fallback) || fallback === boundary)
         return undefined;
-    if (scope.state.changed.some((c) => c.path === "*") || shellWriteProblem(fallback, { kind: "worker", root: scope.root, worktree: scope.worktree }))
+    if (changedIn(scope.state, () => false).length || shellWriteProblem(fallback, { kind: "worker", root: scope.root, worktree: scope.worktree }))
         return undefined;
     for (const dir of places.slice(1)) {
         const at = place(dir);
@@ -156,7 +265,7 @@ function secretsAt(file, scope) {
                 for (const e of readdirSync(at))
                     visit(path.join(at, e));
             else if (SECRETS.test(name)) {
-                const rel = path.relative(boundary, at).split(path.sep).join("/");
+                const rel = nameIn(boundary, at);
                 if (!(TEMPLATE.test(name) && scope.state.tracked(rel).length))
                     out.push(rel);
             }
@@ -237,16 +346,14 @@ function deleteVerdict(file, word, scope, how) {
         return { class: "never", kind: "delete", problem: `\`${how} ${word}\` deletes ${file === boundary ? "" : "the folder holding "}${scope.worktree ? "your worktree" : "the project"} (${boundary}). Orchid never lets an agent do that.` };
     if (!within(boundary, file))
         return { class: "never", kind: "delete", problem: `\`${how} ${word}\` deletes ${file}, outside ${scope.worktree ? "your worktree" : "the project"}. Agents delete only inside their own place.` };
-    const rel = path.relative(boundary, file).split(path.sep).join("/");
+    const rel = nameIn(boundary, file);
     if (rel === ".git" || rel.startsWith(".git/"))
         return { class: "never", kind: "delete", problem: `\`${how} ${word}\` deletes git's own files, which holds the history.` };
     const secrets = secretsAt(file, scope);
     // `.env` may itself be a link to a file of another name.
     if (!secrets.length && SECRETS.test(path.basename(word)) && !TEMPLATE.test(word) && existsSync(file))
         secrets.push(rel);
-    // "*": the state is unknown (no snapshot), so anything may hold work.
-    const under = (p) => p === "*" || p === rel || p.startsWith(`${rel}/`);
-    const lost = scope.state.changed.filter((c) => c.status !== "D" && under(c.path));
+    const lost = changedIn(scope.state, (c) => c.status !== "D" && (c.path === rel || c.path.startsWith(`${rel}/`)));
     if (lost.length) {
         const untracked = lost.filter((c) => c.status === "A").map((c) => c.path);
         const modified = lost.filter((c) => c.status === "M").map((c) => c.path);
@@ -354,7 +461,7 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
             const boundary = place(scope.worktree ?? scope.root);
             const tmp = place(scope.tmp ?? os.tmpdir());
             // Overwriting a file that holds uncommitted work loses it; a folder target only receives.
-            const holdsWork = (f) => scope.state.changed.some((c) => c.status !== "D" && boundary !== undefined && place(path.join(boundary, c.path)) === f);
+            const holdsWork = (f) => changedIn(scope.state, (c) => c.status !== "D" && boundary !== undefined && place(path.join(boundary, c.path)) === f, f).length > 0;
             // Which names land there is unknown: any file there may be written over.
             if (unlisted && args.some((a) => /^-[a-zA-Z]*t|^--target-directory/.test(a)))
                 return [refuse(`Write \`${name}\` with the folder last, not with -t, so Orchid can tell what it writes over.`)];
@@ -379,14 +486,14 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
                 if (!into || into === LOOP || !existsSync(into))
                     continue;
                 const secrets = from && !isFolder(from) && isFolder(into) ? [] : secretsAt(into, scope);
-                const work = !scope.unlisted ? [] : scope.state.changed.filter((c) => {
-                    const at = place(path.join(top, c.path));
-                    return c.status !== "D" && (c.path === "*" || at === into || (at !== undefined && from !== undefined && from !== LOOP && within(into, at) && existsSync(path.join(from, path.relative(into, at)))));
+                const work = changedIn(scope.state, (c) => {
+                    const at = scope.unlisted && place(path.join(top, c.path));
+                    return !!at && c.status !== "D" && (at === into || (from !== undefined && from !== LOOP && within(into, at) && existsSync(path.join(from, path.relative(into, at)))));
                 });
                 if (secrets.length)
                     out.push(secretsAsk(`${name} over ${path.basename(into)}`, secrets));
                 else if (work.length)
-                    out.push({ class: "ask", kind: "delete", what: `${name} over ${path.basename(into)}: uncommitted work`, lost: work.map((c) => c.path), ownWork: Boolean(scope.worktree) });
+                    out.push({ class: "ask", kind: "delete", what: `${name} over ${path.basename(into)}: uncommitted work`, lost: work.map(lossOf), ownWork: Boolean(scope.worktree) });
             }
         if (name === "mv")
             for (const w of p.slice(0, -1)) {
@@ -418,12 +525,21 @@ function gitVerdicts(all, dir0, scope, sourceOf) {
     const st = scope.state;
     const own = Boolean(scope.worktree) && st.branch !== undefined && st.branch !== scope.base && !st.headPushed();
     const history = (what, lost, ownWork = own) => ({ class: "ask", kind: "history", what, lost: lost.length ? lost : ["(no commits found that only this holds)"], ownWork });
-    const changedLost = (paths) => st.changed.filter((c) => c.status !== "A" && (!paths || paths.some((p) => p === "." || c.path === p || c.path.startsWith(`${p.replace(/\/$/, "")}/`)))).map(lossOf);
+    const changedLost = (paths) => changedIn(st, (c) => c.status !== "A" && (!paths || paths.some((p) => takes(p, c.path)))).map(lossOf);
     const discard = (what, lost) => (lost.length ? [{ class: "ask", kind: "discard", what, lost, ownWork: Boolean(scope.worktree) }] : []);
     const rel = (p) => {
         const abs = resolvePath(dir, p, sourceOf(p));
         const boundary = place(scope.worktree ?? scope.root);
-        return abs && abs !== LOOP && boundary !== undefined ? path.relative(boundary, abs).split(path.sep).join("/") || "." : p;
+        return abs && abs !== LOOP && boundary !== undefined ? nameIn(boundary, abs) || "." : p;
+    };
+    /** Whether the pathspec `p` takes `file`. `:/x` is x from the top; what other `:` words take is not read, so they take all. */
+    const takes = (p, file) => {
+        const at = p.startsWith(":/") ? p.slice(2) || "." : p.startsWith(":") ? "." : rel(p);
+        if (at === "." || file === at || file.startsWith(`${at.replace(/\/$/, "")}/`))
+            return true;
+        // git's own patterns, whose `*` crosses folders; from a `[` on, anything.
+        const pattern = at.replace(/\[.*$/s, "*").replace(/[.+^${}()|\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+        return /[*?[]/.test(at) && new RegExp(`^${pattern}$`, "s").test(file);
     };
     switch (sub) {
         case "rm":
@@ -436,10 +552,10 @@ function gitVerdicts(all, dir0, scope, sourceOf) {
         case "clean": {
             if (!(has("-f", "--force") || short(/f/)) || has("-n", "--dry-run") || short(/n/))
                 return [];
-            const paths = positional(args).map(rel);
-            const lost = st.changed.filter((c) => c.status === "A" && (!paths.length || paths.some((p) => p === "." || c.path === p || c.path.startsWith(`${p}/`)))).map(lossOf);
+            const paths = positional(args);
+            const lost = changedIn(st, (c) => c.status === "A" && (!paths.length || paths.some((p) => takes(p, c.path)))).map(lossOf);
             // -x and -X delete ignored files too.
-            const ignored = short(/[xX]/) ? (paths.length ? paths : ["."]).flatMap((p) => secretsAt(path.join(place(scope.worktree ?? scope.root) ?? "", p), scope)) : [];
+            const ignored = short(/[xX]/) ? (paths.length ? paths.map(rel) : ["."]).flatMap((p) => secretsAt(path.join(place(scope.worktree ?? scope.root) ?? "", p), scope)) : [];
             return ignored.length ? [secretsAsk("git clean", ignored)] : discard("git clean: deletes files that were never committed", lost);
         }
         case "reset": {
@@ -459,9 +575,11 @@ function gitVerdicts(all, dir0, scope, sourceOf) {
             if (sub === "restore" && has("--staged", "-S") && !has("--worktree", "-W"))
                 return [];
             const dash = args.indexOf("--");
-            const paths = dash >= 0 ? args.slice(dash + 1) : sub === "restore" ? positional(args) : [];
+            // Without `--`, a checkout's word that is a file here is one: git refuses a line that could mean a branch of that name too.
+            const file = (w) => existsSync(path.join(place(scope.worktree ?? scope.root) ?? "", rel(w)));
+            const paths = dash >= 0 ? args.slice(dash + 1) : sub === "restore" ? positional(args) : has("-b", "-B", "--orphan") ? [] : positional(args).filter(file);
             if (paths.length)
-                return discard(`git ${sub} ${paths.join(" ")}: throws away uncommitted changes there`, changedLost(paths.map(rel)));
+                return discard(`git ${sub} ${paths.join(" ")}: throws away uncommitted changes there`, changedLost(paths));
             if (has("-f", "--force", "--discard-changes"))
                 return discard(`git ${sub} --force: throws away uncommitted changes`, changedLost());
             return [];
@@ -549,7 +667,7 @@ function destructiveDecision(command, scope) {
         const p = positional(args);
         const to = p.length ? resolvePath(at.dir, p.at(-1), sources[words.indexOf(p.at(-1))]) : undefined;
         if (to && to !== LOOP)
-            now = { ...now, state: { ...now.state, changed: [...now.state.changed, ...(isFolder(to) ? p.slice(0, -1).map((w) => path.join(to, path.basename(w))) : [to]).map((f) => ({ path: path.relative(boundary, f).split(path.sep).join("/"), status: "A" }))] } };
+            now = { ...now, state: { ...now.state, changed: [...now.state.changed, ...(isFolder(to) ? p.slice(0, -1).map((w) => path.join(to, path.basename(w))) : [to]).map((f) => ({ path: nameIn(boundary, f), status: "A" }))] } };
         return undefined;
     }, () => undefined, 0, (r, at, places) => {
         // `> file` empties a file: a loss only when it held uncommitted work.
@@ -573,15 +691,15 @@ function destructiveDecision(command, scope) {
             found.push(refuse(`Orchid can't tell which file \`> ${r.target.text}\` empties.${namedCauses({ target: r.target, redirect: true, line: targets, dirKnown: at.dir !== UNKNOWN, ...(at.lastCd ? { cd: at.lastCd } : {}), ...(scope.worktree ? { worktree: scope.worktree } : {}) })}`));
         const boundary = place(scope.worktree ?? scope.root);
         if (file && file !== LOOP && boundary !== undefined && within(boundary, file)) {
-            const relp = path.relative(boundary, file).split(path.sep).join("/");
+            const relp = nameIn(boundary, file);
             const secrets = secretsAt(file, scope);
             if (secrets.length)
                 found.push(secretsAsk(`> ${relp}`, secrets));
-            const hit = now.state.changed.find((c) => c.status !== "D" && c.path === relp);
+            const [hit] = changedIn(now.state, (c) => c.status !== "D" && c.path === relp, file);
             if (hit && moved)
                 found.push(runAlone(`> ${relp}`));
             else if (hit)
-                found.push({ class: "ask", kind: "delete", what: `> ${relp}: empties a file with ${hit.status === "A" ? "work never committed" : "uncommitted changes"}`, lost: [relp], ownWork: Boolean(scope.worktree) });
+                found.push({ class: "ask", kind: "delete", what: `> ${relp}: empties a file with ${hit.status === "A" ? "work never committed" : "uncommitted changes"}`, lost: [lossOf(hit)], ownWork: Boolean(scope.worktree) });
         }
         return undefined;
     }, undefined, { targets });

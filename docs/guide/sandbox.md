@@ -567,7 +567,8 @@ Before every agent tool call that can change files (Bash, Write, Edit, MultiEdit
 share one sandbox, so one agent can delete another's place; that place's files from a moment
 before are kept.
 
-A snapshot includes uncommitted and untracked files that are not ignored. It never includes
+A snapshot includes uncommitted and untracked files, but none that `.gitignore` names, not even a
+committed one, so changes to such a file can't be put back. It never includes
 `.orchid/`, even when the project's `.gitignore` doesn't list it: that folder holds backup.git and
 the ledger, not your work (#457). It also records every
 branch and tag tip, of the main repository and of each clone (read through its mirror).
@@ -594,11 +595,10 @@ backups. A lease is taken over only when its process is provably gone, never fro
 Agents cannot write there: the OS sandbox keeps their shell out of it, and the Edit tools refuse it
 (it is the daemon's state under `.orchid/`; see [authority.md](authority.md#files-no-agent-edits)).
 
-If a snapshot fails, you get one alert in #alerts (or the terminal) for that place and cause. It
-names the cause. Until a snapshot works again, every delete an agent makes there, and any other command
+If a snapshot fails, you get one alert in #alerts (or the terminal) for that place and cause, with
+git's own first error. Until a snapshot works again, every delete an agent makes there, and any other command
 that could lose work, is refused, since it could not be undone. You are not asked. The agent is told
-why, with the file git could not read when that was the cause, and an Allow you already gave stays
-unused. Orchid tries again before each command; a later, different failure is told again. The same
+the same error, and an Allow you already gave stays unused. Orchid tries again before each command; a later, different failure is told again. The same
 failure in the same place is told at most once an hour, even if snapshots work in between.
 
 `orchid restore --worktree <name> --at <time> [--ref <branch>]` puts a worktree's files back as

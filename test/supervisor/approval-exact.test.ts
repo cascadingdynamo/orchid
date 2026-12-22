@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ALLOW, DENY } from "../../src/authority/approval.js";
 import { getUndoPoint, OWNER } from "../../src/authority/index.js";
+import { setHostAllowed } from "../../src/authority/network.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { requestPreMergeReview } from "../../src/streams/blind-review.js";
 import { approve } from "../../src/supervisor/sandboxing.js";
@@ -229,6 +230,8 @@ describe("the owner can tell what ran (#708)", () => {
     expect(said(await t.run("w1", RM))).toContain("The owner denied this command");
     expect(t.ledger.changeAnswer(t.q.id, ALLOW, 60 * 60_000, OWNER).outcome).toBe("relay");
     expect(await lastState(t, t.q.id)).toBe("Allowed; it has not run yet.");
+    // Taken back before it ran, there is nothing to undo, and the orchestrator is not told there is.
+    for (const a of [DENY, ALLOW]) expect(t.ledger.changeAnswer(t.q.id, a, 60 * 60_000, OWNER).outcome).toBe("replaced");
     expect((await t.run("w1", RM)).allow).toBe(true);
     expect(has(t, "health")).toBe(false);
     expect(await lastState(t, t.q.id)).toBe("Allowed, and it ran once. That yes is used.");
@@ -239,23 +242,40 @@ describe("the owner can tell what ran (#708)", () => {
     expect((await t.run("w1", RM)).allow).toBe(false);
   });
 
+  it("the session ends while the run is being checked after the yes: it does not run, and the yes is the next worker's", async () => {
+    const t = await asked();
+    t.answer(t.q.id, ALLOW)();
+    const s = t.session("w1");
+    setHostAllowed(t.ledger, OWNER, "api.example.com", true);
+    s.updateSandbox = async () => {
+      setHostAllowed(t.ledger, OWNER, "api.example.org", true);
+      s.updateSandbox = () => t.ends("w1", () => s.crash());
+    };
+    expect(said(await t.run("w1", RM))).toContain("The session this command came from has ended, so it did not run.");
+    expect(has(t, "health")).toBe(true);
+    expect(await lastState(t, t.q.id)).toBe("Allowed; it has not run yet.");
+    await t.worker("w2");
+    expect((await t.run("w2", RM)).allow).toBe(true);
+  });
+
   it.each([[DENY], [DENY, ALLOW]])("the owner changes their Allow while the run is being checked (%s, %s): it never runs on the old answer, and never twice", async (...changes) => {
     const t = await asked();
     t.answer(t.q.id, ALLOW)();
-    const consumed = t.ledger.markActed.bind(t.ledger);
-    let first = true;
-    vi.spyOn(t.ledger, "markActed").mockImplementation((id) => {
-      consumed(id);
-      // Right after the run took the answer, before it goes on.
-      if (first) for (const a of changes) t.ledger.changeAnswer(id, a!, 60 * 60_000, OWNER);
-      first = false;
-    });
+    // Right after the run took the answer, before it goes on: its second look at the sandbox.
+    const s = t.session("w1");
+    setHostAllowed(t.ledger, OWNER, "api.example.com", true);
+    s.updateSandbox = async () => {
+      setHostAllowed(t.ledger, OWNER, "api.example.org", true);
+      s.updateSandbox = async () => {
+        s.updateSandbox = async () => {};
+        for (const a of changes) t.ledger.changeAnswer(t.q.id, a!, 60 * 60_000, OWNER);
+      };
+    };
     const ran: boolean[] = [];
     for (let i = 0; i < 2; i++) {
       put(t, "health", "x\n");
       ran.push((await t.run("w1", RM)).allow);
     }
-    vi.restoreAllMocks();
     expect(ran).toEqual(changes.length === 1 ? [false, false] : [true, false]);
     expect(t.ledger.eventsSince(0, "approval.used")).toHaveLength(changes.length - 1);
     // A used yes is asked about anew at once; a Deny is not.
@@ -301,7 +321,7 @@ describe("the owner can tell what ran (#708)", () => {
     t.answer(q.id, ALLOW)();
     // It breaks after the last check and before the undo point.
     const failed = await go(async () => (put(t, "locked", "x\n"), void chmodSync(locked, 0o000)));
-    expect(failed).toMatchObject({ allow: false, message: expect.stringMatching(/could not save an undo point.*the yes is still unused/s) });
+    expect(failed).toMatchObject({ allow: false, message: expect.stringMatching(/could not save an undo point \(git was denied access to a file: error: open\("locked"\): Permission denied\), so it did not run and the yes is still unused/) });
     expect(await lastState(t, q.id)).toBe("Allowed; it has not run yet.");
     expect(getUndoPoint(t.ledger, q.id)).toBeUndefined();
     chmodSync(locked, 0o644);

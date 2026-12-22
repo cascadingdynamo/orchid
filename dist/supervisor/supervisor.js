@@ -32,8 +32,9 @@ import { endedByEnvironment, healAfterFailure, noteStream } from "../streams/hea
 import { landsLocally } from "../streams/merge.js";
 import { clearUnread } from "../streams/task-review.js";
 import { decidePermission, sandboxIsControl, summarizeInput } from "./permissions.js";
-import { askDigest, askProblem, changedMessage, changedSince, contentOf, forgetSession, historyOf, onlyDeletes, ORCHID_SUPERVISOR_ASKER, OWNER, placeContent, recordSession, tagWorkerCommand, untagWorkerCommand } from "../authority/index.js";
+import { askProblem, changedMessage, contentOf, forgetSession, historyOf, leftOver, namedFiles, onlyDeletes, ORCHID_SUPERVISOR_ASKER, OWNER, placeOf, recordSession, unnamedLoss, tagWorkerCommand, untagWorkerCommand } from "../authority/index.js";
 import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
+import { treeChanges } from "../backup/index.js";
 import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
@@ -360,6 +361,7 @@ export class Supervisor {
                     void this.enterLimit(limit);
             },
             limited: () => void this.enterLimit(this.lastLimit ?? { status: "rejected" }),
+            closed: (life, place) => this.workerLeft(life, place),
             ended: (end) => this.workerEnded(end),
         });
     }
@@ -384,6 +386,16 @@ export class Supervisor {
         if (this._state !== "running" && this._state !== "clearing")
             throw refuseWorker(this.options.project.ledger, req, `Orchid is ${this._state}, so no worker starts now.`);
         return this.workers.start(req);
+    }
+    /** Keep how a closed session left its place, when the next worker may still use a yes it asked for (#708). One snapshot, and only then. */
+    workerLeft(life, place) {
+        const agent = agentOf(life.identity, {});
+        const questions = leftOver(this.ledger, agent, life.found);
+        if (!questions.length)
+            return;
+        const files = placeOf(before(this.options.project.paths.root, place, this.options.config, this.ledger, (text) => this.alert("backupFailed", text), true).state, place);
+        if (files)
+            this.ledger.logEvent("approval.left", { agent, questions, files }, "supervisor");
     }
     /**
      * A worker's session ended by itself. Its result goes to the orchestrator; a failure reaches it
@@ -760,7 +772,7 @@ export class Supervisor {
             workers: "sessions", discord: !this.options.terminal, ownEnv: this.ownEnv(),
             preferenceNotice: this.preferenceNotice, checkOwner: this.options.checkOwner,
         });
-        const life = new SessionLife({ role: "orchestrator" }, plan, (plugins) => planSandbox(project.paths.root, config, { supported: true, missing: [] }, this.ledger, this.ownEnv(), undefined, plugins));
+        const life = new SessionLife({ role: "orchestrator", session: id }, plan, (plugins) => planSandbox(project.paths.root, config, { supported: true, missing: [] }, this.ledger, this.ownEnv(), undefined, plugins));
         const session = (life.session = runner.start(sessionStartOptions({
             config,
             // Sandboxed, the orchestrator works from its own place, so the main checkout is not the
@@ -882,7 +894,12 @@ export class Supervisor {
             if (stale)
                 return { allow: false, message: stale };
             // Before every agent command, a snapshot of its place (src/backup), taken here in the daemon.
-            const look = () => (WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, this.ledger, (text) => this.alert("backupFailed", text)) : undefined);
+            const look = () => {
+                const seen = WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, this.ledger, (text) => this.alert("backupFailed", text)) : undefined;
+                if (worker && seen)
+                    life.found ??= placeOf(seen.state, cwd) ?? undefined;
+                return seen;
+            };
             const watched = look();
             // The policy tells a worker by its agentId: a worker session's is its own session.
             const judge = (state) => decidePermission(tool, asked, { ...ctx, agentId: worker?.session ?? ctx.agentId, worktree: agent?.worktree_path ?? undefined, task: agent ? agent.task_id : undefined, cwd, root: project.paths.root, state, restricted: life.plan.mode === "restricted", // A subagent has no sandbox of its own, so nothing keeps it in its place.
@@ -893,22 +910,25 @@ export class Supervisor {
                 return allowed();
             if (d.ask) {
                 const of = (a, seen) => ({
-                    ...a, agent: agent?.id ?? identity.role, stream: agent?.stream_id ?? undefined, cwd, content: contentOf(seen?.state, a.lost, cwd), snapshot: seen?.snapshot, unsaved: seen?.state.unsaved,
-                    code: a.kind === "destructive" && life.plan.mode !== "restricted" ? undefined : placeContent(seen?.state, cwd), history: historyOf(a.command, cwd, seen?.state, cwd),
+                    ...a, agent: agent?.id ?? identity.role, session: identity.session, stream: agent?.stream_id ?? undefined, cwd, content: contentOf(seen?.state, a.lost, cwd), snapshot: seen?.snapshot, unsaved: seen?.state.unsaved,
+                    ...(a.kind !== "destructive" || life.plan.mode === "restricted" || unnamedLoss(a.lost) ? { code: { now: placeOf(seen?.state, cwd), found: life.found ?? null, named: namedFiles(a.command, cwd) } } : {}),
+                    between: (then, now) => treeChanges(project.paths.root, then, now), history: historyOf(a.command, cwd, seen?.state, cwd),
                     optional: agent?.kind === "reviewer" && (a.kind === "destructive" || onlyDeletes(a.command, cwd)),
                 });
                 const ask = of(d.ask, watched);
-                // Again after the yes: the owner may have taken a host back during the wait, or the files it was for changed.
-                const ready = async () => {
+                // Again after the yes: the owner may have taken a host back during the wait, or what it was for changed.
+                const ready = async (question) => {
                     const stale = await this.refreshSandbox(life);
-                    if (stale || !ask.lost?.length)
+                    if (stale || !(ask.lost?.length || ask.code))
                         return stale;
                     const seen = look();
                     const again = judge(seen?.state);
-                    if (!again.allow && !again.ask)
+                    if (again.allow)
+                        return undefined;
+                    if (!again.ask)
                         return again.reason;
-                    const now = again.allow ? undefined : of(again.ask, seen);
-                    return now && askDigest(now) === askDigest(ask) ? undefined : ((now && askProblem(now)) ?? changedMessage(now ? changedSince(now, ask) : "it would lose nothing now"));
+                    const now = of(again.ask, seen);
+                    return askProblem(now) ?? changedMessage(this.ledger, now, question);
                 };
                 const r = await approve(this.ledger, project.paths.root, ask, { waitMs: this.options.approvalWaitMs, pollMs: this.options.approvalPollMs, ready });
                 return r.allow ? allowed() : { allow: false, message: r.message };

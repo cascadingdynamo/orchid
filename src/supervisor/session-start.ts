@@ -1,4 +1,4 @@
-import type { SandboxPlan } from "../authority/index.js";
+import type { PlaceState, SandboxPlan } from "../authority/index.js";
 import type { SandboxSettings } from "../authority/sandbox.js";
 import type { OrchidConfig } from "../config.js";
 import type { SessionModel } from "../models/session.js";
@@ -9,7 +9,7 @@ import type { SessionLoaded } from "../skills/skills.js";
 import type { WorkerIdentity } from "./workers.js";
 
 /** Who a session is, for its permissions: the orchestrator, or a worker in a session of its own (#106). */
-export type SessionIdentity = { role: "orchestrator" } | WorkerIdentity;
+export type SessionIdentity = { role: "orchestrator"; session: string } | WorkerIdentity;
 
 /**
  * The options every Claude session Orchid starts is given, the orchestrator's and each worker's
@@ -38,6 +38,8 @@ export class SessionLife {
   session?: OrchestratorSession;
   /** What the session's own init said it loaded. */
   loaded?: SessionLoaded;
+  /** What a worker's place held at its first look at it, before anything it did (src/authority/approval.ts). */
+  found?: PlaceState;
   /** The skill each of its agents started last (agentOf). */
   readonly skills = new Map<string, { name: string; at: number; code: boolean }>();
 

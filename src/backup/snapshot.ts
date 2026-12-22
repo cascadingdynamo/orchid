@@ -5,12 +5,14 @@ import { readlinkSync, renameSync, symlinkSync } from "node:fs";
 import { copyIndex } from "../git/index-copy.js";
 import { canWriteTreeAt, removeName, replaceFile, safeFolder, writeTreeAt } from "../fs/daemon-write.js";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { GIT_OUTPUT } from "../text/lines.js";
 import { IGNORE_ORCHID, inOrchidDir } from "../git/own-state.js";
 import { forgetStampCaches, resolveGitDirs, StampCache, stampIndexFile, stampRefs, type GitDirs } from "../fs/stamp-cache.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { LEASE_WAIT, withLease } from "../ledger/lease.js";
+import { redactSecrets } from "../ledger/redact.js";
 
 /**
  * Snapshots of agents' worktrees, kept where no agent can write (#80). The destructive-command
@@ -473,6 +475,26 @@ export function failureCategory(err: unknown): FailureCategory {
   return "other";
 }
 
+const CATEGORY_WORDS: Record<FailureCategory, string> = {
+  lease: "another Orchid process was saving or pruning backups and did not finish within 30 seconds",
+  "index-write": "git could not write its snapshot index",
+  lock: "a git lock was held",
+  "missing-object": "the snapshot store is missing an object",
+  permission: "git was denied access to a file",
+  "gate-refusal": "Orchid's git checks refused the snapshot",
+  other: "git failed and did not say why",
+};
+
+/** Why a snapshot failed, for the owner and the agent: in Orchid's words and git's own first error, on one line, with no secret or home folder in it. */
+export function failureText(err: unknown): string {
+  const e = err as { message?: string; stderr?: string | Buffer };
+  const category = failureCategory(err);
+  // Another failure than git's (a full disk) says so itself; "Command failed" only repeats the command.
+  const said = /^(?:error|fatal): .+/m.exec(`${e?.stderr ?? ""}\n${e?.message ?? ""}`)?.[0] ?? (category === "other" && !/^Command failed/.test(e?.message ?? "") ? e?.message?.split(GIT_OUTPUT)[0] : undefined);
+  const plain = said && redactSecrets(said).replaceAll(homedir(), "~").replace(/(\/Users|\/home|[A-Z]:[\\/]Users)[\\/][^\\/\s'"]+/g, "~").replace(/[\s.]+$/, "");
+  return !plain ? CATEGORY_WORDS[category] : category === "other" ? plain : `${CATEGORY_WORDS[category]}: ${plain}`;
+}
+
 /**
  * Whether a git failure says the snapshot index itself cannot be read (corrupt, a format this git
  * does not know, a split index whose shared half is gone, #667 review). Any read of it can be the
@@ -798,17 +820,27 @@ export function snapshotChanges(root: string, commit: string): { path: string; s
   // One git: against its parent, or (--root) every file added when it has none. A recent git leaves a
   // file whose lines differ only by a CR at their end out of the list itself; an older one lists it
   // with 0 lines added and 0 removed in --numstat, and it is left out here.
-  const out = bgit(root, ["diff-tree", "-r", "--no-renames", "--no-commit-id", "--raw", "--numstat", "--ignore-cr-at-eol", "--root", commit]);
-  const lines = out ? out.split(GIT_OUTPUT) : [];
-  const unchangedLines = new Set(lines.filter((l) => /^0\t0\t/.test(l)).map((l) => l.slice(4)));
-  return lines.flatMap((l) => {
-    // ":<old mode> <new mode> <old blob> <new blob> <status>\t<path>"
-    const m = /^:(\d+) (\d+) ([0-9a-f]+) ([0-9a-f]+) (\S+)\t(.*)$/.exec(l);
-    if (!m) return [];
-    const [, oldMode, newMode, oldBlob, newBlob, s, p] = m;
-    if (s === "M" && oldMode === newMode && oldBlob !== newBlob && unchangedLines.has(p!)) return [];
-    return [{ path: p!, status: (s === "D" ? "D" : s === "A" ? "A" : "M") as "M" | "D" | "A", blob: newBlob! }];
+  // -z: any name as it is, where git otherwise quotes one with an accent, a quote or a line break in it.
+  const out = bgit(root, ["diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", "--raw", "--numstat", "--ignore-cr-at-eol", "--root", commit]).split("\0");
+  // ":<old mode> <new mode> <old blob> <new blob> <status>", then its path; after those, "<added>\t<removed>\t<path>".
+  const raw: [entry: string, path: string][] = [];
+  let i = 0;
+  for (; out[i]?.startsWith(":"); i += 2) raw.push([out[i]!, out[i + 1]!]);
+  const unchangedLines = new Set(out.slice(i).filter((l) => l.startsWith("0\t0\t")).map((l) => l.slice(4)));
+  return raw.flatMap(([entry, p]) => {
+    const [oldMode, newMode, oldBlob, newBlob, s] = entry.slice(1).split(" ");
+    if (s === "M" && oldMode === newMode && oldBlob !== newBlob && unchangedLines.has(p)) return [];
+    return [{ path: p, status: s === "D" ? "D" : s === "A" ? "A" : "M", blob: newBlob! }];
   });
+}
+
+/** The files that differ between two snapshots' trees; none when backup.git no longer holds them. */
+export function treeChanges(root: string, then: string, now: string): string[] {
+  try {
+    return bgit(root, ["diff-tree", "-r", "-z", "--name-only", "--no-renames", then, now]).split("\0").filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 
 /** The branch a worktree has checked out, read from its HEAD file. */

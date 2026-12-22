@@ -323,7 +323,7 @@ export function quotedCommand(command, inline = false) {
     return Object.freeze({ [QUOTED]: redactSecrets(command), inline });
 }
 /** A command's hidden characters, written out: two words with a zero-width or odd space between them never read as one, or as other words (#707). */
-const visible = (command) => command.replace(/\t/g, "    ").replace(/(?![\n ])[\p{Cc}\p{Cf}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu, (c) => `<U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}>`);
+export const visible = (command) => command.replace(/\t/g, "    ").replace(/(?![\n ])[\p{Cc}\p{Cf}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu, (c) => `<U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}>`);
 const isOwnText = (p) => typeof p === "object" && p !== null && typeof p[OWN] === "string";
 const isQuotedCommand = (p) => typeof p === "object" && p !== null && typeof p[QUOTED] === "string";
 /** An untrusted part as the owner may see it: without control characters (a plain newline stays), and never asking them to run a command. */

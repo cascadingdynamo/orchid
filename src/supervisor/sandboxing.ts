@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { prepareSecretsFile } from "../setup/env.js";
-import { agentCacheDir, approvalMessage, askProblem, awaitApproval, gitWorkState, sandboxPlan, useApproval, worktreesRoot, type ApprovalAsk, type SandboxPlan, type SandboxSupport, type SessionSandbox, type WorkState } from "../authority/index.js";
-import { backupDir, backupNow, clonePlaces, failureCategory, largeFiles, latestSnapshots, pruneBackups, snapshotChanges, snapshotWorktree, withBackupLease, worktreeBranch, worktreeHead, type FailureCategory } from "../backup/index.js";
+import { agentCacheDir, approvalMessage, askProblem, awaitApproval, ENDED, gitWorkState, sandboxPlan, sessionGone, useApproval, worktreesRoot, type ApprovalAsk, type SandboxPlan, type SandboxSupport, type SessionSandbox, type WorkState } from "../authority/index.js";
+import { backupDir, backupNow, clonePlaces, failureCategory, failureText, largeFiles, latestSnapshots, pruneBackups, snapshotChanges, snapshotWorktree, withBackupLease, worktreeBranch, worktreeHead } from "../backup/index.js";
 import { agentReach, projectWritable, type PlanInput } from "../authority/sandbox.js";
 import { prepareWorkerTmp, prepareWorkerTmpRoots, tmpFits, tmpLimit } from "../authority/worker-tmp.js";
 import { agentPlaceOf } from "../git/daemon-git.js";
@@ -142,16 +142,6 @@ const toldKey = (place: string) => `backup.told:${path.resolve(place)}`;
 /** The most causes kept in one place's told map. */
 const TOLD_PER_PLACE = 20;
 
-const CATEGORY_WORDS: Record<FailureCategory, string> = {
-  lease: "another Orchid process was saving or pruning backups and did not finish within 30 seconds",
-  "index-write": "git could not write its snapshot index",
-  lock: "a git lock was held",
-  "missing-object": "the snapshot store is missing an object",
-  permission: "git was denied access to a file",
-  "gate-refusal": "Orchid's git checks refused the snapshot",
-  other: "git failed for another reason",
-};
-
 export const SNAPSHOT_ALERT_COOLDOWN_MS = 60 * 60_000;
 
 /**
@@ -163,8 +153,7 @@ export const SNAPSHOT_ALERT_COOLDOWN_MS = 60 * 60_000;
  * Undefined when there is nothing new to tell.
  */
 export function snapshotFailed(ledger: Ledger, root: string, place: string, err: Error, now = Date.now()): string | undefined {
-  // A fixed category is both the dedupe key and the alert's words; git's own text (the raw stderr)
-  // goes to the ledger only, where it can be read when someone looks.
+  // The category is the dedupe key: git's own words name another file or lock each time. All it said goes to the ledger.
   const category = failureCategory(err);
   const key = category;
   if (ledger.getSetting(failingKey(place)) === key) return undefined;
@@ -185,9 +174,8 @@ export function snapshotFailed(ledger: Ledger, root: string, place: string, err:
     .slice(0, TOLD_PER_PLACE - 1);
   ledger.setSetting(toldKey(place), JSON.stringify({ ...Object.fromEntries(kept), [key]: now }));
   ledger.logEvent("backup.failure_detail", { place, category, error: String((err as { stderr?: unknown }).stderr ?? "").trim().slice(0, 2000) || err.message.split(GIT_OUTPUT)[0] }, "hook");
-  const cause = CATEGORY_WORDS[category];
   return (
-    `Orchid could not snapshot ${place} before an agent's command: ${cause}. ` +
+    `Orchid could not snapshot ${place} before an agent's command: ${failureText(err)}. ` +
     `Until a snapshot works there again, every delete an agent makes there is refused, since it could not be undone: the agent is told why, and you are not asked. ` +
     (category === "lease"
       ? `Orchid tries again before each command. If this keeps happening, restart Orchid (a process that has ended holds nothing), and report this message.`
@@ -203,9 +191,9 @@ export function snapshotWorked(ledger: Ledger, place: string): void {
 /**
  * Snapshot an agent's place before its command and say what is uncommitted there. Fails closed:
  * without a snapshot every delete counts as losing work, and none is asked about or runs (askProblem). A failure is told through `tell`, once per place and cause
- * (snapshotFailed).
+ * (snapshotFailed). `alone`: no command follows, so no other place needs one.
  */
-export function before(root: string, place: string, config: OrchidConfig, ledger: Ledger, tell: (text: string) => void): { state: WorkState; snapshot?: string } {
+export function before(root: string, place: string, config: OrchidConfig, ledger: Ledger, tell: (text: string) => void, alone = false): { state: WorkState; snapshot?: string } {
   const failed = (at: string, err: unknown) => {
     const text = snapshotFailed(ledger, root, at, err as Error);
     if (text) tell(text);
@@ -223,7 +211,7 @@ export function before(root: string, place: string, config: OrchidConfig, ledger
       snapshotWorked(ledger, place);
       // Every other agent's place too (unchanged ones store nothing): agents share one sandbox, so one
       // can delete another's place; what it held a moment before is kept.
-      for (const other of clonePlaces(root).values()) {
+      for (const other of alone ? [] : clonePlaces(root).values()) {
         if (path.resolve(other) === path.resolve(place)) continue;
         try {
           snapshotWorktree(ledger, root, other, { maxFileMb: config.backups.maxFileMb, latest, onRebuild });
@@ -249,28 +237,24 @@ export function before(root: string, place: string, config: OrchidConfig, ledger
     return { state, snapshot: snap?.ref };
   } catch (err) {
     failed(place, err);
-    const file = /open\("(.+)"\): |unable to index file '(.+)'/.exec(`${(err as { stderr?: unknown }).stderr ?? ""}\n${(err as Error).message}`);
     // Without a snapshot Orchid cannot tell what a delete loses, nor put it back.
-    return { state: gitWorkState(root, { changed: [{ path: "*", status: "A" }], unsaved: file ? `git could not read ${file[1] ?? file[2]}` : CATEGORY_WORDS[failureCategory(err)] }) };
+    return { state: gitWorkState(root, { changed: [{ path: "*", status: "A" }], unsaved: failureText(err) }) };
   }
 }
 
 /**
  * Ask the owner about one command and wait. A yes to a destructive command saves an undo point
  * first; the returned message tells the agent how it went. `ready` is asked after a yes, for why the
- * command still may not run; the yes is then unused again, for the same command run again.
+ * command still may not run; the yes is used only once it may (useApproval).
  */
-export async function approve(ledger: Ledger, root: string, ask: ApprovalAsk & { place: string }, options: { waitMs?: number; pollMs?: number; ready: () => Promise<string | undefined> }): Promise<{ allow: true } | { allow: false; message: string }> {
-  const problem = askProblem(ask);
+export async function approve(ledger: Ledger, root: string, ask: ApprovalAsk & { place: string }, options: { waitMs?: number; pollMs?: number; ready: (question: number) => Promise<string | undefined> }): Promise<{ allow: true } | { allow: false; message: string }> {
+  const problem = sessionGone(ledger, ask) ? ENDED : askProblem(ask);
   if (problem) return { allow: false, message: problem };
   const state = await awaitApproval(ledger, ask, ask.optional ? { ...options, waitMs: 0 } : options);
   const message = approvalMessage(ask, state);
   if (message) return { allow: false, message };
-  const held = await options.ready();
-  if (held) {
-    ledger.unmarkActed(state.question.id);
-    return { allow: false, message: held };
-  }
+  const held = await options.ready(state.question.id);
+  if (held) return { allow: false, message: held };
   const failed = useApproval(ledger, root, state.question.id, ask, "supervisor");
   return failed ? { allow: false, message: failed } : { allow: true };
 }

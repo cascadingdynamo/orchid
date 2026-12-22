@@ -1,10 +1,10 @@
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { destructiveCommand, gitWorkState, type WorkState } from "../../src/authority/index.js";
 import { backupNow, snapshotChanges } from "../../src/backup/index.js";
-import { addWorktree, bashPath, git, tempDir, tempRepo, rootLedger } from "../helpers.js";
+import { addWorktree, bashPath, git, shq, tempDir, tempRepo, rootLedger } from "../helpers.js";
 
 const root = "/p/proj";
 const wt = "/p/proj-worktrees/w1";
@@ -13,6 +13,72 @@ function state(over: Partial<WorkState> = {}): WorkState {
 }
 const worker = (command: string, s = state()) => destructiveCommand(command, { root, worktree: wt, cwd: wt, base: "main", state: s, tmp: "/tmp" });
 const orchestrator = (command: string, s = state()) => destructiveCommand(command, { root, cwd: root, base: "main", state: s, tmp: "/tmp" });
+
+/**
+ * No snapshot, so Orchid can't tell what holds work ({ path: "*" }): the class is a check that reads
+ * the list and takes "I don't know" for "nothing" (#708). One sample at least for every kind the file knows.
+ */
+describe("an unknown state never reads as nothing to lose (#708)", () => {
+  const SAMPLES: Record<string, string[]> = {
+    rm: ["rm a.txt", "rm -rf d"], rmdir: ["rmdir d"], unlink: ["unlink a.txt"], shred: ["shred a.txt"], truncate: ["truncate -s 0 a.txt"],
+    find: ["find d -delete"], rsync: ["rsync -a --delete e/ d/"],
+    mv: ["mv b.txt a.txt", "mv b.txt d/"], cp: ["cp b.txt a.txt", "cp b.txt d/", "cp b.txt d"],
+    ">": ["echo x > a.txt", "echo x >| a.txt", "echo x &> a.txt"],
+    "git rm": ["git rm a.txt"], "git clean": ["git clean -f", "git clean -f a.txt", "git clean -fdx"],
+    "git reset": ["git reset --hard", "git reset --merge", "git reset --keep HEAD"],
+    "git checkout": ["git checkout -- a.txt", "git checkout -- .", "git checkout HEAD -- a.txt", "git checkout -f", "git checkout a.txt", "git checkout HEAD a.txt", "git checkout -- ':/a.txt'"],
+    "git restore": ["git restore a.txt", "git restore --staged --worktree a.txt", "git restore '*.txt'"],
+    "git switch": ["git switch -f main", "git switch --discard-changes main"],
+    "git stash": ["git stash drop", "git stash clear"], "git worktree": ["git worktree prune"],
+    "git commit": ["git commit --amend"], "git rebase": ["git rebase main"], "git filter-repo": ["git filter-repo --path x"], "git filter-branch": ["git filter-branch"],
+    "git branch": ["git branch -D x"], "git tag": ["git tag -d v1"], "git reflog": ["git reflog expire --all"], "git gc": ["git gc --prune=now"], "git prune": ["git prune"],
+    "git update-ref": ["git update-ref -d refs/heads/x"], "git replace": ["git replace a b"], "git notes": ["git notes remove"], "git push": ["git push -f"],
+  };
+  const repo = () => {
+    const root = tempRepo();
+    const place = addWorktree(root, "w1");
+    for (const f of ["a.txt", "b.txt", "d/b.txt", "e/c.txt"]) {
+      mkdirSync(path.dirname(path.join(place, f)), { recursive: true });
+      writeFileSync(path.join(place, f), "x\n");
+    }
+    mkdirSync(path.join(place, "empty"));
+    return { root, place };
+  };
+  const judge = (at: { root: string; place: string }, command: string, changed: WorkState["changed"], unlisted?: () => boolean) =>
+    destructiveCommand(command, { root: at.root, worktree: at.place, cwd: at.place, base: "main", state: state({ changed, hasStash: () => true }), tmp: "/nowhere", ...(unlisted ? { unlisted } : {}) });
+  const UNKNOWN_STATE: WorkState["changed"] = [{ path: "*", status: "A" }];
+
+  it("every kind of loss the file knows asks, whoever runs it, so the refusal for a failed snapshot is reached", () => {
+    const source = readFileSync(path.resolve("src/authority/destructive.ts"), "utf8");
+    const git = source.slice(source.indexOf("function gitVerdicts("), source.indexOf("export function destructiveCommand("));
+    const known = [...[...git.matchAll(/^ {4}case "([\w-]+)":/gm)].map((m) => `git ${m[1]}`), ...[.../const DELETERS = new Set\(\[(.+?)\]\)/.exec(source)![1]!.matchAll(/"([\w-]+)"/g)].map((m) => m[1]!), ">"];
+    expect(known.length).toBeGreaterThan(25);
+    expect(known.filter((k) => !SAMPLES[k]), "kinds with no sample here").toEqual([]);
+    const at = repo();
+    for (const command of Object.values(SAMPLES).flat()) for (const unlisted of [undefined, () => false, () => true]) {
+      const v = judge(at, command, UNKNOWN_STATE, unlisted);
+      expect(v?.class === "ask" ? v.lost.length > 0 : v?.class === "never", `${command}: ${JSON.stringify(v)}`).toBe(true);
+    }
+  });
+
+  it("what loses nothing whatever the state stays free: a new file, an append, an unstage, a branch switch that keeps changes", () => {
+    const at = repo();
+    for (const command of ["echo x > new.txt", "echo x >> a.txt", "mv b.txt new.txt", "cp b.txt new.txt", "cp b.txt empty/", "git restore --staged a.txt", "git checkout main", "git checkout -b empty", "git switch main", "git clean -n", "git reset", "git stash", "rm -rf /nowhere/x"])
+      expect(judge(at, command, UNKNOWN_STATE), command).toBeUndefined();
+  });
+
+  it("known and clean, the same discards are free; known and changed, only what they take counts", () => {
+    const at = repo();
+    const discards = ["git checkout", "git restore", "git switch"].flatMap((k) => SAMPLES[k]!).concat("git reset --hard", "git clean -f", "mv b.txt a.txt", "cp b.txt a.txt", "echo x > a.txt");
+    for (const command of discards) expect(judge(at, command, []), command).toBeUndefined();
+    const changed: WorkState["changed"] = [{ path: "a.txt", status: "M" }, { path: "d/b.txt", status: "M" }, { path: "n.tmp", status: "A" }];
+    const lost = (command: string) => (judge(at, command, changed) as { lost?: string[] } | undefined)?.lost;
+    for (const command of ["git checkout a.txt", "git checkout HEAD a.txt", "git checkout -- a.txt", "git checkout -- :/a.txt", "git restore 'a.*'", "cd d && git checkout ../a.txt"]) expect(lost(command), command).toEqual(["a.txt (uncommitted changes)"]);
+    for (const command of ["git checkout .", "git checkout -- :/", "git restore '*.txt'"]) expect(lost(command), command).toEqual(["a.txt (uncommitted changes)", "d/b.txt (uncommitted changes)"]);
+    expect(lost("git clean -f '*.tmp'")).toEqual(["n.tmp (never committed)"]);
+    for (const command of ["git checkout b.txt", "git checkout main", "git checkout -b d", "git restore '*.md'", "git clean -f '*.log'"]) expect(lost(command), command).toBeUndefined();
+  });
+});
 
 describe("destructive commands: permanent deletion", () => {
   it("asks before deleting a new file that was never committed", () => {
@@ -160,6 +226,42 @@ describe("destructive commands: state from a real snapshot", () => {
     const s = gitWorkState(repo, { head, branch: "feat/w9", changed: snapshotChanges(repo, snap.commit) });
     expect(s.changed).toEqual(expect.arrayContaining([expect.objectContaining({ path: "new.ts", status: "A" }), expect.objectContaining({ path: "README.md", status: "M" })]));
     expect(destructiveCommand("rm new.ts", { root: repo, worktree: w, cwd: w, base: "main", state: s, tmp: os.tmpdir() })).toMatchObject({ class: "ask" });
+  });
+
+  // git writes such a name in quotes and escapes unless it is asked for with -z. Windows allows none of `"`, `\` and a line break in a name.
+  const NAMES = ["übersicht.md", "日記.md", "a b.md", ...(process.platform === "win32" ? [] : ['a"b.md', "back\\slash.md", "line\nbreak.md", "tab\tname.md"])];
+  it.each(NAMES)("protects the uncommitted work in %j, and only that", (name) => {
+    const repo = tempRepo();
+    const w = addWorktree(repo, "w13");
+    const judge = (command: string) => {
+      // A snapshot is taken anew only when a file changed.
+      writeFileSync(path.join(w, "another"), `${n}`);
+      const head = git(w, "rev-parse", "HEAD");
+      const snap = backupNow(rootLedger(repo), repo, w, { head, now: new Date(Date.now() + 2000 * ++n) })!;
+      const s = gitWorkState(repo, { head, branch: "feat/w13", changed: snapshotChanges(repo, snap.commit) });
+      return destructiveCommand(command, { root: repo, worktree: w, cwd: w, base: "main", state: s, tmp: os.tmpdir() });
+    };
+    let n = 0;
+    const file = path.join(w, name);
+    writeFileSync(file, "work\r\n");
+    expect(judge(`rm ${shq(name)}`)).toMatchObject({ class: "ask", lost: [`${name} (never committed)`] });
+    git(w, "add", "--", name);
+    git(w, "commit", "-qm", "it");
+    expect(judge(`rm ${shq(name)}`)).toBeUndefined();
+    // Only its line ends differ: no change (#320).
+    writeFileSync(file, "work\n");
+    expect(judge("git reset --hard")).toBeUndefined();
+    writeFileSync(file, "edited\n");
+    for (const command of [`rm ${shq(name)}`, `git checkout -- ${shq(name)}`, `git restore ${shq(name.normalize("NFC"))}`, "git reset --hard", `echo x > ${shq(name)}`]) expect(judge(command), command).toMatchObject({ class: "ask", lost: [`${name} (uncommitted changes)`] });
+  });
+
+  // macOS finds a file by either spelling of its accents, and keeps the one it was made with.
+  it.skipIf(process.platform !== "darwin")("protects a file whose name is written with the accents apart, named either way", () => {
+    const repo = tempRepo();
+    const w = addWorktree(repo, "w14");
+    writeFileSync(path.join(w, "übersicht.md".normalize("NFD")), "work\n");
+    const s = gitWorkState(repo, { head: git(w, "rev-parse", "HEAD"), branch: "feat/w14", changed: snapshotChanges(repo, backupNow(rootLedger(repo), repo, w)!.commit) });
+    for (const form of ["NFC", "NFD"]) expect(destructiveCommand(`rm ${"übersicht.md".normalize(form)}`, { root: repo, worktree: w, cwd: w, base: "main", state: s, tmp: os.tmpdir() }), form).toMatchObject({ class: "ask" });
   });
 
   // #320: a checkout under core.autocrlf (Git for Windows' default) holds CRLF where HEAD holds LF.

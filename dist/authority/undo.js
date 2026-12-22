@@ -1,9 +1,9 @@
 import { redactSecrets } from "../ledger/redact.js";
 import { isAncestor as gateIsAncestor } from "../git/gate-read.js";
-import { backupDir, backupNow, currentTips, saveTips, latestSnapshot, restoreFiles, restoreRef, savedTips, withBackupLease, worktreeKey } from "../backup/index.js";
-import { ALLOW } from "./approval.js";
+import { backupDir, backupNow, currentTips, failureText, saveTips, latestSnapshot, restoreFiles, restoreRef, savedTips, withBackupLease, worktreeKey } from "../backup/index.js";
+import { consumeAnswer } from "../ledger/answers.js";
+import { ALLOW, ENDED, sessionGone, usedYeses } from "./approval.js";
 import { ownerAnswered } from "./tags.js";
-import { LINE_BREAK } from "../text/lines.js";
 const key = (id) => `undo:${id}`;
 /** The git half of an undo point, which never runs in a ledger transaction. */
 function takeUndoPoint(ledger, root, input, now = new Date()) {
@@ -18,30 +18,31 @@ function recordUndoPoint(ledger, point) {
 }
 export const saveUndoPoint = (ledger, root, input, now = new Date()) => recordUndoPoint(ledger, takeUndoPoint(ledger, root, input, now));
 /**
- * Spend the owner's yes on the run that follows: a delete's undo point first, then, in one ledger
- * transaction, a last look that the answer is still an Allow no run has used, and the record that it
- * is used now. So neither an answer changed meanwhile nor another process gets a second run out of
- * it. When the point can't be saved nothing may run, and the yes stays unused (#708). Returns why not.
+ * Use the owner's yes for the run that follows: a delete's undo point first, then, in one ledger
+ * transaction, a last look that its session is still open and the answer still an Allow no run has
+ * used, and the record that it is used now. So no ended session, changed answer or other process gets
+ * a run out of it, and until that record the yes is unused, whatever stops Orchid (#708). Returns why not.
  */
 export function useApproval(ledger, root, question, ask, by) {
     try {
         const point = ask.kind === "destructive" ? takeUndoPoint(ledger, root, { ...ask, id: question }) : undefined;
-        return ledger.db.transaction(() => {
-            if (ledger.eventsSince(0, "approval.used").some((e) => e.payload.question === question))
+        return ledger.transaction(() => {
+            if (sessionGone(ledger, ask))
+                return ENDED;
+            if (usedYeses(ledger).has(question))
                 return `The owner's yes to this command (question #${question}) covered one run, and another run used it first, so this one did not run. Run it again if you still need it; that asks anew.`;
             const q = ledger.getQuestion(question);
             if (!ownerAnswered(q) || q.answer !== ALLOW)
                 return `The owner changed their answer (question #${question}) before this command ran, so it did not run. Do not run it again unless they allow it.`;
             if (point)
                 recordUndoPoint(ledger, point);
-            ledger.markActed(question);
+            consumeAnswer(ledger, q);
             ledger.logEvent("approval.used", { question, ...(point ? { undo: question } : {}) }, by);
             return undefined;
-        })();
+        });
     }
     catch (err) {
-        ledger.unmarkActed(question);
-        return `The owner allowed this command (question #${question}), but Orchid could not save an undo point (${err.message.split(LINE_BREAK)[0]}), so it did not run and the yes is still unused. Fix that, then run exactly the same command again.`;
+        return `The owner allowed this command (question #${question}), but Orchid could not save an undo point (${failureText(err)}), so it did not run and the yes is still unused. Fix that, then run exactly the same command again.`;
     }
 }
 export function getUndoPoint(ledger, id) {

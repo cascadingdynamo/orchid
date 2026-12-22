@@ -188,6 +188,8 @@ export interface WorkerPoolOptions extends PreferenceOptions {
   rateLimit?: (limit: UsageLimitInfo) => void;
   /** A worker's turn stopped at the usage limit: the supervisor stops all work until the reset. */
   limited?: () => void;
+  /** A worker session is closed, for whatever reason, and nothing has started in its place yet. */
+  closed?: (life: SessionLife, place: string) => void;
   /** A worker session ended by itself. */
   ended?: (end: WorkerEnd) => void;
 }
@@ -459,7 +461,7 @@ export class WorkerPool {
       });
       this.unwrite(r);
     }
-    r.session?.close();
+    this.close(r);
     await r.server?.close();
     this.dropTmp(r);
     return true;
@@ -473,6 +475,18 @@ export class WorkerPool {
     const now = this.running.get(r.info.agent);
     if (now && now !== r) return;
     removeWorkerTmp(r.tmp);
+  }
+
+  /** Close the session and, before anything can start in its place, say so. */
+  private close(r: Running): void {
+    if (!r.session) return;
+    r.session.close();
+    if (!this.o.project.ledger.isOpen) return;
+    try {
+      this.o.closed?.(r.life, r.info.place);
+    } catch (err) {
+      if (!isClosedDbError(err)) console.error(`worker ${r.info.agent}: keeping how it left its place failed:`, err);
+    }
   }
 
   /** Forget a closing session's record (src/authority/session-record.ts): its key names no one any more. */
@@ -566,7 +580,7 @@ export class WorkerPool {
     r.closing = true;
     this.forget(r);
     this.running.delete(r.info.agent);
-    r.session?.close();
+    this.close(r);
     void r.server?.close();
     this.dropTmp(r);
     const { project } = this.o;

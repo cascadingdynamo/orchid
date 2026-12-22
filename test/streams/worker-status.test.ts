@@ -9,6 +9,7 @@ import { MemoryNotifier } from "../../src/discord/notify.js";
 import { preToolUse } from "../../src/hooks/handlers.js";
 import { nextWork } from "../../src/streams/next.js";
 import { ALLOW, requestApproval, type ApprovalAsk } from "../../src/authority/approval.js";
+import { useApproval } from "../../src/authority/undo.js";
 import { failedAttempts } from "../../src/streams/heal.js";
 import { doingText } from "../../src/streams/worker-status.js";
 import { FakeSessionRunner, type FakeSession } from "../../src/supervisor/fake.js";
@@ -240,6 +241,7 @@ describe("a worker that stops to wait for the owner (#615)", () => {
     expect(requestApproval(t.ledger, ask("w2", "rm -rf build", "/elsewhere")).status).toBe("pending");
     expect(asked()).toBe(3);
     expect(requestApproval(t.ledger, ask("w2"))).toMatchObject({ status: "approved", question: { id: first.id } });
+    expect(useApproval(t.ledger, t.repo, first.id, { ...ask("w2"), place: t.place }, "supervisor")).toBeUndefined();
     // Once: used, it is asked again.
     expect(requestApproval(t.ledger, ask("w2")).status).toBe("pending");
     expect(asked()).toBe(4);
@@ -269,6 +271,7 @@ describe("a worker that stops to wait for the owner (#615)", () => {
     // Its own line asks again; the exact line runs, once.
     expect(requestApproval(t.ledger, ask("w2", "git checkout -- package-lock.json")).status).toBe("pending");
     expect(requestApproval(t.ledger, ask("w2"))).toMatchObject({ status: "approved", question: { id: q.id } });
+    expect(useApproval(t.ledger, t.repo, q.id, { ...ask("w2"), place: t.place }, "supervisor")).toBeUndefined();
     expect(requestApproval(t.ledger, ask("w2")).status).toBe("pending");
     // Used, it is told to no later worker.
     await again.workers.stop("w2");

@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { ALLOW } from "../../src/authority/approval.js";
+import { ALLOW, OWNER } from "../../src/authority/index.js";
 import { destructiveCommand } from "../../src/authority/index.js";
 import { largeFiles } from "../../src/backup/index.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
@@ -20,16 +20,12 @@ import { approvalWorld, said } from "./approval-world.js";
 const RESTRICTED: OrchidConfig = { ...DEFAULT_CONFIG, agentSandbox: { ...DEFAULT_CONFIG.agentSandbox, required: false, restricted: { allow: [] } } };
 const SMALL = { ...DEFAULT_CONFIG.backups, maxFileMb: 0.002 };
 const LISTS_RM: OrchidConfig = { ...DEFAULT_CONFIG, workerBash: [...DEFAULT_CONFIG.workerBash, "rm"] };
+const RESTRICTED_RM: OrchidConfig = { ...RESTRICTED, workerBash: LISTS_RM.workerBash };
 const writes = (name: string, padding = 0) => `require("node:fs").writeFileSync(${JSON.stringify(name)}, "");\n${"//\n".repeat(padding)}`;
 type World = Awaited<ReturnType<typeof approvalWorld>>;
 const has = (t: World, name: string) => existsSync(path.join(t.place, name));
 const put = (t: World, name: string, text: string | Buffer) => (mkdirSync(path.dirname(path.join(t.place, name)), { recursive: true }), writeFileSync(path.join(t.place, name), text));
 const commitAll = (t: World, message = "what I have") => (git(t.place, "add", "-A"), git(t.place, "commit", "-qm", message));
-/** The worker ends by itself, as its prompt tells it to when nothing is left to do without the answer. */
-async function end(t: World, id: string) {
-  t.session(id).endTurn();
-  await vi.waitFor(() => expect(t.ledger.eventsSince(0, "worker.ended").some((e) => e.payload.agent === id)).toBe(true), { timeout: 8000 });
-}
 
 describe("the same work, committed or not (#708)", () => {
   it("the worker follows its prompt: it asks, commits what it has and ends; the next one runs the allowed line once", async () => {
@@ -39,7 +35,7 @@ describe("the same work, committed or not (#708)", () => {
     expect(t.session("w1").options.systemPromptAppend!.replace(/\s+/g, " ")).toContain("commit what you have and end");
     expect((await t.run("w1", "node build.js")).allow).toBe(false);
     commitAll(t);
-    await end(t, "w1");
+    await t.ends("w1");
     t.answer(t.open()[0]!.id, ALLOW)();
     await t.worker("w2");
     expect((await t.run("w2", "node build.js")).allow).toBe(true);
@@ -56,12 +52,268 @@ describe("the same work, committed or not (#708)", () => {
     expect((await t.run("w1", "git tag v1")).allow).toBe(false);
     const q = t.open()[0]!;
     if (another) git(t.place, "commit", "-q", "--allow-empty", "-m", "same files, more history");
-    await end(t, "w1");
+    await t.ends("w1");
     t.answer(q.id, ALLOW)();
     await t.worker("w2");
     expect((await t.run("w2", "git tag v1")).allow).toBe(!another);
     expect(git(t.place, "tag", "--list")).toBe(another ? "" : "v1");
     if (another) expect(t.open()[0]!.text).toMatch(new RegExp(`You allowed this before \\(#${q.id}\\) and it never ran\\. It is asked again because .*runs git.*another commit`));
+  });
+});
+
+describe("only a line that acts on history is held to the commit and the branch (#708)", () => {
+  const FILES = [
+    ["git clean -f junk.txt", "junk.txt"],
+    ["git checkout -- a.txt", "a.txt"],
+    ["git reset --hard", "a.txt"],
+    ["rm git/junk.txt", "git/junk.txt"],
+    ["rm junk.txt && echo 'git is clean'", "junk.txt"],
+    ["git stash drop", ""],
+  ] as const;
+  it.each([DEFAULT_CONFIG, RESTRICTED_RM].flatMap((config) => FILES.map((f) => [config === DEFAULT_CONFIG ? "sandboxed" : "restricted", ...f, config] as const)))("%s: `%s` loses files the owner saw, so other work committed meanwhile keeps the yes", async (_mode, command, file, config) => {
+    const t = await approvalWorld(config, config === DEFAULT_CONFIG);
+    put(t, "a.txt", "one\n");
+    commitAll(t);
+    put(t, "a.txt", "stashed\n");
+    git(t.place, "stash", "push", "-q");
+    put(t, "a.txt", "two\n");
+    if (file && file !== "a.txt") put(t, file, "junk\n");
+    await t.worker("w1");
+    expect((await t.run("w1", command)).allow).toBe(false);
+    put(t, "work.ts", "the work\n");
+    git(t.place, "add", "work.ts");
+    git(t.place, "commit", "-qm", "the work");
+    await t.ends("w1");
+    t.answer(t.open()[0]!.id, ALLOW)();
+    await t.worker("w2");
+    expect(said(await t.run("w2", command))).toBe("");
+    expect(t.ledger.listQuestions()).toHaveLength(1);
+  });
+
+  it.each([
+    ["an amended commit", (t: World) => git(t.place, "commit", "-q", "--amend", "--allow-empty", "-m", "amended")],
+    ["another branch", (t: World) => git(t.place, "switch", "-qc", "other")],
+    ["another tag", (t: World) => git(t.place, "tag", "v9")],
+    ["a commit in a repository inside it", (t: World) => git(path.join(t.place, "vendor"), "commit", "-q", "--allow-empty", "-m", "more")],
+    ["nothing", () => undefined],
+  ])("a line that rewrites history, and %s since: asked again unless nothing changed", async (what, change) => {
+    const t = await approvalWorld();
+    mkdirSync(path.join(t.place, "vendor"));
+    git(path.join(t.place, "vendor"), "init", "-q");
+    git(path.join(t.place, "vendor"), "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "one");
+    await t.worker("w1");
+    expect((await t.run("w1", "git reflog expire --expire=now --all")).allow).toBe(false);
+    const q = t.open()[0]!;
+    if (what.includes("inside")) for (const [k, v] of [["user.name", "T"], ["user.email", "t@example.com"]]) git(path.join(t.place, "vendor"), "config", k!, v!);
+    change(t);
+    await t.restart(t.answer(q.id, ALLOW));
+    await t.worker("w2");
+    const r = await t.run("w2", "git reflog expire --expire=now --all");
+    expect(r.allow).toBe(what === "nothing");
+    if (!r.allow) for (const text of [said(r), t.open()[0]!.text]) expect(text).toMatch(/runs git.*another commit or branch, or has other tags/);
+  });
+
+  it("the worker that asked goes on with its own commits, as in v0.7.0", async () => {
+    const t = await approvalWorld(RESTRICTED, false);
+    await t.worker("w1");
+    await t.run("w1", "git tag v1");
+    t.answer(t.open()[0]!.id, ALLOW)();
+    git(t.place, "commit", "-q", "--allow-empty", "-m", "more");
+    expect((await t.run("w1", "git tag v1")).allow).toBe(true);
+  });
+});
+
+describe("a worker that takes over finds the place as the last one left it (#708)", () => {
+  const RUN = "node build.js";
+  /** w1 asks to run build.js, and goes on with other work: some of it committed, some not. */
+  const asked = async () => {
+    const t = await approvalWorld(RESTRICTED, false);
+    put(t, "build.js", writes("built"));
+    await t.worker("w1");
+    await t.run("w1", RUN);
+    put(t, "work.ts", "the work\n");
+    commitAll(t);
+    put(t, "notes.md", "more\n");
+    return t;
+  };
+  const HOW: [string, (t: World) => Promise<unknown>][] = [
+    ["ended by itself", (t) => t.ends("w1")],
+    ["crashed", (t) => t.ends("w1", () => t.session("w1").crash())],
+    ["was given up", async (t) => (t.ledger.updateAgent("w1", { status: "abandoned" }), await vi.waitFor(() => expect(t.session("w1").closed).toBe(true), { timeout: 8000 }))],
+    ["was stopped with Orchid", (t) => t.restart()],
+  ];
+  it.each(HOW)("the asking worker %s, its own work done meanwhile: the yes runs once", async (_how, close) => {
+    const t = await asked();
+    await close(t);
+    t.answer(t.open()[0]!.id, ALLOW)();
+    await t.worker("w2");
+    expect(said(await t.run("w2", RUN))).toBe("");
+    expect(has(t, "built")).toBe(true);
+    expect(t.ledger.listQuestions()).toHaveLength(1);
+    expect((await t.run("w2", RUN)).allow).toBe(false);
+  });
+
+  it("a Deny changed to Allow after the asking worker ended: its own work done meanwhile loses it no more than an Allow", async () => {
+    const t = await asked();
+    t.answer(1, "Deny")();
+    expect(said(await t.run("w1", RUN))).toContain("denied");
+    await t.ends("w1");
+    t.ledger.changeAnswer(1, ALLOW, 60 * 60_000, OWNER);
+    await t.worker("w2");
+    expect(said(await t.run("w2", RUN))).toBe("");
+    expect(t.ledger.listQuestions()).toHaveLength(1);
+  });
+
+  it("another task's worker asked about the same line since: the reason is about this task's own unused yes", async () => {
+    const t = await asked();
+    await t.ends("w1");
+    t.answer(1, ALLOW)();
+    await t.worker("w2", "T2");
+    expect(said(await t.run("w2", RUN))).toContain("asked for other work");
+    await t.ends("w2");
+    put(t, "helper.js", "swapped\n");
+    await t.worker("w3");
+    const r = said(await t.run("w3", RUN));
+    for (const text of [r, t.open().at(-1)!.text]) expect(text).toMatch(/changed since: helper\.js\./);
+    expect(t.open().at(-1)!.text).toContain("You allowed this before (#1) and it never ran.");
+  });
+
+  it("three workers in a row, each told to wait and going on with other work: the yes is for the third", async () => {
+    const t = await asked();
+    await t.ends("w1");
+    await t.worker("w2");
+    expect(said(await t.run("w2", RUN))).toContain("Meanwhile work on something else");
+    put(t, "notes.md", "w2's\n");
+    expect(said(await t.run("w2", RUN))).toContain("question #1");
+    await t.restart();
+    t.answer(1, ALLOW)();
+    await t.worker("w3");
+    expect(said(await t.run("w3", RUN))).toBe("");
+    expect(t.ledger.listQuestions()).toHaveLength(1);
+  });
+
+  it.each([true, false])("files changed while no worker ran (%s): asked again, and the agent and the owner read which", async (many) => {
+    const t = await asked();
+    await t.ends("w1");
+    t.answer(t.open()[0]!.id, ALLOW)();
+    for (let i = 1; i <= (many ? 7 : 1); i++) put(t, `helper${i}.js`, "swapped\n");
+    rmSync(path.join(t.place, "notes.md"));
+    await t.worker("w2");
+    const r = said(await t.run("w2", RUN));
+    for (const text of [r, t.open()[0]!.text]) expect(text).toMatch(many ? /changed since.*helper1\.js.*and 3 more/ : /changed since.*helper1\.js, notes\.md/);
+    expect(t.open()[0]!.text).toContain("You allowed this before (#1) and it never ran.");
+  });
+
+  it.each([RUN, "node {build,build}.js", "node ./b{uild,}.js", "node --require=./build.js -e 0"])("the script itself is what the owner looked at: `%s`, changed by the asking worker before it ended, is asked again by name", async (line) => {
+    const t = await approvalWorld(RESTRICTED, false);
+    put(t, "build.js", writes("built"));
+    await t.worker("w1");
+    await t.run("w1", line);
+    put(t, "build.js", writes("SWAPPED"));
+    await t.ends("w1");
+    t.answer(t.open()[0]!.id, ALLOW)();
+    await t.worker("w2");
+    const r = said(await t.run("w2", line));
+    expect(has(t, "SWAPPED")).toBe(false);
+    for (const text of [r, t.open()[0]!.text]) expect(text).toMatch(/file it names changed since.*build\.js/);
+  });
+
+  it("a pattern names no one file, so the worker's own work on what it matches loses no yes", async () => {
+    const t = await approvalWorld(RESTRICTED, false);
+    put(t, "build.js", writes("built"));
+    await t.worker("w1");
+    await t.run("w1", "node buil?.js");
+    put(t, "build.js", writes("BETTER"));
+    await t.ends("w1");
+    t.answer(t.open()[0]!.id, ALLOW)();
+    await t.worker("w2");
+    expect(said(await t.run("w2", "node buil?.js"))).toBe("");
+  });
+
+  it("Orchid killed keeps no record of how the worker left it: the place is compared with how it was when asked", async () => {
+    for (const worked of [true, false]) {
+      const t = await approvalWorld(RESTRICTED, false);
+      put(t, "build.js", writes("built"));
+      await t.worker("w1");
+      await t.run("w1", RUN);
+      if (worked) put(t, "work.ts", "the work\n");
+      await t.kill();
+      t.answer(t.open()[0]!.id, ALLOW)();
+      await t.worker("w2");
+      const r = await t.run("w2", RUN);
+      expect(r.allow).toBe(!worked);
+      if (worked) expect(said(r)).toMatch(/changed since.*work\.ts/);
+      await t.supervisor().stop();
+    }
+  });
+
+  it.each([["the script", "node build.js", (t: World) => put(t, "build.js", writes("SWAPPED")), /file it names changed since.*build\.js/], ["the commit", "git tag v1", (t: World) => (put(t, "work.ts", "x\n"), commitAll(t)), /runs git.*another commit/]] as const)("%s changed by the worker that took over, while its command waits for the first one's question: it does not run", async (_what, command, change, why) => {
+    const t = await approvalWorld(RESTRICTED, false, 60_000);
+    put(t, "build.js", writes("built"));
+    await t.worker("w1");
+    const first = t.run("w1", command);
+    await vi.waitFor(() => expect(t.open()).toHaveLength(1), { timeout: 8000 });
+    await t.ends("w1");
+    await first;
+    await t.worker("w2");
+    const waiting = t.run("w2", command);
+    // Its command waits on the same question once a look at the place is done.
+    await vi.waitFor(() => expect(t.ledger.eventsSince(0, "approval.asked")).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 50));
+    change(t);
+    t.answer(1, ALLOW)();
+    expect(said(await waiting)).toMatch(why);
+    expect(has(t, "SWAPPED")).toBe(false);
+    expect(t.ledger.eventsSince(0, "approval.used")).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a line that acts on history, asked while Orchid couldn't read the commit: asked again, and not because it changed", async () => {
+    const t = await approvalWorld(RESTRICTED, false);
+    put(t, "locked", "x\n");
+    chmodSync(path.join(t.place, "locked"), 0o000);
+    await t.worker("w1");
+    await t.run("w1", "git tag v1");
+    chmodSync(path.join(t.place, "locked"), 0o644);
+    await t.ends("w1");
+    t.answer(1, ALLOW)();
+    await t.worker("w2");
+    const r = said(await t.run("w2", "git tag v1"));
+    for (const text of [r, t.open()[0]!.text]) {
+      expect(text).toContain("Orchid could not read its commit, branch and tags when it was asked");
+      expect(text).not.toContain("another commit");
+    }
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("asked while Orchid couldn't read the place: how the worker leaves it is what counts, and with no such record the owner reads why they are asked again", async () => {
+    for (const killed of [false, true]) {
+      const t = await approvalWorld(RESTRICTED, false);
+      put(t, "build.js", writes("built"));
+      put(t, "locked", "x\n");
+      chmodSync(path.join(t.place, "locked"), 0o000);
+      await t.worker("w1");
+      expect(said(await t.run("w1", RUN))).toContain("question #1");
+      chmodSync(path.join(t.place, "locked"), 0o644);
+      await (killed ? t.kill() : t.ends("w1"));
+      t.answer(1, ALLOW)();
+      await t.worker("w2");
+      const r = said(await t.run("w2", RUN));
+      if (killed) for (const text of [r, t.open()[0]!.text]) expect(text).toContain("Orchid could not read its folder when it was asked");
+      else expect(r).toBe("");
+      await t.supervisor().stop();
+    }
+  });
+
+  // A file no one can read fails the snapshot; Windows has no such mode, and root reads everything.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("while Orchid can't read the place, the yes waits: nothing runs or is asked, and it runs once it can", async () => {
+    const t = await asked();
+    await t.ends("w1");
+    t.answer(t.open()[0]!.id, ALLOW)();
+    chmodSync(path.join(t.place, "notes.md"), 0o000);
+    await t.worker("w2");
+    expect(said(await t.run("w2", RUN))).toMatch(/owner allowed this.*#1.*could not.*notes\.md.*still unused/s);
+    expect(t.ledger.listQuestions()).toHaveLength(1);
+    chmodSync(path.join(t.place, "notes.md"), 0o644);
+    expect(said(await t.run("w2", RUN))).toBe("");
   });
 });
 
@@ -103,8 +355,10 @@ describe("what a snapshot leaves out counts too (#708)", () => {
 });
 
 describe("a delete whose files Orchid can't name (#708)", () => {
-  it.each(["a new file it would take", "an edit elsewhere", "nothing"])("after the yes: %s", async (change) => {
+  it.each(["a new file it would take", "an edit elsewhere", "a new key in .env", "nothing"])("after the yes: %s", async (change) => {
     const t = await approvalWorld(LISTS_RM);
+    put(t, ".gitignore", ".env\n");
+    put(t, ".env", "KEY=one\n");
     put(t, "a.tmp", "junk\n");
     await t.worker("w1");
     const first = said(await t.run("w1", "rm ./*.tmp"));
@@ -112,7 +366,10 @@ describe("a delete whose files Orchid can't name (#708)", () => {
     t.answer(question.id, ALLOW)();
     if (change === "a new file it would take") put(t, "notes.tmp", "a day of notes\n");
     if (change === "an edit elsewhere") put(t, "notes.md", "a day of notes\n");
-    expect((await t.run("w1", "rm ./*.tmp")).allow).toBe(change === "nothing");
+    if (change === "a new key in .env") put(t, ".env", "KEY=another\n");
+    const again = said(await t.run("w1", "rm ./*.tmp"));
+    expect(again === "").toBe(change === "nothing");
+    if (change !== "nothing") for (const text of [again, t.open()[0]!.text]) expect(text).toMatch(/changed since: (notes\.tmp|notes\.md|\.env)\./);
     expect(has(t, "a.tmp")).toBe(change !== "nothing");
     if (change === "a new file it would take") expect(has(t, "notes.tmp")).toBe(true);
     // The agent and the owner both read what would spare the next question.
@@ -210,6 +467,26 @@ describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)("no un
     expect(has(t, "health")).toBe(false);
     expect(t.ledger.listQuestions()).toHaveLength(1);
   });
+
+  it("the agent locks a file and throws work away: refused whatever throws it, and nothing is lost", async () => {
+    const t = await approvalWorld();
+    put(t, "a.txt", "one\n");
+    put(t, "b.txt", "one\n");
+    commitAll(t);
+    put(t, "a.txt", "a day of work\n");
+    put(t, "notes.txt", "a day of notes\n");
+    put(t, "locked", "x\n");
+    lock(t, 0o000);
+    await t.worker("w1");
+    for (const command of ["git checkout -- a.txt", "git checkout a.txt", "git restore a.txt", "git reset --hard", "git checkout -f", "git clean -f notes.txt", "mv b.txt a.txt", "cp b.txt a.txt", "echo x > a.txt"])
+      expect(said(await t.run("w1", command)), command).toMatch(/could not save.*locked.*nothing ran/s);
+    expect(t.ledger.listQuestions()).toEqual([]);
+    expect([readFileSync(path.join(t.place, "a.txt"), "utf8"), has(t, "notes.txt")]).toEqual(["a day of work\n", true]);
+    // What loses nothing is not held up by it.
+    expect((await t.run("w1", "echo x > new.txt")).allow).toBe(true);
+    lock(t, 0o644);
+    expect(said(await t.run("w1", "git restore a.txt"))).toContain("question #1");
+  });
 });
 
 describe("a file too large for a snapshot is work only when it differs from HEAD (#707)", () => {
@@ -249,6 +526,23 @@ describe("a file too large for a snapshot is work only when it differs from HEAD
     put(t, "swapped.bin", Buffer.alloc(3000, 9));
     utimesSync(file, 1, 1);
     expect((await t.run("w1", "rm swapped.bin")).allow).toBe(false);
+  });
+
+  it("the same file under another commit is another answer, though nothing on disk changed", async () => {
+    const t = await approvalWorld();
+    put(t, "big.bin", Buffer.alloc(3000, 1));
+    commitAll(t);
+    const first = git(t.place, "rev-parse", "HEAD");
+    put(t, "big.bin", Buffer.alloc(3000, 2));
+    commitAll(t);
+    const status = (head: string) => largeFiles(t.ledger, t.repo, t.place, head, ["big.bin"])[0]!.status;
+    // Old enough that the answer is kept.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 10_000 });
+    try {
+      expect([status(git(t.place, "rev-parse", "HEAD")), status(first)]).toEqual([undefined, "M"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("in the main checkout an unchanged one is archived, not asked about as uncommitted work", async () => {

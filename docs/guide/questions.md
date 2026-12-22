@@ -129,7 +129,8 @@ goes to the orchestrator to undo.
 
 **Command approvals.** A destructive command, or any command past reading in restricted mode,
 is its own question ([The agent sandbox](sandbox.md)). The question quotes the exact command and
-has two buttons, Allow and Deny. Allow covers that one run; the next run asks again. If you change it
+has two buttons, Allow and Deny. Allow covers that one run; the next run asks again. It is used only once
+the command is let run: until then it stays yours to give, whatever stops the worker or Orchid. If you change it
 to Deny before the command starts, it doesn't run. These are the only questions that quote a command,
 because the command is what you decide on.
 
@@ -145,22 +146,29 @@ because the command is what you decide on.
   `orchid question show <id>` lists them all.
 - **Your answer outlives the worker that asked.** Stopping Orchid to answer ends that worker. The one
   that takes over the same task, or the same commit under review, is given your answer: an Allow for
-  the same line, folder and files as they were, once; a Deny as a Deny. If something differs, nothing
-  runs, and you are asked again with what changed and the earlier question's number. What is compared:
+  the same line, folder and files, once; a Deny as a Deny. If something differs, nothing
+  runs, and you are asked again with what changed, by name, and the earlier question's number. The agent
+  is told the same. What is compared:
   - For a delete, the files it would lose. This holds for the worker that asked too, and also while the
-    command waits for you.
+    command waits for you. Losing less than you saw, since the rest was committed, needs no new answer.
   - For a delete whose files Orchid can't name before it runs (`rm ./*.tmp`), everything in its folder,
     for the worker that asked too. Any edit there asks again, so the agent is told to name the files.
-  - For a command that runs without a sandbox, so for every command in restricted mode, also everything
-    in its folder, but only when another worker takes over. Committing the files changes nothing. A
-    worker that goes on by itself may edit other files meanwhile, and your Allow still covers its command.
-  - For a line that runs `git` or `gh`, also the commit and branch its folder is at, again only when
-    another worker takes over. A script that runs git itself is not seen as such a line.
+  - For a command that runs without a sandbox, so for every command in restricted mode, another worker
+    must also find the folder as the last one left it, and each file the command names, such as
+    `build.js` in `node build.js`, as it was when you were asked. A pattern, such as `src/*.ts`, names no
+    one file. When Orchid was killed, nothing says how the folder was left, so all of it is compared with
+    how it was when you were asked.
+  - For a line that acts on git's history, such as `git tag` or `git push`, another worker must also find
+    the same commit, branch and tags as when you were asked. Lines that only touch files, such as
+    `git clean`, are not held to that, and a script that runs git itself is not seen as such a line.
 
-  "Everything in its folder" leaves out the files git ignores, such as `node_modules`, though a delete
-  whose files Orchid can't name also counts `.env` files. A file too large for a snapshot is compared by
-  its content if it is committed and unchanged, and otherwise by its size and times. So is every file of
-  a git repository inside the folder, a submodule too, whether that repository ignores it or not.
+  The worker that asked may change anything but what its command would lose while it goes on, **the script
+  it runs included**: your Allow still covers its command. In restricted mode, answer with that in mind.
+
+  "The folder" leaves out the files `.gitignore` names, such as `node_modules`, even a committed one,
+  though a delete whose files Orchid can't name also counts `.env` files. A file too large for a snapshot
+  counts as the same while its committed content, or its size and times, are the same. In a git repository
+  inside the folder, a submodule too, every file is compared by its size and times, ignored or not.
 - **A file that keeps changing doesn't keep asking you.** When what a command would lose changed after
   your Allow, such as a log still being written, the agent is told which files, and to stop what writes
   them or to name files that stay. After two such Allows you are asked again only once two tries in a
