@@ -5,7 +5,7 @@ import { accessSync, constants, existsSync, lstatSync, readdirSync, statSync } f
 import { eachPiece, readRegularFile } from "../fs/regular-file.js";
 import { resolveGitDirs, stampPaths, stampRefs } from "../fs/stamp-cache.js";
 import { worktreesRoot } from "../git/admin.js";
-import { OWNER_SESSION_FILES, SANDBOX_PLACEHOLDERS } from "../git/owner-files.js";
+import { OWNER_SESSION_FILES } from "../git/owner-files.js";
 import os from "node:os";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
@@ -69,8 +69,8 @@ export function placeOf(state, place) {
         nested: (state.nested ?? []).map((dir) => [dir, createHash("sha256").update(stampPaths(files(path.join(place, dir))).text).digest("hex")]),
     };
 }
-/** No one's work in a place: the owner's own files, which Orchid copies there as a session starts, and what the sandbox puts there while a command runs (#601), where no agent may write. */
-const NO_WORK = new Set([...OWNER_SESSION_FILES.map((f) => f.split(path.sep).join("/")), ...SANDBOX_PLACEHOLDERS]);
+/** The owner's own files, which Orchid copies into each place as a session starts: no one's work there. */
+const OWNER_FILES = new Set(OWNER_SESSION_FILES.map((f) => f.split(path.sep).join("/")));
 /** The files and inner repositories that differ between two looks at a place; `between` names those of two trees. */
 export function placeChanges(then, now, between) {
     const other = (a, b) => {
@@ -79,10 +79,8 @@ export function placeChanges(then, now, between) {
         const same = b.filter((x) => x.slice(1).some((v, i) => v && was.get(x[0])?.[i + 1] === v)).map((x) => x[0]);
         return [...new Set([...a, ...b].map((x) => x[0]))].filter((name) => !same.includes(name));
     };
-    const tree = then.tree === now.tree ? [] : between(then.tree, now.tree);
-    if (then.tree !== now.tree && !tree.length)
-        tree.push("which ones, Orchid can no longer tell");
-    return [...tree.filter((name) => !NO_WORK.has(name)), ...other(then.large, now.large), ...other(then.nested, now.nested)];
+    const tree = then.tree === now.tree ? [] : (between(then.tree, now.tree) ?? ["which ones, Orchid can no longer tell"]);
+    return [...tree.filter((name) => !OWNER_FILES.has(name)), ...other(then.large, now.large), ...other(then.nested, now.nested)];
 }
 /** The largest named file whose content is read to tell it from another; a larger one goes by its size and times. */
 const NAMED_MAX = 64 << 20;

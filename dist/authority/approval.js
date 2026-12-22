@@ -136,7 +136,7 @@ function difference(ask, p, same, left) {
     return now === null || (left && ask.history === null) ? { unknown: true } : {};
 }
 /** What differs from the likest of these looks at a place: none where one is the same. */
-const changedSince = (then, now, between) => then.filter((t) => t.tree).map((t) => placeChanges(t, now, between ?? (() => []))).sort((a, b) => a.length - b.length)[0] ?? [];
+const changedSince = (then, now, between) => then.filter((t) => t.tree).map((t) => placeChanges(t, now, between ?? (() => undefined))).sort((a, b) => a.length - b.length)[0] ?? [];
 /**
  * Every request made in this agent's place by it, or by an ended worker of its type, oldest first,
  * with whether it was for the same work and, when this session took it over, how the place may be with

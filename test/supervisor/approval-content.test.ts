@@ -138,9 +138,10 @@ describe("only a line that acts on history is held to the commit and the branch 
 describe("a worker that takes over finds the place as the last one left it (#708)", () => {
   const RUN = "node build.js";
   /** w1 asks to run build.js, and goes on with other work: some of it committed, some not. */
-  const asked = async () => {
+  const asked = async (first?: (t: World) => void) => {
     const t = await approvalWorld(RESTRICTED, false);
     put(t, "build.js", writes("built"));
+    first?.(t);
     await t.worker("w1");
     await t.run("w1", RUN);
     put(t, "work.ts", "the work\n");
@@ -304,6 +305,19 @@ describe("a worker that takes over finds the place as the last one left it (#708
     for (const f of [".bashrc", ".mcp.json", ".vscode"]) put(t, f, "");
     await t.worker("w2");
     expect(said(await t.run("w2", RUN))).toBe("");
+  });
+
+  it.each([
+    ["written where there was none", (t: World) => put(t, ".gitmodules", "[submodule \"x\"]\n")],
+    ["changed", (t: World) => put(t, ".mcp.json", '{"now":1}\n')],
+    ["emptied", (t: World) => put(t, ".mcp.json", "")],
+  ])("a file of such a name that really holds something counts as any other does: %s", async (_how, change) => {
+    const t = await asked((t) => put(t, ".mcp.json", "{}\n"));
+    await t.ends("w1");
+    t.answer(1, ALLOW)();
+    change(t);
+    await t.worker("w2");
+    expect(said(await t.run("w2", RUN))).toMatch(/files in its folder changed since: \.(gitmodules|mcp\.json)\./);
   });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a place Orchid can't read just as its worker ends is taken as that worker's last command found it", async () => {

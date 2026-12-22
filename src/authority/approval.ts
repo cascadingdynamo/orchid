@@ -62,7 +62,7 @@ export interface ApprovalAsk {
    */
   code?: { now: PlaceState | null; found?: PlaceState | null; named?: [name: string, id: string][]; fresh?: boolean };
   /** Names the files that differ between two of its trees (treeChanges). */
-  between?: (then: string, now: string) => string[];
+  between?: (then: string, now: string) => string[] | undefined;
   /** The commit, branch and tags a line that acts on history finds (historyOf): a worker that takes over gets the yes only for the same. Null: Orchid couldn't read them. */
   history?: string | null;
   /** Why the place could not be snapshotted, so a delete there can't be undone (WorkState.unsaved). */
@@ -229,7 +229,7 @@ function difference(ask: ApprovalAsk, p: Request, same: boolean, left?: PlaceSta
 
 /** What differs from the likest of these looks at a place: none where one is the same. */
 const changedSince = (then: PlaceState[], now: PlaceState, between: ApprovalAsk["between"]) =>
-  then.filter((t) => t.tree).map((t) => placeChanges(t, now, between ?? (() => []))).sort((a, b) => a.length - b.length)[0] ?? [];
+  then.filter((t) => t.tree).map((t) => placeChanges(t, now, between ?? (() => undefined))).sort((a, b) => a.length - b.length)[0] ?? [];
 
 interface Asked extends Difference {
   q: Question;
