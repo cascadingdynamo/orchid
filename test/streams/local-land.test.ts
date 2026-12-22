@@ -641,10 +641,14 @@ describe("a merge is offered only once the review of its tasks is over (#710)", 
     }
     ended(t, "w-one");
     expect(told()).toContain("Its reviewer w-one has ended: if neither it nor a later one gave T1 a verdict, start a new one.");
-    // Nothing is left to review once the task is dropped.
-    t.ledger.updateTask("T1", { status: "dropped" });
-    expect(told()).toContain('"Allow".');
-    expect(told()).not.toContain("has ended");
+    // Nothing is left to review once its stream or the task is dropped.
+    const stream = t.ledger.getAgent("w-one")!.stream_id!;
+    const { status } = t.ledger.getStream(stream)!;
+    for (const drop of [() => t.ledger.updateStream(stream, { status: "dropped" }), () => (t.ledger.updateStream(stream, { status }), t.ledger.updateTask("T1", { status: "dropped" }))]) {
+      drop();
+      expect(told()).toContain('"Allow".');
+      expect(told()).not.toContain("has ended");
+    }
   });
 
   it("a replacement reviewer holds it until its own verdict, and the one it replaced never frees it", async () => {
