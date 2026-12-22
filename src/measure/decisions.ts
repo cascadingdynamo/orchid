@@ -52,7 +52,9 @@ export function ownerDecisions(events: LedgerEvent[]): OwnerDecisions {
   /** The owner commands let through, by who ran them and their argv: several can run at once. */
   const commands = new Map<string, { key: string; actions: Set<string> }>();
   const allowed = (action: string) => [...commands.values()].some((c) => c.actions.has(action));
-  const interactions = new Map<unknown, { key: string; answered: boolean }>();
+  const interactions = new Map<unknown, { key: string; set: Set<string> }>();
+  /** Polls that fell due: one closes in whatever press comes next, and is a decision of its own. */
+  const due = new Set<string>();
   /** An answer let through and not yet recorded; a pause or resume asked for and not yet carried out. */
   let answering: string | undefined;
   let pausing: string | undefined;
@@ -66,6 +68,8 @@ export function ownerDecisions(events: LedgerEvent[]): OwnerDecisions {
       decide(key, ANSWER);
       if (answering) join(answering, key);
       answering = undefined;
+    } else if (e.kind === "question.poll_closed") {
+      if (p.why === "deadline") due.add(`question:${String(p.id)}`);
     } else if (e.kind === "question.answer_changed") {
       answersChanged++;
     } else if (e.kind === "owner.action") {
@@ -97,14 +101,14 @@ export function ownerDecisions(events: LedgerEvent[]): OwnerDecisions {
       const what = String(p.what ?? "");
       const setting = what.startsWith("setting:");
       if (!setting && !what.startsWith("question:")) continue;
-      const interaction = interactions.get(p.interaction) ?? { key: own, answered: false };
+      let interaction = interactions.get(p.interaction);
+      // The dashboard numbers its requests from 1 again when it is turned off and on: one that sets the same thing again is a new one.
+      // shortcut: a reused number that sets something else joins the old request; tell them apart once a record names the dashboard's run.
+      if (!interaction || (String(p.interaction).startsWith("dashboard:") && interaction.set.has(what))) interaction = { key: own, set: new Set() };
       if (p.interaction !== undefined) interactions.set(p.interaction, interaction);
+      interaction.set.add(what);
       if (setting) decide(interaction.key, "setting");
-      // Only the first: a poll that fell due can close in the same press, and is a decision of its own.
-      else if (!interaction.answered) {
-        join(interaction.key, what);
-        interaction.answered = true;
-      }
+      else if (!due.has(what)) join(interaction.key, what);
       if (what === "setting:paused") pausing = interaction.key;
     } else if (e.kind === "orchid.paused" || e.kind === "orchid.resumed") {
       if (!pausing) decide(own, e.kind);
@@ -115,7 +119,7 @@ export function ownerDecisions(events: LedgerEvent[]): OwnerDecisions {
       // `via: "cli"`: `orchid task promote`, run from a question's card.
       if (p.via !== "cli" || !allowed("task.promote")) decide(own, e.kind);
     } else if (e.kind === "session.started" || e.kind === "session.ended") {
-      // The dashboard numbers its requests from 1 again each time Orchid starts, which may be paused, with no session started.
+      // The same when Orchid starts again, which may be paused, with no session started.
       for (const id of interactions.keys()) if (String(id).startsWith("dashboard:")) interactions.delete(id);
     }
   }

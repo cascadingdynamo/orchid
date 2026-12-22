@@ -22,9 +22,11 @@ Decisions:
 - **One question, one decision.** A changed answer is counted beside the total, not in it. Counting
   it as another decision would let decisions exceed the questions and commands behind them.
 - **An ending needs evidence to be called planned or a crash.** Planned: the orchestrator session
-  ended as a `stop`, none was open since, and no usage limit had cut the worker off first. A crash:
-  Orchid was running to see it, by the size it recorded or the restart it set out on. Anything else is
-  unknown. A usage limit's stop stays unknown, since the owner did not ask for it.
+  ended as a `stop`, none was open since, and neither a usage limit nor a run whose own ending is
+  unknown had cut the worker off first. A crash: Orchid was running to see it, by the size it recorded
+  or the restart it set out on. Anything else is unknown. A usage limit's stop stays unknown, since the
+  owner did not ask for it. A worker that had finished before the stop was not cut off, and is in no
+  column.
 - **The old totals stay readable.** The records total is what earlier reports called interventions,
   and crashes, planned stops and unknown endings add up to what they called crashes. A run
   collected earlier is marked in the report and kept out of the median, not mixed in.
