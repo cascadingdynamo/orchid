@@ -125,10 +125,12 @@ Records are joined by the question, command or Discord interaction they name, no
 - **`orchid agent update` with a new session or worktree and `--status abandoned`** asks for the same
   permission twice, so it counts as two. Typing it again after a refusal leaves the same records.
 - **A command typed in the terminal and confirmed in Discord** is one decision. If it answers a
-  question, two questions are answered: that one and the card's own.
+  question, two questions are answered: that one and the card's own. If Orchid is killed while the
+  command runs and you press Run again, that counts as another.
 
 Not counted, now or before: a task dropped or merged from the terminal, a goal or purpose set there,
-a retry or Not now pressed in Discord, and messages to the orchestrator.
+a retry or Not now pressed in Discord, and messages to the orchestrator, except one that sets a
+standing preference.
 
 ### Crashes, planned stops and unknown endings
 
@@ -139,12 +141,12 @@ The report reads what else the ledger holds before it calls an ending a crash:
 |---|---|
 | Crashes | An orchestrator session died while Orchid ran: Orchid recorded its last size, or set out to start a new one because of it. |
 | Workers failed | A worker's session failed while Orchid ran (`worker.ended`, not ok). |
-| Planned stops | A worker was cut off, and the orchestrator session it worked for had ended as a `stop`: Ctrl+C or another stop signal, the dashboard's Stop, a pause, a restart for an update, or Orchid closing down after an error in its own start. The ledger does not say which. |
+| Planned stops | A worker was cut off, and the orchestrator session it worked for had ended as a `stop`: Ctrl+C or another stop signal, the dashboard's Stop, a restart for an update, or Orchid closing down after an error in its own start. The ledger does not say which. |
 | Unknown endings | A session recorded as crashed with none of these. |
 
 An ending is unknown when:
 
-- Orchid was killed or the machine went down.
+- Orchid was killed or the machine went down, even if a later run was stopped as usual.
 - A usage limit or the API budget had already cut the worker off, and Orchid was stopped later. This
   happens to a worker that had reported itself blocked.
 - The orchestrator died before its first turn ended and Orchid did not set out to restart it: crash
@@ -154,6 +156,10 @@ An ending is unknown when:
 - You stopped Orchid while it had no orchestrator session, after it halted or while it waited to
   restart one. Its workers were still running, but no session is left to record the stop.
 
+A running worker that a pause or a usage limit cuts off is in no column: Orchid records no crash for
+it. One that had reported itself blocked is settled by the next start: as a planned stop after a
+pause, and as unknown after a limit.
+
 Ctrl+C in a terminal reaches the Claude sessions too. One that ends before Orchid starts to stop it is
 recorded, and counted, as a crash or a failed worker.
 
@@ -162,9 +168,10 @@ recorded, and counted, as a crash or a failed worker.
 Earlier reports counted records as interventions, and every ending recorded as a crash as a crash.
 
 - **Earlier Interventions = Ledger records now**, in the Owner decisions table. An answer counted
-  twice, from the terminal or from Discord, and a command run from its card four times or more, so
+  twice, from the terminal or from Discord, and a command run from its card three times or more, so
   earlier figures for the two can't be compared with each other. Decisions can.
 - **Earlier Crashes = Crashes + Planned stops + Unknown endings.** Workers failed was not reported.
+  Ledgers from v0.5 also counted each worker that had finished, which is in no column now.
 - **A run collected earlier** keeps its old figures in `run.json`. The report marks them, leaves
   its interventions out of the median, and names the run. Collect it again to get the new ones:
   they are read from the same ledger, which is not changed. The old totals alone can't be converted.

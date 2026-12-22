@@ -120,6 +120,9 @@ describe("each owner decision is counted once (#711)", () => {
     permit(l, ["resume"], "pause");
     l.logEvent("orchid.resumed", {}, "supervisor");
     expect(owner(reportOf(file))).toMatchObject({ Decisions: "3", "Decisions by kind": "pause 1, stream.merged 2", "Ledger records": "8" });
+    // Carried out already: a later pause nobody asked for by command is one more.
+    l.logEvent("orchid.paused", {}, "supervisor");
+    expect(owner(reportOf(file))).toMatchObject({ Decisions: "4", "Decisions by kind": "orchid.paused 1, pause 1, stream.merged 2" });
   });
 
   /**
@@ -202,12 +205,12 @@ describe("each owner decision is counted once (#711)", () => {
     supervised(async ({ l, client, counts }) => {
       l.setSetting("usage.window.seven_day", JSON.stringify({ status: "allowed", utilization: 0.5, window: "seven_day", resetsAt: Date.now() + 86_400_000, at: new Date().toISOString(), from: "test" }));
       const seen = [];
-      for (const [command, options] of [["resume"], ["usage", { set: "free" }], ["usage", { set: "paced" }], ["idle"], ["resume"], ["pause"]] as const) {
+      for (const [command, options] of [["resume"], ["usage", { set: "free" }], ["usage", { set: "paced" }], ["idle"], ["resume"], ["pause"], ["resume"], ["pause"]] as const) {
         await client.command(command, "me", options);
         const [decisions, , , records] = counts();
         seen.push([decisions, records]);
       }
-      expect(seen).toEqual([[2, 2], [3, 4], [4, 6], [5, 7], [6, 8], [7, 10]]);
+      expect(seen).toEqual([[2, 2], [3, 4], [4, 6], [5, 7], [6, 8], [7, 10], [8, 11], [9, 13]]);
     }));
 
   it("through the real Discord bot: a pause typed in a terminal and confirmed on its card is one decision", () =>
@@ -251,6 +254,7 @@ describe("each owner decision is counted once (#711)", () => {
     const applied = (interaction: string, what: string) => l.logEvent("authority.owner_applied", { what, interaction, via: "x" }, "supervisor");
     const [card, poll] = [ask(l, "Which name?"), ask(l, "Which day?")];
     for (const id of [card, poll]) {
+      if (id === poll) l.logEvent("question.poll_closed", { id, answer: "a", voted: true, why: "deadline", counts: [1, 0] });
       l.answerQuestion(id, "a", OWNER);
       applied("i-1", `question:${id}`);
     }
@@ -266,6 +270,20 @@ describe("each owner decision is counted once (#711)", () => {
     applied("dashboard:1", "setting:idle");
     applied("dashboard:1", "setting:idle.hours.override");
     expect(owner(reportOf(file))).toMatchObject({ Decisions: "5", "Ledger records": "8" });
+    // The dashboard turned off and on again while Orchid runs: its numbers start over with no session between.
+    applied("dashboard:1", "setting:idle");
+    expect(owner(reportOf(file))).toMatchObject({ Decisions: "6", "Ledger records": "9" });
+  });
+
+  it("a poll that fell due and closed in a press that only changed a setting is a decision beside it", () => {
+    const file = path.join(tempDir(), "orchid.db");
+    const l = testLedger(file);
+    const poll = ask(l, "Which day?");
+    l.logEvent("question.poll_closed", { id: poll, answer: "a", voted: true, why: "deadline", counts: [1, 0] });
+    l.answerQuestion(poll, "a", OWNER);
+    l.logEvent("authority.owner_applied", { what: `question:${poll}`, interaction: "i-1", via: "x" }, "supervisor");
+    l.logEvent("authority.owner_applied", { what: "setting:paused", interaction: "i-1", via: "x" }, "supervisor");
+    expect(owner(reportOf(file))).toMatchObject({ Decisions: "2", "Decisions by kind": "question.answered 1, setting 1", "Ledger records": "2" });
   });
 });
 
@@ -351,6 +369,8 @@ describe("a planned stop is told from a crash (#711)", () => {
     const l = testLedger(file, { actor: "supervisor" });
     l.startSession("no-size-yet", "startup");
     l.endSession("no-size-yet", "crash");
+    // The owner's own Claude Code session, begun before Orchid's restart, explains nothing.
+    testLedger(file, { actor: "cli" }).startSession("mine", "startup");
     l.startSession("not-restarted", "crash");
     l.endSession("not-restarted", "crash", 90_000);
     l.startSession("found-open", "startup");
@@ -384,5 +404,45 @@ describe("a planned stop is told from a crash (#711)", () => {
     l.endSession("s3", "stop");
     l.endSession("left-open", "crash");
     expect(harness(reportOf(file))).toMatchObject({ Crashes: "0", "Workers failed": "0", "Planned stops": "0", "Unknown endings": "4" });
+  });
+
+  /** What an older Orchid's supervisor recorded of a worker: it started, and how it ended if it did. */
+  const older = (l: Ledger) => ({
+    started: (session: string) => {
+      l.ensureSession(session);
+      l.logEvent("worker.started", { agent: session, session }, "supervisor");
+    },
+    ended: (session: string, ok: boolean) => l.logEvent("worker.ended", { agent: session, session, ok }, "supervisor"),
+  });
+
+  it("a worker lost when Orchid was killed is not a planned stop because a later run, which left it unsettled, was stopped (v0.6.2)", () => {
+    const file = path.join(tempDir(), "orchid.db");
+    const l = testLedger(file, { actor: "supervisor" });
+    l.startSession("s1", "startup");
+    older(l).started("w1");
+    // Killed. The next start settles the orchestrator's session only.
+    l.endSession("s1", "crash");
+    l.startSession("s2", "startup");
+    older(l).started("w2");
+    l.endSession("s2", "stop");
+    // Upgraded: this start settles both workers.
+    for (const w of ["w1", "w2"]) l.endSession(w, "crash");
+    expect(harness(reportOf(file))).toMatchObject({ Crashes: "0", "Workers failed": "0", "Planned stops": "1", "Unknown endings": "2" });
+  });
+
+  it("a worker that had ended before Orchid stopped was not cut off, though its session is closed as a crash later (v0.5)", () => {
+    const file = path.join(tempDir(), "orchid.db");
+    const l = testLedger(file, { actor: "supervisor" });
+    const w = older(l);
+    l.startSession("s1", "startup");
+    for (const id of ["done", "failed", "again"]) w.started(id);
+    w.ended("done", true);
+    w.ended("failed", false);
+    w.ended("again", true);
+    // Given more to do, and at it when Orchid was stopped.
+    w.started("again");
+    l.endSession("s1", "stop");
+    for (const id of ["done", "failed", "again"]) l.endSession(id, "crash");
+    expect(harness(reportOf(file))).toMatchObject({ Crashes: "0", "Workers failed": "1", "Planned stops": "1", "Unknown endings": "0" });
   });
 });

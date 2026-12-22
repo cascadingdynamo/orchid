@@ -160,7 +160,8 @@ function read(ledger: Ledger): LedgerMeasure {
  *   finds open the same way but with none of these, so how that one ended is unknown.
  * - A worker's is always the next start settling a worker the last run left (giveBackLost in
  *   src/supervisor/supervisor.ts). It was planned only if that run's orchestrator session ended as a
- *   `stop`, none was open since, and no usage limit had stopped the worker before that. Only sessions
+ *   `stop`, none was open since, and neither a usage limit nor a run that ended unknown had cut the
+ *   worker off before that. One that had ended by itself was not cut off (v0.5 left its session open). Only sessions
  *   the same actor started count: the owner's own Claude Code sessions, recorded by their hooks, say
  *   nothing about the daemon.
  */
@@ -170,7 +171,9 @@ function sessionEndings(events: LedgerEvent[]): SessionEndings & { crashes: numb
   const startedBy = new Map<unknown, string>();
   const runs = new Map<string, { open: Set<unknown>; last?: unknown }>();
   const workerStarted = new Map<unknown, number>();
-  let limited = -1;
+  const finished = new Set<unknown>();
+  /** Where workers were last cut off by something other than a stop. */
+  let cutOff = -1;
   for (const [i, e] of events.entries()) {
     const { id, reason } = e.payload;
     if (e.kind === "session.started") {
@@ -181,23 +184,28 @@ function sessionEndings(events: LedgerEvent[]): SessionEndings & { crashes: numb
       const run = runs.get(startedBy.get(id) ?? "");
       run?.open.delete(id);
       if (run) run.last = reason;
-      if (reason !== "crash") continue;
+      if (reason !== "crash" || finished.has(id)) continue;
       if (workers.has(id)) {
         const left = runs.get(e.actor);
-        if (left?.last === "stop" && !left.open.size && limited < (workerStarted.get(id) ?? 0)) n.planned++;
+        if (left?.last === "stop" && !left.open.size && cutOff < (workerStarted.get(id) ?? 0)) n.planned++;
         else n.unknown++;
       } else {
         const next = events.slice(i).find((x) => (x.kind === "session.started" && x.actor === e.actor) || (x.kind === "actor.trace" && x.actor === "crashRestart"));
         if (typeof e.payload.tokens_at_end === "number" || next?.kind === "actor.trace" || next?.payload.source === "crash") n.crashes++;
-        else n.unknown++;
+        else {
+          n.unknown++;
+          cutOff = i;
+        }
       }
     } else if (e.kind === "worker.started") {
       workerStarted.set(e.payload.session, i);
+      finished.delete(e.payload.session);
     } else if (e.kind === "usage.limited") {
-      limited = i;
-    } else if (e.kind === "worker.ended" && e.payload.ok === false && e.payload.was === undefined) {
+      cutOff = i;
+    } else if (e.kind === "worker.ended" && e.payload.was === undefined) {
       // `was` marks a worker the next start settled: its ending is judged above.
-      n.workersFailed++;
+      finished.add(e.payload.session);
+      if (e.payload.ok === false) n.workersFailed++;
     }
   }
   return n;

@@ -8,7 +8,7 @@ export const CAVEATS = [
     "Few runs: one or two per task and arm. A gap between arms smaller than the spread within one arm says nothing.",
     "Tokens come from the Claude Code transcripts for every arm, subagents included. The subscription does not report usage per run, so tokens stand in for it.",
     "Interventions come from the ledger when the arm kept one (the owner's decisions: answers, owner commands, inbox card clicks, forced gates, pauses, resumes and settings), and otherwise from the messages typed after the first prompt.",
-    "A decision counts once, however many ledger records it left: an answer typed in a terminal leaves two, a command confirmed on its Discord card four or more. Earlier reports gave the ledger records as interventions, so compare those with the Ledger records column.",
+    "A decision counts once, however many ledger records it left: an answer typed in a terminal leaves two, a command confirmed on its Discord card three or more. Earlier reports gave the ledger records as interventions, so compare those with the Ledger records column.",
     "A crash is an orchestrator session that died while Orchid ran. Workers cut off by Orchid's own stop are planned stops, and an ending nothing explains is unknown. Earlier reports gave the three together as crashes, and left out workers whose session failed.",
     "Every arm is graded by the same hidden tests, copied into a copy of the finished tree only at grading. The owner skimmed them before the runs. A run whose transcripts name them may have read them.",
     "Wall time runs from the first to the last transcript line, so it includes time waiting for the owner and for usage limits; the limit wait is shown on its own where a ledger recorded it.",
