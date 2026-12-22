@@ -95,7 +95,8 @@ weekly limit resets.
 
 **What holds work back.** When usage slows or stops streams, `orchid status`, `orchid stream
 list`, `orchid usage`, `orchid next`, the Discord board and the dashboard all give the same
-reason. It names the setting, the reading and what to change, for example: `Held by usage.mode
+reason. The dashboard explains the effect on open streams in plain words. The detailed
+reports also name the setting, the reading and what to change, for example: `Held by usage.mode
 "pace": 87% of the weekly limit is used with 4.2 days left before it resets, ahead of an even
 pace, so 1 stream, fix lane only. To use more before the reset, run orchid usage
 free-until-reset or set usage.mode to "off".` The orchestrator reads it from `orchid next` and

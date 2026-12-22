@@ -2200,6 +2200,7 @@ export class ControlBot {
                 const root = this.options.project.paths.root;
                 const report = listSkills({
                     root,
+                    env: this.options.env,
                     orchidPlugin: path.join(orchidRoot(), "plugin"),
                     required: loadConfig(root).requiredPlugins,
                     filter: options.filter ? String(options.filter) : undefined,

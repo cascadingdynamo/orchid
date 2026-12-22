@@ -29,7 +29,6 @@ describe("sandbox path judging is host-independent (#317)", () => {
     const src = readFileSync("src/supervisor/supervisor.ts", "utf8");
     const at = src.indexOf("private sandboxHid(");
     const code = src.slice(at, src.indexOf("\n  }\n", at));
-    // path.join(os.homedir(), ".claude") is the host's own folder name, compared with a plan path: allowlisted.
-    expect((code.match(/\bpath\.(?!posix\b)\w+/g) ?? []).filter((m) => m !== "path.join")).toEqual([]);
+    expect(code.match(/\bpath\.(?!posix\b)\w+/g) ?? []).toEqual([]);
   });
 });

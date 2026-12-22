@@ -3,7 +3,8 @@ import { MAX_HARD_LIMIT } from "./usage-config.js";
  * What holds work back, named once (#232, #241). Given the usage budget, it says which setting is
  * holding streams, the reading behind it, what that does and what to change. `orchid status`,
  * `orchid stream list`, `orchid next` (what the orchestrator reads), the Discord board and the
- * dashboard all print this, so every surface names the same setting the same way.
+ * dashboard all use this decision. The dashboard and the state line explain it without
+ * configuration keys. The detailed terminal and Discord reports also name the settings to edit.
  */
 const HOUR = 3_600_000;
 const pct = (x) => `${Math.round(x * 100)}%`;
@@ -42,7 +43,7 @@ function reading(h) {
 const MODE_OFF = 'set usage.mode to "off"';
 const free = (cmd) => `\`${cmd} usage free-until-reset\``;
 /** The sentence for a budget that holds work back. `cmd` is config.hookCommand. */
-function sentence(b, usage, lane, cmd) {
+function sentence(b, usage, lane, cmd, plain) {
     const FREE = free(cmd);
     const h = b.hold;
     if (!h)
@@ -50,14 +51,22 @@ function sentence(b, usage, lane, cmd) {
     const mode = b.mode ?? usage.mode;
     switch (h.kind) {
         case "pace":
+            if (plain)
+                return `Usage is ahead of pace. ${reading(h)}.${b.fixOnly ? " Only fixes can start." : ""} To lift pacing until the reset, run ${FREE}.`;
             return `Held by usage.mode "pace": ${reading(h)}, ahead of an even pace, so ${effect(b, lane)}. To use more before the reset, run ${FREE} or ${MODE_OFF}.`;
         case "soft": {
+            if (plain)
+                return `At ${pct(usage.softLimit ?? 0.75)} usage, Orchid starts only fixes. ${reading(h)}. Check your limits with ${cmd} usage.`;
             const setting = usage.softLimit !== undefined ? `usage.softLimit ${num(usage.softLimit)}` : `usage.mode "fixed" (it slows streams at 75% when usage.softLimit is not set)`;
             return `Held by ${setting}: ${reading(h)}, so ${effect(b, lane)}. Raise usage.softLimit, or ${MODE_OFF}${mode === "pace" ? `, or run ${FREE}` : ""}.`;
         }
         case "warning":
+            if (plain)
+                return `Claude Code says the ${limitName(h.window)} is close. Only fixes can start. Check your limits with ${cmd} usage.`;
             return `Held by usage.mode "${mode}": Claude Code warns the ${limitName(h.window)} is close and gave no figure${h.note ? ` (${h.note})` : ""}, so ${effect(b, lane)}. To ignore the warning, run ${FREE} or ${MODE_OFF}.`;
         case "hard": {
+            if (plain)
+                return `Orchid stops opening streams at ${pct(usage.hardLimit)}. ${reading(h)}. Check your limits with ${cmd} usage.`;
             const change = usage.hardLimit >= MAX_HARD_LIMIT
                 ? `usage.hardLimit is at its highest (${num(MAX_HARD_LIMIT)}), so new streams wait for the reset.`
                 : `To use more before the reset, raise usage.hardLimit (at most ${num(MAX_HARD_LIMIT)}).`;
@@ -71,6 +80,9 @@ function sentence(b, usage, lane, cmd) {
             if (h.apiBudget) {
                 const key = h.scope === "account" ? "apiBudget.accountMonthlyUsd" : "apiBudget.monthlyUsd";
                 const resumes = h.resetsAt ? `Orchid resumes ${utcTime(h.resetsAt)}, at the start of next month` : "Orchid resumes at the start of next month";
+                if (plain)
+                    return h.cause ? `Orchid cannot count API spending this month. Check ${cmd} status for details.`
+                        : `The monthly API budget for ${h.scope === "account" ? "all projects" : "this project"} is used up. ${resumes}.`;
                 if (h.cause)
                     return `Held by the API budget: Orchid can't count this month's API spend (${h.cause}), so it starts nothing rather than spend without a count. Fix that, then \`${cmd} resume\`.`;
                 return `Held by ${key}: ${h.scope === "account" ? "this month's API spend across all projects" : "this month's API spend"} reached it, so no new streams. ${resumes}, or raise ${key} and run \`${cmd} resume\`.`;
@@ -85,7 +97,7 @@ function sentence(b, usage, lane, cmd) {
 export function holdReason(b, usage, opts = {}) {
     if (b.level === "ok" || b.level === "boost")
         return undefined;
-    return sentence(b, usage, opts.lane, opts.cmd ?? "orchid");
+    return sentence(b, usage, opts.lane, opts.cmd ?? "orchid", !!opts.plain);
 }
 /** Why a lane cannot open a stream because every slot is taken: the setting, the count and what to change. */
 export function slotsReason(used, b, maxStreams, usage, lane, cmd = "orchid") {
@@ -129,8 +141,13 @@ export function modeLine(b, usage) {
 }
 /** The mode as a short badge label, for the dashboard: always present, so the header never shifts. */
 export function modeBadge(b, usage, cmd = "orchid") {
+    const stop = `Orchid stops opening streams at ${pct(usage.hardLimit)} of any usage limit.`;
     if (b.freeUntil)
-        return { text: "Spending freely", free: true, title: `Until ${utcTime(b.freeUntil)}, the next weekly reset: pacing is off and only usage.hardLimit stops new streams. \`${cmd} usage paced\` ends it sooner.` };
-    const text = usage.mode === "off" ? "Pacing off" : usage.mode === "fixed" ? "Pacing fixed" : "Paced";
-    return { text, free: false, title: `${modeText(usage)}.` };
+        return { text: "Spending freely", free: true, title: `Pacing is off until the weekly reset at ${utcTime(b.freeUntil)}. ${stop} Run \`${cmd} usage paced\` to end this sooner.` };
+    if (usage.mode === "off")
+        return { text: "Pacing off", free: false, title: `Usage does not slow work before the cutoff. ${stop}` };
+    if (usage.mode === "fixed")
+        return { text: "Fixed pacing", free: false, title: `At ${pct(usage.softLimit ?? 0.75)} usage, Orchid halves the number of streams and starts only fixes. ${stop}` };
+    const threshold = usage.softLimit === undefined ? "" : ` or reaches ${pct(usage.softLimit)}`;
+    return { text: "Automatic pacing", free: false, title: `Orchid slows work when usage runs ahead of an even pace${threshold}. ${stop}` };
 }

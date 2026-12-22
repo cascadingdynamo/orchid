@@ -62,14 +62,56 @@ export function readLiveLink(file: string, now = Date.now()): string | undefined
   }
 }
 
-export interface OpenOptions {
+interface RequestOptions {
   /** The link file (default ~/.config/orchid/dashboard-link). */
   file: string;
-  /** Opens a URL in the browser (openInBrowser). */
-  openUrl: (url: string) => void | Promise<void>;
+  /** The port the running dashboard recorded, when known. */
+  port?: number;
   /** How long to wait for the running dashboard to write a new link. */
   waitMs?: number;
   pollMs?: number;
+}
+
+export interface OpenOptions extends RequestOptions {
+  /** Opens a URL in the browser (openInBrowser). */
+  openUrl: (url: string) => void | Promise<void>;
+}
+
+function currentLink(o: RequestOptions): string | undefined {
+  const link = readLiveLink(o.file);
+  return o.port && !link?.startsWith(`http://127.0.0.1:${o.port}/`) ? undefined : link;
+}
+
+const RENEW = "new link\n";
+
+/** A normal open can share an unused link. An explicit --link asks to replace it. */
+export function takeLinkRequest(file: string): "new" | "open" | undefined {
+  const request = linkRequestFile(file);
+  if (!existsSync(request)) return undefined;
+  const read = readPrivateFile(request);
+  if (read.state !== "ok" || !read.text.endsWith("\n")) return undefined;
+  removeFile(request);
+  return read.text.trim() === RENEW.trim() ? "new" : "open";
+}
+
+/** Wait for the server to write the private file. A link left before the request is no reply. */
+async function requestLink(o: RequestOptions, renew: boolean): Promise<string | undefined> {
+  const before = renew ? currentLink(o) : undefined;
+  const asked = Date.now();
+  writePrivateFile(linkRequestFile(o.file), renew ? RENEW : `${asked}\n`);
+  const until = asked + (o.waitMs ?? 5000);
+  while (Date.now() < until) {
+    await new Promise((r) => setTimeout(r, o.pollMs ?? 100));
+    const link = currentLink(o);
+    if (link && link !== before) return link;
+  }
+  removeFile(linkRequestFile(o.file));
+  return undefined;
+}
+
+/** Only the owner command may request renewal. Its caller never gets the link. */
+export async function renewDashboardLink(o: RequestOptions): Promise<boolean> {
+  return !!(await requestLink(o, true));
 }
 
 /**
@@ -79,17 +121,7 @@ export interface OpenOptions {
  * dashboard answered.
  */
 export async function openDashboard(o: OpenOptions): Promise<boolean> {
-  let link = readLiveLink(o.file);
-  if (!link) {
-    const asked = Date.now();
-    writePrivateFile(linkRequestFile(o.file), `${asked}\n`);
-    const until = asked + (o.waitMs ?? 5000);
-    while (!link && Date.now() < until) {
-      await new Promise((r) => setTimeout(r, o.pollMs ?? 100));
-      link = readLiveLink(o.file);
-    }
-    if (!link) removeFile(linkRequestFile(o.file));
-  }
+  const link = currentLink(o) ?? await requestLink(o, false);
   if (!link) return false;
   await o.openUrl(link);
   return true;

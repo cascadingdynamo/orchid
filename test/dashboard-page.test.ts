@@ -11,8 +11,8 @@ const project = (over: Partial<ProjectView> = {}): ProjectView => ({
   owner: "Working: 1 worker runs. 2 things wait on you: task T3 is blocked (\"Tag check <fails>\"), and 1 more.",
   health: [{ text: "Context 10%", tone: "plain" }, { text: "5-hour limit 78%", tone: "warn", title: "Resets 14:00 UTC" }],
   waiting: [
-    { key: "t:T3", kind: "blocked", critical: true, title: "T3 Tag check <fails>", from: "Release flow", minutes: 40, command: "orchid task show T3" },
-    { key: "q:1", kind: "question", critical: false, title: "Tag v0.1.0 now?", from: "Orchid", minutes: 12, command: "orchid question answer 1 Approved" },
+    { key: "t:T3", kind: "blocked", critical: true, title: "T3 Tag check <fails>", from: "Release flow", minutes: 40, command: "orchid task show T3", commandTitle: "Inspect the blocked task in your terminal." },
+    { key: "q:1", kind: "question", critical: false, title: "Tag v0.1.0 now?", from: "Orchid", minutes: 12, command: "orchid question answer 1 Approved", commandTitle: "Review your choices." },
   ],
   streams: [
     {
@@ -48,7 +48,8 @@ describe("dashboard page", () => {
     expect(html).toContain('title="Question" aria-label="Question"');
     expect(html).toContain("T3 Tag check &lt;fails&gt;");
     expect(html).toContain("from Release flow · waiting 40 min");
-    expect(html).toContain(">orchid task show T3</code>");
+    expect(html).toContain('title="Inspect the blocked task in your terminal.">orchid task show T3</code>');
+    expect(html).toContain('title="Review your choices.">orchid question answer 1 Approved</code>');
     // A critical task in a stream's list carries a text badge too.
     expect(html).toMatch(/T2<\/b> Palette <span class="b crit">critical<\/span>/);
   });
@@ -121,6 +122,10 @@ describe("dashboard page", () => {
     expect(renderPage(view(), { access: "act", canStop: false })).not.toContain("Stop Orchid…");
     const watch = renderPage(view(project({ control: null })), { access: "act", canStop: true });
     expect(watch).not.toContain('class="sb"');
+    expect(watch).toContain("Watching only.");
+    const local = renderPage(view(project({ control: null })), { access: "needs-link", canStop: true });
+    expect(local).toContain("Watching only.");
+    expect(local).not.toMatch(/app menu|--open/);
   });
 
   it("serves the regions the page swaps in on each update", () => {
@@ -138,14 +143,15 @@ describe("dashboard page", () => {
     expect(waitedFor(60 * 50)).toBe("waiting 2 days");
   });
 
-  it("read-only pages disable the button; one opened here says to open it from the app menu", () => {
+  it("read-only pages disable the button and suggest the terminal only on the computer running Orchid", () => {
     const local = renderPage(view(), { access: "needs-link", canStop: true });
     expect(local).toContain('data-state="active" disabled');
     expect(local).not.toContain("Stop Orchid…");
-    expect(local).toContain("Read-only: open the dashboard from Orchid dashboard in your app menu, or run <code>orchid dashboard --open</code>.");
+    expect(local).toContain("Read-only. Sign in with <code>orchid dashboard --open</code> on this computer.");
+    expect(local).not.toContain("app menu");
     const remote = renderPage(view(), { access: "read-only", canStop: true });
     expect(remote).toContain('data-state="active" disabled');
-    expect(remote).not.toContain("Read-only: open the dashboard");
+    expect(remote).not.toMatch(/app menu|--open/);
   });
 
   it("escapes quotes so no text breaks out of an attribute or into markup", () => {
@@ -154,7 +160,7 @@ describe("dashboard page", () => {
       key: evil,
       name: evil,
       health: [{ text: evil, tone: "plain", title: evil }],
-      waiting: [{ key: evil, kind: "question", critical: false, title: evil, from: evil, minutes: 1, command: evil }],
+      waiting: [{ key: evil, kind: "question", critical: false, title: evil, from: evil, minutes: 1, command: evil, commandTitle: evil }],
       streams: [{ ...project().streams[0]!, key: evil, name: evil, lane: evil, task: { id: evil, title: evil, critical: false, blocked: false } }],
     });
     const html = renderPage(view(p), { access: "act", canStop: true });

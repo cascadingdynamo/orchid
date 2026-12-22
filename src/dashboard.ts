@@ -12,8 +12,8 @@ import { renderPage, renderRegions } from "./dashboard-page.js";
 import { buildView, type DashboardView } from "./dashboard-view.js";
 import type { LoginKind } from "./supervisor/auth.js";
 import { DASHBOARD_PORT_SETTING } from "./hooks/dashboard-guard.js";
-import { existsSync } from "node:fs";
-import { LINK_MS, linkRequestFile, readLiveLink, removeFile, writeLinkFile } from "./dashboard-link.js";
+import { LINK_MS, linkRequestFile, readLiveLink, removeFile, takeLinkRequest, writeLinkFile } from "./dashboard-link.js";
+import { recordDashboard } from "./dashboard-status.js";
 import {
   clearedCookie,
   cookieValue,
@@ -49,6 +49,8 @@ export interface DashboardOptions {
    * in `orchid supervise`). Without it no link is written anywhere.
    */
   linkFile?: string;
+  /** Started with --dashboard and ignoring the saved setting for this run. */
+  oneRun?: boolean;
   /** How long a one-time link works (default LINK_MS). */
   linkMs?: number;
   /** How often the dashboard looks for a request for a new link (default 250 ms). */
@@ -79,9 +81,9 @@ const TEXT = "text/plain; charset=utf-8";
 const MAX_BODY = 4096;
 const MAX_LOGIN_BODY = 1024;
 /** What the owner line says when Orchid supervise starts a dashboard: the link itself is never printed. */
-export const LINK_READY = "Dashboard link ready: run `orchid dashboard --open`, or use Orchid dashboard in your app menu.";
-const SESSION_ENDED = "Your session ended. Open the dashboard again from the app menu.";
-const NOT_SIGNED_IN = "Open the dashboard from the app menu first, then try again.";
+export const LINK_READY = "Dashboard link ready. Run `orchid dashboard --open`.";
+const SESSION_ENDED = "Your session ended. Run orchid dashboard --open again.";
+const NOT_SIGNED_IN = "Run orchid dashboard --open first, then try again.";
 
 /** The dashboard this process runs, for `orchid dashboard --link` run here by the owner's Discord Run. */
 let running: { link: () => void } | undefined;
@@ -134,6 +136,7 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
   const sessions = new Sessions(now);
   const wrongKeys = options.wrongKeys ?? new WrongKeys(now, options.wrongKeyDelayMs);
   let requestTimer: NodeJS.Timeout | undefined;
+  let clearRecord: (() => void) | undefined;
   let cookieName = "orchid_dashboard";
   let address = "";
   let interactions = 0;
@@ -164,11 +167,15 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
     pending = { code: Buffer.from(code), until: now() + linkMs, timer };
     if (linkFile) writeLinkFile(linkFile, `${address}/?t=${code}`);
   };
-  /** `orchid dashboard --open` asked for a link: a request file appeared beside the link file. */
+  /** Only a request in the private folder can cause renewal. No part of the link goes in a log. */
   const answerRequest = () => {
-    if (!linkFile || !existsSync(linkRequestFile(linkFile))) return;
-    removeFile(linkRequestFile(linkFile));
-    if (!readLiveLink(linkFile) || !pending) link();
+    if (!linkFile) return;
+    try {
+      const request = takeLinkRequest(linkFile);
+      if (request && (request === "new" || !pending || !readLiveLink(linkFile)?.startsWith(`${address}/`))) link();
+    } catch {
+      log("Orchid could not renew the dashboard link. Check access to its private folder.");
+    }
   };
   /** The request's session: a live one, "ended" (its cookie names none now), or "none" (no cookie). */
   const session = (req: IncomingMessage): Session | "ended" | "none" => {
@@ -327,6 +334,8 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
   const close = server.close.bind(server);
   server.close = ((cb?: (err?: Error) => void) => {
     if (running === me) running = undefined;
+    clearRecord?.();
+    clearRecord = undefined;
     clearInterval(requestTimer);
     // Held wrong keys are answered now: a hold never delays stopping Orchid (#261).
     wrongKeys.stop();
@@ -341,15 +350,24 @@ export function startDashboard(projects: RunningProject[], port: number, host = 
       address = `http://127.0.0.1:${actual}`;
       // The agents' hook guard denies commands aimed at this port (src/hooks/dashboard-guard.ts).
       for (const p of projects) p.project.ledger.setSetting(DASHBOARD_PORT_SETTING, String(actual));
-      running = me;
-      link();
-      if (linkFile) {
-        // A request left over from before this start is answered by the link just written.
-        removeFile(linkRequestFile(linkFile));
-        requestTimer = setInterval(answerRequest, options.requestPollMs ?? 250);
-        requestTimer.unref();
+      try {
+        link();
+        if (linkFile) {
+          // A request left over from before this start is answered by the link just written.
+          removeFile(linkRequestFile(linkFile));
+          clearRecord = recordDashboard(linkFile, { port: actual, network, proxy: !!allowed.size, signIn: !!accessKey, oneRun: !!options.oneRun });
+          requestTimer = setInterval(answerRequest, options.requestPollMs ?? 250);
+          requestTimer.unref();
+        }
+      } catch (err) {
+        server.close();
+        reject(err);
+        return;
       }
-      log(LINK_READY);
+      if (linkFile) {
+        running = me;
+        log(LINK_READY);
+      }
       resolve(server);
     });
   });

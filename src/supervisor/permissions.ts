@@ -205,7 +205,10 @@ function checkBashLine(command: string, scope: BashScope, worker: boolean): Bash
     return verdict();
   }
   // Anything whose effect is only known when it runs, or that hides commands in a subshell, is refused.
-  if (s.expansions.length) say(PARSE_PROBLEM.expansion(s.expansions[0]!, worker));
+  if (s.expansions.length) {
+    const first = s.expansions[0]!;
+    say(PARSE_PROBLEM.expansion(first.startsWith("$") ? first.slice(0, 16) : first, worker));
+  }
   if (s.subshells.length) say(PARSE_PROBLEM.subshell(s.subshells[0]!));
   if (s.groups) say(PARSE_PROBLEM.group());
   if (s.background) say(PARSE_PROBLEM.background());

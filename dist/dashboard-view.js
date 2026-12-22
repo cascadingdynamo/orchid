@@ -25,9 +25,9 @@ export function healthBadges(h) {
     if (h.limitResetAt !== undefined)
         out.push({ text: `Usage limit, resumes ${utc(h.limitResetAt)}`, tone: "crit" });
     if (h.context !== undefined)
-        out.push({ text: `Context ${pct(h.context)}`, tone: "plain", title: "How full the orchestrator's context is" });
+        out.push({ text: `Context ${pct(h.context)}`, tone: "plain", title: "How much of the current Claude session's memory is in use" });
     const lowered = h.cap < h.maxStreams;
-    out.push({ text: `Slots ${h.slots} of ${h.cap}`, tone: lowered ? "warn" : "plain", title: lowered ? `Your cap is ${h.maxStreams}. ${h.capReason ?? "Usage lowered it."}` : "Streams open of the streams allowed" });
+    out.push({ text: `Open streams ${h.slots} of ${h.cap}`, tone: lowered ? "warn" : "plain", title: lowered ? `Your usual limit is ${h.maxStreams}. ${h.capReason ?? "Usage lowered it."}` : "Each stream is a group of tasks Orchid can work on in parallel with other groups." });
     for (const w of [...h.windows].sort((a, b) => a.window.localeCompare(b.window))) {
         const tone = w.used >= h.hardLimit ? "crit" : w.used >= h.softLimit ? "warn" : "plain";
         out.push({ text: `${WINDOW_NAMES[w.window] ?? `${w.window.replace(/_/g, " ")} limit`} ${pct(w.used)}`, tone, title: w.resetsAt ? `Resets ${utc(w.resetsAt)}` : undefined });
@@ -35,15 +35,15 @@ export function healthBadges(h) {
     if (h.api) {
         const { budget, spent = 0 } = h.api;
         if (!Number.isFinite(spent))
-            out.push({ text: "API spend unreadable", tone: "crit", title: "This month's API spend in the ledger is not a number; Orchid stopped until it is fixed" });
+            out.push({ text: "API spend unreadable", tone: "crit", title: "Orchid paused because it cannot count API spending this month." });
         else if (!budget)
-            out.push({ text: "API budget not set", tone: "warn", title: "API use has no spending limit: nothing pauses Orchid before a large bill" });
+            out.push({ text: "API budget not set", tone: "warn", title: "This project has no individual limit on API spending." });
         else
             out.push({ text: `API $${spent.toFixed(2)} of $${budget % 1 ? budget.toFixed(2) : budget}`, tone: spent >= budget ? "crit" : spent >= budget * h.softLimit ? "warn" : "plain", title: "Spent this month" });
     }
     if (h.topTier)
-        out.push({ text: `${h.topTier} on`, tone: "plain", title: `models.allowTop is on: work you set to the top tier runs on ${h.topTier}, and goes on one tier lower when it declines` });
-    // Last, so its text changing (Paced, Spending freely) moves no other badge.
+        out.push({ text: `${h.topTier} on`, tone: "plain", title: `Orchid uses ${h.topTier} for work you assign to the top model. If it declines, Orchid uses the next model down.` });
+    // Last, so its text changing moves no other badge.
     if (h.mode)
         out.push({ text: h.mode.text, tone: h.mode.free ? "warn" : "plain", title: h.mode.title, kind: "mode" });
     return out;
@@ -62,15 +62,15 @@ export function waitingRows(src, now, entries = waitingOnOwner({ ledger: src.led
         const row = { key: e.key, critical: e.critical, title: e.title, from: e.from, minutes };
         switch (e.kind) {
             case "halted":
-                return [{ ...row, kind: "blocked", command: "orchid supervise" }];
+                return [{ ...row, kind: "blocked", command: "orchid supervise", commandTitle: "Restart Orchid after fixing the problem." }];
             case "question":
             case "approval":
-                return [{ ...row, kind: "question", command: questionCommand(ledger.withRevision(e.question)) }];
+                return [{ ...row, kind: "question", command: questionCommand(ledger.withRevision(e.question)), commandTitle: "Review the question and all your choices with orchid question list before answering." }];
             case "merge":
-                return [{ ...row, kind: "question", command: `orchid stream merge ${e.stream.id}` }];
+                return [{ ...row, kind: "question", command: `orchid stream merge ${e.stream.id}`, commandTitle: "Merge this stream into the default branch." }];
             case "blocked":
                 // A stream id is a slug (ledger.addStream); a task id is printed only when every shell takes it as it is.
-                return [{ ...row, kind: "blocked", command: plainWord(e.task.id) ? `orchid task show ${e.task.id}` : "orchid task list" }];
+                return [{ ...row, kind: "blocked", command: plainWord(e.task.id) ? `orchid task show ${e.task.id}` : "orchid task list", commandTitle: "Inspect the blocked task in your terminal." }];
             case "proposal":
                 return [];
         }
@@ -119,7 +119,7 @@ export function projectView(src, now) {
         slots: board.slots,
         cap: board.budget.cap,
         maxStreams: board.maxStreams,
-        capReason: holdReason(board.budget, config.usage, { cmd: config.hookCommand }) ?? board.budget.reason,
+        capReason: holdReason(board.budget, config.usage, { cmd: config.hookCommand, plain: true }) ?? board.budget.reason,
         // Pacing applies to subscription limits only; API billing has its budget badge instead.
         mode: api ? undefined : modeBadge(board.budget, config.usage, config.hookCommand),
         windows: api ? [] : windows,

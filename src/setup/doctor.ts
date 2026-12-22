@@ -14,14 +14,15 @@ import { listSkills, type SessionLoaded } from "../skills/skills.js";
 import { authProblem, billingKind, loginKind, parseAuthStatus } from "../supervisor/auth.js";
 import { usd } from "../streams/spend.js";
 import { modeText } from "../streams/usage-hold.js";
-import { shellGit, type Shell } from "../update/update.js";
+import { tryReal } from "../authority/real-path.js";
+import { ORCHID_SOURCE, orchidRoot, shellGit, type Shell } from "../update/update.js";
 import { claudeVersionProblem, parseClaudeVersion } from "../update/versions.js";
 import { orchidEnvFile, readEnvFile, SECRET_VARS } from "./env.js";
-import { dashboardSettingsFile, listenAddress, readDashboardSettings, whoCanSee } from "../dashboard-settings.js";
+import { dashboardStatus } from "../dashboard-status.js";
 import { lockfileConflict, lockfileIn, lockfileList } from "./lockfile.js";
 import { Ledger } from "../ledger/ledger.js";
 import { emptyDir } from "./empty-dir.js";
-import { envDir, holds, orchidUserDir, ownerUserDir, readRunningRecord, readRunningRecords, runningUserDirRecord, secretsFolderProblem } from "./user-paths.js";
+import { claudeConfigDir, envDir, holds, orchidUserDir, readRunningRecord, readRunningRecords, runningUserDirRecord, secretsFolderProblem } from "./user-paths.js";
 import { agentReach, agentWriteAreas, defaultDomains, installHelp, projectWritable, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
 import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
@@ -224,6 +225,37 @@ function once<T>(make: () => T): () => T {
   return () => (done ??= { v: make() }).v;
 }
 
+const INSTALL_ORCHID = `npm install -g "${ORCHID_SOURCE}#semver:*"`;
+
+/** The all-Windows case never reaches Node. The README checks it in the shell (#551). */
+export function wslStep(o: DoctorOptions, roots = o.root ? [o.root] : []): DoctorStep {
+  return {
+    name: "WSL",
+    run: () => {
+      if ((o.platform ?? process.platform) !== "linux" || !(o.env.WSL_DISTRO_NAME || /microsoft/i.test(os.release() + os.version()))) return [];
+      const out: Check[] = [];
+      const warn = (name: string, paths: (string | undefined)[], fix: string) => {
+        for (const file of paths) {
+          if (!file) continue;
+          const drive = [file, tryReal(file)].find((p) => p && /^\/mnt\/[a-z](?:\/|$)/i.test(p));
+          if (drive) {
+            out.push({ name: "WSL", level: "warn", detail: `${name} is on a Windows drive (${drive})`, fix });
+            break;
+          }
+        }
+      };
+      const first = (name: string) => which(o.shell, name, o.env);
+      const node = "Install Linux Node.js 22.13+ with npm inside WSL (nvm install --lts), then reopen the WSL terminal.";
+      warn("node", [process.execPath, first("node")], node);
+      warn("npm", [first("npm")], node);
+      warn("claude", [first("claude")], "Use the Claude Code Linux installer in WSL (https://code.claude.com/docs/en/setup) and log in there.");
+      warn("orchid", [process.argv[1], orchidRoot(), first("orchid")], `Use Linux npm inside WSL to run ${INSTALL_ORCHID}, then run hash -r.`);
+      for (const root of roots) warn("Project", [root], "Work in a checkout under your WSL home folder, for example ~/projects.");
+      return out;
+    },
+  };
+}
+
 /** The machine's checks, each a step (runSteps). */
 export function machineSteps(o: DoctorOptions): DoctorStep[] {
   // Read the project config once, on first use: a bad config is its own line, never a login or version problem.
@@ -231,6 +263,7 @@ export function machineSteps(o: DoctorOptions): DoctorStep[] {
   const config = () => read().config;
   return [
     { name: "Config", blocking: true, run: () => read().check },
+    wslStep(o),
     {
       name: "Node.js",
       blocking: true,
@@ -259,7 +292,7 @@ export function machineSteps(o: DoctorOptions): DoctorStep[] {
         const orchid = which(o.shell, "orchid", o.env);
         return orchid
           ? { name: "orchid on PATH", level: "ok", detail: orchid }
-          : { name: "orchid on PATH", level: "fail", detail: "Claude Code's hooks call `orchid`, which is not on PATH", fix: "npm install -g github:cascadingdynamo/orchid (or `npm link` in your Orchid checkout)." };
+          : { name: "orchid on PATH", level: "fail", detail: "Claude Code's hooks call `orchid`, which is not on PATH", fix: INSTALL_ORCHID + " (or `npm link` in your Orchid checkout)." };
       },
     },
     { name: "Claude Code", blocking: true, run: () => claudeChecks(o, config()) },
@@ -355,7 +388,7 @@ export const SNAPSHOT_CAP = 4 * 1024 * 1024;
  * its place never hangs doctor. Undefined when there is none.
  */
 function newestSnapshot(env: NodeJS.ProcessEnv, home: string): string | undefined {
-  const dir = path.join(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "shell-snapshots");
+  const dir = path.join(claudeConfigDir(env, home), "shell-snapshots");
   let entries: { file: string; at: number }[] = [];
   try {
     for (const f of readdirSync(dir)) {
@@ -561,13 +594,12 @@ export function envFileCheck(env: NodeJS.ProcessEnv, home: string = os.homedir()
   };
 }
 
-/** Who can see the dashboard, in plain words (src/dashboard-settings.ts); a warning when sharing is asked for but has no key. Read from the running Orchid's folder (#188). */
+/** Show what is running and warn when sharing is saved without a key. */
 export function dashboardCheck(env: NodeJS.ProcessEnv, home?: string): Check {
-  const s = readDashboardSettings(dashboardSettingsFile(env, ownerUserDir(env, process.platform, home)));
-  const refused = s.on && (listenAddress(s).refused || (s.hosts.length && !s.key));
-  return refused
-    ? { name: "Dashboard", level: "warn", detail: whoCanSee(s), fix: "orchid dashboard key, or orchid dashboard on --this-computer-only" }
-    : { name: "Dashboard", level: "ok", detail: whoCanSee(s) };
+  const { detail, sharingBlocked, warning } = dashboardStatus(env, home);
+  return sharingBlocked
+    ? { name: "Dashboard", level: "warn", detail, fix: "orchid dashboard key, or orchid dashboard on --this-computer-only" }
+    : { name: "Dashboard", level: warning ? "warn" : "ok", detail };
 }
 
 /**
@@ -642,7 +674,7 @@ export function projectSteps(o: DoctorOptions & { root: string }): DoctorStep[] 
     withConfig("Stream branches", () => sharedBranchCheck(root)),
     withConfig("Network", (config) => networkCheck(o, root, config)),
     withConfig("Plugins", (config) => {
-      const report = listSkills({ root, home: o.home, orchidPlugin: o.orchidPlugin, required: [...config.requiredPlugins, ...(settings().includes(ORCHID_PLUGIN) ? [ORCHID_PLUGIN] : [])] });
+      const report = listSkills({ root, env: o.env, home: o.home, orchidPlugin: o.orchidPlugin, required: [...config.requiredPlugins, ...(settings().includes(ORCHID_PLUGIN) ? [ORCHID_PLUGIN] : [])] });
       return report.missing.length
         ? { name: "Plugins", level: "warn", detail: `not installed or not enabled: ${report.missing.map(visibleText).join(", ")}`, fix: ["run these, in order:", ...pluginInstallCommands(report.missing, report.orchidMarketplace)].join("\n    ") }
         : { name: "Plugins", level: "ok", detail: `${report.plugins.length} plugin(s), ${report.skills.length} skill(s)` };

@@ -2,13 +2,31 @@
 
 <!-- orchid:description The Discord bot: setup, channels and the category, and slash commands. -->
 
-Optional: without it Orchid runs in the terminal (`orchid supervise --no-discord`). `orchid setup --discord` walks through these steps, prints the invite link and saves the token outside every repository.
+## Should I set up Discord?
+
+**Terminal only** works with `orchid supervise --no-discord`. You can plan and develop there.
+Stop supervision to [answer questions or approve work](questions.md#in-the-terminal), then
+restart it. Choose Discord for live conversation with the orchestrator, stream threads,
+Promote, Merge and Drop buttons, pause and resume, and confirmations for owner commands while
+agents run.
+
+**Allow about 15–30 minutes** for a first setup. A free Discord account works. You'll need a
+private Community server, a bot with [Message Content](https://docs.discord.com/developers/events/gateway)
+enabled, 13 requested permissions, the application, server and user IDs, and a machine you can
+leave awake. `orchid setup --discord` guides you, builds the invite and saves the token.
+
+**What goes to Discord** includes messages, task descriptions, questions, attachments and
+screenshots of your project. Discord receives these even on a private server. Check that
+you're allowed to share that material before connecting client or private projects. Setting
+`discord.showAgentImages` to `false` in `orchid.config.json` turns off [automatic picture
+posts](#pictures-agents-look-at). It leaves messages and explicitly shared files enabled.
 
 ## Manual setup
 
-
 1. Create a private server with only you in it, and turn on Community mode (Server
-   Settings, Enable Community) so forum channels work.
+   Settings, Enable Community) so forum channels work. [Discord asks for
+   verification and media safety settings](https://support.discord.com/hc/en-us/articles/360047132851-Enabling-Your-Community-Server),
+   a rules channel and a channel for moderator updates.
 2. Create text channels `#inbox`, `#orchestrator`, `#alerts`, `#activity`, and a forum
    channel `tasks`, or let Orchid create them: `orchid supervise` creates any that are
    missing when it starts (and `orchid discord setup` does it on its own). Mute `#activity` and `tasks`.
@@ -28,18 +46,21 @@ Optional: without it Orchid runs in the terminal (`orchid supervise --no-discord
    these permissions.
 4. Run `orchid setup --discord`, or put `DISCORD_TOKEN`, `DISCORD_OWNER_ID` and
    `DISCORD_GUILD_ID` in `~/.config/orchid/.env` yourself (turn on Developer Mode in Discord
-   to copy IDs). Optionally set `NTFY_URL` there for a push fallback when Discord is down.
-   The environment wins over the file, and agents never see either.
+   to copy IDs). If you set `XDG_CONFIG_HOME`, the default is `$XDG_CONFIG_HOME/orchid/.env`.
+   On native Windows it's `%APPDATA%\orchid\.env`. Optionally set `NTFY_URL` there for a push
+   fallback when Discord is down. Orchid reads this file automatically and environment
+   variables take precedence. Keep the token out of project files.
 
 
 ## Running it
 
+Run these in the project folder. To include the [dashboard](dashboard.md), run
+`orchid dashboard on` once.
+
 ```sh
-set -a; . /path/to/orchid/.env; set +a
-cd /path/to/your/project
-orchid supervise                    # Discord + orchestrator
-orchid supervise --no-discord       # terminal only
-orchid supervise --dashboard 7420   # plus the status page on 127.0.0.1:7420 (docs/guide/dashboard.md)
+orchid supervise                    # with Discord
+# Or run without Discord
+orchid supervise --no-discord
 ```
 
 If Discord does not finish logging in within 30 seconds, Orchid starts without it, as with

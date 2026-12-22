@@ -21,6 +21,8 @@ export interface Word {
   /** The text after quote removal; an expansion keeps its source (`$B`, `$(echo main)`). */
   text: string;
   quoted: boolean;
+  /** Offset of a plain NAME= prefix in the original text. Quotes and escapes in NAME change how bash splits the value. */
+  assignmentAt?: number;
   /** Holds $VAR, ${...}, $(...), backticks, $((...)) or $'...'. */
   expands: boolean;
   /** Unquoted brace expansion (`{a,b}`, `{1..3}`): one word becomes several. */
@@ -99,7 +101,7 @@ export interface List {
 
 export interface Script {
   list: List;
-  /** Each expansion met, in order, as a short excerpt ("a backtick" for backticks). */
+  /** Each expansion met, in order, as written ("a backtick" for backticks). */
   expansions: string[];
   /** Each `(`, `<(` or `>(` met. */
   subshells: string[];
@@ -446,6 +448,7 @@ class Parser {
         this.pos++;
       }
     }
+    if (/^[A-Za-z_]\w*=/.test(this.s.slice(start, this.pos))) w.assignmentAt = start;
     if (bracket >= 0 && w.source.indexOf("]", bracket) >= 0) w.pattern = globbed = true;
     // A tilde makes one word too (`~/"$f"`): only a glob may make several.
     if (w.expands && !bareExpansion && !w.braces && !globbed && !MAY_NAME_AT.test(w.text)) w.single = true;
@@ -479,7 +482,7 @@ class Parser {
   private expansion(w: Word, start: number, detail?: string): void {
     bare(w, this.s.slice(start, this.pos));
     w.expands = true;
-    this.info.expansions.push(detail ?? this.s.slice(start, Math.min(this.pos, start + 16)));
+    this.info.expansions.push(detail ?? this.s.slice(start, this.pos));
   }
 
   private readBacktick(w: Word): void {

@@ -21,6 +21,11 @@ export function envDir(value: string | undefined): string | undefined {
   return value && path.isAbsolute(value) ? value : undefined;
 }
 
+/** Claude Code keeps user settings, plugins, skills and session files together. */
+export function claudeConfigDir(env: NodeJS.ProcessEnv = process.env, home = env.HOME || env.USERPROFILE || os.homedir()): string {
+  return env.CLAUDE_CONFIG_DIR ? path.resolve(env.CLAUDE_CONFIG_DIR) : path.join(home, ".claude");
+}
+
 /** Orchid's private user folder, outside every repository: ~/.config/orchid ($XDG_CONFIG_HOME/orchid), or %APPDATA%\orchid on Windows. */
 export function orchidUserDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, home: string = os.homedir()): string {
   const appData = envDir(env.APPDATA);
@@ -66,6 +71,8 @@ export interface RunningRecord {
   pid: number;
   /** The process's start time (src/jobs/process-probe.ts), so a reused pid is not taken for it; null where unknown. */
   token: string | null;
+  /** Only the separate dashboard record has this. Its listener details grant no authority. */
+  dashboard?: unknown;
 }
 
 /**
@@ -204,7 +211,7 @@ export function readRunningRecordFile(file: string, o: RunningRecordOptions = {}
   if (!probe.alive(rec.pid, rec.token)) return { state: "stale", file, ...record };
   // A live process that is not an Orchid (pid 1, say): anyone could name it (review of #499).
   if (!runsSupervise(rec.pid, probe)) return { state: "untrusted", file, reason: `${file} names process ${rec.pid}, which is not \`orchid supervise\`` };
-  return { state: "ok", file, ...record };
+  return { state: "ok", file, ...record, ...(rec.dashboard === undefined ? {} : { dashboard: rec.dashboard }) };
 }
 
 /** The private folder the running Orchid recorded, when the record is to be trusted (readRunningRecord). */

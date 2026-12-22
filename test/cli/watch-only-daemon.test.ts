@@ -93,6 +93,7 @@ describe.skipIf(process.platform === "win32")("orchid supervise with only watch-
       expect(timedOut, run.out).toBe(false);
       expect(run.out).toContain("[watched] watching");
       expect(run.out).toContain("EADDRINUSE");
+      expect(run.out).not.toMatch(/Dashboard on http|Dashboard link ready/);
       expect(run.exit, run.out).toBe(1);
     } finally {
       await new Promise((r) => taken.close(r));

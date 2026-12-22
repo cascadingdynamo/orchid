@@ -31,11 +31,18 @@ Gitea or Forgejo, doctor warns until orchid.config.json names the forge (`forge.
 where main really is only from a forge the config names ([Who may do what](authority.md#where-main-really-is)).
 On GitHub, doctor warns when the login Orchid uses is an admin of the repository, and recommends
 a fine-grained token for that one repository ([A narrow GitHub token](github.md#a-narrow-github-token)).
+Doctor and setup show whether the [dashboard](dashboard.md) is running and what setting is
+saved. Use `orchid dashboard` to check it again after starting Orchid.
 Doctor and setup also recommend `pools.test` from the machine's CPU threads and memory, with the reason
 ("8 CPU threads, 16 GB: 3 test slots"); it is a heuristic ([Tests and memory](quality.md#tests-and-memory)).
 Doctor reads the shell Claude Code gives agents (its newest shell snapshot) and warns when your
 startup files put a relative folder such as `.` on PATH, or make `cd` a function, as zoxide and rvm
 do ([Who may do what](authority.md)).
+
+If you use a separate Claude Code profile, set `CLAUDE_CONFIG_DIR` to its absolute path
+in the shell you use for setup, doctor and supervise. `orchid skills` lists skills separately
+from installed plugins. If the project enables Orchid's plugin and this profile lacks it,
+the list includes both commands to install it.
 
 Doctor gives each MCP server that failed to start and each plugin that did not load cleanly in the
 last supervised session its own line, with the command to check it. That line is the only place
@@ -62,6 +69,26 @@ drop each goal and task on its own ([The first plan](direction.md#the-first-plan
 that already has release goals is not asked. One that has none and was never asked is not asked
 later either: its open roadmap sections stand for your intent, and you check each piece drafted
 from them.
+
+## Connecting Discord
+
+To answer while agents work, review [what goes to Discord](discord.md#should-i-set-up-discord)
+and run `orchid setup --discord`. The wizard saves the bot token outside your project.
+Start with `orchid supervise`. To stay in the terminal, use `orchid supervise --no-discord`.
+
+## Windows and WSL2
+
+Start with the [shell check](../../README.md#windows-with-wsl2). A Windows npm launcher
+can fail before Orchid starts. If the wrong tool still comes first after installing inside
+WSL, open a new Linux terminal and check `which -a node npm claude orchid` again. If you use
+nvm, select your Linux Node version in that shell. Once Orchid can run, `orchid doctor`,
+`orchid setup` and `orchid supervise` warn about tools or projects on Windows drives.
+
+WSL normally adds Windows directories to your search path. You can [turn that off for the
+distribution](https://learn.microsoft.com/en-us/windows/wsl/wsl-config#interop-settings) with
+`appendWindowsPath=false` under `[interop]` in `/etc/wsl.conf`. This affects other Windows
+tools too. It's optional. [Keep your checkout in the Linux file system](https://learn.microsoft.com/en-us/windows/wsl/filesystems#file-storage-and-performance-across-file-systems)
+for better performance.
 
 ## A project that already exists
 
