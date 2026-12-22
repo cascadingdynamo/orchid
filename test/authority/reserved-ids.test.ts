@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { actor, isReservedTag, RESERVED_NAMES, RESERVED_TAG_PREFIXES, type AgentRow } from "../../src/authority/index.js";
@@ -33,6 +34,12 @@ describe("reserved identities come only from Orchid's call sites (#317)", () => 
     // Each tag Orchid asks the owner under is listed, the owner's pass on a finding's test included (#339 P2).
     expect(RESERVED_TAG_PREFIXES).toContain("finding-test:");
     for (const id of ["w1", "worker-3", "orch-1", "planner", "orchestrator", "worker"]) expect(isReservedTag(id), id).toBe(false);
+  });
+
+  it("GUARD: every name the CLI records the owner under is reserved, so no agent speaks as them (#710)", () => {
+    const names = [...readFileSync(path.join(import.meta.dirname, "../../src/cli/app.ts"), "utf8").matchAll(/ownerLabel\("(\w+)"\)/g)].map((m) => m[1]!);
+    expect(names).toContain("reviewer");
+    for (const id of names) expect(isReservedTag(id), id).toBe(true);
   });
 
   it("actorEnv() never gives a non-owner a reserved id: it falls back to the role's plain default", () => {

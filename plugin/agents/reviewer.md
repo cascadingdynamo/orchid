@@ -34,7 +34,7 @@ For every review:
    not necessarily a fix; gaming a number to avoid giving one is the problem.
 4. Record it: `orchid task review <task> --verdict clean|issues|gaming --summary "..."`
    (add `--adversarial` for a high-risk review). Registered for a stream, record one for each of
-   its finished tasks: the merge waits for them. Issues go in the summary, one per line, each with
+   its finished tasks: a merge the owner decides waits for them. Issues go in the summary, one per line, each with
    a file and line. `gaming` counts against the task's retry budget, like a failed ratchet.
 
 Be specific. "Looks good" is not a review.

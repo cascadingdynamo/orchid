@@ -44,7 +44,7 @@ function movesOf(ledger, stream, what, rows) {
         return found;
     const field = (path, added) => `COALESCE(json_extract(payload, '$.${path}'), json_extract(payload, '$.${what}.${added}'))`;
     const moves = ledger.db
-        .prepare(`SELECT id, ${field("id", "id")} AS of, json_extract(payload, '$.from.status') AS was, ${field("to.status", "status")} AS now, json_extract(payload, '$.to.session_id') AS session
+        .prepare(`SELECT id, ${field("id", "id")} AS of, json_extract(payload, '$.from.status') AS was, ${field("to.status", "status")} AS now, ${field("to.session_id", "session_id")} AS session
        FROM events WHERE kind IN ('${what}.updated', '${what}.${what === "task" ? "added" : "registered"}')
          AND id > COALESCE((SELECT MIN(id) FROM events WHERE kind = 'stream.added' AND json_valid(payload) AND json_extract(payload, '$.stream.id') = ?), 0)
          AND json_valid(payload) AND ${field("id", "id")} IN (${rows.map(() => "?").join(", ")}) ORDER BY id`)
@@ -59,11 +59,36 @@ function movesOf(ledger, stream, what, rows) {
     }
     return found;
 }
+/** Every review of these tasks, oldest first. None is older than its task, so a long history before them costs nothing. */
+function reviewsOf(ledger, tasks) {
+    const ids = tasks.map((t) => t.id);
+    const any = ids.map(() => "?").join(", ");
+    const rows = ledger.db
+        .prepare(`SELECT * FROM events WHERE kind = 'task.reviewed' AND (CASE WHEN json_valid(payload) THEN json_extract(payload, '$.task') END) IN (${any})
+         AND id > COALESCE((SELECT MIN(id) FROM events WHERE kind = 'task.added' AND (CASE WHEN json_valid(payload) THEN json_extract(payload, '$.task.id') END) IN (${any})), 0) ORDER BY id`)
+        .all(...ids, ...ids);
+    return rows.map((r) => ({ ...r, payload: JSON.parse(r.payload) }));
+}
 const runs = (status) => !!status && !!AGENT_STATUS_HOLDS_SESSION[status];
-/** The agent's session began: its row moved to running, or got a session of its own while it ran. */
-const begins = (m) => (m.now ? runs(m.now) && !runs(m.was) : !!m.session);
+/**
+ * The moves at which a session of the agent began: its row runs, in a session it had not run in before. Set
+ * running again in the same one, it has seen no more than it had (a resumed subagent, say).
+ */
+function starts(moves) {
+    const ran = new Set();
+    let session = null;
+    let running = false;
+    return moves.flatMap((m) => {
+        session = m.session ?? session;
+        running = m.now ? runs(m.now) : running;
+        if (!running || ran.has(session))
+            return [];
+        ran.add(session);
+        return [{ id: m.id, session }];
+    });
+}
 /** The task was sent back, or picked up again: what its last reviewers saw is not what it will be. */
-const startsRound = (m) => m.now === "ready" || m.now === "running" || m.was === "done";
+const startsRound = (m) => m.now === "ready" || m.now === "running";
 const isDone = (m) => m.now === "done";
 export function reviewHold(ledger, stream, config = DEFAULT_CONFIG) {
     const all = ledger.streamTasks(stream);
@@ -72,7 +97,8 @@ export function reviewHold(ledger, stream, config = DEFAULT_CONFIG) {
         return undefined;
     const agents = ledger.streamAgents(stream);
     const rows = agents.filter((a) => a.kind === "reviewer" && !isCheckerFor(ledger, a.id, a.task_id) && !isBoundReviewer(ledger, a.id));
-    const recorded = tasks.map((t) => ledger.listEvents({ kind: "task.reviewed", task: t.id, limit: 100_000 }));
+    const reviews = reviewsOf(ledger, tasks);
+    const recorded = tasks.map((t) => reviews.filter((e) => e.payload.task === t.id));
     const none = !rows.length && recorded.every((r) => !r.length);
     // One registered for no task or stream holds nothing, but what it says of these tasks counts.
     const speakers = [...new Set(recorded.flat().map((e) => e.actor))].flatMap((id) => ledger.getAgent(id) ?? []).filter((a) => a.kind === "reviewer");
@@ -89,21 +115,25 @@ export function reviewHold(ledger, stream, config = DEFAULT_CONFIG) {
             const clean = e.payload.verdict === "clean";
             // When its session began. A person speaks of what is there as they do.
             const person = !ledger.getAgent(e.actor) && !ROLE_IDS.includes(e.actor);
-            const began = person ? e.id : ofAgent.get(e.actor)?.filter((m) => m.id < e.id && begins(m)).at(-1)?.id;
-            // An implementer's or the orchestrator's own word is no review.
+            const began = person ? e.id : starts(ofAgent.get(e.actor) ?? []).filter((s) => s.id < e.id).at(-1)?.id;
+            // An implementer's or the orchestrator's own "clean" is no review; what they say is wrong still counts.
             return clean && !began ? [] : [{ id: e.id, by: e.actor, clean, began: began ?? 0, commit: e.payload.commit, of: reviewed(t, e) }];
         }),
     ]));
     // Each reviewer by its last session. One still to start waits since it was registered; one given up before it started is none.
     const reviewers = rows.flatMap((a) => {
         const moves = ofAgent.get(a.id);
-        const start = moves.filter((m) => m.now === "queued" || begins(m)).at(-1);
-        if (TERMINAL_AGENT_STATUSES.includes(a.status) && (!start || start.now === "queued"))
+        // A start that failed gave the row its old session back, so the last one is that of the session it has.
+        const start = starts(moves).filter((s) => !s.session || s.session === a.session_id).at(-1)?.id ?? 0;
+        const queued = moves.filter((m) => m.now === "queued").at(-1)?.id ?? 0;
+        if (TERMINAL_AGENT_STATUSES.includes(a.status) && start <= queued)
             return [];
-        const began = start?.id ?? 0;
+        const began = Math.max(start, queued);
         // An abandoned one is over, though Orchid closes its session only on its next look.
         const open = AGENT_STATUS_HOLDS_SESSION[a.status] || (a.status !== "abandoned" && !!a.session_id && sessionOpen(ledger, a.session_id));
-        return [{ a, open, began, ended: moves.find((m) => m.id > began && !!m.now && !runs(m.now))?.id ?? Infinity }];
+        // shortcut: one resumed counts as there all along, so work finished and sent back while it slept may get a review
+        // too many; keep each stretch it ran if that is ever seen.
+        return [{ a, open, began, ended: moves.filter((m) => m.id > began && runs(m.was) && !!m.now && !runs(m.now)).at(-1)?.id ?? Infinity }];
     });
     const spoke = (r, t) => verdicts.get(t.id).some((v) => v.by === r.a.id && v.id > r.began);
     const owes = (r, t) => (!r.a.task_id || r.a.task_id === t.id) && !spoke(r, t);
@@ -166,7 +196,7 @@ export function reviewHold(ledger, stream, config = DEFAULT_CONFIG) {
         if (heard.length)
             return stuck(t, `no reviewer that started since the last round of work on ${t.id} has passed ${short(built(t))}`, "review");
         const mark = ledger.getSetting(unreadKey(t.id));
-        const worker = mark ? agents.find((a) => a.session_id === mark) : undefined;
+        const worker = mark ? ledger.listAgents().find((a) => a.session_id === mark) : undefined;
         // One that crashed, or hangs before its last message: the orchestrator may have nothing to read, so this ends by itself.
         const gone = worker && (worker.status !== "done" || sessionOpen(ledger, mark)) && silent(worker);
         if (mark !== undefined && !gone)

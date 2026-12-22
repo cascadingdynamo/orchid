@@ -52,6 +52,8 @@ interface Reviewer {
   /** The tasks that were finished when its session began, and those finished at any time while it was open. */
   finished: Set<string>;
   met: Set<string>;
+  /** Those finished while its session slept: resumed, it counts as having been there. */
+  slept: Set<string>;
   session?: string;
 }
 
@@ -133,7 +135,7 @@ export function play(ledger: Ledger, seed: number, steps = 24): Fault[] {
     if (how !== "hang") forgetSession(ledger, session);
     built = head;
     Object.assign(t, { finished: true, own: head, unread: { how, session, told: how !== "crash", lastSign: Date.now() } });
-    for (const r of reviewers) if (r.state === "open") r.met.add(t.id);
+    for (const r of reviewers) if (r.state === "open" || r.state === "ended") (r.state === "open" ? r.met : r.slept).add(t.id);
   };
   /** The heal tick, which tells the orchestrator of a worker that failed. */
   const heal = () => {
@@ -150,7 +152,7 @@ export function play(ledger: Ledger, seed: number, steps = 24): Fault[] {
     const id = `w-rev-${++serial}`;
     log(`${id} is registered for ${of ?? "the stream"}`);
     ledger.registerAgent({ id, role: "worker", kind: "reviewer", stream_id: stream, task_id: of });
-    const r: Reviewer = { id, of, registered: clock, state: "queued", lastSign: Date.now(), finished: new Set(), met: new Set() };
+    const r: Reviewer = { id, of, registered: clock, state: "queued", lastSign: Date.now(), finished: new Set(), met: new Set(), slept: new Set() };
     reviewers.push(r);
     return r;
   };
@@ -160,7 +162,16 @@ export function play(ledger: Ledger, seed: number, steps = 24): Fault[] {
     ledger.updateAgent(r.id, { status: "running", session_id: session });
     recordSession(ledger, { session, role: "worker", agent: r.id });
     const now = tasks.filter((t) => t.finished).map((t) => t.id);
-    Object.assign(r, { state: "open", began: clock, session, lastSign: Date.now(), finished: new Set(now), met: new Set(now) });
+    Object.assign(r, { state: "open", began: clock, session, lastSign: Date.now(), finished: new Set(now), met: new Set(now), slept: new Set() });
+  };
+  /** Its row runs again in the session it had, as when a subagent is resumed: it saw no more than it had, so `began` stays. */
+  const wake = (r: Reviewer) => {
+    log(`${r.id} runs again, the same session`);
+    ledger.updateAgent(r.id, { status: "running" });
+    recordSession(ledger, { session: r.session!, role: "worker", agent: r.id });
+    Object.assign(r, { state: "open", lastSign: Date.now() });
+    for (const t of tasks) if (t.finished) [r.finished, r.met].forEach((s) => s.add(t.id));
+    for (const id of r.slept) r.met.add(id);
   };
   const say = (r: Reviewer, t: Task, clean: boolean) => {
     log(`${r.id} says ${clean ? "clean" : "issues"} of ${t.id} at ${head}`);
@@ -268,7 +279,7 @@ export function play(ledger: Ledger, seed: number, steps = 24): Fault[] {
     else moves.push(() => startWork(pick(tasks)));
     if (reviewers.length < 3) moves.push(...Array(2).fill(() => register(chance(0.4) ? undefined : pick(tasks).id)));
     for (const r of reviewers) if (r.state === "queued") moves.push(() => begin(r), () => begin(r), () => end(r, "abandoned"));
-    for (const r of reviewers) if (r.state === "ended" && chance(0.1)) moves.push(() => begin(r));
+    for (const r of reviewers) if (r.state === "ended" && chance(0.1)) moves.push(() => begin(r), () => wake(r));
     for (const r of open) {
       const t = pick(tasks.filter((x) => covers(r, x)));
       moves.push(...Array(3).fill(() => say(r, t, chance(0.7))), () => end(r, "done"), () => end(r, pick(["failed", "stalled", "paused", "abandoned"] as const)));
