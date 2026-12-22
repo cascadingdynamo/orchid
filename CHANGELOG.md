@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.7.0 - 2026-12-22
+
+You can now start a project from the terminal, give Orchid one written brief and approve the first work without Discord. After a restart, Orchid plans the tasks you accepted with the examples from your release answer in view. (#491, #495)
+
+Install the newest release with `npm install -g "github:cascadingdynamo/orchid#semver:*"`. Check it with `orchid --version`. GitHub lists Orchid’s releases as pre-releases until v1. (#560)
+
+### Getting started
+
+- Run `orchid --help` for first steps and daily commands. With Orchid stopped, use [`orchid plan brief <file>`](https://github.com/cascadingdynamo/orchid/blob/v0.7.0/docs/guide/direction.md#the-first-plan) in your terminal. Accept, edit or skip each answer, then run `orchid plan apply`. Keep secrets out of the brief. Orchid shares your chosen answers with Claude and writes the purpose and exclusions to your roadmap. (#491, #559)
+- On Windows, follow the [WSL2 instructions](https://github.com/cascadingdynamo/orchid/blob/v0.7.0/README.md#windows-with-wsl2) before installing. The first check works even when a Windows launcher cannot find Node. Setup and doctor warn about mixed installations. (#551)
+- `orchid skills` separates skills from installed plugins and explains how to get a missing plugin. Setup, doctor and the supervisor use the active Claude Code configuration folder. (#542, #561)
+- The [Discord guide](https://github.com/cascadingdynamo/orchid/blob/v0.7.0/docs/guide/discord.md) explains which actions need Discord, how long setup takes, what it costs and what leaves your machine. It shows where to save the settings once. (#569, #570)
+- From a second terminal, `orchid dashboard` reports the running page separately from your saved setting. Use `orchid dashboard --open` to sign in locally. The page explains who is waiting, available actions and usage limits. (#558, #571)
+
+### Keeping your decisions
+
+- Tell Orchid a standing preference, such as `orchid preference "Always report roadmap progress as X of Y."` while stopped. The next session uses the new choice. Project choices can override shared ones, and workers can have their own. Preferences never grant permissions or change verification rules. (#424)
+- Plans need testable completion criteria. Orchid keeps the agreed checks and acceptance criteria when a task becomes ready. Workers keep them across context changes. After a successful sync, the orchestrator sees material changes to the issue. (#423)
+- Add a [marked list](https://github.com/cascadingdynamo/orchid/blob/v0.7.0/docs/guide/releases.md#release-commitments) for an exact release tag to check required and optional work. `orchid release next` lists outstanding commitments. Required items need a landing or your explicit decision. Projects without a list can release as before. Orchid also flags plan changes and notices removed milestones. (#422)
+- Purpose changes identify their source. When you apply an adoption draft after answering setup questions, Orchid preserves the existing roadmap and explains where to find the unused draft. (#554, #557)
+- More ordinary commands can use temporary paths made with `mktemp` or `$TMPDIR`. When Orchid cannot establish where a command writes, use the simpler form suggested in its reply. (#665)
+
+### Upgrading and current limits
+
+- An existing task without usable completion criteria can fail its self-check. Move it back to `planned`, add a testable bullet under `## Done when` in its plan and mark it ready again. Use the same steps to revise agreed criteria. (#423)
+- The terminal running `orchid supervise --no-discord` shows progress. Stop with Ctrl+C, use the printed answer or approval command and start supervision again. The interactive terminal is planned for v0.8.
+- Standing preferences recognize a limited set of English communication and workflow instructions. Check any notice about an older `roleNote` that Orchid cannot use. Use `orchid prompt` to see the orchestrator’s preferences. Worker-only choices appear in worker sessions.
+- The WSL2 path checks were tested with mixed paths. A fresh WSL2 installation and a live Discord setup were outside this release’s local verification.
+
 ## 0.6.4 - 2026-12-17
 
 ### Changed

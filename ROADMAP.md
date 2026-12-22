@@ -11,41 +11,32 @@ This is the current plan. Update an agreement in place. Keep its history in
 A phase groups related tasks. A task waits only for its dependencies. Independent work can
 run in parallel, and verified fixes can ship whenever they land on main.
 
-**Current release.** [v0.6.4](https://github.com/cascadingdynamo/orchid/releases/tag/v0.6.4)
-shipped on 2026-12-17.
-
-**Next release.** v0.7.0 brings together [terminal onboarding and usability](https://github.com/cascadingdynamo/orchid/milestone/14)
-and [planning and continuity](https://github.com/cascadingdynamo/orchid/milestone/11).
-The owner needs to be able to start work from the terminal and trust that Orchid will
-retain the agreed requirements through implementation and release. All 17 items below
-are required. No optional candidates are scheduled for this release.
+**Current release.** [v0.7.0](https://github.com/cascadingdynamo/orchid/releases/tag/v0.7.0)
+brings [terminal onboarding and usability](https://github.com/cascadingdynamo/orchid/milestone/14)
+together with [planning and continuity](https://github.com/cascadingdynamo/orchid/milestone/11).
+See the [release notes](CHANGELOG.md) for setup, changes and limitations.
 
 <!-- orchid:release -->
 **Release v0.7.0**
 
-- Required #495 — Complete a fresh terminal-only development journey
-- Required #491 — Give the project brief once
-- Required #542 — Use the active Claude Code profile throughout Orchid
-- Required #551 — Install Orchid and Node in WSL2
-- Required #554 — Credit the real source of purpose changes
-- Required #557 — Preserve owner answers when applying an adoption draft
-- Required #558 — Report the dashboard that is actually running
-- Required #559 — Put first steps and daily commands first in help
-- Required #560 — Install a published release from the README
-- Required #561 — Distinguish plugin skills and explain missing installs
-- Required #569 — Explain what Discord needs and what it receives
-- Required #570 — Give one way to configure Discord secrets
-- Required #571 — Explain owner-facing controls and limitations in plain language
-- Required #665 — Follow temporary paths through more shell commands
-- Required #422 — Reconcile the plan and account for required work before release
-- Required #423 — Preserve approved completion criteria through verification
-- Required #424 — Carry standing owner preferences across sessions
+- Done #495 — fc8ea7645d222aaa29de8bf38aa0855231e2a198
+- Done #491 — fc8ea7645d222aaa29de8bf38aa0855231e2a198
+- Done #542 — f9ada9148f26f096655115327a3108c173a4091d
+- Done #551 — 28c34ee10580a10acd2efbee7f89dd9b6baeee04
+- Done #554 — fc8ea7645d222aaa29de8bf38aa0855231e2a198
+- Done #557 — fc8ea7645d222aaa29de8bf38aa0855231e2a198
+- Done #558 — 28313322460e487668ac48be6f291654ec204009
+- Done #559 — fc8ea7645d222aaa29de8bf38aa0855231e2a198
+- Done #560 — 62876648bdc9b8d81c6953506fa011d11e8f9153
+- Done #561 — f9ada9148f26f096655115327a3108c173a4091d
+- Done #569 — 28c34ee10580a10acd2efbee7f89dd9b6baeee04
+- Done #570 — 28c34ee10580a10acd2efbee7f89dd9b6baeee04
+- Done #571 — 28313322460e487668ac48be6f291654ec204009
+- Done #665 — 1d84eefd35d2765cf6bc0cd47f5ae51c55bf4feb
+- Done #422 — 52f1c1894faec13f6e3fd9beeed6b3daf3595c9b
+- Done #423 — 06f0269d018604613a3a8be70a59cb505fb5fb48
+- Done #424 — 5a95fb77398b9f11cf79b937b94910c2561f3e9d
 <!-- /orchid:release -->
-
-Use the [release checks](docs/guide/releases.md#release-commitments). Land and verify
-each required item or record the owner's decision to defer it to a named destination,
-change it or withdraw it. Run the terminal journey on the candidate. Publish v0.7.0 as
-a pre-release after independent review and green CI.
 
 **What follows.** The interactive terminal [#544](https://github.com/cascadingdynamo/orchid/issues/544)
 belongs to [v0.8.0](https://github.com/cascadingdynamo/orchid/milestone/15).
@@ -85,78 +76,6 @@ sizes and forecasts from real runs (#14), further real-machine and forge trials 
 #26, #29), splitting modules where review shows mixed responsibilities (#28), refining
 decision topics (#13), counting typed skills (#11) and adding ecosystems (#254). Other
 forges, model providers and chat interfaces remain possibilities.
-
-## v0.7.0
-
-### A fresh project from the terminal (#495)
-
-Done when an owner starting in an empty folder without a Git identity, a remote or Discord can initialize the project, understand and answer questions, approve work and reach real development through the terminal. Verify the full journey, including owner authority, understandable state changes and actionable recovery instructions. No raw internal errors or Discord-only steps should interrupt it.
-
-### One project brief (#491)
-
-Done when an owner can supply one brief and confirm or edit the proposed purpose, next release and exclusions without splitting the brief by hand.
-
-### Claude Code profiles (#542)
-
-Done when setup reports success only after installation succeeds and doctor, skills, the daemon, models and shell snapshots all use the same configured profile.
-
-### Installation in WSL2 (#551)
-
-Done when the guide separates Windows and WSL2 installs and shows how to recognize and correct a Windows launcher found before the Linux tools.
-
-### Purpose attribution (#554)
-
-Done when each owner notice distinguishes a purpose set directly from an answer or a plan applied by the owner.
-
-### Adoption after answering questions (#557)
-
-Done when applying a draft preserves the owner's answers and existing files, explains which roadmap is kept and makes the draft's outcome clear.
-
-### Live dashboard status (#558)
-
-Done when the displayed status and link reflect the server running now and the instructions point only to available controls.
-
-### Command discovery (#559)
-
-Done when help shows where to start, groups daily owner actions together and separates agent commands and internal tools.
-
-### Published install and release notes (#560)
-
-Done when the README installs a published version and an owner can find the current release and see what changed for them.
-
-### Plugin installation guidance (#561)
-
-Done when the skills report has one plugin list, labels plugin-provided skills separately and shows how to install a missing Orchid plugin.
-
-### Deciding whether to use Discord (#569)
-
-Done when the setup guide explains the features that need Discord, the setup time and cost, and which project information leaves the machine before the first setup step.
-
-### Discord secrets (#570)
-
-Done when configuration and startup instructions agree on one place for the secrets and how Orchid reads them.
-
-### Owner-facing wording (#571)
-
-Done when the dashboard and guides explain work, limits and unavailable features in language an owner can understand without reading configuration keys, agent identifiers, issues or decision records.
-
-### Temporary paths in shell commands (#665)
-
-Done when the checker handles the temporary-directory cases in #665. Compared with main, the security test cases show no new acceptances and the correctness cases show no unjustified refusals. Following each refusal's advice works.
-
-## H. Planning and continuity
-
-### Release and plan continuity (#422)
-
-Done when a release lists every outstanding requirement and needs each accounted for, with or without a forge. Fresh sessions flag changed headings, criteria and commitments while ignoring order. Removing a milestone clears the link. Resuming scheduled work prompts a quiet reassessment.
-
-### Implementation continuity (#423)
-
-Done when ordinary tasks need meaningful criteria, approved criteria stay fixed through verification and workers retain them across compaction. Starting past a prerequisite in warning mode needs a reason. Material issue changes reach running work before completion, with high-risk approvals preserved.
-
-### Standing owner preferences (#424)
-
-Done when explicit owner preferences survive fresh sessions, replace earlier values by key and respect project, cross-project and role scope. Only owner input can set them. Clear communication and workflow preferences take effect without an extra confirmation. They cannot relax permissions or verification, and the owner hears when the prompt budget is exceeded.
 
 ## E. Trust
 
