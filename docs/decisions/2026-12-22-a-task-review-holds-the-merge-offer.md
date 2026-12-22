@@ -29,9 +29,10 @@ main. For each finished task of the stream it asks what each reviewer's last ses
 - **Passing** is a clean verdict at the commit the task was called done at, or at one between that and the
   commit that would land. One verdict has to meet every row.
 - **When a session began** is the first event at which the reviewer's row ran in it, never when the row was
-  registered. A row set running again in the same session (a resumed subagent) began nothing, so a reviewer
-  never settles its own request for changes. A verdict recorded by a person counts as begun when it was given, and
-  no agent may take the names those are recorded under. A clean one that an implementer or the orchestrator
+  registered. A row set running again in the same session (a resumed subagent) began nothing, so a session
+  never settles its own request for changes. One started in a new session has seen nothing yet, so it counts as a
+  new reviewer, under the same name too. A verdict recorded by a person counts as begun when it was given, and
+  no agent may take the names those are recorded under ("owner", and "reviewer" up to v0.7.0). A clean one that an implementer or the orchestrator
   records of its own accord passes nothing.
 - **A round of work** begins when the task is sent back or picked up again, also when it adds no commit:
   `task review` stamps the worktree's HEAD, which says nothing about what an earlier reviewer read.

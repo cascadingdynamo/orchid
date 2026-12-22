@@ -1342,7 +1342,7 @@ export async function runCli(argv, deps) {
         if (!["clean", "issues", "gaming"].includes(opts.verdict))
             throw new Error("--verdict is clean, issues or gaming.");
         const commit = gitState(taskWorktree({ ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root }, t)).commit;
-        p.ledger.logEvent("task.reviewed", { task: id, verdict: opts.verdict, adversarial: Boolean(opts.adversarial), commit, summary: opts.summary ?? null }, who().kind === "owner" ? ownerLabel("reviewer") : who().id);
+        p.ledger.logEvent("task.reviewed", { task: id, verdict: opts.verdict, adversarial: Boolean(opts.adversarial), commit, summary: opts.summary ?? null }, who().kind === "owner" ? ownerLabel("owner") : who().id);
         if (opts.verdict === "gaming") {
             // Gaming a ratchet (meaningless assertions, artificial file splits) counts against the task's retry budget.
             p.ledger.logEvent("ratchet.gaming", { task: id, commit, summary: opts.summary ?? null }, "reviewer");
