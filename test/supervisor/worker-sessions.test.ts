@@ -179,6 +179,20 @@ describe("workers in sessions of their own, under the supervisor (#106)", () => 
     });
   }
 
+  it("in Idle a worker that crashes on a finished task is told of only where streams land without a PR (#710)", async () => {
+    let crash!: () => void;
+    const t = await setup((_m, s) => new Promise<void>(() => (crash = () => s.crash("API error"))), { ...DEFAULT_CONFIG, merge: { ...DEFAULT_CONFIG.merge, requirePr: true } }, 50);
+    t.ledger.addTask({ id: "T1", title: "Page", status: "done" });
+    t.ledger.registerAgent({ id: "w2", role: "worker", task_id: "T1", worktree_path: t.place });
+    await t.supervisor.startWorker({ agent: "w2", type: "orchid:implementer", prompt: "Do it." });
+    enterIdle(t.ledger, "owner");
+    crash();
+    await vi.waitFor(() => expect(Number(t.ledger.getSetting("heal.lastEvent") ?? 0)).toBeGreaterThan(t.ledger.listEvents({ kind: "agent.updated" }).at(-1)!.id), { timeout: 8_000 });
+    expect(t.ledger.getAgent("w2")!.status).toBe("failed");
+    await settle(200);
+    expect(t.orchestrator.received.join("\n")).not.toContain("worker w2 failed");
+  });
+
   it("a worker that hangs after its task is done keeps the merge back no longer than stallMinutes (#710)", async () => {
     const t = await setup(() => new Promise(() => {}));
     t.ledger.addStream({ id: "web", display_name: "web", lane: "feature" });
