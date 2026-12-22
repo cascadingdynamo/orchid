@@ -4,8 +4,9 @@ import { describe, expect, it, vi } from "vitest";
 import { DISCORD_OWNER_LABEL } from "../../src/authority/applied.js";
 import { OWNER, OWNER_ACTION_EVENT, withOwnerActionLog, worktreesRoot } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
+import { isPaused } from "../../src/actors/pause.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
-import { startDaemon } from "../../src/daemon.js";
+import { startDaemon, type Daemon } from "../../src/daemon.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import type { Ledger, Question } from "../../src/ledger/ledger.js";
 import { measureLedger } from "../../src/measure/ledger.js";
@@ -130,7 +131,7 @@ describe("each owner decision is counted once (#711)", () => {
    * runs it: a permission its handlers need is recorded under that argv. Paused in the terminal first,
    * so a test that needs no orchestrator starts none.
    */
-  async function supervised(act: (o: { l: Ledger; client: FakeChatClient; counts: () => number[]; press: (button: string, ...ids: number[]) => Promise<unknown>; inTerminal: (...argv: string[]) => Promise<number> }) => Promise<void>) {
+  async function supervised(act: (o: { l: Ledger; client: FakeChatClient; counts: () => number[]; press: (button: string, ...ids: number[]) => Promise<unknown>; inTerminal: (...argv: string[]) => Promise<number>; daemon: Daemon }) => Promise<void>) {
     const repo = tempRepo();
     const l = testLedger(path.join(repo, ".orchid", "orchid.db"));
     const terminal = async (...argv: string[]) => expect(await runCli(argv, { cwd: repo, env: testEnv(), out: () => {}, err: () => {}, processCheck: () => "outside" })).toBe(0);
@@ -140,6 +141,7 @@ describe("each owner decision is counted once (#711)", () => {
       const daemon = await startDaemon({ projects: [{ name: "app", root: repo }], runner: new FakeSessionRunner(), chat: { client, ownerId: "me" }, pollMs: 0, watchMs: 0, log: () => {} });
       try {
         await act({
+          daemon,
           l,
           client,
           counts: () => {
@@ -223,6 +225,41 @@ describe("each owner decision is counted once (#711)", () => {
         seen.push(counts()[0]! - start!);
       }
       expect(seen).toEqual([0, 1, 1, 2, 2, 3]);
+    }));
+
+  it.each([["pause", "paused"], ["resume", "running"]] as const)("the owner's /%s stands, and is no decision, where someone else had just written the same: Orchid stays %s", (command, state) =>
+    supervised(async ({ l, client, counts, daemon }) => {
+      const supervisor = daemon.projects[0]!.supervisor!;
+      await client.command(command === "pause" ? "resume" : "pause", "me");
+      daemon.checkOwners();
+      const [start] = counts();
+      // Not through the ledger: a write this process makes counts as the owner's.
+      l.db.exec(command === "pause" ? "INSERT INTO kv (key, value) VALUES ('paused', '1')" : "DELETE FROM kv WHERE key = 'paused'");
+      await supervisor.noticePause();
+      await vi.waitFor(() => expect(supervisor.state).toBe(state));
+      await client.command(command, "me");
+      daemon.checkOwners();
+      await supervisor.noticePause();
+      expect(supervisor.state).toBe(state);
+      expect(isPaused(l)).toBe(command === "pause");
+      expect(counts()[0]).toBe(start);
+    }));
+
+  it("a pause or resume the owner never asked for, followed before the watch looks, is still put back", () =>
+    supervised(async ({ l, client, daemon }) => {
+      const supervisor = daemon.projects[0]!.supervisor!;
+      const paused = () => l.db.exec("INSERT INTO kv (key, value) VALUES ('paused', '1')");
+      const resumed = () => l.db.exec("DELETE FROM kv WHERE key = 'paused'");
+      for (const [asked, forge, state] of [["resume", paused, "running"], ["pause", resumed, "paused"]] as const) {
+        await client.command(asked, "me");
+        daemon.checkOwners();
+        forge();
+        await supervisor.noticePause();
+        daemon.checkOwners();
+        await supervisor.noticePause();
+        await vi.waitFor(() => expect(supervisor.state).toBe(state));
+        expect(isPaused(l)).toBe(asked === "pause");
+      }
     }));
 
   it("through the real Discord bot: a pause typed in a terminal and confirmed on its card is one decision", () =>
