@@ -23,7 +23,7 @@ import { PidSessionProbe } from "../ledger/reconcile.js";
 import { AGENT_STATUS_HOLDS_SESSION, TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { PreferenceProblem, preferenceSaved, recordPreference } from "../direction/preferences.js";
-import { questionRefs, taskWaitsFor, withdrawUnusable, workerStatuses } from "../streams/worker-status.js";
+import { questionRefs, reviewersWaitFor, taskWaitsFor, withdrawUnusable, workerStatuses } from "../streams/worker-status.js";
 import { DELIVERED_KEY, DRAFT_NOTICE_KEY, ownerDecisions, tellingActs } from "./owner-decisions.js";
 import { SandboxStillWider, SessionLife, sessionStartOptions } from "./session-start.js";
 import { giveTaskBack, refuseWorker, supervisedSpawnProblem, WORKER_STARTING, WorkerPool } from "./workers.js";
@@ -2292,6 +2292,9 @@ export class Supervisor {
                     if (this.workers.get(a.id)) {
                         const is = workerStatuses(ledger).find((w) => w.agent.id === a.id);
                         if (this.silentTold.get(a.id) === beat || is?.state !== "working")
+                            continue;
+                        // A reviewer's review waits for its answer whatever it looked at since (task-review.ts).
+                        if (a.kind === "reviewer" && reviewersWaitFor(ledger, (x) => x.id === a.id).length)
                             continue;
                         this.silentTold.set(a.id, beat);
                         silent.push(`Orchid: worker ${a.id} has started nothing new for ${config.stallMinutes}+ minutes${is.detail && is.detail !== "starting" ? ` (last: ${is.detail})` : ""}. It may be running a long command, so leave it unless you know it is stuck. ` +

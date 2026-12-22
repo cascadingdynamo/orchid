@@ -81,8 +81,12 @@ export function ownerDecisions(ledger, cmd, since, now) {
                 // The worker that asked has ended, and its task can go on now (#615).
                 const waited = ledger.getTask(askedAbout(ledger, q) ?? questionAgent(ledger, q)?.task_id ?? "");
                 const goesOn = waited?.status === "paused" && !taskWaitsFor(ledger, waited).length ? ` ${waited.id} waited for this and its worker has ended: start a new one with \`${cmd} next\`.` : "";
-                const review = waited ? undefined : reviewOf(ledger, questionAgent(ledger, q)?.id ?? "");
-                const reviewed = review && questionAgent(ledger, q).status !== "running" ? ` The blind review of ${review.stream} waited for this and its reviewer has ended: start a new one with \`${cmd} next\`.` : "";
+                const asker = questionAgent(ledger, q);
+                const review = waited ? undefined : reviewOf(ledger, asker?.id ?? "");
+                const reviewed = !asker || asker.status === "running" ? ""
+                    : review ? ` The blind review of ${review.stream} waited for this and its reviewer has ended: start a new one with \`${cmd} next\`.`
+                        : asker.kind === "reviewer" && !goesOn ? ` Its reviewer ${asker.id} has ended: \`${cmd} next\` says whether ${asker.task_id ?? asker.stream_id ?? "its work"} needs a new one.`
+                            : "";
                 lines.push(`The human answered question #${q.id} ("${q.text}"): "${q.answer ?? ""}".${notes}${applies}${goesOn}${reviewed}`);
                 answered.push(q);
                 break;

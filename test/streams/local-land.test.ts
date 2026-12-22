@@ -18,6 +18,7 @@ import { landsLocally } from "../../src/streams/merge.js";
 import { awaitingVerification } from "../../src/streams/verify.js";
 import { noteToolCall } from "../../src/streams/worker-status.js";
 import { recordedLanding } from "../../src/streams/work-state.js";
+import { ownerDecisions } from "../../src/supervisor/owner-decisions.js";
 import { readText } from "../../src/text/lines.js";
 import { git, runPassed, selfChecked, tempRepo, testEnv, testLedger, testProject } from "../helpers.js";
 import { budget } from "../time-budget.js";
@@ -595,6 +596,33 @@ describe("a merge is offered only once the review of its tasks is over (#710)", 
     t.ledger.logEvent("approval.asked", { question: ask("May I delete my scratch folder?"), kind: "destructive", agent: "w-one" }, "supervisor");
     expect(surfaces(t).label).toBe("w-one ended without a verdict on T1");
     expect((await commands(t)).next).toContain("--kind reviewer --task");
+  });
+
+  it.each(["asked for changes, since fixed", "crashed"])("a reviewer that asked the owner and ended is waited for, though one before it %s", async (before) => {
+    const t = await built();
+    await reviewer(t, "w-one");
+    if (before === "crashed") t.ledger.updateAgent("w-one", { status: "failed" });
+    else {
+      await verdict(t, "w-one", "issues");
+      ended(t, "w-one");
+      await redo(t, "fixed\n");
+    }
+    await reviewer(t, "w-two");
+    const id = t.ledger.askQuestion({ agent_id: "w-two", text: "May I use the staging key?", options: ["Allow", "Deny"], recommend: "Allow", why: "x" }).id;
+    ended(t, "w-two");
+    const waits = `w-two asked question #${id} and ended, so the review of T1 goes on once the owner answers`;
+    expect(surfaces(t)).toEqual({ waiting: [], tag: "needs you", label: waits });
+    expect((await commands(t)).next).not.toContain("--kind reviewer --task");
+    t.ledger.answerQuestion(id, "Allow", OWNER);
+    withheld(t, before === "crashed" ? /ended without a verdict on T1$/ : /asked for changes, and no reviewer that started since has passed it$/);
+    expect((await commands(t)).next).toContain("--kind reviewer --task");
+    // The orchestrator, told of the answer, is told where the review stands too.
+    expect(ownerDecisions(t.ledger, "orchid", 0, Date.now()).text).toContain(`"Allow". Its reviewer w-two has ended: \`orchid next\` says whether T1 needs a new one.`);
+    // One that passes it since frees it.
+    await reviewer(t, "w-three");
+    await verdict(t, "w-three", "clean");
+    ended(t, "w-three");
+    offered(t);
   });
 
   it("a replacement reviewer holds it until its own verdict, and the one it replaced never frees it", async () => {

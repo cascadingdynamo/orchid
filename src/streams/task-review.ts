@@ -220,14 +220,15 @@ export function reviewHold(ledger: Ledger, stream: string, config: Pick<OrchidCo
     const passes = passed(Math.max(last(t, startsRound), request?.id ?? 0, ...left.map((r) => r.began)));
     if (passes.some((v) => v.of === "lands")) continue;
     if (passes.length) return stuck(t, `the last clean review of ${t.id} was of ${short(passes.at(-1)!.commit)}, but ${t.id} was called done at ${short(built(t))}`, "redo");
+    // One that asked the owner and ended is waited for first, whoever else asked for changes or is missing.
+    for (const { a } of reviewers.filter((r) => owes(r, t) && met(r, t) && !hadOther(r, t) && r.began > (request?.id ?? 0) && !passed(r.began).length)) {
+      const waits = waitsForOwner(a);
+      const reason = `${a.id} asked ${waits} and ended, so the review of ${t.id} goes on once the owner answers`;
+      if (waits) return { task: t.id, reason, why: reason, next: "answer" };
+    }
     if (request && !passed(request.id).length) return stuck(t, `a review of ${t.id} (${short(request.commit)}) asked for changes, and no reviewer that started since has passed it`, "review");
     // The one place that says a reviewer ended without a verdict.
     const missing = left.find((r) => !passed(r.began).length)?.a;
-    const waits = missing && waitsForOwner(missing);
-    if (waits) {
-      const reason = `${missing.id} asked ${waits} and ended, so the review of ${t.id} goes on once the owner answers`;
-      return { task: t.id, reason, why: reason, next: "answer" };
-    }
     if (missing) return stuck(t, TERMINAL_AGENT_STATUSES.includes(missing.status) ? `${missing.id} ended without a verdict on ${t.id}` : `${missing.id} (${missing.status}) has yet to review ${t.id}${built(t) ? ` at ${short(built(t))}` : ""}`, "review");
     if (heard.length) return stuck(t, `no reviewer that started since the last round of work on ${t.id} has passed ${short(built(t))}`, "review");
     const mark = ledger.getSetting(unreadKey(t.id));
