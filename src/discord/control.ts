@@ -2542,17 +2542,18 @@ export class ControlBot {
     this.ledger.setSetting("discord.bugReportAt", new Date(now).toISOString());
     if (!last) return; // start the clock the first time
     const config = loadConfig(this.options.project.paths.root);
-    const bugs = formatBugReport(bugReport(this.ledger, days));
-    await this.post("activity", bugs);
+    const bugs = bugReport(this.ledger, days);
+    await this.post("activity", formatBugReport(bugs));
     // The review slot: a server event an hour from now, with the week's reports in its description.
     if (!this.client.createScheduledEvent) return;
     const budget = usageBudget(this.ledger, config);
     const gates = reviewSlotLines(gatesReport(this.ledger, config, days));
     const start = new Date(Math.ceil((now + 3_600_000) / 3_600_000) * 3_600_000);
     const description = [
-      bugs,
       holdReason(budget, config.usage, { cmd: config.hookCommand }) ?? `Usage: ${budget.cap} of ${config.maxStreams} stream slots.`,
       ...gates,
+      // Last, so a long one is what the limit cuts; #activity has all of it, with the logs.
+      formatBugReport(bugs, false),
     ]
       .filter(Boolean)
       .join("\n\n")

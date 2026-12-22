@@ -129,11 +129,10 @@ export function reportFingerprint(text: string): { fingerprint: string; title: s
   return { fingerprint, title: shownTitle(lines[0]!) };
 }
 
-/** The task's latest failed run, if the same command on that commit also passed, and whether its log says a package was missing. */
-export function latestFailureMixed(ledger: Ledger, taskId: string): { run: Run; missingSetup: boolean } | undefined {
+/** The oldest failure of the task's last 20 runs, if the same command on that commit also passed. A later failure can have another cause. */
+export function mixedFailure(ledger: Ledger, taskId: string): Run | undefined {
   const failed = ledger.listRuns({ task_id: taskId, limit: 20 }).find((r) => r.exit_code !== null && r.exit_code !== 0);
-  const mixed = failed && mixedResults(ledger, failed);
-  return mixed && { run: failed, missingSetup: mixed.missing.has(failed.id) };
+  return failed && mixedResults(ledger, failed) ? failed : undefined;
 }
 
 export function getBug(ledger: Ledger, id: number): Bug | undefined {
@@ -378,7 +377,8 @@ export function bugReport(ledger: Ledger, days: number, now = new Date()): BugRe
   return { days, recurring, areas, regressed, flaky, setup };
 }
 
-export function formatBugReport(r: BugReport): string {
+/** `pairs`: name the two runs and their logs beside each bug that both passed and failed. */
+export function formatBugReport(r: BugReport, pairs = true): string {
   const lines = [`Bugs over the last ${r.days} days`];
   if (!r.recurring.length && !r.regressed.length && !r.flaky.length && !r.setup.length) return `${lines[0]}: nothing recurring, nothing regressed, nothing that both passed and failed on one commit.`;
   if (r.recurring.length) {
@@ -391,9 +391,9 @@ export function formatBugReport(r: BugReport): string {
     for (const b of r.regressed) lines.push(`- #${b.id} ${b.title.slice(0, 80)} (fixed at ${b.fixed_commit?.slice(0, 10) ?? "?"}, reopened ${b.reopened} time(s))`);
   }
   const mixed = (head: string, bugs: MixedBug[]) => {
-    if (bugs.length) lines.push("", head, ...bugs.map((m) => `- #${m.bug.id} ${m.bug.title.slice(0, 80)}: ${m.hits} failure(s)${m.runs ? `; ${m.runs}` : ""}`));
+    if (bugs.length) lines.push("", head, ...bugs.map((m) => `- #${m.bug.id} ${m.bug.title.slice(0, 80)}: ${m.hits} failure(s)${pairs && m.runs ? `; ${m.runs}` : ""}`));
   };
   mixed("Passed and failed on the same commit, cause unknown (an intermittent test, or a change in its setup or surroundings; not counted against retries). Compare the logs, or run the command again with --repeat 5:", r.flaky);
-  mixed("Missing setup (a declared dependency was not installed, and the command passed on the same commit; not counted against retries):", r.setup);
+  mixed("Missing setup (a declared dependency was not installed, and the command passed on the same commit; not counted against retries). If a failed log shows other failures too, check them with --repeat 5:", r.setup);
   return lines.join("\n");
 }

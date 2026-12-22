@@ -55,7 +55,7 @@ import { categoryName, DEFAULT_CHANNELS, ledgerChannelStore, setupChannels } fro
 import { DiscordProjects } from "../discord/projects.js";
 import { defaultAccountDbPath } from "../streams/account.js";
 import { writePreview } from "../identity/identity.js";
-import { describeMixed, mixedCause, mixedResults } from "../bugs/mixed.js";
+import { describeRepeat } from "../bugs/mixed.js";
 import { addLesson, bugHits, bugReport, findingTestTag, formatBugReport, getBug, listBugs, markFixed, recordBug } from "../bugs/bugs.js";
 import { buildCatalog, formatCatalog, saveCatalog, similar } from "../reuse/catalog.js";
 import { currentCatalog, justify } from "../reuse/guard.js";
@@ -2287,7 +2287,7 @@ export async function runCli(argv, deps) {
             }
             const times = Math.max(1, opts.repeat ?? 1);
             const codes = [];
-            let lastRun;
+            const ids = [];
             const sb = streamSandbox(p.ledger, config, where.stream);
             const runSandbox = sb ? { ...sb, worktree: p.ledger.getStream(where.stream)?.worktree ?? where.cwd, repo: p.paths.root } : undefined;
             for (let i = 0; i < times; i++) {
@@ -2310,17 +2310,11 @@ export async function runCli(argv, deps) {
                     sandbox: runSandbox,
                 });
                 codes.push(result.exitCode);
-                lastRun = result.runId ?? lastRun;
+                if (result.runId !== undefined)
+                    ids.push(result.runId);
             }
-            const failed = codes.filter((c) => c !== 0).length;
-            if (times > 1) {
-                const last = failed && failed < times && lastRun !== undefined ? p.ledger.getRun(lastRun) : undefined;
-                const mixed = last?.clean === 1 ? mixedResults(p.ledger, last) : undefined;
-                if (mixed && mixedCause(mixed) === "setup")
-                    deps.err(`orchid run: ${times - failed} of ${times} passed: ${describeMixed(mixed)}`);
-                else
-                    deps.err(`orchid run: ${times - failed} of ${times} passed${failed && failed < times ? ": flaky, or something outside the code changed between the runs" : failed ? ": fails every time, a real failure" : ""}.`);
-            }
+            if (times > 1)
+                deps.err(`orchid run: ${describeRepeat(p.ledger, codes, ids)}`);
             hookExit = codes.find((c) => c !== 0) ?? 0;
         }
         finally {

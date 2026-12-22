@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
-import { latestFailureMixed } from "../bugs/bugs.js";
+import { mixedFailure } from "../bugs/bugs.js";
 import type { Agent, Ledger, Run } from "../ledger/ledger.js";
 import { LINE_BREAK } from "../text/lines.js";
 
@@ -16,7 +16,7 @@ import { LINE_BREAK } from "../text/lines.js";
  */
 
 /** Summaries that mark an agent stopped by Orchid itself, which do not count as failed attempts. */
-const NOT_A_FAILURE = /^Interrupted by (the usage limit|the API budget stop|the owner's pause|Orchid restarting)|(flaky test|mixed results|missing setup), not counted/;
+const NOT_A_FAILURE = /^Interrupted by (the usage limit|the API budget stop|the owner's pause|Orchid restarting)|flaky test, not counted|\(attempt not counted: run #\d+/;
 
 export function handoffPath(orchidDir: string, streamId: string): string {
   return path.join(orchidDir, "streams", streamId, "HANDOFF.md");
@@ -96,9 +96,10 @@ export function healAfterFailure(ledger: Ledger, config: OrchidConfig, agent: Ag
   // A machine's cause, not the work's: a fresh agent would fail the same way, so none is started (#498).
   if (endedByEnvironment(ledger, agent)) return { action: "none" };
   // The same command also passed on that commit, so the failure is not shown to be the agent's: note it so it is not counted against the retries.
-  const mixed = latestFailureMixed(ledger, task.id);
+  // The agent may have failed on something later, so the note names that run and gives no cause.
+  const mixed = mixedFailure(ledger, task.id);
   if (mixed) {
-    ledger.updateAgent(agent.id, { last_summary: `${agent.last_summary ?? why} (${mixed.missingSetup ? "missing setup" : "mixed results"}, not counted: run #${mixed.run.id})` }, "supervisor");
+    ledger.updateAgent(agent.id, { last_summary: `${agent.last_summary ?? why} (attempt not counted: run #${mixed.id}'s command also passed on the same commit)` }, "supervisor");
   }
   const attempts = failedAttempts(ledger, task.id).length;
   if (attempts > config.retryBudget) {

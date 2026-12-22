@@ -1,5 +1,6 @@
 import { dependencyTag, packageKey, pyName } from "../ledger/dependency-question.js";
 import path from "node:path";
+import { tryReal, within } from "../authority/real-path.js";
 import { baseRefs } from "../git/refs.js";
 import { blobAt, changes, mergeBase, topLevel, trackedFiles } from "../git/gate-read.js";
 import { unreadableFinding } from "../maintenance/diff.js";
@@ -144,13 +145,19 @@ function registryOf(file: string): string {
   return manifest === "package.json" ? "" : manifest === "go.mod" ? "go:" : manifest === "Cargo.toml" ? "cargo:" : "pypi:";
 }
 
-/** Every package the manifests tracked in the checkout at `cwd` declare, as package keys. A manifest that can't be read declares none. */
+/**
+ * Every package the tracked manifests in `cwd` or a folder above it declare, as package keys: what
+ * only a sibling package declares is not this one's. A manifest that can't be read declares none.
+ * shortcut: seen from the root, a package only a workspace member declares is undeclared. Read the
+ * importing file's folder when that leaves a real project's missing setup unnamed.
+ */
 export function declaredPackages(cwd: string): Set<string> {
   const top = topLevel(cwd);
   const files = top.ok ? trackedFiles(top.out) : top;
-  if (!top.ok || !files.ok) return new Set();
+  const from = tryReal(cwd);
+  if (!top.ok || !files.ok || !from) return new Set();
   return new Set(
-    files.out.filter(isManifest).flatMap((file) => {
+    files.out.filter((file) => isManifest(file) && within(from, path.join(top.out, path.posix.dirname(file)))).flatMap((file) => {
       try {
         return (manifestNames(file, readText(path.join(top.out, file))) ?? []).map((name) => registryOf(file) + name);
       } catch {
