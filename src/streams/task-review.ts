@@ -7,6 +7,7 @@ import { checking, isBoundReviewer } from "./blind-review.js";
 import { landsLocally } from "./merge.js";
 import { awaitingMerge } from "./next.js";
 import { isCheckerFor } from "./verify.js";
+import { questionRefs, reviewersWaitFor } from "./worker-status.js";
 
 /**
  * Whether the review of a finished stream's tasks (orchid:reviewer, before landing) is over, decided
@@ -27,9 +28,10 @@ export interface ReviewHold {
   why: string;
   /**
    * What the orchestrator has to start (freshAgentWork in src/cli/honesty.ts says how): a review, or the
-   * task again where it was reviewed. None while someone is at it, or while Idle starts nobody.
+   * task again where it was reviewed; "answer": nothing until the owner answers its reviewer. None while
+   * someone is at it, or while Idle starts nobody.
    */
-  next?: "review" | "redo";
+  next?: "review" | "redo" | "answer";
 }
 
 /** Where noteBuilt (local-land.ts) keeps the commit a stream, and each task of it, was last called done at. */
@@ -108,6 +110,11 @@ export function reviewHold(ledger: Ledger, stream: string, config: Pick<OrchidCo
     if (of === "after") return stuck(t, `the last clean review of ${t.id} was of ${seen}, but ${t.id} was called done at ${short(built(t.id))}`, { at: short(last!.payload.commit) });
     // One never started (no session) and given up holds nothing; one still to start does.
     const missing = reviewers.find((a) => (!!a.session_id || !TERMINAL_AGENT_STATUSES.includes(a.status)) && owes(a, t));
+    const asked = missing ? reviewersWaitFor(ledger, (a) => a.id === missing.id).map((q) => q.id) : [];
+    if (asked.length) {
+      const reason = `${missing!.id} asked ${questionRefs(asked)} and ended, so the review of ${t.id} goes on once the owner answers`;
+      return { task: t.id, reason, why: reason, next: "answer" };
+    }
     if (missing) return stuck(t, TERMINAL_AGENT_STATUSES.includes(missing.status) ? `${missing.id} ended without a verdict on ${t.id}` : `${missing.id} (${missing.status}) has yet to review ${t.id}${on(t.id)}`);
     if (!last && ledger.getSetting(unreadKey(t.id)) !== undefined) {
       const reason = `the orchestrator has not read the result of ${t.id} yet, and may start a review of it`;

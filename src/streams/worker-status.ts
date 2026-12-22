@@ -45,19 +45,25 @@ export function taskWaitsFor(ledger: Ledger, task: Task, open = ledger.listQuest
 const deletesAsked = (ledger: Ledger) => new Set(ledger.eventsSince(0, "approval.asked").filter((e) => e.payload.kind === "destructive").map((e) => e.payload.question));
 
 /**
- * The open questions a pending review waits for: those of its reviewer that ended to wait for them.
- * Starting reviewer after reviewer would only ask them again (#708).
+ * The open questions that reviewers `of` picks ended to wait for. Starting reviewer after reviewer would
+ * only ask them again (#708).
  */
-export function reviewWaitsFor(ledger: Ledger, r: BlindReview, open = ledger.listQuestions("open")): Question[] {
+export function reviewersWaitFor(ledger: Ledger, of: (reviewer: Agent) => boolean, open = ledger.listQuestions("open")): Question[] {
   if (!open.length) return [];
   const optional = deletesAsked(ledger);
   return open.filter((q) => {
     if (optional.has(q.id)) return false;
     const a = questionAgent(ledger, q);
-    if (!a || a.status === "running" || a.status === "queued") return false;
+    return !!a && a.status !== "running" && a.status !== "queued" && of(a);
+  });
+}
+
+/** Those a pending blind review waits for. */
+export function reviewWaitsFor(ledger: Ledger, r: BlindReview, open?: Question[]): Question[] {
+  return reviewersWaitFor(ledger, (a) => {
     const of = reviewOf(ledger, a.id);
     return of?.stream === r.stream && of.when === r.when;
-  });
+  }, open);
 }
 
 /** Why no worker can come for an answer to what `w` asked, or undefined while one may. `since`: the event that started it. */

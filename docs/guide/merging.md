@@ -305,7 +305,8 @@ fix. So nothing offers the merge while that review is open (#710): no
   default) no longer counts; with `stallMinutes` 0, end it with `orchid agent update <id> --status done`;
 - the last review asked for changes, or was made before the task was last called done;
 - a reviewer ended, stalled or was paused without a verdict on a task it was to review. `orchid next`
-  tells the orchestrator to start a fresh one;
+  tells the orchestrator to start a fresh one, unless the reviewer asked you something it needs and
+  waits for your answer;
 - the last clean review was of a later commit than the one the task was called done at, and only the
   latter would land. A new review would be of the later commit again, so `orchid next` says to send the
   task back to ready and have it called done again there.

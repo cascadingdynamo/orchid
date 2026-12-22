@@ -1,3 +1,4 @@
+import { OWNER } from "../../src/authority/index.js";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -545,6 +546,28 @@ describe("a merge is offered only once the review of its tasks is over (#710)", 
     expect(after.list).toContain("built, waiting to merge");
     expect(after.status).toContain("stream web waits for your merge");
     expect(after.merge).toContain(`web is ready to merge at commit ${t.sha.slice(0, 10)}. To merge it: orchid stream merge web --commit ${t.sha.slice(0, 10)}`);
+  });
+
+  it("a reviewer that asked the owner and ended waits for the answer: no other is started until it comes, unless it only asked to delete something (#708, #709, #710)", async () => {
+    const t = await built();
+    await reviewer(t, "w-one");
+    const ask = (text: string) => t.ledger.askQuestion({ agent_id: "w-one", text, options: ["Allow", "Deny"], recommend: "Allow", why: "x" }).id;
+    const id = ask("May I run the page's own script?");
+    ended(t, "w-one");
+    const waits = `w-one asked question #${id} and ended, so the review of T1 goes on once the owner answers`;
+    expect(surfaces(t)).toEqual({ waiting: [], tag: "needs you", label: waits });
+    const said = await commands(t);
+    for (const [name, text] of Object.entries({ list: said.list, status: said.status, merge: said.merge })) expect(text, name).toContain(waits);
+    expect(said.next).toContain(waits);
+    expect(said.next).not.toContain("--kind reviewer --task");
+    // Answered: a fresh reviewer goes on.
+    t.ledger.answerQuestion(id, "Allow", OWNER);
+    withheld(t, /w-one ended without a verdict on T1$/);
+    expect((await commands(t)).next).toContain("--kind reviewer --task");
+    // Clearing up is optional, so nobody waits for the answer.
+    t.ledger.logEvent("approval.asked", { question: ask("May I delete my scratch folder?"), kind: "destructive", agent: "w-one" }, "supervisor");
+    expect(surfaces(t).label).toBe("w-one ended without a verdict on T1");
+    expect((await commands(t)).next).toContain("--kind reviewer --task");
   });
 
   it("a replacement reviewer holds it until its own verdict, and the one it replaced never frees it", async () => {
