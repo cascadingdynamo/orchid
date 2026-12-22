@@ -200,7 +200,11 @@ orchestrator's recommendation (Promote, keep as a note, or Drop) with one reason
 with `orchid task update <id> --recommend promote|note|drop --why "..."`. A card without one says
 "No recommendation from the orchestrator yet." `orchid task list` shows the same lines under each
 inbox item. `orchid review done <stream>` ends the review; its verdict is `issues` only when a
-finding is a correction.
+finding is a correction. A review is recorded once: ending it again is refused and changes nothing.
+The reviewer records its findings and verdict as soon as its checks finish and leaves its scratch
+files, since Orchid remakes the review's worktree itself (a snapshot first). Nothing optional holds the
+verdict: a delete it asks for doesn't wait, and a line that both needs your yes and records a result is
+sent back to be split ([Command approvals](questions.md)).
 A reviewer that noticed something it did not report as a finding says so with
 `orchid review done <stream> --flagged "<note>"` (once per note). The review's record keeps the
 notes, and a review that flagged something but had no findings is recorded as approved anyway

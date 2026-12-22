@@ -20,7 +20,7 @@ import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { planPath } from "../ledger/gates.js";
 import { fixedDoneWhen, syncBrief } from "../ledger/selfcheck.js";
 import { writeHandoff } from "../streams/heal.js";
-import { askedOwner, questionAgent } from "../streams/worker-status.js";
+import { askedOwner, questionAgent, withdrawUnusable } from "../streams/worker-status.js";
 import { IMPLEMENTER_TYPE } from "./spawn.js";
 import { claimProbe, envHolds, envStartProblem, openEnvHold, probeFailed, probeUnresolved } from "../streams/env-hold.js";
 import { AGENT_TAG_PATTERN } from "../orchestrator/prompt.js";
@@ -481,6 +481,7 @@ export class WorkerPool {
     if (!ledger.isOpen) return;
     try {
       forgetSession(ledger, r.info.session);
+      withdrawUnusable(ledger);
     } catch (err) {
       // The record also stops counting once the agent's row leaves this session (sessionRecord checks it).
       if (!isClosedDbError(err)) console.error(`worker ${r.info.agent}: forgetting its session record failed:`, err);

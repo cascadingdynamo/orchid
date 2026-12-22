@@ -1,8 +1,8 @@
 import { commandPreview } from "../ledger/redact.js";
-import { sessionRecord } from "../authority/session-record.js";
+import { sessionOpen, sessionRecord } from "../authority/session-record.js";
 import { quotedCommand, renderQuestionText } from "../ledger/questions.js";
 import { commandName } from "../shell/command-name.js";
-import { reviewOf } from "./blind-review.js";
+import { isBoundReviewer, reviewOf } from "./blind-review.js";
 /**
  * What each worker is doing, for every surface that shows it (#600): the Discord board and
  * `orchid status`. And which of the owner's answers a worker or its task waits for (#615).
@@ -53,6 +53,41 @@ export function reviewWaitsFor(ledger, r, open = ledger.listQuestions("open")) {
         const of = reviewOf(ledger, a.id);
         return of?.stream === r.stream && of.when === r.when;
     });
+}
+/** Why no worker can come for an answer to what `w` asked, or undefined while one may. `since`: the event that started it. */
+function workOver(ledger, w, since) {
+    if (isBoundReviewer(ledger, w.agent))
+        return reviewOf(ledger, w.agent) ? undefined : "the review it was asked for is over";
+    const t = w.task ? ledger.getTask(w.task) : undefined;
+    if (!t)
+        return undefined;
+    if (t.status === "dropped")
+        return `${t.id} was dropped`;
+    const recorded = (kind, by) => ledger.eventsSince(since, kind).some((e) => e.payload.task === t.id && (!by || e.actor === by));
+    // A verifier's check comes after its task is done, so only its record ends it.
+    if (w.type === "orchid:verifier")
+        return ["task.verified", "task.reproduced", "task.cant_reproduce"].some((k) => recorded(k)) ? `the check of ${t.id} is recorded` : undefined;
+    if (recorded("task.reviewed", w.agent))
+        return `the review of ${t.id} is recorded`;
+    return t.status === "done" ? `${t.id} is done` : undefined;
+}
+/**
+ * Withdraw each command approval nothing can use any more (#709): the session that asked has ended
+ * and its work is over, so no worker takes it over. A replacement alone proves neither, and any
+ * other question is the owner's to settle. The question and why it went stay in the ledger.
+ */
+export function withdrawUnusable(ledger) {
+    for (const q of ledger.listQuestions("open")) {
+        if (!q.agent_id?.startsWith("approval:"))
+            continue;
+        const agent = ledger.eventsSince(0, "approval.asked").find((e) => e.payload.question === q.id)?.payload.agent;
+        const started = ledger.eventsSince(0, "worker.started").filter((e) => e.payload.agent === agent).at(-1);
+        if (!started || sessionOpen(ledger, String(started.payload.session)))
+            continue;
+        const why = workOver(ledger, started.payload, started.id);
+        if (why)
+            ledger.cancelQuestion(q.id, `${why} and the worker that asked has ended, so nothing would use an answer`);
+    }
 }
 /** Why a blocked task's worker stopped, in its own words, inert: a code span on one line. */
 export function blockedReason(agent) {

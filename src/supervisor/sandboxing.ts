@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { prepareSecretsFile } from "../setup/env.js";
-import { agentCacheDir, awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, tooLongToReview, waitingMessage, withdrawnMessage, worktreesRoot, type ApprovalAsk, type SandboxPlan, type SandboxSupport, type SessionSandbox, type WorkState } from "../authority/index.js";
+import { agentCacheDir, askProblem, awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage, withdrawnMessage, worktreesRoot, type ApprovalAsk, type SandboxPlan, type SandboxSupport, type SessionSandbox, type WorkState } from "../authority/index.js";
 import { backupDir, backupNow, clonePlaces, failureCategory, latestSnapshots, pruneBackups, snapshotChanges, snapshotWorktree, withBackupLease, worktreeBranch, worktreeHead, type FailureCategory } from "../backup/index.js";
 import { agentReach, projectWritable, type PlanInput } from "../authority/sandbox.js";
 import { prepareWorkerTmp, prepareWorkerTmpRoots, tmpFits, tmpLimit } from "../authority/worker-tmp.js";
@@ -250,9 +250,9 @@ export function before(root: string, place: string, config: OrchidConfig, ledger
  * command still may not run; the yes is then unused again, for the same command run again.
  */
 export async function approve(ledger: Ledger, root: string, ask: ApprovalAsk & { place: string }, options: { waitMs?: number; pollMs?: number; ready: () => Promise<string | undefined> }): Promise<{ allow: true } | { allow: false; message: string }> {
-  const long = tooLongToReview(ask);
-  if (long) return { allow: false, message: long };
-  const state = await awaitApproval(ledger, ask, options);
+  const problem = askProblem(ask);
+  if (problem) return { allow: false, message: problem };
+  const state = await awaitApproval(ledger, ask, ask.optional ? { ...options, waitMs: 0 } : options);
   if (state.status === "pending") return { allow: false, message: waitingMessage(ask, state.question) };
   if (state.status === "denied") return { allow: false, message: deniedMessage(ask, state.question) };
   if (state.status === "withdrawn") return { allow: false, message: withdrawnMessage(ask, state.question) };

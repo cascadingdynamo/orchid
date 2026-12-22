@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { prepareSecretsFile } from "../setup/env.js";
-import { agentCacheDir, awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, tooLongToReview, waitingMessage, withdrawnMessage } from "../authority/index.js";
+import { agentCacheDir, askProblem, awaitApproval, deniedMessage, gitWorkState, sandboxPlan, saveUndoPoint, waitingMessage, withdrawnMessage } from "../authority/index.js";
 import { backupDir, backupNow, clonePlaces, failureCategory, latestSnapshots, pruneBackups, snapshotChanges, snapshotWorktree, withBackupLease, worktreeBranch, worktreeHead } from "../backup/index.js";
 import { agentReach, projectWritable } from "../authority/sandbox.js";
 import { prepareWorkerTmp, prepareWorkerTmpRoots, tmpFits, tmpLimit } from "../authority/worker-tmp.js";
@@ -241,10 +241,10 @@ export function before(root, place, config, ledger, tell) {
  * command still may not run; the yes is then unused again, for the same command run again.
  */
 export async function approve(ledger, root, ask, options) {
-    const long = tooLongToReview(ask);
-    if (long)
-        return { allow: false, message: long };
-    const state = await awaitApproval(ledger, ask, options);
+    const problem = askProblem(ask);
+    if (problem)
+        return { allow: false, message: problem };
+    const state = await awaitApproval(ledger, ask, ask.optional ? { ...options, waitMs: 0 } : options);
     if (state.status === "pending")
         return { allow: false, message: waitingMessage(ask, state.question) };
     if (state.status === "denied")

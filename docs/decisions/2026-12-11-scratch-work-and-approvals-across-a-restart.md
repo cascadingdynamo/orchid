@@ -19,7 +19,7 @@ unused answer to the replacement only for the exact line, folder and circumstanc
 replacement wrote its own line (`git checkout` for `git restore`), so every replacement asked again.
 
 Now the replacement's brief names each unused Allow of an ended worker of its task and folder
-(`carriedApprovals`, src/authority/approval.ts), and says to run it exactly as written. The rule is
+(`carriedDecisions`, src/authority/approval.ts; Denies too since [#708](2026-12-22-a-decision-the-owner-can-see-keep-and-finish.md)), and says to run it exactly as written. The rule is
 unchanged: the exact line, the same folder and what it would lose, used once. Nothing broader is allowed.
 
 ## Discarding changes in an Orchid-made worktree still asks

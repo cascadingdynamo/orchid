@@ -16,6 +16,6 @@ export { clearSupervisorLock, ensureSupervisorLock, LOCK_FILE, LOCK_SETTING, mak
 export { agentPath, insidePlaces, placeProblem, projectPlaces } from "./places.js";
 export { osProcessView, processVerdict, type ProcessVerdict, type ProcessView } from "./os.js";
 export { contentOf, destructiveCommand, destructiveRisk, gitWorkState, type DestructiveKind, type DestructiveScope, type DestructiveVerdict, type WorkState } from "./destructive.js";
-export { ALLOW, APPROVAL_WAIT_MS, approvalRecord, approvalTag, awaitApproval, DENY, deniedMessage, normalizeCommand, requestApproval, tooLongToReview, waitingMessage, withdrawnMessage, type ApprovalAsk, type ApprovalState } from "./approval.js";
+export { ALLOW, APPROVAL_WAIT_MS, approvalRecord, approvalTag, askProblem, awaitApproval, DENY, deniedMessage, normalizeCommand, requestApproval, waitingMessage, withdrawnMessage, type ApprovalAsk, type ApprovalState } from "./approval.js";
 export { applyUndo, getUndoPoint, restoreAt, saveUndoPoint, type UndoPoint } from "./undo.js";
 export { UNSANDBOXED_BADGE, agentCacheDir, agentSandboxConfig, checksRoot, credentialJudge, credentialPath, credentialPaths, CREDENTIAL_PATHS, writeDeniedPath, writeDeniedPaths, DEFAULT_AGENT_SANDBOX, defaultDomains, installHelp, sandboxPlan, sandboxSupport, sessionCacheDir, worktreesRoot, type AgentSandboxConfig, type SessionSandbox, type SandboxMode, type SandboxPlan, type SandboxSettings, type SandboxSupport } from "./sandbox.js";

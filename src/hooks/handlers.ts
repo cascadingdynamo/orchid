@@ -15,7 +15,7 @@ import { getPurpose, purposeSection } from "../direction/purpose.js";
 import { commentsInText } from "../maintenance/comments.js";
 import { deletedByCommand } from "../archive/archive.js";
 import { readToolProcessProblem } from "../authority/sandbox.js";
-import { contentOf, destructiveCommand, destructiveRisk, requestApproval, saveUndoPoint, tooLongToReview, waitingMessage, deniedMessage, ALLOW, DENY } from "../authority/index.js";
+import { contentOf, destructiveCommand, destructiveRisk, requestApproval, saveUndoPoint, askProblem, waitingMessage, deniedMessage, ALLOW, DENY } from "../authority/index.js";
 import { before, WRITING_TOOLS } from "../supervisor/sandboxing.js";
 import { BACKUP_FAILED } from "../backup/index.js";
 import { staysLocal, streamSandbox, wrapCommand } from "../sandbox/sandbox.js";
@@ -639,9 +639,10 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
         recommend: d.ownWork ? ALLOW : DENY,
         why: d.ownWork ? "It only loses this agent's own unpushed work, and Orchid saves an undo point first." : "It can lose work that is not only this agent's own unpushed work.",
         snapshot: watched.snapshot,
+        optional: agent?.kind === "reviewer",
       } as const;
-      const long = tooLongToReview(ask);
-      if (long) return deny(`Orchid: ${long}`);
+      const problem = askProblem(ask);
+      if (problem) return deny(`Orchid: ${problem}`);
       const state = requestApproval(ctx.project.ledger, ask);
       if (state.status === "pending") return deny(`Orchid: ${waitingMessage(ask, state.question)}`);
       if (state.status === "denied") return deny(`Orchid: ${deniedMessage(ask, state.question)}`);

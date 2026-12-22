@@ -132,6 +132,25 @@ is its own question ([The agent sandbox](sandbox.md)). The question quotes the e
 has two buttons, Allow and Deny. Allow covers that one run; the next run asks again. These are the
 only questions that quote a command, because the command is what you decide on.
 
+- **You see all of it.** The question holds every line of the command, its folder and what it does.
+  Secrets are replaced by a marker that says so, and characters that would be invisible are written
+  out (`<U+200B>`). In Discord a command too long for one card is posted above the card, in parts. A
+  command over 10,000 characters is not asked about: the agent is told to split it. When a command
+  would lose more files than the question names, it says how many more there are, and
+  `orchid question show <id>` lists them all.
+- **Your answer outlives the worker that asked.** Stopping Orchid to answer ends that worker. The one
+  that takes over the same task, or the same commit under review, is given your answer: an Allow for
+  the same line, folder and files as they were, once; a Deny as a Deny. If anything differs, nothing
+  runs, and you are asked again with the reason and the earlier question's number.
+- **`orchid question show <id>` says what came of it:** waiting for you, allowed and not run yet, ran
+  once, denied, or withdrawn and why, with the question that replaced it if one did.
+- **A review never waits for a cleanup.** When a reviewer or verifier asks to delete something, the
+  question says the review does not wait for it. Unanswered or denied, the files stay.
+- **Requests nothing can use any more go away.** Once the worker that asked has ended and its task is
+  done or dropped, or its review is recorded or replaced by one of a newer commit, Orchid withdraws
+  the request, so it no longer counts as waiting on you. The question and the reason stay in the
+  ledger. A new worker on the same work withdraws nothing, and no other kind of question is touched.
+
 **Only you answer.** An agent's `orchid question answer` is refused, and a gate reads only
 answers recorded as yours; see [Who may do what](authority.md).
 

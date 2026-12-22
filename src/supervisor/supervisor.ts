@@ -26,7 +26,7 @@ import { PidSessionProbe, type ReconcileResult } from "../ledger/reconcile.js";
 import { AGENT_STATUS_HOLDS_SESSION, TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { PreferenceProblem, preferenceSaved, recordPreference } from "../direction/preferences.js";
-import { questionRefs, taskWaitsFor, workerStatuses } from "../streams/worker-status.js";
+import { questionRefs, taskWaitsFor, withdrawUnusable, workerStatuses } from "../streams/worker-status.js";
 import { DELIVERED_KEY, DRAFT_NOTICE_KEY, ownerDecisions, tellingActs } from "./owner-decisions.js";
 import type { LoginKind } from "./auth.js";
 import { SandboxStillWider, SessionLife, sessionStartOptions, type SessionHooks, type SessionIdentity } from "./session-start.js";
@@ -728,6 +728,7 @@ export class Supervisor {
       this.noticeIdle();
       const pending: Promise<unknown>[] = [this.noticePause()];
       if (!actorRuns(this.ledger, this.options.config, "supervisorTimer")) return pending;
+      withdrawUnusable(this.ledger);
       this.remindOpenQuestions();
       // Holds are kept whole after the answers healStreams acts on (#500).
       pending.push(
@@ -758,6 +759,7 @@ export class Supervisor {
     }
     if (this.ledger.getSetting(DELIVERED_KEY) === undefined) this.ledger.setSetting(DELIVERED_KEY, this.ledger.getSetting("heal.lastEvent"));
     const given = this.giveBackLost();
+    withdrawUnusable(this.ledger);
     // The terminal's one line about it; told: Discord already learns nothing from these rows (the "Interrupted by" reason).
     if (given) this.alert("workersGivenBack", `Gave back ${given} task${given === 1 ? "" : "s"} whose worker the earlier daemon left running.`, { told: true });
     const stale = this.ledger.openSessions();
@@ -1034,7 +1036,7 @@ export class Supervisor {
       const allowed = (): ToolPermission => (tool === "Bash" && ids ? { allow: true, updatedInput: { ...input, command: tagWorkerCommand(String(input.command ?? ""), ids) } } : { allow: true });
       if (d.allow) return allowed();
       if (d.ask) {
-        const r = await approve(this.ledger, project.paths.root, { ...d.ask, agent: agent?.id ?? identity.role, stream: agent?.stream_id ?? undefined, cwd, content: contentOf(watched?.state, d.ask.lost), snapshot: watched?.snapshot }, { waitMs: this.options.approvalWaitMs, pollMs: this.options.approvalPollMs, ready: () => this.refreshSandbox(life) }); // again: the owner may have taken a host back during the wait
+        const r = await approve(this.ledger, project.paths.root, { ...d.ask, agent: agent?.id ?? identity.role, stream: agent?.stream_id ?? undefined, cwd, content: contentOf(watched?.state, d.ask.lost), snapshot: watched?.snapshot, optional: d.ask.kind === "destructive" && agent?.kind === "reviewer" }, { waitMs: this.options.approvalWaitMs, pollMs: this.options.approvalPollMs, ready: () => this.refreshSandbox(life) }); // again: the owner may have taken a host back during the wait
         return r.allow ? allowed() : { allow: false, message: r.message };
       }
       this.ledger.logEvent("permission.denied", { tool, input: redactSecrets(summarizeInput(input)), agent: who, reason: redactSecrets(d.reason), ...(skill ? { skill } : {}) }, "supervisor");

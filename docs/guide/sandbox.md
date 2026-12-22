@@ -461,8 +461,8 @@ more of it needs you:
     as it is now) and anything Orchid cannot read. It is Allow only for everyday git steps in a
     repository with no hooks or programs configured.
 
-  Allow covers that one run of that exact command, in that folder, by that agent. The next run asks
-  again. While you decide, only that command waits: the agent sees "Waiting for the owner to approve:
+  Allow covers that one run of that exact command, in that folder, by that agent or the one that takes
+  over its work ([Command approvals](questions.md)). The next run asks again. While you decide, only that command waits: the agent sees "Waiting for the owner to approve:
   <command>" and gets on with other work. Deny returns a refusal the agent sees.
 - **Auto-land merges nothing.** It opens PRs as usual; each one merges when you run
   `orchid stream merge`.

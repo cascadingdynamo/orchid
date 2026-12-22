@@ -2,6 +2,8 @@ import { commandPreview, redactSecrets } from "../ledger/redact.js";
 import { createHash } from "node:crypto";
 import { consumeAnswer } from "../ledger/answers.js";
 import { own, quotedCommand, renderQuestionText } from "../ledger/questions.js";
+import { commandName, isOrchid } from "../shell/command-name.js";
+import { walkCommands } from "../shell/walk.js";
 import { sessionOpen } from "./session-record.js";
 import { ownerAnswered } from "./tags.js";
 /**
@@ -56,6 +58,7 @@ export function approvalQuestionParts(a) {
         ...(more > 0 ? [own `, and ${more} more (\`orchid question show\` with this question's number lists them all)`] : []),
         ...(a.kind === "destructive" ? [own `\nOn Allow, Orchid saves an undo point before it runs: \`orchid undo\` with this question's number puts things back.`] : []),
         ...(a.snapshot ? [own `\nLatest snapshot: `, a.snapshot] : []),
+        ...(a.optional ? [own `\nThe review does not wait for this: without your Allow the command does not run, and the review is recorded as it is.`] : []),
         own `\nAllow covers this one run only.`,
     ];
 }
@@ -134,8 +137,25 @@ export function carriedDecisions(ledger, me) {
     }
     return [...out.values()];
 }
-/** Why the owner is not asked about this command at all: it is longer than they could review (#707). Both ways to ask check it first. */
-export function tooLongToReview(ask) {
+/** The `orchid` commands that record what a check found. */
+const RESULTS = new Set(["review done", "review finding", "task review", "task verify", "task repro"]);
+/** The result a line records beside its other commands, such as `orchid review done`. A line Orchid cannot read records none: its question shows it whole. */
+function recordsResult(command, cwd) {
+    return walkCommands(command, cwd, (words) => {
+        const at = isOrchid(words[0]) ? 1 : commandName(words[0]) === "node" && isOrchid(words[1] ?? "") ? 2 : undefined;
+        const sub = at && words.slice(at, at + 2).join(" ");
+        return sub && RESULTS.has(sub) ? `orchid ${sub}` : undefined;
+    }, () => undefined);
+}
+/**
+ * Why the owner is not asked about this command at all, or undefined. Both ways to ask check it
+ * first. It is longer than they could review (#707), or it would hold a check's result until they
+ * answer (#709): the agent splits it, and only the part that needs their yes asks.
+ */
+export function askProblem(ask) {
+    const result = recordsResult(ask.command, ask.cwd);
+    if (result)
+        return `This line needs the owner's yes, and it also records a check's result (\`${result}\`), which must not wait for them. Nothing was asked and nothing ran. Record the result on its own first; then run the rest on its own, only if it is still needed.`;
     if (ask.command.length <= MAX_REVIEW_COMMAND)
         return undefined;
     return `This command needs the owner's yes, but at ${ask.command.length} characters it is too long for the owner to review (at most ${MAX_REVIEW_COMMAND}), so nothing was asked and nothing ran. Split it into smaller commands and run each on its own; only the ones that need the owner's yes ask for it.`;
@@ -163,9 +183,9 @@ export function approvalRecord(ledger, q) {
  * other; anything that differs asks again and says why.
  */
 export function requestApproval(ledger, ask) {
-    const long = tooLongToReview(ask);
-    if (long)
-        throw new Error(long);
+    const problem = askProblem(ask);
+    if (problem)
+        throw new Error(problem);
     const tag = approvalTag(ask);
     const about = askDigest(ask);
     const before = askedBefore(ledger, ask);
@@ -221,7 +241,10 @@ export async function awaitApproval(ledger, ask, options = {}) {
 }
 /** What the agent is told while (or after) it waits. */
 export function waitingMessage(ask, q) {
-    return `Waiting for the owner to approve: ${commandPreview(normalizeCommand(ask.command), 200)} (question #${q.id}). Run exactly the same command again once they answer; it runs only if they chose Allow, and only that once. Meanwhile work on something else.`;
+    const asked = `${commandPreview(normalizeCommand(ask.command), 200)} (question #${q.id})`;
+    if (ask.optional)
+        return `Asked the owner to approve: ${asked}. It has not run. Your review does not wait for this: leave the files where they are, record your findings and verdict now, and finish. If a check really needs it, run exactly the same command again later; it runs only once they chose Allow.`;
+    return `Waiting for the owner to approve: ${asked}. Run exactly the same command again once they answer; it runs only if they chose Allow, and only that once. Meanwhile work on something else.`;
 }
 export function withdrawnMessage(ask, q) {
     return `The owner was not asked to the end about this command (question #${q.id} was withdrawn), so it did not run: ${commandPreview(normalizeCommand(ask.command), 200)}. Run it again if you still need it; that asks anew.`;
