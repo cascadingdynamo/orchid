@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ALLOW, OWNER } from "../../src/authority/index.js";
 import { destructiveCommand } from "../../src/authority/index.js";
-import { largeFiles } from "../../src/backup/index.js";
+import { backupDir, largeFiles } from "../../src/backup/index.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { requestPreMergeReview } from "../../src/streams/blind-review.js";
 import { before } from "../../src/supervisor/sandboxing.js";
@@ -305,6 +305,16 @@ describe("a worker that takes over finds the place as the last one left it (#708
     for (const f of [".bashrc", ".mcp.json", ".vscode"]) put(t, f, "");
     await t.worker("w2");
     expect(said(await t.run("w2", RUN))).toBe("");
+  });
+
+  it("asked again when the snapshots it would be compared by are gone, changed or not", async () => {
+    const t = await asked();
+    await t.ends("w1");
+    t.answer(1, ALLOW)();
+    put(t, "work.ts", "other work\n");
+    rmSync(backupDir(t.repo), { recursive: true, force: true });
+    await t.worker("w2");
+    expect(said(await t.run("w2", RUN))).toContain("files in its folder changed since: which ones, Orchid can no longer tell. Run");
   });
 
   it.each([

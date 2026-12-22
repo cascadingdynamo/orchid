@@ -8,7 +8,7 @@ import { own, quotedCommand, renderQuestionText, visible, type QuestionPart } fr
 import { commandName, isOrchid } from "../shell/command-name.js";
 import { mayExpand } from "../shell/glob.js";
 import { namesText, UNKNOWN, walkCommands } from "../shell/walk.js";
-import { placeChanges, unnamedLoss, type PlaceState } from "./destructive.js";
+import { placeChanges, unnamedLoss, UNTOLD, type PlaceState } from "./destructive.js";
 import { sessionOpen } from "./session-record.js";
 import { ownerAnswered } from "./tags.js";
 
@@ -170,7 +170,7 @@ export const usedYeses = (ledger: Ledger) => new Set([...ledger.eventsSince(0, "
 const marksOf = (a: ApprovalAsk) => (a.content ?? []).map((c) => createHash("sha256").update(c).digest("hex").slice(0, 16));
 
 /** A few names, then a count, for a message. */
-const some = (names: string[]) => redactSecrets(names.slice(0, 5).map(quotedName).join(", ")) + (names.length > 5 ? ` and ${names.length - 5} more` : "");
+const some = (names: string[]) => redactSecrets(names.slice(0, 5).map((n) => (n === UNTOLD ? n : quotedName(n))).join(", ")) + (names.length > 5 ? ` and ${names.length - 5} more` : "");
 
 /** The files the command names, as its request records them. */
 const namesOf = (a: ApprovalAsk) => (a.code?.named ?? []).map(([name, id]) => [redactSecrets(name), id] as [string, string]);

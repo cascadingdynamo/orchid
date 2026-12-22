@@ -179,7 +179,7 @@ describe("the owner sees the whole command before Allow (#707)", () => {
     const lost = ["notes\nIn: /tmp\u202Etxt (never committed)"];
     const q = requestApproval(p.ledger, ask("rm -rf rv", { what: "rm notes\nIn: /tmp: 1 file(s) never committed", lost })).question;
     expect(q.text.match(/^In: /gm)).toHaveLength(1);
-    expect(q.text).toContain("Would lose: notes<U+000A>In: /tmp<U+202E>txt (never committed)");
+    expect(q.text).toContain('Would lose: "notes<U+000A>In: /tmp<U+202E>txt" (never committed)');
     expect((await cli(repo, "question", "show", String(q.id))).out.match(/^In: \/tmp/gm)).toBeNull();
     p.close();
   });

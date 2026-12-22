@@ -71,6 +71,8 @@ export function placeOf(state, place) {
 }
 /** The owner's own files, which Orchid copies into each place as a session starts: no one's work there. */
 const OWNER_FILES = new Set(OWNER_SESSION_FILES.map((f) => f.split(path.sep).join("/")));
+/** Said in place of names when backup.git no longer holds a look. */
+export const UNTOLD = "which ones, Orchid can no longer tell";
 /** The files and inner repositories that differ between two looks at a place; `between` names those of two trees. */
 export function placeChanges(then, now, between) {
     const other = (a, b) => {
@@ -79,7 +81,7 @@ export function placeChanges(then, now, between) {
         const same = b.filter((x) => x.slice(1).some((v, i) => v && was.get(x[0])?.[i + 1] === v)).map((x) => x[0]);
         return [...new Set([...a, ...b].map((x) => x[0]))].filter((name) => !same.includes(name));
     };
-    const tree = then.tree === now.tree ? [] : (between(then.tree, now.tree) ?? ["which ones, Orchid can no longer tell"]);
+    const tree = then.tree === now.tree ? [] : (between(then.tree, now.tree) ?? [UNTOLD]);
     return [...tree.filter((name) => !OWNER_FILES.has(name)), ...other(then.large, now.large), ...other(then.nested, now.nested)];
 }
 /** The largest named file whose content is read to tell it from another; a larger one goes by its size and times. */
