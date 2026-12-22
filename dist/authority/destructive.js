@@ -757,6 +757,8 @@ const READERS = new Set(["cd", "pwd", "cat", "ls", "echo", "printf", "grep", "rg
 const IGNORE_FILE = /gitignore|info\/exclude|excludesfile/i;
 /** A line whose commands may not run in the order they are written. */
 const ANY_ORDER = /(?:^|[;&|(){}\n!]|\b(?:do|then|else|time|builtin|command)\s)\s*(?:for|while|until|select|function|trap|coproc)\b|\(\)|(?<![&>])&(?![&>\d])/;
+/** Whether that holds for `command`: quoted text is no command, but where a quote may be no quote (a comment, `<<`, `$'`) all of it counts. */
+const anyOrder = (command) => ANY_ORDER.test(/#|<<|\$'/.test(command) ? command : command.replace(/\\.|'[^']*'|"(?:[^"\\$`]|\\.)*"/gs, "_"));
 /**
  * Whether a command may change which files a later `git clean` on its line deletes: an ignore file, or what git tracks.
  * shortcut: a script that edits .gitignore isn't seen; look for it in files the line names if that ever bites.
@@ -775,6 +777,8 @@ function shiftsClean(words, state, dynamic, free) {
         return rest.some((a) => a.startsWith("--ou"));
     // `list` only reads; a new branch here changes no file.
     const form = `${sub} ${rest[0]}`;
+    if (sub === "config" && /^(?:--get|--list$|-l$|get$|list$)/.test(rest[0] ?? ""))
+        return false;
     if (form === "worktree list" || form === "stash list" || (rest.length === 2 && (form === "checkout -b" || form === "switch -c")))
         return false;
     const cleaned = cleanArgs(rest);
@@ -798,7 +802,7 @@ function destructiveDecision(command, scope) {
     const shifts = () => (now = { ...now, reignores: true });
     const ignores = (r) => void (r.op.includes(">") && (IGNORE_FILE.test(r.target.text) || (/[$`]/.test(r.target.text) && !holdsNoWork(r.target, targets))) && shifts());
     const look = (words, dynamic, sources) => void (shiftsClean(words, scope.state, dynamic, (i) => holdsNoWork({ text: words[i], source: sources[i] }, targets)) && shifts());
-    if (ANY_ORDER.test(command))
+    if (anyOrder(command))
         walkCommands(command, start, (words, _at, _depth, dynamic, _patterns, sources) => look(words, dynamic, sources), () => undefined, 0, (r) => ignores(r), undefined, { targets });
     walkCommands(command, start, (words, at, _depth, dynamic, _patterns, sources) => {
         const name = commandName(words[0] ?? "");
