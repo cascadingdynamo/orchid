@@ -308,9 +308,8 @@ export function buildView(projects: RunningProject[], jobs?: Pick<JobQueue, "lis
     let problem: string | undefined;
     const config = configOrDefaults(p.project.paths.root, (text) => (problem = text));
     const src = { name: p.entry.name, root: p.project.paths.root, ledger: p.project.ledger, supervisor: p.supervisor, login };
-    if (!problem) return projectView({ ...src, config }, now);
-    // Who lands the streams is in the config too: no merge is offered that may not be the owner's.
-    const view = projectView({ ...src, config: { ...config, merge: { ...config.merge, requirePr: true } } }, now);
+    const view = projectView({ ...src, config }, now);
+    if (!problem) return view;
     const badge: Badge = { text: "Config does not load", tone: "crit", title: `${problem} Until it loads, this page shows default limits and billing, and lists no merges.` };
     return { ...view, health: [badge, ...view.health] };
   });

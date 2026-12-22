@@ -450,14 +450,15 @@ function shownEntry(v: unknown): string {
 /**
  * The config for showing Orchid's state and for a resume: the defaults, so no working hours, when it does
  * not load. A typo never stops either (#432); loadConfig's error reaches the owner where the config is read
- * for work, and here through `problem`, to which each caller adds what it could not tell.
+ * for work, and here through `problem`, to which each caller adds what it could not tell. Who lands the
+ * streams is in the config too, so no merge is offered or announced that may not be the owner's.
  */
 export function configOrDefaults(root: string, problem?: (text: string) => void): OrchidConfig {
   try {
     return loadConfig(root);
   } catch (err) {
     problem?.(sentence((err as Error).message));
-    return DEFAULT_CONFIG;
+    return { ...DEFAULT_CONFIG, merge: { ...DEFAULT_CONFIG.merge, requirePr: true } };
   }
 }
 

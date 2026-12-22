@@ -2551,6 +2551,7 @@ export class ControlBot {
     }
     statusText() {
         const lines = [`State: ${this.ownerNow().line}`];
+        const config = configOrDefaults(this.options.project.paths.root, (problem) => lines.push(`⚠️ ${problem} Until it loads, Orchid can't tell your working hours here or which merges are yours, and says neither.`));
         const sup = this.options.supervisor?.status();
         if (sup) {
             const ctx = sup.context ? `${Math.round(sup.context.fraction * 100)}% context` : "context unknown";
@@ -2573,7 +2574,7 @@ export class ControlBot {
             lines.push("No supervisor running.");
         }
         // The reason and the next change come from the one formatter every status display uses (#415).
-        const st = idleStatus(this.ledger, configOrDefaults(this.options.project.paths.root));
+        const st = idleStatus(this.ledger, config);
         const since = st.idle ? `<t:${Math.round(Date.parse(st.idle.since) / 1000)}:f>` : "";
         if (st.state === "maintenance")
             lines.push(`**Maintenance** since ${since}: the roadmap is done. Orchid fixes reproduced bugs and security issues, and starts no new features. /orchid resume starts development again.`);
