@@ -213,6 +213,18 @@ describe("each owner decision is counted once (#711)", () => {
       expect(seen).toEqual([[2, 2], [3, 4], [4, 6], [5, 7], [6, 8], [7, 10], [8, 11], [9, 13]]);
     }));
 
+  it("through the real Discord bot: a pause or resume sent again, which changes nothing, is no decision", () =>
+    supervised(async ({ client, counts }) => {
+      await client.command("resume", "me");
+      const [start] = counts();
+      const seen = [];
+      for (const command of ["resume", "pause", "pause", "resume", "resume", "pause"]) {
+        await client.command(command, "me");
+        seen.push(counts()[0]! - start!);
+      }
+      expect(seen).toEqual([0, 1, 1, 2, 2, 3]);
+    }));
+
   it("through the real Discord bot: a pause typed in a terminal and confirmed on its card is one decision", () =>
     supervised(async ({ l, client, counts, press, inTerminal }) => {
       await client.command("resume", "me");
