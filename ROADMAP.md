@@ -156,15 +156,6 @@ Use #249 and #252 to keep technologies, installation, domains and command source
 
 Done when fixtures run the checks of the affected areas plus cross-area and integration checks and #251 is closed.
 
-### Finish before starting (#319)
-
-Favor finishing work when unresolved reviews or conflicts with Orchid's own work delay
-landing. Preserve capacity for independent work and critical fixes. Account for external
-CI delays separately. Share spare account capacity across eligible projects and restore
-it as the backlog clears. A finishing task stays within the approved scope it inherits.
-
-Done when #319's seven scenarios have tests and the issue is closed.
-
 ### Show integration pressure on the dashboard (#430)
 
 Wait for the #107 evaluation.
