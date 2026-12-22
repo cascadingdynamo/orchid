@@ -12,7 +12,7 @@ Anyone, agents included, reads one issue or pull request with `orchid issues sho
 goes through the same forge layer, so agents never run gh, glab or tea themselves.
 
 - **In.** Issues labelled `orchid` join the inbox; `orchid:queued` promotes them. Edits on
-  GitHub win: a new title, a new milestone, a `priority:<n>` label, `lane:`/`severity:`
+  GitHub win: a new title, a milestone added, changed or removed, a `priority:<n>` label, `lane:`/`severity:`
   labels. With no `lane:` label, an issue labelled `bug` (or `type: bug`, `type/bug`, `type::bug`, `kind/bug`, `kind:bug`,
   `kind::bug`, `bugfix`, `hotfix`, `defect`, `crash`, `regression`, `security`), or titled as a bug report ("Bug: ...",
   "Fix the crash when ..."), joins the fix lane, which runs even when usage pacing holds features
@@ -62,7 +62,8 @@ goes through the same forge layer, so agents never run gh, glab or tea themselve
   `adr add ... --supersedes <n>`, which closes the old issue or marks the old file superseded.
 - **ROADMAP.md.** `orchid roadmap render --write` regenerates it from the ledger: phases,
   epics, each task's status and issue, and each section's text kept. Once generated, edit
-  the issues and milestones instead; `next` no longer reads it for gaps.
+  the issues and milestones for those tasks. `next` no longer reads it for gaps.
+  The roadmap keeps your [release commitments](releases.md#release-commitments) across renders.
 - **Stream threads** in Discord get a line with the PR and issue links when they change.
   Every issue or PR number Orchid posts is a link to its page on your forge, and every
   Discord message about a task, PR or issue links to its page there.

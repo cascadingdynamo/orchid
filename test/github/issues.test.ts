@@ -22,6 +22,26 @@ function repoWithGithub() {
 }
 
 describe("GitHub issues sync", () => {
+  it("keeps the local inbox bucket on upgrade, while honoring real milestone removals (#422)", async () => {
+    const ledger = new Ledger(":memory:");
+    const gh = new FakeIssueSource();
+    for (const [issue, milestone] of [[18, "Next release"], [19, "Phase A"], [20, "Next release"]] as const) {
+      ledger.addTask({ id: `I${issue}`, title: "Item", status: "inbox", issue, milestone });
+      gh.add({ number: issue, title: "Item", labels: ["orchid"], milestone: null });
+      // The 0.6.4 ledger recorded authorship alone when filing the first two issues.
+      if (issue !== 20) ledger.setSetting(`github.created:${issue}`, "orchid");
+    }
+    await syncIssues(ledger, gh, "orchid");
+    expect(ledger.getTask("I18")!.milestone).toBe("Next release");
+    expect(ledger.getTask("I19")!.milestone).toBeNull();
+    expect(ledger.getTask("I20")!.milestone).toBeNull();
+    gh.issues.get(18)!.milestone = "Next release";
+    await syncIssues(ledger, gh, "orchid");
+    gh.issues.get(18)!.milestone = null;
+    await syncIssues(ledger, gh, "orchid");
+    expect(ledger.getTask("I18")!.milestone).toBeNull();
+  });
+
   it("brings labelled issues into the inbox, promotes on orchid:queued, writes progress back, and closes", async () => {
     const ledger = new Ledger(":memory:");
     const gh = new FakeIssueSource();

@@ -5,6 +5,7 @@ import path from "node:path";
 import { renderStateMarkdown } from "../ledger/state.js";
 import { roadmapRefs } from "../ledger/context.js";
 import { GENERATED_ROADMAP, roadmapGaps } from "../ledger/plans.js";
+import { roadmapNotices } from "./roadmap.js";
 import { landsLocally } from "../streams/merge.js";
 import { HOURS, idleLiftText, idleState, idleStatus, ROADMAP_DONE, roadmapDoneBrief } from "../actors/index.js";
 import { goalKey, listGoals } from "../direction/goals.js";
@@ -191,13 +192,18 @@ export function buildOrchestratorPrompt(project, config, options) {
     try {
         roadmapText = readText(roadmapPath(root, config));
     }
-    catch {
-        roadmapText = undefined;
+    catch (err) {
+        if (err.code === "ENOENT")
+            roadmapText = "";
+        else
+            parts.push("", `Could not read the roadmap. Check it with the owner before changing plans. ${err.message}`);
     }
+    if (roadmapText !== undefined)
+        parts.push(...roadmapNotices(project.ledger, roadmapText, config.release, options.preview));
     // With no release goal, roadmap sections are input to plan pieces (above), not tasks (#97).
     const gaps = listGoals(project.ledger).length && roadmapText && !roadmapText.includes(GENERATED_ROADMAP) ? roadmapGaps(roadmapText, roadmapRefs(project.ledger), config.roadmapTasks) : [];
     if (gaps.length) {
-        parts.push("", "## Roadmap sections without a task", "", `Add these before anything else, one \`${cmd} task add <id> "<title>" --ref "<section>"\` each (with --depends where needed):`, ...gaps.map((g) => `- ${g}`));
+        parts.push("", "## Roadmap sections without a task", "", `Check for renamed tasks first. For each new section run \`${cmd} task add <id> "<title>" --ref "<section>"\` (with --depends where needed).`, ...gaps.map((g) => `- ${g}`));
     }
     // STATE.md's body without its own title line, reused so both views agree.
     const state = renderStateMarkdown(snapshot).split(LINE_BREAK).slice(3).join("\n").replace(/^## /gm, "### ");

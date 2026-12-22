@@ -63,7 +63,7 @@ import { draftPlan, roadmapPhase, taskFiles } from "../ledger/plans.js";
 import { postImage } from "../ledger/images.js";
 import { asksForNetwork, QUESTION_KINDS } from "../ledger/questions.js";
 import { askForHost } from "../authority/network.js";
-import { approvalTag, checkMove, enforce, planPath, regressionTag, taskWorktree } from "../ledger/gates.js";
+import { approvalTag, checkMove, enforce, PLAN_SECTIONS, planPath, regressionTag, taskWorktree } from "../ledger/gates.js";
 import { refreshReview } from "../ledger/review.js";
 import { SEVERITIES, STREAM_STATUSES } from "../ledger/schema.js";
 import { admitFinish } from "../streams/finish.js";
@@ -267,6 +267,11 @@ export async function runCli(argv, deps) {
         });
         return project;
     };
+    const openReadOnly = () => {
+        if (!project && existsSync(projectPaths(deps.cwd, deps.env).db))
+            project = new Project(projectPaths(deps.cwd, deps.env), deps.sessions ?? new PidSessionProbe(), { worktrees: deps.worktrees, now: deps.now, readOnly: true });
+        return project;
+    };
     /** Whether Orchid already asked the owner under `tag` and that question still counts (open, or the owner's answer). */
     const askedOwner = (ledger, tag) => ledger.listQuestions().some((q) => q.agent_id === tag && (q.status === "open" || ownerAnswered(q)));
     const json = (value) => deps.out(JSON.stringify(value, null, 2));
@@ -425,8 +430,8 @@ export async function runCli(argv, deps) {
         .action((opts) => {
         // --no-reconcile only reads the ledger (#332): it opens it read-only, so not even a migration
         // runs. A project with no ledger yet gets one made, as every other command would.
-        if (!opts.reconcile && !project && existsSync(projectPaths(deps.cwd, deps.env).db))
-            project = new Project(projectPaths(deps.cwd, deps.env), deps.sessions ?? new PidSessionProbe(), { worktrees: deps.worktrees, now: deps.now, readOnly: true });
+        if (!opts.reconcile)
+            openReadOnly();
         const p = open();
         const { snapshot, result } = p.snapshot({ reconcile: opts.reconcile, showAll: opts.all });
         // The owner's state leads (#539): while Orchid runs, the line its window printed last, since only
@@ -1177,7 +1182,7 @@ export async function runCli(argv, deps) {
     });
     task
         .command("ready <id>")
-        .description("planned → ready: checks .orchid/plans/<id>.md (Scope, Risk, Test plan, Files); high risk needs your approval.")
+        .description(`planned → ready. Checks .orchid/plans/<id>.md (${PLAN_SECTIONS.join(", ")}). Spikes need only Scope. High risk needs your approval.`)
         .option("--force", "owner only: move past the gate anyway (logged)")
         .option("--reason <text>", "in warn mode, why it is right to go past the warning (one line, logged)")
         .action((id, opts) => {
@@ -2068,7 +2073,7 @@ export async function runCli(argv, deps) {
                         : []),
                     `Plan ${t.id}: ${t.title}${next.waiting ? ` (meanwhile ${next.waiting})` : ""}.`,
                     ...requestLines(p.ledger, t.id),
-                    `${next.exists ? "Its plan" : "Orchid drafted its plan from the roadmap"}: ${file}. Check Scope, Risk, Test plan and Files, delete the draft line if there is one, then run:`,
+                    `${next.exists ? "Its plan" : "Orchid drafted its plan from the roadmap"}: ${file}. Check ${PLAN_SECTIONS.join(", ")} (only Scope for a spike). Delete the draft line if there is one, then run:`,
                     `${cmd} task ready ${t.id}`,
                 ].join("\n"));
                 break;
@@ -2222,7 +2227,7 @@ export async function runCli(argv, deps) {
         .description("Print the prompt a fresh orchestrator would get.")
         .action(() => {
         const p = open();
-        deps.out(buildOrchestratorPrompt(p, loadConfig(p.paths.root), { discord: ownerOnDiscord(p.paths.dir) }));
+        deps.out(buildOrchestratorPrompt(p, loadConfig(p.paths.root), { discord: ownerOnDiscord(p.paths.dir), preview: true }));
     });
     let hookExit = 0;
     /** Set when `orchid supervise` runs its daemon here: a setup problem then exits EXIT_CONFIG, which nothing restarts. */
@@ -2846,7 +2851,7 @@ export async function runCli(argv, deps) {
     registerMaintenanceCommands(program, { deps, open, json, refresh, setExit: (code) => (hookExit = code) });
     registerDirectionCommands(program, stream, roadmapCommand, { deps, open, refresh, setExit: (code) => (hookExit = code) });
     registerDocsCommands(program, deps, (code) => (hookExit = code));
-    registerReleaseCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
+    registerReleaseCommands(program, { deps, open, openReadOnly, json, setExit: (code) => (hookExit = code) });
     registerOpsCommands(program, { deps, open, json, setExit: (code) => (hookExit = code) });
     registerRegenerateCommand(stream, { deps, open, who, where: (p, task, s) => runLocation(p, deps.cwd, task, s), setExit: (code) => (hookExit = code) });
     registerActorCommands(program, { deps, open, json });

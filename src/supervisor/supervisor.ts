@@ -1749,6 +1749,7 @@ export class Supervisor {
     // Told per variant: the owner's Idle replacing a working-hours one is a change too (#415).
     const variant = idle?.by ?? null;
     if (this.idleTold === undefined || this.idleTold === variant || !this.session) return;
+    const reassess = this.idleTold === HOURS ? "\nReassess current work against the roadmap, its Done when criteria and required release scope before continuing." : "";
     this.idleTold = variant;
     const cmd = this.options.config.hookCommand;
     const tell = (t: string) => {
@@ -1768,7 +1769,7 @@ export class Supervisor {
     tell(
       idle
         ? `Orchid: Idle is on (turned on by ${idle.by}). Keep answering the owner, with the context you have. ${hold} ${file}`
-        : `Orchid: Idle is off; development continues. Check \`${cmd} status\` and the inbox items filed while idle, then carry on.`,
+        : `Orchid: Idle is off; development continues. Check \`${cmd} status\` and the inbox items filed while idle, then carry on.${reassess}`,
     );
   }
 

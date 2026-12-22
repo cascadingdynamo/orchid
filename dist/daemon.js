@@ -820,7 +820,7 @@ export async function startDaemon(options) {
                     const root = r.project.paths.root;
                     if (!actorRuns(r.project.ledger, cfg, "releases"))
                         continue;
-                    for (const p of proposeReleases({ ledger: r.project.ledger, config: cfg.release, root, shell, now })) {
+                    for (const p of proposeReleases({ ledger: r.project.ledger, config: cfg.release, roadmap: cfg.roadmap, root, shell, now })) {
                         act(r, "releases", `Milestone "${p.milestone}" is complete; asked whether to release ${cfg.release.tagPrefix}${p.version} (question #${p.question}).`);
                     }
                     for (const p of approvedProposals(r.project.ledger)) {
@@ -829,6 +829,7 @@ export async function startDaemon(options) {
                             const result = await runRelease({
                                 root,
                                 config: cfg.release,
+                                roadmap: cfg.roadmap,
                                 shell,
                                 now,
                                 repo,

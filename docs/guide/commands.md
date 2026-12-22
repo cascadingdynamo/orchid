@@ -24,7 +24,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid task promote <id>`: Owner only: take a task out of the inbox (inbox → planned).
 - `orchid task drop <id>`: Owner: drop a task (an inbox item not worth doing, for example).
 - `orchid task merge <id>`: Owner: fold a duplicate into another task.
-- `orchid task ready <id>`: planned → ready: checks .orchid/plans/<id>.md (Scope, Risk, Test plan, Files); high risk needs your approval.
+- `orchid task ready <id>`: planned → ready. Checks .orchid/plans/<id>.md (Scope, Done when, Risk, Test plan, Files). Spikes need only Scope. High risk needs your approval.
 - `orchid task done <id>`: verifying → done: needs a passing `orchid run` on the task branch's head commit, from a clean tree. A spike needs only its finding.
 - `orchid task priority <id> <n>`: Set a task's priority; higher runs sooner.
 - `orchid task show <id>`: A task: status, stream, plan, risk, its effective gate mode, its last runs and reviews, and a finding's evidence (with the class round from pre-merge review round 3).

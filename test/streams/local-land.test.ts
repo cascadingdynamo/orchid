@@ -11,6 +11,7 @@ import { approveLanding, builtCommit, landApproved, LAND_APPROVED_PREFIX, landLo
 import { bringBackStreams } from "../../src/streams/bring-back.js";
 import { landsLocally } from "../../src/streams/merge.js";
 import { awaitingVerification } from "../../src/streams/verify.js";
+import { recordedLanding } from "../../src/streams/work-state.js";
 import { readText } from "../../src/text/lines.js";
 import { git, tempRepo, testEnv, testLedger } from "../helpers.js";
 
@@ -86,6 +87,7 @@ describe("the owner's yes merges a finished stream into local main (#609)", () =
     expect(r, r.err).toMatchObject({ code: 0 });
     expect(r.out).toContain("Merged web into main.");
     expect(t.main()).toBe(t.sha);
+    expect(recordedLanding(t.ledger, "T1")?.commit).toBe(t.sha);
     expect(readText(path.join(t.repo, "web.txt"))).toBe("web\n");
     expect(git(t.repo, "status", "--short", "--untracked-files=no")).toBe("");
     expect(awaitingVerification(t.ledger).map((x) => x.id)).toEqual(["T1"]);

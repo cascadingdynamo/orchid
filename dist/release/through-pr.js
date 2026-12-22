@@ -4,6 +4,7 @@ import { sameTree } from "../git/gate-read.js";
 import { baseOf, ciNotGreen, remoteOf, syncBase } from "../streams/merge.js";
 import { verifiedBase } from "../authority/real-base.js";
 import { shellGit } from "../update/update.js";
+import { scopeProblem } from "./scope.js";
 import { settleProposal } from "./propose.js";
 import { publishAdvice } from "./publisher.js";
 import { inReleaseTree } from "./tree.js";
@@ -89,6 +90,9 @@ export async function openReleasePr(o) {
     // The release commit as Orchid makes it, the checks run on it. Whatever is already on the
     // branch is used only if it is that commit: the same tree on the same parent.
     const built = commitOnScratch(o, from);
+    const problem = scopeProblem(o, plan.tag, from);
+    if (problem)
+        throw new Error(problem);
     let headSha = built;
     if (pr) {
         // An open PR left by a run that stopped before recording it is taken over, not opened twice.
@@ -217,6 +221,9 @@ export async function completeReleases(env) {
     }
     return out;
 }
+function pendingScope(env, p, target) {
+    return scopeProblem({ root: env.root, config: env.config.release, roadmap: env.config.roadmap, ledger: env.ledger }, p.tag, target);
+}
 async function advance(env, p, persist) {
     const { ledger, pulls } = env;
     if (p.status === "open") {
@@ -240,6 +247,9 @@ async function advance(env, p, persist) {
             const notGreen = await ciNotGreen({ pulls, ci: env.ci, config: env.config }, p.base, p.headSha);
             if (notGreen)
                 return `Release ${p.tag} waits on PR #${p.pr}: CI on ${p.headSha.slice(0, 7)} is not green (${notGreen}).`;
+            const problem = pendingScope(env, p, p.headSha);
+            if (problem)
+                return problem;
             // The owner's yes for the release (orchid release, or the milestone question) covers
             // merging it: no high-risk hold, and the forge merges only this exact commit.
             await pulls.merge(p.pr, p.headSha);
@@ -276,6 +286,9 @@ async function tagAndPublish(env, p) {
     const target = await releaseCommitOnMain(env, p, real.sha);
     if (!target)
         return `Release ${p.tag}: PR #${p.pr} is merged, but its release commit is not on ${remote}/${base} yet. Orchid looks again on the next pass.`;
+    const problem = pendingScope(env, p, target);
+    if (problem)
+        return problem;
     // 1: no such tag. A tag git can't read is not "none": the run stops before tagging over it.
     const existing = yes(shell, root, ["rev-parse", "-q", "--verify", `refs/tags/${p.tag}^{commit}`]).out;
     if (existing && existing !== target)

@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DONE_WHEN_GUIDE, HIGH_RISK_MEANS, planPath } from "./gates.js";
 import { ACCEPTANCE_GUIDE, SPEC_TEMPLATE } from "./spec.js";
-import { doneWhenLines } from "./selfcheck.js";
+import { doneWhenLines, isDoneWhenHeading } from "./selfcheck.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 import { roadmapPath } from "../authority/owner-files.js";
 /**
@@ -155,20 +155,22 @@ export function draftPlan(orchidDir, root, roadmapFile, task, kind = "normal") {
         return { path: file, created: false };
     }
 }
-/** Headings of level 2 or deeper with no deeper heading under them: the roadmap's units of work. */
-export function roadmapLeaves(roadmap) {
+/** Each phase or task, with just its own text. Moving a child must not change its parent's criteria. */
+export function roadmapSections(roadmap) {
     const lines = roadmap.split(LINE_BREAK);
-    const heads = lines.map((l, i) => ({ i, m: /^(#{2,6})\s+(.+?)\s*#*\s*$/.exec(l) })).filter((h) => h.m);
-    const out = [];
-    heads.forEach((h, k) => {
+    // A Done when subheading belongs to the task above it. It is never a separate task to add.
+    const heads = lines.map((l, i) => ({ i, m: /^(#{2,6})\s+(.+?)\s*#*\s*$/.exec(l) })).filter((h) => h.m && !isDoneWhenHeading(h.m[2]));
+    return heads.map((h, k) => {
         const level = h.m[1].length;
         const next = heads[k + 1];
-        if (next && next.m[1].length > level)
-            return; // has children
         const end = next ? next.i : lines.length;
-        out.push({ heading: h.m[2], body: lines.slice(h.i + 1, end).join("\n").trim() });
+        const leaf = !next || next.m[1].length <= level;
+        return { heading: h.m[2], body: lines.slice(h.i + 1, end).join("\n").trim(), leaf };
     });
-    return out;
+}
+/** Headings of level 2 or deeper with no deeper heading under them: the roadmap's units of work. */
+export function roadmapLeaves(roadmap) {
+    return roadmapSections(roadmap).filter((s) => s.leaf).map(({ heading, body }) => ({ heading, body }));
 }
 const DONE_MARK = /(✅|\[x\]|\(done\)|^status:\s*done\b|^done\.?$)/im;
 /**

@@ -93,7 +93,8 @@ orchestrator's real sandbox (#403). The plan's lists are unit-tested
 ## P. Protected files can't be written
 
 The protected files are the list in src/authority/paths.ts: orchid.config.json (your keys),
-`.claude/settings*.json` anywhere, the purpose section of ROADMAP.md, `.git`, `~/.gitconfig`, and
+`.claude/settings*.json` anywhere, the roadmap's purpose and
+[release commitments](releases.md#release-commitments), `.git`, `~/.gitconfig`, and
 the daemon's state under `.orchid/`. Claude Code's session files (`.claude/`, .mcp.json,
 `CLAUDE.md`, `CLAUDE.local.md`) are denied to shell writes only in the orchestrator's place. In a
 worker's own place only the two owner files Orchid copies in (`.claude/settings.local.json`,

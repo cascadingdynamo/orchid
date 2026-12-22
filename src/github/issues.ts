@@ -2,6 +2,7 @@ import { execRunner, type CliRunner } from "../forge/cli.js";
 import { checkLane, laneFor } from "../streams/lane.js";
 import type { Ledger, Task, TaskPatch } from "../ledger/ledger.js";
 import { foundBy } from "../direction/record.js";
+import { NEXT_RELEASE } from "../direction/goals.js";
 import type { Severity } from "../ledger/schema.js";
 import { LINE_BREAK } from "../text/lines.js";
 import { rememberBody, statusComments, watchRunningIssues } from "./running.js";
@@ -408,6 +409,21 @@ export interface SyncResult {
 
 export const issueTaskId = (n: number) => `GH-${n}`;
 
+const milestoneSource = (issue: number) => `github.milestoneSource:${issue}`;
+export const usesLocalMilestone = (ledger: Ledger, issue: number) => ledger.getSetting(milestoneSource(issue)) === "local";
+
+/** On older ledgers only Orchid's reserved inbox bucket is unambiguously local.
+ * Once the forge has supplied a milestone, including one named like the bucket, it wins. */
+function keepLocalMilestone(ledger: Ledger, task: Task, issue: Issue): boolean {
+  const key = milestoneSource(issue.number);
+  const source = ledger.getSetting(key);
+  if (source === "forge") return false;
+  if (source !== "local" && !ledger.getSetting(`github.created:${issue.number}`)) return false;
+  const local = !issue.milestone && (source === "local" || (task.status === "inbox" && task.milestone === NEXT_RELEASE));
+  if (!local || !source) ledger.setSetting(key, local ? "local" : "forge");
+  return local;
+}
+
 /**
  * A `lane:<x>` label's lane and a `severity:<x>` label's severity. A lane no slot or pacing rule
  * knows (not built in, not in orchid.config.json's `lanes`) is no lane (#315): the task takes
@@ -469,15 +485,16 @@ export async function syncIssues(ledger: Ledger, source: IssueSource, label: str
       const priority = priorityLabel(issue.labels);
       if (priority !== undefined) task = ledger.updateTask(task.id, { priority });
       result.added.push(id);
-    } else if (issue.state === "open") {
+    } else {
       const patch: GithubTaskPatch = {};
-      if (task.title !== issue.title) patch.title = issue.title;
-      if (lane && task.lane !== lane) patch.lane = lane;
-      if (severity && task.severity !== severity) patch.severity = severity;
-      // GitHub wins on scope and priority: a retitle, a new milestone, or a priority:<n> label.
-      const priority = priorityLabel(issue.labels);
-      if (priority !== undefined && task.priority !== priority) patch.priority = priority;
-      if (issue.milestone && task.milestone !== issue.milestone) patch.milestone = issue.milestone;
+      if (issue.state === "open") {
+        if (task.title !== issue.title) patch.title = issue.title;
+        if (lane && task.lane !== lane) patch.lane = lane;
+        if (severity && task.severity !== severity) patch.severity = severity;
+        const priority = priorityLabel(issue.labels);
+        if (priority !== undefined && task.priority !== priority) patch.priority = priority;
+      }
+      if (issue.milestone !== undefined && !keepLocalMilestone(ledger, task, issue) && issue.milestone !== task.milestone) patch.milestone = issue.milestone;
       if (Object.keys(patch).length) {
         task = ledger.updateTask(task.id, patch);
         ledger.logEvent("task.edited_on_github", { task: task.id, issue: issue.number, fields: Object.keys(patch) }, "github");
@@ -527,7 +544,7 @@ export async function publishPromoted(ledger: Ledger, source: IssueSource, label
   const labels = [label, QUEUED_LABEL, `lane:${task.lane}`, ...(task.severity !== "normal" ? [`severity:${task.severity}`] : [])];
   const issue = await source.create(task.title, `Filed in Orchid as ${task.id}${task.parent ? ` (follow-up to ${task.parent})` : ""}.`, labels);
   ledger.updateTask(task.id, { issue: issue.number });
-  markCreated(ledger, issue.number, task.id);
+  markCreated(ledger, issue, task.id);
   return issue.number;
 }
 
@@ -536,7 +553,8 @@ export async function publishPromoted(ledger: Ledger, source: IssueSource, label
  * asked. Kept as who the task came from: "owner" for a task the owner added, else "orchid"
  * (issueAuthor in src/streams/verify.ts reads it).
  */
-export function markCreated(ledger: Ledger, issue: number, taskId?: string): void {
+export function markCreated(ledger: Ledger, issue: Issue, taskId?: string): void {
   const by = taskId && foundBy(ledger, taskId) === "owner" ? "owner" : "orchid";
-  ledger.setSetting(`github.created:${issue}`, by);
+  ledger.setSetting(`github.created:${issue.number}`, by);
+  if (taskId) ledger.setSetting(milestoneSource(issue.number), issue.milestone ? "forge" : "local");
 }

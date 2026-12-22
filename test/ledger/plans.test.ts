@@ -74,7 +74,10 @@ describe("draft plans for roadmap tasks", () => {
     const next = await orchid(repo, ["next"], ORCH);
     expect(next.out).toContain("Plan M1: Add sum.js.");
     expect(next.out).toContain(`Its plan: ${file}`);
+    expect(next.out).toContain("Done when");
     expect(next.out).toContain("task ready M1");
+    const help = await orchid(repo, ["task", "ready", "--help"]);
+    expect(help.out).toMatch(/Done\s+when/);
 
     // Block mode: the draft line must go first.
     expect((await orchid(repo, ["task", "ready", "M1"], ORCH)).err).toMatch(/a check of Orchid's draft/);
@@ -141,6 +144,10 @@ describe("draft plans for roadmap tasks", () => {
     const plan = "# Plan\n\n## How this plan runs\nprose\n\n## Stage 1\n\n### Task 1: Seam (#113)\nx\n\n### Task 2: Helpers\ny\n\n## Redo-better candidates\nz\n";
     expect(roadmapGaps(plan, [])).toEqual(["How this plan runs", "Task 1: Seam (#113)", "Task 2: Helpers", "Redo-better candidates"]);
     expect(roadmapGaps(plan, [{ roadmap_ref: "Task 1:", title: "Seam" }], "^Task \\d+:")).toEqual(["Task 2: Helpers"]);
+  });
+
+  it("keeps Done when and Acceptance criteria with the task that owns them", () => {
+    expect(roadmapGaps("## Phase\n### Parser\n#### Done when\n- read files\n### Writer\n#### Acceptance criteria\n- save files", [])).toEqual(["Parser", "Writer"]);
   });
 
   it("lists the roadmap sections without a task in every orchestrator prompt until they are added", async () => {

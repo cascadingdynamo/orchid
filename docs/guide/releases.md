@@ -12,15 +12,15 @@ override any key.
 
 ## Commands
 
-- `orchid release next` prints the version this branch would release and its notes. It changes
-  nothing, and agents can run it.
+- `orchid release next` prints the version this branch would release, any outstanding
+  commitments and the notes. It changes nothing, and agents can run it.
 - `orchid release check` reports where the version files, the latest release tag and the
   changelog disagree. Add `--strict` in CI. Turning on the `versioning` standard makes
   `orchid standards` run the same check.
 - `orchid release` cuts the release. In order, it:
   1. refuses unless the checkout is on `release.branch`, the tree is clean and the branch is up to date with the remote;
   2. refuses if the version is already inconsistent;
-  3. computes the version;
+  3. computes the version and checks its [required work](#release-commitments);
   4. refuses with broken docs (`release.requireFreshDocs`; correctness findings in tracked docs only, not advice or working notes) or a failing `release.checks` command.
      The checks run on the tree as the release commit will hold it, in a temporary worktree of
      the commit being released (an `orchid-release-*` folder in Orchid's own scratch folder, which agents cannot reach) with the
@@ -55,12 +55,61 @@ override any key.
     the checks: they are project code, which never runs in Orchid's daemon.
   - `--no-push` commits and tags locally only.
 
+## Release commitments
+
+As the owner, put one marked list near the top of your roadmap, before the first phase.
+Use the file named by `roadmap` in `orchid.config.json`, normally `ROADMAP.md`. Keep decisions
+current by replacing a line in place. Keep the reasons and history in decision records.
+Projects without the list can release as before.
+
+```md
+<!-- orchid:release -->
+**Release v0.5.1**
+
+- Required G1 — Read the export file
+- Required #34 — Keep the page order
+- Optional G5 — Show a preview
+- Deferred G2 — v0.5.2
+- Changed G3 — Export plain text only
+- Withdrawn G4 — The old format was retired
+<!-- /orchid:release -->
+```
+
+Use the **exact tag** including its prefix. Add another `**Release <tag>**` group inside
+the same markers for another version. Each line names a task ID from `orchid task list`
+or a linked issue number. Tasks keep their phase milestones. Local tasks work without
+a forge, and the same checks apply with GitHub, GitLab and Gitea.
+
+Run `orchid release next` to see what remains. The JSON preview includes `scopeProblem`
+when work is outstanding. `orchid release` lists every open requirement for its tag
+and stops before committing or tagging. It counts work landed or verified on the default
+branch. When a landing commit is known, it must be part of the commit you are releasing.
+Work that landed later, a dropped task or a build still on its branch stays open. Optional work and
+requirements for other tags can wait.
+
+To release early, replace each remaining `Required` line with your decision. Give a
+destination for `Deferred`, the new agreement for `Changed` or a reason for `Withdrawn`.
+An exact release tag as the destination also makes the item required for that tag.
+Deferrals can point to releases in any order. They cannot lead back to the same item
+in the same release.
+If work landed before this checkout had a matching task, use `- Done G1 — <commit>`
+with the full commit ID. Orchid checks that the commit is in the release history.
+This cannot mark a task complete or override a known open task.
+
+When a session reads the plan or a release is attempted, the project's ledger remembers
+the required IDs. Deleting a line or switching it to `Optional` cannot silently remove a
+known requirement. Commit the list and its decisions so a fresh checkout can read them too.
+After shipping, remove the delivered group and retain any outstanding work under its
+destination. `orchid roadmap render --write` preserves the marked list.
+
 ## Releases through a PR
 
 Where main takes changes only through a PR, the release commit lands like any stream. The
 daemon's land pass (every 5 minutes) moves the release PR on:
 
 - Red or running checks: it waits, and says so once.
+- Orchid checks the current commitments again before merging and before tagging. A
+  reopened requirement holds the release even after CI passes.
 - Green: it merges the PR, pinned to the release commit. Your yes for the release covers it.
 - Merged: it tags the release commit on main (after a squash merge, the commit the forge says
   the merge made), pushes only the tag, publishes the release, posts once, and cleans up the `release/<tag>` branch.
@@ -139,7 +188,8 @@ a list in `orchid.config.json` would publish the very names it hides. A bad regu
 ## Milestones
 
 When the last task of a milestone has landed on main (or was dropped), the supervisor computes
-the next version and asks a confirm question: "Milestone "M3" is complete. Release v0.4.0?" Nothing happens until
+the next version. It waits for that tag's required commitments before asking you whether to
+release. Nothing happens until
 the owner approves. On approval the daemon runs the same release, with the same gates, and posts
 the result. A refusal or a failed gate is reported and nothing is published. Turn this off with
 `"proposeOnMilestone": false`.

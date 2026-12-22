@@ -195,6 +195,13 @@ describe("each display shows the reason and the next change", () => {
       supervisor.noticeIdle();
       const told = (re: RegExp) => waitFor(() => session.received.some((m) => re.test(m)));
       await told(new RegExp(`^Orchid: Idle is on outside working hours, until working hours start at ${NEXT.source}, or the owner sends /orchid resume\\.`));
+      workingHours(project.ledger, WEEKDAYS, new Date(mon(9, 1)));
+      supervisor.noticeIdle();
+      supervisor.noticeIdle();
+      await told(/^Orchid: Idle is off.*\nReassess current work against the roadmap, its Done when criteria and required release scope/);
+      expect(session.received.filter((m) => m.includes("Reassess current work"))).toHaveLength(1);
+      enterIdle(project.ledger, HOURS);
+      supervisor.noticeIdle();
       // The owner's Idle replacing it is a change the orchestrator hears of.
       enterIdle(project.ledger, "owner");
       supervisor.noticeIdle();

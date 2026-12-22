@@ -8,7 +8,7 @@ import { baseHead } from "../streams/landed.js";
 import { evidenceLines, isPreMergeFix } from "../streams/blind-review.js";
 import { isYes } from "../ledger/answers.js";
 import { askOwnerOverride, ownerOverride } from "../ledger/override.js";
-import { markCreated } from "./issues.js";
+import { markCreated, usesLocalMilestone } from "./issues.js";
 import { createHash } from "node:crypto";
 import { LINE_BREAK, readText } from "../text/lines.js";
 /** One key per set of unchecked points, so a new verifier report asks again. */
@@ -143,7 +143,7 @@ export async function syncGitHub(ledger, config, source, options = {}) {
             for (const m of await source.listMilestones())
                 milestoneNumbers.set(m.title, m.number);
             for (const t of ledger.listTasks()) {
-                if (t.milestone || !t.roadmap_ref || !options.roadmap)
+                if (t.milestone || !t.roadmap_ref || !options.roadmap || (t.issue && !usesLocalMilestone(ledger, t.issue)))
                     continue;
                 const phase = roadmapPhase(options.roadmap, t.roadmap_ref);
                 if (phase && getGoal(ledger, phase))
@@ -184,7 +184,7 @@ export async function syncGitHub(ledger, config, source, options = {}) {
             const labels = [label, `lane:${t.lane}`, ...(t.severity !== "normal" ? [`severity:${t.severity}`] : []), ...(t.status !== "inbox" ? [QUEUED_LABEL] : []), ...(t.id.startsWith("BUG-") ? ["bug"] : [])];
             const issue = await source.create(`${t.title}`, issueBody(t, evidenceLines(ledger, t.id)), labels, t.milestone ? milestoneNumbers.get(t.milestone) : undefined);
             ledger.updateTask(t.id, { issue: issue.number });
-            markCreated(ledger, issue.number, t.id);
+            markCreated(ledger, issue, t.id);
             // So the pull pass doesn't comment on what is already true.
             ledger.setSetting(`github.status:${t.id}`, t.status);
             r.created.push(t.id);
@@ -434,7 +434,7 @@ export async function syncGitHub(ledger, config, source, options = {}) {
                 if (!epic) {
                     const issue = await source.create(`Epic: ${phase}`, `Roadmap phase "${phase}". Its tasks are the sub-issues; Orchid keeps them in step.`, [EPIC_LABEL, "epic"], milestoneNumbers.get(phase));
                     epic = issue.number;
-                    markCreated(ledger, epic);
+                    markCreated(ledger, issue);
                     ledger.setSetting(`github.epic:${phase}`, String(epic));
                     r.epics.push(phase);
                 }
