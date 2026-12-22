@@ -1,19 +1,24 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { idleState } from "../../src/actors/index.js";
 import { runCli } from "../../src/cli/app.js";
 import { loadConfig } from "../../src/config.js";
 import { startDaemon, type Daemon } from "../../src/daemon.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
+import { streamState } from "../../src/discord/forum-tags.js";
+import { waitingOnOwner } from "../../src/owner/waiting.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
+import { blindReview } from "../../src/streams/blind-review.js";
 import { approveLanding, builtCommit, landApproved, LAND_APPROVED_PREFIX, landLocally } from "../../src/streams/local-land.js";
 import { bringBackStreams } from "../../src/streams/bring-back.js";
 import { landsLocally } from "../../src/streams/merge.js";
+import { waitLabel } from "../../src/streams/pressure.js";
 import { awaitingVerification } from "../../src/streams/verify.js";
 import { recordedLanding } from "../../src/streams/work-state.js";
 import { readText } from "../../src/text/lines.js";
 import { git, tempRepo, testEnv, testLedger } from "../helpers.js";
+import { budget } from "../time-budget.js";
 
 /**
  * Landing on local main with no remote (#609): the owner's yes to one commit, Orchid's merge of it,
@@ -390,5 +395,251 @@ describe("a yes only the owner can give", () => {
     const lines = said.filter((l) => l.includes("orchid stream merge web"));
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(/Stream web is finished\. To merge it into main: stop Orchid \(Ctrl\+C\), run `orchid stream merge web --commit [0-9a-f]{10}`, then start Orchid again/);
+  });
+});
+
+/**
+ * The review of a task (orchid:reviewer, before landing) holds back the offer to merge its stream
+ * (#710). The blind review of the stream comes after landing and holds nothing here.
+ */
+describe("a merge is offered only once the review of its tasks is over (#710)", () => {
+  let daemon: Daemon | undefined;
+  afterEach(async () => {
+    await daemon?.stop();
+    daemon = undefined;
+  });
+  type Built = Awaited<ReturnType<typeof built>>;
+  const settle = () => new Promise((r) => setTimeout(r, 60));
+
+  /** What the surfaces built from the ledger say about merging stream web now. */
+  const surfaces = (t: Built) => {
+    const web = t.ledger.getStream("web")!;
+    return { waiting: waitingOnOwner({ ledger: t.ledger, root: t.repo, config: t.env.config }).filter((e) => e.kind === "merge").map((e) => e.title), tag: streamState(t.ledger, web), label: waitLabel(t.ledger, web) };
+  };
+  const withheld = (t: Built, why: RegExp) => expect(surfaces(t)).toEqual({ waiting: [], tag: "in review", label: expect.stringMatching(why) });
+  const offered = (t: Built) => expect(surfaces(t)).toEqual({ waiting: ["Merge web?"], tag: "ready to merge", label: "waiting to merge" });
+  /** What the commands say, and with what the owner's own command refuses to go on without a commit. */
+  const commands = async (t: Built) => ({
+    next: (await orchid(t.repo, ["next"], { ORCHID_ROLE: "orchestrator" })).out,
+    list: (await orchid(t.repo, ["stream", "list"])).out,
+    status: (await orchid(t.repo, ["status", "--no-reconcile"])).out,
+    merge: (await orchid(t.repo, ["stream", "merge", "web"])).err,
+  });
+  /** The orchestrator registers a reviewer of T1, whose session runs. */
+  async function reviewer(t: Built, id: string) {
+    const r = await orchid(t.repo, ["agent", "register", "--role", "worker", "--kind", "reviewer", "--task", "T1", "--id", id, "--status", "running", "--session", `s-${id}`], { ORCHID_ROLE: "orchestrator" });
+    expect(r.code, r.err).toBe(0);
+  }
+  async function verdict(t: Built, id: string, said: "clean" | "issues") {
+    // As its command arrives on the socket Orchid bound to its session.
+    const err: string[] = [];
+    const code = await runCli(["task", "review", "T1", "--verdict", said], { cwd: t.place, env: testEnv({ ORCHID_ROLE: "worker" }), bound: { role: "worker", agent: id, session: t.ledger.getAgent(id)!.session_id! }, out: () => {}, err: (e) => err.push(e) });
+    expect(code, err.join("\n")).toBe(0);
+    expect(t.ledger.listEvents({ kind: "task.reviewed" }).at(-1)!.actor).toBe(id);
+  }
+
+  it("a reviewer held open across the move to built: no notice before its verdict, one after, and the reviewed commit lands with its later checks still due", async () => {
+    const t = await built();
+    t.ledger.updateTask("T1", { status: "running" });
+    const register = (id: string, kind: "implementer" | "reviewer") => t.ledger.registerAgent({ id, role: "worker", kind, task_id: "T1", stream_id: "web", worktree_path: t.place, branch: "feat/web" });
+    register("w-impl", "implementer");
+    const said: string[] = [];
+    const gate = () => {
+      let open!: () => void;
+      return { wait: new Promise<void>((r) => (open = r)), open: () => open() };
+    };
+    const [reports, reads, reviews] = [gate(), gate(), gate()];
+    // The commands a worker's brief ends with, on the socket Orchid bound to its session.
+    writeFileSync(path.join(t.repo, "orchid.config.json"), JSON.stringify({ enforcement: "off" }));
+    const as = async (id: string, ...argv: string[]) => {
+      const err: string[] = [];
+      const code = await runCli(argv, { cwd: t.place, env: testEnv({ ORCHID_ROLE: "worker" }), bound: { role: "worker", agent: id, session: t.ledger.getAgent(id)!.session_id! }, out: () => {}, err: (e) => err.push(e) });
+      if (code) said.push(`FAILED ${argv.join(" ")}: ${err.join("\n")}`);
+    };
+    let sha = "";
+    const runner = new FakeSessionRunner(async (m, s) => {
+      const who = s.options.env.ORCHID_AGENT_ID;
+      if (who === "w-impl") {
+        sha = t.commit({ "web.txt": "page two\n" }, "feat: page two");
+        await as("w-impl", "task", "done", "T1");
+        await as("w-impl", "agent", "update", "w-impl", "--status", "done", "--summary", "Built.");
+        bringBackStreams(t.ledger, t.repo, "main");
+        await reports.wait;
+      } else if (who === "w-rev") {
+        await reviews.wait;
+        await verdict(t, "w-rev", "clean");
+      } else if (m.includes("worker w-impl")) await reads.wait;
+    });
+    daemon = await startDaemon({ projects: [{ name: "proj", root: t.repo }], runner, questionMs: 0, watchMs: 0, log: (l) => said.push(l) });
+    const d = daemon;
+    const supervisor = d.projects[0]!.supervisor!;
+    const notices = () => (d.tellOwner(), said.filter((l) => l.includes("To merge it into main")));
+    await settle();
+    await supervisor.startWorker({ agent: "w-impl", type: "orchid:implementer", prompt: "Do T1." });
+    await vi.waitFor(() => expect([t.ledger.getAgent("w-impl")!.status, ...said.filter((l) => l.startsWith("FAILED"))]).toEqual(["done"]), { timeout: 8_000 });
+
+    // Built by its own word, its last message still to come: no one has read it.
+    expect(t.ledger.getTask("T1")!.status).toBe("done");
+    expect(builtCommit(t.ledger, t.repo, "web")).toBe(sha);
+    expect(notices()).toEqual([]);
+    withheld(t, /orchestrator has not read the result of T1 yet/);
+    // The orchestrator reads the result: it decides in this turn whether to start a review.
+    reports.open();
+    await settle();
+    expect(notices()).toEqual([]);
+    withheld(t, /orchestrator has not read the result of T1 yet/);
+
+    register("w-rev", "reviewer");
+    await supervisor.startWorker({ agent: "w-rev", type: "orchid:reviewer", prompt: "Review T1." });
+    reads.open();
+    await settle();
+    expect(notices()).toEqual([]);
+    withheld(t, new RegExp(`w-rev is reviewing T1 at commit ${sha.slice(0, 10)}`));
+    notices();
+    expect(said.filter((l) => l.includes("w-rev is reviewing T1")), "the terminal says once what is still running").toHaveLength(1);
+
+    reviews.open();
+    await settle();
+    notices();
+    expect(notices()).toEqual([expect.stringContaining(`run \`orchid stream merge web --commit ${sha.slice(0, 10)}\``)]);
+    await d.stop();
+    daemon = undefined;
+    offered(t);
+
+    expect((await yes({ repo: t.repo, sha })).code).toBe(0);
+    expect(t.main()).toBe(sha);
+    expect(awaitingVerification(t.ledger).map((x) => x.id)).toEqual(["T1"]);
+    expect(blindReview(t.ledger, "web")).toMatchObject({ status: "pending", head: sha });
+  }, budget(30_000, "a daemon with two worker sessions, a worker's real task done and agent update in a stream clone, and a local landing"));
+
+  it("work no one reviews (documentation, say) is offered as before", async () => {
+    const t = await built({ "README.md": "# Page\n" });
+    offered(t);
+    expect((await yes(t)).code).toBe(0);
+    expect(t.main()).toBe(t.sha);
+  });
+
+  it("GUARD: every command that offers a merge says what the review waits for instead, then offers the commit", async () => {
+    const t = await built();
+    await reviewer(t, "w-one");
+    withheld(t, /w-one is reviewing T1/);
+    for (const [name, said] of Object.entries(await commands(t))) {
+      expect(said, name).toContain(`w-one is reviewing T1 at commit ${t.sha.slice(0, 10)}`);
+      expect(said, name).not.toMatch(/waits to be merged|waiting to merge|is ready to merge|waits for your merge|waits on you/);
+    }
+    await verdict(t, "w-one", "clean");
+    t.ledger.updateAgent("w-one", { status: "done" });
+    offered(t);
+    const after = await commands(t);
+    expect(after.next).toContain("stream web is finished and waits to be merged");
+    expect(after.list).toContain("built, waiting to merge");
+    expect(after.status).toContain("stream web waits for your merge");
+    expect(after.merge).toContain(`web is ready to merge at commit ${t.sha.slice(0, 10)}. To merge it: orchid stream merge web --commit ${t.sha.slice(0, 10)}`);
+  });
+
+  it("a replacement reviewer holds it until its own verdict, and the one it replaced never frees it", async () => {
+    const t = await built();
+    await reviewer(t, "w-one");
+    withheld(t, /w-one is reviewing T1/);
+    t.ledger.updateAgent("w-one", { status: "abandoned" });
+    withheld(t, /w-one ended without a verdict on T1/);
+    await reviewer(t, "w-two");
+    withheld(t, /w-two is reviewing T1/);
+    await verdict(t, "w-one", "clean");
+    withheld(t, /w-two is reviewing T1/);
+    await verdict(t, "w-two", "clean");
+    // Its session closes a moment after its verdict: that holds nothing.
+    expect(t.ledger.getAgent("w-two")!.status).toBe("running");
+    offered(t);
+    // One registered and never started waits for the orchestrator, until another's verdict takes its place.
+    t.ledger.registerAgent({ id: "w-three", role: "worker", kind: "reviewer", task_id: "T1", stream_id: "web" });
+    withheld(t, /w-three \(queued\) has yet to review T1/);
+    expect((await orchid(t.repo, ["next"], { ORCHID_ROLE: "orchestrator" })).out).toMatch(/Also: 1 finished stream\(s\) wait for a task review .*--kind reviewer --task <id>/);
+    await verdict(t, "w-two", "clean");
+    offered(t);
+  });
+
+  it("a diagnoser of an earlier attempt is no review of the finished work", async () => {
+    const t = await built();
+    t.ledger.registerAgent({ id: "w-diag", role: "worker", kind: "reviewer", task_id: "T1", stream_id: "web", status: "stalled", session_id: "s-diag" });
+    withheld(t, /w-diag \(stalled\) has yet to review T1/);
+    await new Promise((r) => setTimeout(r, 5));
+    t.ledger.updateTask("T1", { status: "running" });
+    t.ledger.updateTask("T1", { status: "done" });
+    offered(t);
+    t.ledger.updateAgent("w-diag", { status: "abandoned" });
+    offered(t);
+  });
+
+  it("a review that asks for changes holds it, over the fix too, until a review passes the new commit", async () => {
+    const t = await built();
+    await reviewer(t, "w-one");
+    await verdict(t, "w-one", "issues");
+    t.ledger.updateAgent("w-one", { status: "done" });
+    withheld(t, new RegExp(`the last review of T1 \\(commit ${t.sha.slice(0, 10)}\\) asked for changes`));
+    const fixed = t.commit({ "web.txt": "fixed\n" }, "fix: page");
+    await t.done();
+    withheld(t, /asked for changes/);
+    await reviewer(t, "w-two");
+    await verdict(t, "w-two", "clean");
+    offered(t);
+  });
+
+  it("a clean review of an earlier commit does not speak for a new one", async () => {
+    const t = await built();
+    await reviewer(t, "w-one");
+    await verdict(t, "w-one", "clean");
+    t.ledger.updateAgent("w-one", { status: "done" });
+    offered(t);
+    const newer = t.commit({ "more.txt": "more\n" }, "feat: more");
+    await t.done();
+    withheld(t, new RegExp(`T1 was last reviewed at commit ${t.sha.slice(0, 10)}, not at ${newer.slice(0, 10)}`));
+    // The owner can still take it unreviewed, by the commit the refusal names.
+    expect((await orchid(t.repo, ["stream", "merge", "web"])).err).toContain(`orchid stream merge web --commit ${newer.slice(0, 10)}`);
+    const over = await yes({ repo: t.repo, sha: newer });
+    expect(over.out).toMatch(/Merged without waiting for its task review: T1 was last reviewed at commit/);
+    expect(t.main()).toBe(newer);
+  });
+
+  it("each task answers for its own commit: later work in the stream leaves a clean review standing", async () => {
+    const t = await built();
+    await reviewer(t, "w-one");
+    // Another task's commit is already on the branch when the verdict is recorded.
+    t.commit({ "two.txt": "half\n" }, "feat: two, begun");
+    await verdict(t, "w-one", "clean");
+    t.ledger.addTask({ id: "T2", title: "Second page", status: "verifying", stream_id: "web" });
+    const second = t.commit({ "two.txt": "whole\n" }, "feat: two");
+    expect((await orchid(t.repo, ["task", "done", "T2", "--force"])).code).toBe(0);
+    bringBackStreams(t.ledger, t.repo, "main");
+    offered(t);
+  });
+
+  it("a yes given before the review started waits for it, told once, and stands when it passes", async () => {
+    const t = await built();
+    approveLanding(t.ledger, "web", t.sha);
+    await reviewer(t, "w-one");
+    const before = t.main();
+    expect(landApproved(t.env)).toMatchObject([{ landing: { merged: false, hold: { who: "orchid", text: expect.stringContaining("w-one is reviewing T1") } } }]);
+    expect(landApproved(t.env)).toEqual([]);
+    expect(t.main()).toBe(before);
+    await verdict(t, "w-one", "clean");
+    expect(landApproved(t.env)).toMatchObject([{ landing: { merged: true } }]);
+    expect(t.main()).toBe(t.sha);
+  });
+
+  it("Discord posts no ✅ to press while a review runs, and one for the reviewed commit after", async () => {
+    const t = await built();
+    await reviewer(t, "w-one");
+    const chat = new FakeChatClient({}, []);
+    daemon = await startDaemon({ projects: [{ name: "proj", root: t.repo }], runner: new FakeSessionRunner(), chat: { client: chat, ownerId: "owner" }, pollMs: 0, watchMs: 0, log: () => {} });
+    const bot = daemon.projects[0]!.bot!;
+    const posts = () => chat.sent.filter((m) => m.content.includes("React ✅ and Orchid merges"));
+    await bot.sync();
+    expect(posts()).toEqual([]);
+    expect(bot.streamsText()).toContain("built, w-one is reviewing T1");
+    await verdict(t, "w-one", "clean");
+    await bot.sync();
+    await bot.sync();
+    expect(posts()).toEqual([expect.objectContaining({ content: expect.stringContaining(t.sha.slice(0, 7)) })]);
   });
 });

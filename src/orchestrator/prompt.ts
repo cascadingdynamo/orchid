@@ -53,7 +53,7 @@ export function mechanismRules(cmd = "orchid"): string[] {
 }
 
 function landing(cmd: string, viaPr: boolean): string {
-  if (!viaPr) return `When a stream's tasks are done, Orchid asks the owner and merges it into main itself on their yes: never merge to main yourself, and don't ask the owner to.`;
+  if (!viaPr) return `When a stream's tasks are done, Orchid asks the owner and merges it into main itself on their yes: never merge to main yourself, and don't ask the owner to. When a finished task needs a review, start its \`orchid:reviewer\` in the turn that reads the worker's result: Orchid asks the owner once that turn ends and no review is open.`;
   return (
     `Streams reach main only as a PR with green CI: \`${cmd} stream pr <s>\` pushes the branch and opens its PR. Orchid merges a finished ` +
     `stream's PR itself once CI is green and the review is clean; \`${cmd} stream merge <s>\` does it now. Don't ask the owner to merge: ` +

@@ -20,6 +20,7 @@ import { finishOffer } from "./finish.js";
 import { pendingBlindReviews } from "./blind-review.js";
 import { awaitingVerification, closeQuestion } from "./verify.js";
 import { landsLocally } from "./merge.js";
+import { reviewHold } from "./task-review.js";
 import { tasksWithOpenQuestion } from "../ledger/questions.js";
 import { roadmapPath } from "../authority/owner-files.js";
 
@@ -431,6 +432,11 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
   const local = !!root && landsLocally(root, config);
   for (const s of ledger.listStreams()) {
     if (!awaitingMerge(ledger, s) || !ledger.streamTasks(s.id).some((t) => t.status === "done") || isSpikeStream(ledger, s)) continue;
+    const review = local ? reviewHold(ledger, s.id) : undefined;
+    if (review) {
+      parts.push(`stream ${s.id} is built, and ${review.why}`);
+      continue;
+    }
     parts.push(`stream ${s.id} is finished and waits to be merged${local ? ": the owner says yes with ✅ in Discord or `orchid stream merge " + s.id + "` in their terminal, and Orchid merges it" : ""}`);
   }
   for (const t of tasks) {

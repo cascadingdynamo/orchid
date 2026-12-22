@@ -29,6 +29,7 @@ import { SandboxStillWider, SessionLife, sessionStartOptions } from "./session-s
 import { giveTaskBack, refuseWorker, supervisedSpawnProblem, WORKER_STARTING, WorkerPool } from "./workers.js";
 import { SOCKET_VAR } from "../daemon/rpc.js";
 import { endedByEnvironment, healAfterFailure, noteStream } from "../streams/heal.js";
+import { clearUnread } from "../streams/task-review.js";
 import { decidePermission, sandboxIsControl, summarizeInput } from "./permissions.js";
 import { contentOf, forgetSession, ORCHID_SUPERVISOR_ASKER, OWNER, recordSession, tagWorkerCommand, untagWorkerCommand } from "../authority/index.js";
 import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
@@ -1108,6 +1109,8 @@ export class Supervisor {
     /** A turn ended: record its spend, answer the owner, then stop for a limit or the budget, or go on. */
     turnEnded(event) {
         const retryFailed = this.sentTurnEnded(event);
+        if (event.ok && !this.outbox.length && !this.unsent.length)
+            clearUnread(this.ledger);
         this.recordTurn(this.sessionId, event);
         const reply = this.replying && this.replyText.trim() ? this.replyText.trim() : undefined;
         if (reply)
