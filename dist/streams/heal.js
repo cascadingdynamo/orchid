@@ -79,7 +79,7 @@ export function healAfterFailure(ledger, config, agent, why) {
     if (endedByEnvironment(ledger, agent))
         return { action: "none" };
     // The same command also passed on that commit, so the failure is not shown to be the agent's: note it so it is not counted against the retries.
-    // The agent may have failed on something later, so the note names that run and gives no cause.
+    // The agent may have failed on something no run shows, so the note names that run and gives no cause.
     const mixed = mixedFailure(ledger, task.id);
     if (mixed) {
         ledger.updateAgent(agent.id, { last_summary: `${agent.last_summary ?? why} (attempt not counted: run #${mixed.id}'s command also passed on the same commit)` }, "supervisor");

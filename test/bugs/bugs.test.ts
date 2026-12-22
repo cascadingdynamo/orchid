@@ -271,7 +271,7 @@ describe("mixed results on one commit (#712)", () => {
     l.close();
   });
 
-  it("gives a worker's later, different failure no cause: its note only names the run that was not counted", async () => {
+  it("charges a worker for its latest failure, not an older one a rerun explained", async () => {
     const { repo, install } = repoWithDependency();
     await orchid(repo, ["task", "add", "T1", "x", "--status", "running"]);
     await runFailed(orchid(repo, check));
@@ -283,8 +283,8 @@ describe("mixed results on one commit (#712)", () => {
     const l = ledgerOf(repo);
     l.registerAgent({ role: "worker", id: "w1", task_id: "T1", status: "running" });
     l.updateAgent("w1", { status: "failed", last_summary: "tests fail" });
-    healAfterFailure(l, { ...DEFAULT_CONFIG, retryBudget: 0 }, l.getAgent("w1")!, "failed");
-    expect(l.getAgent("w1")!.last_summary).toBe("tests fail (attempt not counted: run #1's command also passed on the same commit)");
+    expect(healAfterFailure(l, { ...DEFAULT_CONFIG, retryBudget: 0 }, l.getAgent("w1")!, "failed")).toMatchObject({ action: "escalate", attempts: 1 });
+    expect(l.getAgent("w1")!.last_summary).toBe("tests fail");
     l.close();
   });
 
@@ -342,7 +342,7 @@ describe("mixed results on one commit (#712)", () => {
     const w = l.registerAgent({ role: "worker", id: "w1", task_id: "T1", status: "running" });
     l.updateAgent(w.id, { status: "failed", last_summary: "tests fail" });
     expect(healAfterFailure(l, { ...DEFAULT_CONFIG, retryBudget: 0 }, l.getAgent("w1")!, "failed")).toMatchObject({ action: "respawn" });
-    expect(l.getAgent("w1")!.last_summary).toBe("tests fail (attempt not counted: run #1's command also passed on the same commit)");
+    expect(l.getAgent("w1")!.last_summary).toBe("tests fail (attempt not counted: run #3's command also passed on the same commit)");
     expect(bugReport(l, 7)).toMatchObject({ flaky: [{ hits: 2 }], setup: [] });
     expect(mixedEvents(l)).toHaveLength(1);
     l.close();

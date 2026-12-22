@@ -130,9 +130,9 @@ export function reportFingerprint(text: string): { fingerprint: string; title: s
   return { fingerprint, title: shownTitle(lines[0]!) };
 }
 
-/** The oldest failure of the task's last 20 runs, if the same command on that commit also passed. A later failure can have another cause. */
+/** The task's latest failed run, if the same command on that commit also passed. The agent may still have failed on something no run shows. */
 export function mixedFailure(ledger: Ledger, taskId: string): Run | undefined {
-  const failed = ledger.listRuns({ task_id: taskId, limit: 20 }).find((r) => r.exit_code !== null && r.exit_code !== 0);
+  const failed = ledger.listRuns({ task_id: taskId, limit: 20 }).filter((r) => r.exit_code !== null && r.exit_code !== 0).at(-1);
   return failed && mixedResults(ledger, failed) ? failed : undefined;
 }
 

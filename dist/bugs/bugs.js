@@ -90,9 +90,9 @@ export function reportFingerprint(text) {
     const fingerprint = createHash("sha256").update(lines.map(normalizeLine).join("\n")).digest("hex").slice(0, 16);
     return { fingerprint, title: shownTitle(lines[0]) };
 }
-/** The oldest failure of the task's last 20 runs, if the same command on that commit also passed. A later failure can have another cause. */
+/** The task's latest failed run, if the same command on that commit also passed. The agent may still have failed on something no run shows. */
 export function mixedFailure(ledger, taskId) {
-    const failed = ledger.listRuns({ task_id: taskId, limit: 20 }).find((r) => r.exit_code !== null && r.exit_code !== 0);
+    const failed = ledger.listRuns({ task_id: taskId, limit: 20 }).filter((r) => r.exit_code !== null && r.exit_code !== 0).at(-1);
     return failed && mixedResults(ledger, failed) ? failed : undefined;
 }
 export function getBug(ledger, id) {
