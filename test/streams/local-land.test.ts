@@ -1006,6 +1006,19 @@ describe("a merge is offered only once the review of its tasks is over (#710)", 
     offered(t);
   });
 
+  it("the owner's own clean review counts in a project where v0.7.0 let an agent be called reviewer", async () => {
+    const t = await built();
+    t.ledger.registerAgent({ id: "w-old", role: "worker", kind: "reviewer", status: "done" });
+    t.ledger.db.prepare("UPDATE agents SET id = 'reviewer' WHERE id = 'w-old'").run();
+    t.ledger.db.prepare("UPDATE events SET payload = replace(payload, 'w-old', 'reviewer') WHERE kind = 'agent.registered'").run();
+    await reviewer(t, "w-one");
+    await verdict(t, "w-one", "issues");
+    ended(t, "w-one");
+    withheld(t, /asked for changes/);
+    expect((await orchid(t.repo, ["task", "review", "T1", "--verdict", "clean"])).code).toBe(0);
+    offered(t);
+  });
+
   it("in Idle a review of a later commit names the one way out that is left: a worker, once Idle ends", async () => {
     const t = await built();
     t.commit({ "NOTES.md": "note\n" }, "docs: note after done");

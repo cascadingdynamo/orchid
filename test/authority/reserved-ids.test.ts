@@ -38,7 +38,7 @@ describe("reserved identities come only from Orchid's call sites (#317)", () => 
 
   it("GUARD: every name the CLI records the owner under is reserved, so no agent speaks as them (#710)", () => {
     const names = [...readFileSync(path.join(import.meta.dirname, "../../src/cli/app.ts"), "utf8").matchAll(/ownerLabel\("(\w+)"\)/g)].map((m) => m[1]!);
-    expect(names).toContain("reviewer");
+    expect(names).toContain("owner");
     for (const id of names) expect(isReservedTag(id), id).toBe(true);
   });
 
