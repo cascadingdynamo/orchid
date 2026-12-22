@@ -367,6 +367,22 @@ const BLIND = new Set(["busybox", "dd", "install", "patch", "shred", "truncate",
 /** Whether a command takes files away from where they are. */
 const deletes = (name, args) => ["rm", "rmdir", "unlink"].includes(name) || (name === "find" && findDeletes(args)) || (name === "rsync" && args.some((a) => a.startsWith("--delete"))) || (name === "git" && ["clean", "rm"].includes(gitSubcommand(args[parseGitArgs(args).end]) ?? ""));
 const findDeletes = (args) => args.includes("-delete") || args.some((a, i) => (a === "-exec" || a === "-execdir" || a === "-ok") && ["rm", "unlink", "shred"].includes(commandName(args[i + 1] ?? "")));
+/** The folders find starts from: the words after its own options (`-f <folder>` names one more) up to its expression, or `.`. */
+function findRoots(args) {
+    const roots = [];
+    let i = 0;
+    for (; i < args.length; i++) {
+        if (args[i] === "-f")
+            roots.push(args[++i] ?? ".");
+        else if (args[i] === "-D" || args[i] === "-S")
+            i++;
+        else if (!/^-([HLPEXdsx-]+|O\d*|j\d+)$/.test(args[i]))
+            break;
+    }
+    while (i < args.length && !/^(-|[(!]$)/.test(args[i]))
+        roots.push(args[i++]);
+    return roots.length ? roots : ["."];
+}
 /** Whether a line does nothing but delete: a check needs none of it to finish (#709). */
 export function onlyDeletes(command, cwd) {
     let some = false;
@@ -510,7 +526,7 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
         for (const w of positional(args).filter((_, i, a) => a[i - 1] !== "-s"))
             del(w);
     else if (name === "find" && findDeletes(args)) {
-        for (const w of args.slice(0, Math.max(1, args.findIndex((a) => a.startsWith("-")))).filter((a) => !a.startsWith("-"))) {
+        for (const w of findRoots(args)) {
             // `find . -name '*.orig' -delete` takes files of that name, not the folder.
             if (unlisted && (args.includes("-name") || args.includes("-iname")) && local(w) && resolvePath(dir, w, sourceOf(w)) === place(scope.worktree ?? scope.root))
                 out.push(nameThem(words.join(" ")));

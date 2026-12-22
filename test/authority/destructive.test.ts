@@ -253,7 +253,7 @@ describe("destructive commands: permanent deletion", () => {
     // The worker's own temp folder, as the supervisor knows it: `$TMPDIR` paths are judged in it.
     const scope = { root: repo, worktree: place, cwd: place, base: "main", state: s, tmp: "/tmp", ownTmp: tempDir() };
     const judge = (command: string, unlisted: ((p: string) => boolean) | undefined = () => true) => destructiveCommand(command, { ...scope, unlisted });
-    for (const command of ['rm "$f"', "rm *.log", "rm ./*.log", "ls | xargs rm", "find . -name '*.orig' -delete", 'mv "$f" out/', 'cp "$f" work/', 'cp "$f" keys/', 'cp "$f" .', 'cp out/a.txt "$d"'])
+    for (const command of ['rm "$f"', "rm *.log", "rm ./*.log", "ls | xargs rm", "find . -name '*.orig' -delete", "find -name '*.orig' -delete", 'mv "$f" out/', 'cp "$f" work/', 'cp "$f" keys/', 'cp "$f" .', 'cp out/a.txt "$d"'])
       expect(judge(command), command).toMatchObject({ class: "never", problem: expect.stringMatching(/name them: `rm a\.log b\.log`|`\$[fd]` in `[^`]*` is known only when the line runs/) });
     // Moved first, so the check can't see what goes; programs it can't read; names known only when the line runs.
     for (const command of ["mv sub other && rm -rf other", "mv work/new.txt out/ && rm -rf out", "ln -s work l && rm -rf l/", "mv work/new.txt t; mv out/a.txt t", "mv work/new.txt out/ && echo x > out/new.txt",
@@ -313,6 +313,17 @@ describe("destructive commands: permanent deletion", () => {
     expect(worker("cp other.ts src/a.ts", s)).toMatchObject({ class: "ask" });
     expect(worker("echo hi > src/a.ts", s)).toMatchObject({ class: "ask" });
     expect(worker("echo hi > src/fresh.ts", s)).toBeUndefined();
+  });
+  it("find's start folders are read past its options and `--`, and are `.` when none is named", () => {
+    const s = state({ changed: [{ path: "src/new.ts", status: "A" }, { path: "docs/new.md", status: "A" }] });
+    const asks: Record<string, string[]> = {
+      "find -H src -delete": ["src/new.ts"], "find -L src -type f -delete": ["src/new.ts"], "find -- src -delete": ["src/new.ts"], "find -Px src -name '*.ts' -exec rm {} ;": ["src/new.ts"], "find -D tree src -delete": ["src/new.ts"], "find -f src -delete": ["src/new.ts"],
+      "find -f src docs -delete": ["src/new.ts", "docs/new.md"], "find -H src docs -delete": ["src/new.ts", "docs/new.md"], "cd src && find -type f -delete": ["src/new.ts"], "cd src && find -name '*.ts' -delete": ["src/new.ts"],
+    };
+    for (const [command, lost] of Object.entries(asks)) expect(worker(command, s), command).toMatchObject({ class: "ask", lost: lost.map((f) => `${f} (never committed)`) });
+    // No folder named is the one it runs in, as `find .` is: the whole place here.
+    for (const command of ["find -type f -delete", "find -H -type f -delete", "find ! -name x -delete", "find -delete", "find . -type f -delete"]) expect(worker(command, s), command).toMatchObject({ class: "never" });
+    for (const command of ["find src -name '*.ts'", "find -H src -type f", "find -type f", "find -- src", "find -H dist -delete", "find -- dist -type f -delete", "cd dist && find -type f -delete"]) expect(worker(command, s), command).toBeUndefined();
   });
   it("reads through sh -c and git -C", () => {
     const s = state({ changed: [{ path: "a.txt", status: "A" }] });

@@ -484,7 +484,10 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["authority/destructive.ts", 'const into = args.includes("-T")'],
     ["authority/destructive.ts", "const positional = (args: string[]) => args.filter((a, i) => !a.startsWith("],
     ["authority/destructive.ts", "else if (name === \"truncate\") for (const w of positional(args).filter((_"],
-    ["authority/destructive.ts", "for (const w of args.slice(0, Math.max(1, args.findIndex((a) => a.starts"],
+    ["authority/destructive.ts", 'if (args[i] === "-f") roots.push('],
+    ["authority/destructive.ts", 'else if (args[i] === "-D" || args[i] === "-S") i++;'],
+    ["authority/destructive.ts", "else if (!/^-([HLPEXdsx-]+|"],
+    ["authority/destructive.ts", "while (i < args.length && !/^(-|[(!]$)/.test(args[i]!))"],
     ["authority/destructive.ts", "} else if ((name === \"mv\" || name === \"cp\") && !args.includes(\"-n\") && !"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "destructive.ts commandVerdicts asks first about a deleter with a word bash may turn into an option (DELETERS); an operand with a glob does not resolve (resolvePath) and is asked about" })),
   ...([
