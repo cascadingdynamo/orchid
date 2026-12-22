@@ -259,6 +259,8 @@ export interface LatestSnapshot {
   ref: string;
   commit: string;
   tree: string;
+  /** The HEAD commit it was taken on, "" for none. */
+  parent: string;
   at: number;
 }
 
@@ -266,16 +268,16 @@ export interface LatestSnapshot {
 export function latestSnapshots(root: string, before = Infinity, key?: string): Map<string, LatestSnapshot> {
   const out = new Map<string, LatestSnapshot>();
   if (!existsSync(backupDir(root))) return out;
-  const lines = bgit(root, ["for-each-ref", "--format=%(objectname) %(tree) %(refname)", key ? `refs/snapshots/${key}/` : "refs/snapshots/"]);
+  const lines = bgit(root, ["for-each-ref", "--format=%(objectname) %(tree) %(refname) %(parent)", key ? `refs/snapshots/${key}/` : "refs/snapshots/"]);
   for (const l of lines ? lines.split(GIT_OUTPUT) : []) {
-    const [commit, tree, ref] = l.split(" ");
+    const [commit, tree, ref, parent = ""] = l.split(" ");
     const parts = ref!.split("/");
     const at = fromStamp(parts.at(-1)!.replace(/-\d+$/, ""));
     if (!(at <= before) || parts.length !== 4) continue;
     const k = parts[2]!;
     const seen = out.get(k);
     // Same second: the later -n suffix wins, as the sort by name did.
-    if (!seen || at > seen.at || (at === seen.at && suffix(ref!) > suffix(seen.ref))) out.set(k, { ref: ref!, commit: commit!, tree: tree!, at });
+    if (!seen || at > seen.at || (at === seen.at && suffix(ref!) > suffix(seen.ref))) out.set(k, { ref: ref!, commit: commit!, tree: tree!, parent, at });
   }
   return out;
 }
@@ -432,9 +434,8 @@ function snapshotLocked(root: string, worktree: string, options: SnapshotOptions
   }
   const { tree, skipped } = took;
   const last = options.latest ? options.latest.get(key) : latestSnapshot(root, key);
-  if (last && !options.force && last.tree === tree) {
-    return { ref: last.ref, commit: last.commit, ...took, stored: false };
-  }
+  const same = last && !options.force && last.tree === tree ? { ref: last.ref, commit: last.commit, ...took, stored: false } : undefined;
+  if (same && (options.head ?? last!.parent) === last!.parent) return same;
   // saveTips copies every branch tip in first; a detached HEAD on a commit no branch holds has no parent here.
   let head = options.head ?? worktreeHead(root, worktree);
   if (head) {
@@ -444,6 +445,8 @@ function snapshotLocked(root: string, worktree: string, options: SnapshotOptions
       head = undefined;
     }
   }
+  // The same files on another commit are another snapshot: what is uncommitted is read against its parent (snapshotChanges).
+  if (same && (head ?? "") === last!.parent) return same;
   const message = [`snapshot ${worktree} ${now.toISOString()}${options.label ? ` (${options.label})` : ""}`, ...(skipped.length ? ["", `Left out (over ${options.maxFileMb ?? DEFAULT_BACKUPS.maxFileMb} MB): ${skipped.join(", ")}`] : [])].join("\n");
   const commit = bgit(root, ["commit-tree", tree, ...(head ? ["-p", head] : []), "-m", message], { GIT_AUTHOR_NAME: "Orchid", GIT_AUTHOR_EMAIL: "orchid@localhost", GIT_COMMITTER_NAME: "Orchid", GIT_COMMITTER_EMAIL: "orchid@localhost" });
   const at = stamp(now);

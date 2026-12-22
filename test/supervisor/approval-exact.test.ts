@@ -108,6 +108,24 @@ describe("nothing a redaction covers can run unread (#707)", () => {
     expect(JSON.stringify(t.ledger.eventsSince(0, "approval.asked"))).not.toContain("hunter2secret");
   });
 
+  it("what is uncommitted is judged by the commit HEAD names now, though no file changed since the last look", async () => {
+    const t = await approvalWorld();
+    put(t, "a.txt", "work\n");
+    await t.worker("w1");
+    await t.run("w1", "ls");
+    const before = git(t.place, "rev-parse", "HEAD");
+    git(t.place, "add", "a.txt");
+    git(t.place, "commit", "-qm", "a");
+    // Committed: nothing to lose, so nothing to ask.
+    expect(said(await t.run("w1", "rm a.txt"))).toBe("");
+    expect(t.open()).toEqual([]);
+    put(t, "a.txt", "work\n");
+    // Taken back out of the history, it is work again.
+    git(t.place, "reset", "-q", "--soft", before);
+    expect((await t.run("w1", "rm a.txt")).allow).toBe(false);
+    expect(t.open()[0]!.text).toContain("Would lose: a.txt (never committed)");
+  });
+
   it("names a file too large for the undo point among what it loses, and says so", async () => {
     const t = await approvalWorld({ ...DEFAULT_CONFIG, backups: { ...DEFAULT_CONFIG.backups, maxFileMb: 1 } });
     put(t, "big.bin", Buffer.alloc(1024 * 1024 + 1));
