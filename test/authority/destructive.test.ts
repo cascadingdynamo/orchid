@@ -302,6 +302,24 @@ describe("destructive commands: discarding uncommitted work", () => {
     // #164 review: git's own options that take a value do not hide the subcommand.
     for (const c of ["git --attr-source HEAD reset --hard", "git --config-env a.b=C reset --hard", "git --shallow-file x checkout -- .", "git --no-pager --namespace n restore a.ts"]) expect(worker(c, dirty), c).toMatchObject({ class: "ask" });
   });
+  it("asks before a line drops the work it just stashed, and not before a stash alone or one it puts back", () => {
+    const s = state({ changed: [{ path: "a.ts", status: "M" }, { path: "n.ts", status: "A" }] });
+    const lost = ["a.ts (uncommitted changes)", "n.ts (never committed)"];
+    for (const command of ["git stash -u && git stash drop", "git stash push -u -m wip; git stash clear", "git stash; git stash drop", "git stash save wip && git stash drop -q", "sh -c 'git stash -u; git stash drop'", "for i in 1 2; do git stash drop; git stash -u; done"])
+      for (const unlisted of [undefined, () => true]) expect(destructiveCommand(command, { root, worktree: wt, cwd: wt, base: "main", state: s, tmp: "/tmp", ...(unlisted ? { unlisted } : {}) }), command).toMatchObject({ class: "ask", kind: "discard", lost, ownWork: true });
+    for (const command of ["git stash -u", "git stash push -m wip", "git stash -u && npm test; git stash pop", "git stash list; git stash drop", "git stash pop; git stash drop"]) expect(worker(command, s), command).toBeUndefined();
+    expect(worker("git stash -u && git stash drop")).toBeUndefined();
+    // The owner's older stash is still named: with nothing to stash, the drop takes that one.
+    expect(worker("git stash -u && git stash drop", { ...s, hasStash: () => true })).toMatchObject({ class: "ask", lost: [...lost, "stash entries"], ownWork: false });
+  });
+  it("a stash of ignored files too (-a) takes the keys, which no snapshot keeps", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w1");
+    writeFileSync(path.join(wt, ".env"), "K=1\n");
+    const judge = (command: string) => destructiveCommand(command, { root: repo, worktree: wt, cwd: wt, base: "main", tmp: "/nowhere", state: state() });
+    for (const command of ["git stash -a && git stash drop", "git stash push -qa; git stash clear", "git stash --all && git stash drop"]) expect(judge(command), command).toMatchObject({ class: "ask", lost: [".env"], ownWork: false });
+    for (const command of ["git stash -a", "git stash -u && git stash drop"]) expect(judge(command), command).toBeUndefined();
+  });
 });
 
 describe("destructive commands: history edits", () => {

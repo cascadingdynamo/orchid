@@ -349,6 +349,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["authority/destructive.ts", '(sub === "reset" && rest.every('],
     ["authority/destructive.ts", '(sub === "checkout" && (rest[0] === "--" ||'],
     ["authority/destructive.ts", '(sub === "restore" && !rest.some('],
+    ["authority/destructive.ts", "const keys = rest.some((a) => /^-[a-zA-Z]*a|^--a/.test(a))"],
     ["authority/destructive.ts", "const has = (...flags: string[]) => args.some((a) => flags.includes(a) |"],
     ["authority/destructive.ts", "const short = (letters: RegExp) => args.some((a) => /^-[a-zA-Z]+$/.test("],
     ["authority/destructive.ts", "if (args[0] === \"prune\") return [history(\"git worktree prune: forgets wo"],

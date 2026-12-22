@@ -284,6 +284,8 @@ export interface DestructiveScope {
   opens?: boolean;
   /** A command before this one on its line may have changed which files git ignores or tracks (shiftsClean). */
   reignores?: boolean;
+  /** What a `git stash` before this one on its line took, as the loss dropping it is (stashTakes). */
+  stashed?: DestructiveVerdict[];
   /** What the line makes known about its variables (write-target.ts lineTargets): set by destructiveCommand. */
   targets?: LineTargets;
 }
@@ -748,7 +750,8 @@ function gitVerdicts(all: string[], dir0: string, scope: DestructiveScope, sourc
     case "switch":
       return has("-f", "--force", "--discard-changes") ? discard("git switch --discard-changes: throws away uncommitted changes", changedLost()) : [];
     case "stash":
-      return ["drop", "clear"].includes(args[0] ?? "") && st.hasStash() ? [history(`git stash ${args[0]}: deletes saved stash entries`, [`stash entries${st.stashTip?.() ? ` (the latest is ${st.stashTip()!.slice(0, 10)})` : ""}`], false)] : [];
+      if (!["drop", "clear"].includes(args[0] ?? "")) return [];
+      return [...(scope.stashed ?? []), ...(st.hasStash() ? [history(`git stash ${args[0]}: deletes saved stash entries`, [`stash entries${st.stashTip?.() ? ` (the latest is ${st.stashTip()!.slice(0, 10)})` : ""}`], false)] : [])];
     case "worktree":
       if (args[0] === "prune") return [history("git worktree prune: forgets worktrees whose folders are gone", ["worktree records"], false)];
       if (args[0] === "remove") {
@@ -844,6 +847,17 @@ function shiftsClean(words: string[], state: WorkState, dynamic: boolean[], free
   return !back || state.changed.some((c) => c.path === "*" || path.basename(c.path) === ".gitignore");
 }
 
+/** What a `git stash` that saves work takes, for a drop later on its line: any changed file, and with -a the ignored keys. Undefined for any other command. */
+function stashTakes(words: string[], scope: DestructiveScope): DestructiveVerdict[] | undefined {
+  const args = commandName(words[0] ?? "") === "git" ? words.slice(1) : [];
+  const at = parseGitArgs(args).end;
+  const rest = args.slice(at + 1);
+  if (gitSubcommand(args[at]) !== "stash" || !/^(?:-.*|push|save|)$/s.test(rest[0] ?? "")) return undefined;
+  const lost = changedIn(scope.state, () => true).map(lossOf);
+  const keys = rest.some((a) => /^-[a-zA-Z]*a|^--a/.test(a)) ? secretsAt(place(scope.worktree ?? scope.root) ?? "", scope) : [];
+  return [...(lost.length ? [{ class: "ask" as const, kind: "discard" as const, what: "deletes the stash this line makes", lost, ownWork: Boolean(scope.worktree) }] : []), ...(keys.length ? [secretsAsk("git stash -a", keys)] : [])];
+}
+
 function destructiveDecision(command: string, scope: DestructiveScope): DestructiveVerdict | undefined {
   const start = scope.cwd ?? scope.worktree ?? scope.root;
   const found: DestructiveVerdict[] = [];
@@ -854,7 +868,11 @@ function destructiveDecision(command: string, scope: DestructiveScope): Destruct
   let now: DestructiveScope = { ...scope, targets, opens: /chmod|chown|chgrp|setfacl/i.test(command) };
   const shifts = () => (now = { ...now, reignores: true });
   const ignores = (r: { op: string; target: { text: string; source?: string } }) => void (r.op.includes(">") && (IGNORE_FILE.test(r.target.text) || (/[$`]/.test(r.target.text) && !holdsNoWork(r.target, targets))) && shifts());
-  const look = (words: string[], dynamic: boolean[], sources: string[]) => void (shiftsClean(words, scope.state, dynamic, (i) => holdsNoWork({ text: words[i]!, source: sources[i]! }, targets)) && shifts());
+  const look = (words: string[], dynamic: boolean[], sources: string[]): undefined => {
+    if (shiftsClean(words, scope.state, dynamic, (i) => holdsNoWork({ text: words[i]!, source: sources[i]! }, targets))) shifts();
+    const stashed = stashTakes(words, scope);
+    if (stashed) now = { ...now, stashed };
+  };
   if (anyOrder(command)) walkCommands<true>(command, start, (words, _at, _depth, dynamic, _patterns, sources) => look(words, dynamic, sources), () => undefined as unknown as true, 0, (r) => ignores(r), undefined, { targets });
   walkCommands<true>(
     command,
