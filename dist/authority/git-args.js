@@ -270,7 +270,7 @@ export function cleanArgs(words) {
     // A prefix that could also be an option of another command took no value: the word after it is no path then.
     const unread = read.options.some((o) => o.name.startsWith("--e") && o.name !== "--exclude");
     return {
-        deletes: !has("--dry-run") || read.options.some((o) => o.name.startsWith("--no-d")),
+        deletes: !has("-h") && !has("--help") && (!has("--dry-run") || read.options.some((o) => o.name.startsWith("--no-d"))),
         paths: unread ? [] : read.plain,
         patterns: read.options.flatMap((o) => (o.name === "--exclude" ? [o.value ?? ""] : [])),
         ignored: has("-x") ? "too" : has("-X") ? "only" : undefined,
