@@ -6,6 +6,7 @@ import { ORCHID_SUPERVISOR_ASKER } from "../authority/index.js";
 import { TERMINAL_ASKER } from "../ledger/answer-how.js";
 import type { Ledger, LedgerEvent, Question } from "../ledger/ledger.js";
 import { draftCommands, firstPlanWaiting } from "../orchestrator/prompt.js";
+import { reviewOf } from "../streams/blind-review.js";
 import { askedAbout, questionAgent, taskWaitsFor } from "../streams/worker-status.js";
 import { ENV_CAUSES, envTag } from "../streams/env-hold.js";
 
@@ -95,7 +96,9 @@ export function ownerDecisions(ledger: Ledger, cmd: string, since: number, now: 
         // The worker that asked has ended, and its task can go on now (#615).
         const waited = ledger.getTask(askedAbout(ledger, q) ?? questionAgent(ledger, q)?.task_id ?? "");
         const goesOn = waited?.status === "paused" && !taskWaitsFor(ledger, waited).length ? ` ${waited.id} waited for this and its worker has ended: start a new one with \`${cmd} next\`.` : "";
-        lines.push(`The human answered question #${q.id} ("${q.text}"): "${q.answer ?? ""}".${notes}${applies}${goesOn}`);
+        const review = waited ? undefined : reviewOf(ledger, questionAgent(ledger, q)?.id ?? "");
+        const reviewed = review && questionAgent(ledger, q)!.status !== "running" ? ` The blind review of ${review.stream} waited for this and its reviewer has ended: start a new one with \`${cmd} next\`.` : "";
+        lines.push(`The human answered question #${q.id} ("${q.text}"): "${q.answer ?? ""}".${notes}${applies}${goesOn}${reviewed}`);
         answered.push(q);
         break;
       }

@@ -1,0 +1,67 @@
+import { execFileSync } from "node:child_process";
+import path from "node:path";
+import { expect } from "vitest";
+import { OWNER, worktreesRoot } from "../../src/authority/index.js";
+import { runCli } from "../../src/cli/app.js";
+import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
+import { FakeSessionRunner } from "../../src/supervisor/fake.js";
+import type { ToolPermission } from "../../src/supervisor/session.js";
+import { git, tempRepo, testEnv, testProject } from "../helpers.js";
+import { testSupervisor } from "../test-supervisor.js";
+
+/**
+ * #708: the owner stops Orchid, answers in the terminal and starts it again. The class: a decision
+ * tied to the worker that asked, lost or misapplied when another takes over. Every command here goes
+ * through the session's own canUseTool and, once allowed, really runs.
+ */
+export async function approvalWorld(config: OrchidConfig = DEFAULT_CONFIG, sandboxed = true) {
+  const repo = tempRepo();
+  const project = testProject(repo);
+  const { ledger } = project;
+  const place = path.join(worktreesRoot(repo), "s1");
+  git(repo, "worktree", "add", "-q", "-b", "orchid/s1", place);
+  ledger.addStream({ id: "s1", display_name: "Parser", branch: "orchid/s1" });
+  ledger.addTask({ id: "T1", title: "Parse it", status: "running", stream_id: "s1" });
+  ledger.addTask({ id: "T2", title: "Print it", status: "running", stream_id: "s1" });
+  // Each session stays open until it is stopped, as one whose command waits on the owner does.
+  const runner = new FakeSessionRunner((_m, s) => (s.options.env.ORCHID_ROLE === "worker" ? new Promise<void>(() => {}) : undefined));
+  if (!sandboxed) runner.support = { supported: false, missing: ["bwrap"], reason: "the sandbox needs bwrap, which is not installed" };
+  const make = () => testSupervisor({ project, config, runner, idleCheckMs: 10, approvalWaitMs: 0, pluginDir: path.resolve("plugin") });
+  let supervisor = make();
+  await supervisor.start();
+  /** The owner stops Orchid, does `whileStopped` in the terminal and starts it again. */
+  const restart = async (whileStopped?: () => void) => {
+    await supervisor.stop();
+    whileStopped?.();
+    supervisor = make();
+    await supervisor.start();
+  };
+  const session = (id: string) => runner.sessions.filter((s) => s.options.env.ORCHID_AGENT_ID === id).at(-1)!;
+  const worker = async (id: string, task = "T1") => {
+    ledger.registerAgent({ id, role: "worker", task_id: task, stream_id: "s1", worktree_path: place, status: "queued" });
+    await supervisor.startWorker({ agent: id, type: "orchid:implementer", prompt: "Do it." });
+  };
+  const cli = async (...args: string[]) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runCli(args, { cwd: repo, env: testEnv(), out: (l) => out.push(l), err: (l) => err.push(l) });
+    expect(code, err.join("\n")).toBe(0);
+    return out.join("\n");
+  };
+  const reviewer = async (id: string) => {
+    await cli("agent", "register", "--id", id, "--role", "worker", "--kind", "reviewer", "--review", "s1");
+    await supervisor.startWorker({ agent: id, type: "orchid:blind-reviewer", prompt: "Review it." });
+    return ledger.getAgent(id)!.worktree_path!;
+  };
+  /** The agent runs `command` in its place: allowed, it really runs. */
+  const run = async (id: string, command: string): Promise<ToolPermission> => {
+    const r = await session(id).options.canUseTool!("Bash", { command }, {});
+    if (r.allow) execFileSync("bash", ["-c", command], { cwd: ledger.getAgent(id)!.worktree_path!, stdio: "ignore" });
+    return r;
+  };
+  const open = () => ledger.listQuestions("open").filter((q) => q.agent_id?.startsWith("approval:"));
+  const answer = (id: number, a: string) => () => void ledger.answerQuestion(id, a, OWNER);
+  return { repo, project, ledger, place, config, restart, worker, reviewer, run, open, answer, session, cli, supervisor: () => supervisor };
+}
+
+export const said = (r: ToolPermission) => (r.allow ? "" : r.message);

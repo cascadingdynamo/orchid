@@ -14,7 +14,7 @@ import type { Agent, Ledger, Stream, Task } from "../ledger/ledger.js";
 import { readText } from "../text/lines.js";
 import { taskOrder } from "../ledger/rank.js";
 import { blockedBy, floorReason, integrationPressure, pressureLines, type Pressure } from "./pressure.js";
-import { questionRefs, taskWaitsFor } from "./worker-status.js";
+import { questionRefs, reviewWaitsFor, taskWaitsFor } from "./worker-status.js";
 import { savedPr } from "./work-state.js";
 import { finishOffer } from "./finish.js";
 import { pendingBlindReviews } from "./blind-review.js";
@@ -438,7 +438,10 @@ export function nextWork(ledger: Ledger, config: OrchidConfig, orchidDir: string
     if (q?.status === "open") parts.push(`${t.id} failed its check and waits for the owner's answer to question #${q.id}`);
   }
   for (const t of awaitingVerification(ledger)) parts.push(`${t.id} landed and waits for its verifier`);
-  for (const r of pendingBlindReviews(ledger)) parts.push(`stream ${r.stream} waits for its blind review`);
+  for (const r of pendingBlindReviews(ledger)) {
+    const waits = reviewWaitsFor(ledger, r, openQuestions).map((q) => q.id);
+    parts.push(`stream ${r.stream} waits for its blind review${waits.length ? `, which waits for the owner's answer to ${questionRefs(waits)}` : ""}`);
+  }
   // Inbox items are the owner's to promote, not open work: alone, they do not hold "done" back (#621).
   const inboxOnly = !!inbox && parts.length === 1;
   if (parts.length && !(inboxOnly && tasks.some((t) => t.status === "done"))) return { action: "wait", reason: parts.join(". ") + "." };

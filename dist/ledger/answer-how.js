@@ -173,6 +173,18 @@ export function questionList(qs, ctx) {
         out.push(stopToAnswer(ctx.start, qs.length === 1 ? "the command" : "the commands"));
     return out.join("\n").trimEnd();
 }
+/** `orchid question show <id>`: one question in full, with everything its command would lose and what came of it (#707). */
+export function questionDetail(q, more, ctx) {
+    // A settled question takes no answer, so none of its commands are shown.
+    const body = questionBody(q).slice(0, q.status === "open" ? undefined : -(answerCommands(q).length + 1));
+    const out = [`#${q.id}, ${answerKind(q)}:`, ...body];
+    if (more.lost.length)
+        out.push(`  Would lose, all ${more.lost.length}:`, ...more.lost.map((l) => `    ${AGENT_QUOTE}${oneLine(l)}`));
+    out.push(`  ${oneLine(more.state)}`);
+    if (ctx.running && q.status === "open")
+        out.push(stopToAnswer(ctx.start));
+    return out.join("\n");
+}
 /** The one command a single row shows (the dashboard): the recommended answer's, else the first. */
 export function answerCommand(q) {
     const all = answerCommands(q);

@@ -34,7 +34,7 @@ import { giveTaskBack, refuseWorker, supervisedSpawnProblem, WORKER_STARTING, Wo
 import { SOCKET_VAR, type AgentServer, type BoundIdentity, type SocketPath } from "../daemon/rpc.js";
 import { endedByEnvironment, healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission, sandboxIsControl, summarizeInput } from "./permissions.js";
-import { forgetSession, ORCHID_SUPERVISOR_ASKER, OWNER, recordSession, tagWorkerCommand, untagWorkerCommand, type Actor, type BoundCaller } from "../authority/index.js";
+import { contentOf, forgetSession, ORCHID_SUPERVISOR_ASKER, OWNER, recordSession, tagWorkerCommand, untagWorkerCommand, type Actor, type BoundCaller } from "../authority/index.js";
 import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
 import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
@@ -1034,7 +1034,7 @@ export class Supervisor {
       const allowed = (): ToolPermission => (tool === "Bash" && ids ? { allow: true, updatedInput: { ...input, command: tagWorkerCommand(String(input.command ?? ""), ids) } } : { allow: true });
       if (d.allow) return allowed();
       if (d.ask) {
-        const r = await approve(this.ledger, project.paths.root, { ...d.ask, agent: agent?.id ?? identity.role, stream: agent?.stream_id ?? undefined, cwd, snapshot: watched?.snapshot }, { waitMs: this.options.approvalWaitMs, pollMs: this.options.approvalPollMs, kept: life.approved, ready: () => this.refreshSandbox(life) }); // again: the owner may have taken a host back during the wait
+        const r = await approve(this.ledger, project.paths.root, { ...d.ask, agent: agent?.id ?? identity.role, stream: agent?.stream_id ?? undefined, cwd, content: contentOf(watched?.state, d.ask.lost), snapshot: watched?.snapshot }, { waitMs: this.options.approvalWaitMs, pollMs: this.options.approvalPollMs, ready: () => this.refreshSandbox(life) }); // again: the owner may have taken a host back during the wait
         return r.allow ? allowed() : { allow: false, message: r.message };
       }
       this.ledger.logEvent("permission.denied", { tool, input: redactSecrets(summarizeInput(input)), agent: who, reason: redactSecrets(d.reason), ...(skill ? { skill } : {}) }, "supervisor");

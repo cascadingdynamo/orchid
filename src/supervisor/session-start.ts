@@ -41,9 +41,6 @@ export class SessionLife {
   /** The skill each of its agents started last (agentOf). */
   readonly skills = new Map<string, { name: string; at: number; code: boolean }>();
 
-  /** The owner's yes to a command that then could not run (approve in sandboxing.ts): approval tag to question. */
-  readonly approved = new Map<string, number>();
-
   /** `remake`: the plan as it would be now, with the plugin folders the session loaded once it has said. */
   constructor(readonly identity: SessionIdentity, public plan: SandboxPlan, private readonly remake: (plugins?: string[]) => SandboxPlan) {}
 

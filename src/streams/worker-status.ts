@@ -3,6 +3,7 @@ import { sessionRecord } from "../authority/session-record.js";
 import type { Agent, Ledger, Question, Task } from "../ledger/ledger.js";
 import { quotedCommand, renderQuestionText } from "../ledger/questions.js";
 import { commandName } from "../shell/command-name.js";
+import { reviewOf, type BlindReview } from "./blind-review.js";
 
 /**
  * What each worker is doing, for every surface that shows it (#600): the Discord board and
@@ -36,6 +37,23 @@ export function taskWaitsFor(ledger: Ledger, task: Task, open = ledger.listQuest
     if (askedAbout(ledger, q) === task.id) return true;
     const a = questionAgent(ledger, q);
     return a?.task_id === task.id && (a.status === "done" || a.status === "abandoned");
+  });
+}
+
+/**
+ * The open questions a pending review waits for: those of its reviewer that ended to wait for them.
+ * Starting reviewer after reviewer would only ask them again (#708). A delete is never one: scratch
+ * may stay where it is, so no review waits for it (#709).
+ */
+export function reviewWaitsFor(ledger: Ledger, r: BlindReview, open = ledger.listQuestions("open")): Question[] {
+  if (!open.length) return [];
+  const optional = new Set(ledger.eventsSince(0, "approval.asked").filter((e) => e.payload.kind === "destructive").map((e) => e.payload.question));
+  return open.filter((q) => {
+    if (optional.has(q.id)) return false;
+    const a = questionAgent(ledger, q);
+    if (!a || a.status === "running" || a.status === "queued") return false;
+    const of = reviewOf(ledger, a.id);
+    return of?.stream === r.stream && of.when === r.when;
   });
 }
 

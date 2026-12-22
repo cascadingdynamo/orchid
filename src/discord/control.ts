@@ -25,7 +25,7 @@ import { proveClaims } from "../streams/claims.js";
 import { discordActor, EDIT_RESTORED, OWNER, ownerOnlyProblem, type Actor } from "../authority/index.js";
 import { DISCORD_OWNER_LABEL, withOwnerInteraction } from "../authority/applied.js";
 import { FORUM_TAGS, streamState, streamTags, tagIdsFor, taskTags, tasksWaitingOnOwner } from "./forum-tags.js";
-import { answerBadge, answerFromReply, fromSelectValue, questionButtons, questionText, selectOptions } from "./question-view.js";
+import { answerBadge, answerFromReply, cardLead, fromSelectValue, questionButtons, questionText, selectOptions } from "./question-view.js";
 import { SETTING_HELD_POST, SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from "./waiting.js";
 import { unbuiltText } from "../owner/waiting.js";
 import type { Agent, LedgerEvent, Question, Stream, Task } from "../ledger/ledger.js";
@@ -36,7 +36,7 @@ import { integrationPressure, pressureLines, waitLabel } from "../streams/pressu
 import { holdLines, holdReason, modeLine, usageLines } from "../streams/usage-hold.js";
 import { warningLine } from "../ledger/warnings.js";
 import type { SupervisorListener, SupervisorState } from "../supervisor/supervisor.js";
-import { cantEdit, DISCORD_ERRORS, discordError, splitMessage, type ChannelInfo, type ChannelKind, type ChatMessage, type Button, type ButtonPress, type FormSubmit, type PollVote, type Reaction, type SelectChoice, type ChatClient, type Forum, type ReplyOptions, type SlashCommand, type CommandInvocation } from "./chat.js";
+import { cantEdit, DISCORD_ERRORS, discordError, MAX_MESSAGE, splitFenced, splitMessage, type ChannelInfo, type ChannelKind, type ChatMessage, type Button, type ButtonPress, type FormSubmit, type PollVote, type Reaction, type SelectChoice, type ChatClient, type Forum, type ReplyOptions, type SlashCommand, type CommandInvocation } from "./chat.js";
 import path from "node:path";
 import { listSkills, readLoaded, skillsEmbeds } from "../skills/skills.js";
 import { describeStreamModes, effectiveMode } from "../ledger/modes.js";
@@ -1647,7 +1647,24 @@ export class ControlBot {
     }
   }
 
+  /** Where a question's whole text was posted when it is too long for its card (sendQuestion): how many messages above the card. */
+  private readonly partsKey = (id: number) => `qparts:${id}`;
+
+  /** The card, and whether it had to leave the question's text out to fit one message. */
+  private card(q: Question): { text: string; cut: boolean } {
+    const whole = this.wholeCard(q);
+    if (whole.length <= MAX_MESSAGE) return { text: whole, cut: false };
+    const parts = Number(this.ledger.getSetting(this.partsKey(q.id)) ?? 0);
+    const where = parts ? `is in the ${parts === 1 ? "message" : `${parts} messages`} just above. Read ${parts === 1 ? "it" : "them"} before you answer.` : `is shown by \`orchid question show ${q.id}\`.`;
+    const short = `${cardLead(q.text)}\n\n**The whole request is too long for this card:** it ${where}`;
+    return { text: this.wholeCard({ ...q, text: short }), cut: true };
+  }
+
   private cardText(q: Question): string {
+    return this.card(q).text;
+  }
+
+  private wholeCard(q: Question): string {
     const note = [
       this.pollState(q.id)?.closed && q.status === "open" ? "The poll closed with no votes, so nothing was picked. Pick below, or answer later." : "",
       this.ledger.getSetting(`qnote:${q.id}`) ?? "",
@@ -1682,6 +1699,12 @@ export class ControlBot {
   /** Post a question with the one control its type maps to (src/ledger/questions.ts). */
   private async sendQuestion(q: Question): Promise<{ id: string }> {
     const widget = widgetFor(q);
+    this.ledger.setSetting(this.partsKey(q.id), undefined);
+    if (this.card(q).cut) {
+      const parts = splitFenced(q.text, MAX_MESSAGE - 60);
+      for (const [i, part] of parts.entries()) await this.client.send(this.ids.inbox, `**Question #${q.id}**, whole request, ${i + 1} of ${parts.length}:\n${part}`);
+      this.ledger.setSetting(this.partsKey(q.id), String(parts.length));
+    }
     if (widget === "select" && this.client.sendWithSelect) {
       return this.client.sendWithSelect(this.ids.inbox, this.cardText(q), { id: `q:${q.id}:select`, placeholder: "Choose…", options: selectOptions(q) });
     }
@@ -1721,7 +1744,9 @@ export class ControlBot {
   private async refreshQuestion(id: number): Promise<void> {
     const q = this.ledger.getQuestion(id);
     if (!q || q.status !== "open" || !q.discord_message_id || q.discord_message_id === "push-fallback") return;
-    const editable = widgetFor(q) === "buttons" || widgetFor(q) === "form";
+    // Text too long for its card stands in messages above it, so a changed one is posted again below, whole.
+    const long = this.ledger.getSetting(this.partsKey(q.id)) !== undefined || this.card(q).cut;
+    const editable = !long && (widgetFor(q) === "buttons" || widgetFor(q) === "form");
     try {
       if (editable && !this.ledger.getSetting(`poll:${q.id}`)) {
         await this.client.editMessage(this.ids.inbox, q.discord_message_id, this.cardText(q), this.cardButtons(q));

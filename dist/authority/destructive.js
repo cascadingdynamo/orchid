@@ -16,6 +16,11 @@ import { LINE_BREAK } from "../text/lines.js";
 import { localPathWords } from "./remote.js";
 /** What a destructive command does, as the owner's question says it (src/authority/approval.ts): one wording for every caller. */
 export const destructiveRisk = (kind) => (kind === "history" ? "rewrites or deletes git history" : kind === "discard" ? "throws away uncommitted work" : "deletes work for good");
+/** What the files a verdict says are lost hold now, as their snapshot's blobs (#708). A file no snapshot keeps (an ignored key) has none. */
+export function contentOf(state, lost) {
+    const names = new Set((lost ?? []).map((l) => l.replace(/ \((?:never committed|uncommitted changes)\)$/, "")));
+    return (state?.changed ?? []).filter((c) => c.blob && names.has(c.path)).map((c) => `${c.path}\0${c.blob}`);
+}
 /** Whether `p` is in `dir`, as written: both must already be resolved (resolvePath, place). */
 const within = (dir, p) => {
     const rel = path.relative(dir, p);

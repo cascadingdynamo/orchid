@@ -15,8 +15,6 @@ export class SessionLife {
     loaded;
     /** The skill each of its agents started last (agentOf). */
     skills = new Map();
-    /** The owner's yes to a command that then could not run (approve in sandboxing.ts): approval tag to question. */
-    approved = new Map();
     /** `remake`: the plan as it would be now, with the plugin folders the session loaded once it has said. */
     constructor(identity, plan, remake) {
         this.identity = identity;

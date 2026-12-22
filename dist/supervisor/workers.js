@@ -1,9 +1,10 @@
 import { heldWorkerPlace } from "../process/mac-worker-orphans.js";
-import { carriedApprovals } from "../authority/approval.js";
+import { carriedDecisions } from "../authority/approval.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { forgetSession, recordSession, sessionCacheDir } from "../authority/index.js";
+import { worktreeHead } from "../backup/index.js";
 import { networkRule } from "../authority/network.js";
 import { samePlace } from "../authority/real-path.js";
 import { isClosedDbError } from "../db/ticks.js";
@@ -240,6 +241,9 @@ export class WorkerPool {
             if (r.closing || this.running.get(agent.id) !== r)
                 throw new WorkerStartStopped(agent.id);
         };
+        // A checking agent's work is one commit, so its record names it: another one's is other work (src/authority/approval.ts).
+        const head = kind === "implementer" ? undefined : worktreeHead(root, place);
+        const work = { agent: agent.id, ...(agent.task_id ? { task: agent.task_id } : {}), type: type.type, place, ...(head ? { head } : {}) };
         // From the reservation on, every way out settles r.started: a restart waits on it (unwinding).
         try {
             // Marked as the pool's in the same write: a daemon killed before worker.started still leaves a row the next start knows it ran (#274).
@@ -262,7 +266,7 @@ export class WorkerPool {
                 config,
                 cwd: place,
                 sessionId: session,
-                systemPromptAppend: workerPrompt(type, ledger.getAgent(agent.id), config.hookCommand, plan.mode === "sandboxed" ? networkRule(config.agentSandbox.allowedDomains, ledger, config.hookCommand) : undefined, agent.task_id ? carriedApprovals(ledger, agent.task_id, place, agent.id) : [], agent.task_id && type.type === IMPLEMENTER_TYPE ? implementationBrief(project, agent.task_id, config) : [], preferenceBlock(project, "worker", this.o)),
+                systemPromptAppend: workerPrompt(type, ledger.getAgent(agent.id), config.hookCommand, plan.mode === "sandboxed" ? networkRule(config.agentSandbox.allowedDomains, ledger, config.hookCommand) : undefined, carriedDecisions(ledger, work), agent.task_id && type.type === IMPLEMENTER_TYPE ? implementationBrief(project, agent.task_id, config) : [], preferenceBlock(project, "worker", this.o)),
                 firstMessage: req.prompt,
                 life,
                 env: { root, orchidDir: project.paths.dir, extra: this.o.env, identity: { role: "worker", session, agent: agent.id, task: agent.task_id ?? undefined, socket: r.server?.path, key } },
@@ -290,7 +294,7 @@ export class WorkerPool {
             throw err;
         }
         started();
-        ledger.logEvent("worker.started", { agent: agent.id, ...(agent.task_id ? { task: agent.task_id } : {}), type: type.type, session, place, sandbox: r.info.sandbox }, "supervisor");
+        ledger.logEvent("worker.started", { ...work, session, sandbox: r.info.sandbox }, "supervisor");
         void this.consume(r, r.session);
         return r.info;
     }
@@ -546,10 +550,12 @@ export function workerPrompt(type, agent, cmd, network, carried = [], task = [],
         "background, wait for it to finish before you write that message.",
         `If you ask the owner something, the answer is not sent to you. Go on with other work in your task, and look for it with \`${cmd} question list\``,
         "or by trying again. If nothing is left to do without it, commit what you have and end: a new worker goes on here once it is answered.",
-        // An Allow the worker before this one never used (#617): only the exact line can use it.
+        // What the owner decided about the commands of the worker before this one (#617, #708): only the exact line can use an Allow.
         ...carried.flatMap((c) => [
             "",
-            `The owner allowed this command for your task before you started, and it has not run. If you still need it, run it exactly as written, as its own command, from ${c.cwd}. It runs once; any other line asks the owner again.`,
+            c.allowed
+                ? `The owner allowed this command for your ${agent.task_id ? "task" : "review"} before you started, and it has not run. If you still need it, run it exactly as written, as its own command, from ${c.cwd}. It runs once, if what it would change is as it was; any other line asks the owner again.`
+                : `The owner denied this command for your ${agent.task_id ? "task" : "review"} before you started (question #${c.question}). Do not run it from ${c.cwd}, or another line that does the same; find another way.`,
             "```",
             c.command,
             "```",

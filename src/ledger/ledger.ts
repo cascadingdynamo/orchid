@@ -814,6 +814,11 @@ export class Ledger {
     this.db.prepare("UPDATE questions SET acted_at = COALESCE(acted_at, ?) WHERE id = ?").run(this.ts(), id);
   }
 
+  /** An answer taken for something that then did not happen: it is unused again, in the ledger, so a restart keeps it. */
+  unmarkActed(id: number): void {
+    this.db.prepare("UPDATE questions SET acted_at = NULL WHERE id = ?").run(id);
+  }
+
   /** Offer a recommended answer on an open question: shown with ⭐, never picked for the owner (#621). */
   recommendAnswer(id: number, recommended: string, why: string, by: string, reason: string): Question {
     return this.db.transaction(() => {
@@ -877,13 +882,14 @@ export class Ledger {
     return rows.map(parseQuestion);
   }
 
-  cancelQuestion(id: number): Question {
+  /** Take back an open question. `why` is kept with it, and shown by `orchid question show`. */
+  cancelQuestion(id: number, why?: string): Question {
     return this.db.transaction(() => {
       const q = this.getQuestion(id);
       if (!q) throw new Error(`No question with id ${id}`);
       if (q.status !== "open") return q;
       this.db.prepare("UPDATE questions SET status = 'cancelled', answered_at = ? WHERE id = ?").run(this.ts(), id);
-      this.event("question.cancelled", { id });
+      this.event("question.cancelled", { id, ...(why ? { why } : {}) });
       return this.getQuestion(id)!;
     })();
   }

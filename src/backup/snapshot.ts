@@ -792,7 +792,7 @@ export function snapshotKeys(root: string): string[] {
  * same way on every host, so a change of line endings alone is never reported, whoever made it;
  * what is stored is not touched. A binary file, or a mode change, still counts.
  */
-export function snapshotChanges(root: string, commit: string): { path: string; status: "M" | "D" | "A" }[] {
+export function snapshotChanges(root: string, commit: string): { path: string; status: "M" | "D" | "A"; blob: string }[] {
   // One git: against its parent, or (--root) every file added when it has none. A recent git leaves a
   // file whose lines differ only by a CR at their end out of the list itself; an older one lists it
   // with 0 lines added and 0 removed in --numstat, and it is left out here.
@@ -805,7 +805,7 @@ export function snapshotChanges(root: string, commit: string): { path: string; s
     if (!m) return [];
     const [, oldMode, newMode, oldBlob, newBlob, s, p] = m;
     if (s === "M" && oldMode === newMode && oldBlob !== newBlob && unchangedLines.has(p!)) return [];
-    return [{ path: p!, status: (s === "D" ? "D" : s === "A" ? "A" : "M") as "M" | "D" | "A" }];
+    return [{ path: p!, status: (s === "D" ? "D" : s === "A" ? "A" : "M") as "M" | "D" | "A", blob: newBlob! }];
   });
 }
 

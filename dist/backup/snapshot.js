@@ -770,7 +770,7 @@ export function snapshotChanges(root, commit) {
         const [, oldMode, newMode, oldBlob, newBlob, s, p] = m;
         if (s === "M" && oldMode === newMode && oldBlob !== newBlob && unchangedLines.has(p))
             return [];
-        return [{ path: p, status: (s === "D" ? "D" : s === "A" ? "A" : "M") }];
+        return [{ path: p, status: (s === "D" ? "D" : s === "A" ? "A" : "M"), blob: newBlob }];
     });
 }
 /** The branch a worktree has checked out, read from its HEAD file. */

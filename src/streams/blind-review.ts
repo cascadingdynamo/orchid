@@ -256,6 +256,12 @@ export function pendingBlindReviews(ledger: Ledger): BlindReview[] {
   return [...pre, ...post];
 }
 
+/** The pending review `agent` was registered for, if it is still of the commit it was registered for. */
+export function reviewOf(ledger: Ledger, agent: string): BlindReview | undefined {
+  const b = binding(ledger, agent);
+  return b && pendingBlindReviews(ledger).find((r) => r.stream === b.stream && (r.head ?? null) === b.head);
+}
+
 /** The files the diff under review changes, gitlinks included: from where the stream began to its pinned head (or its branch). */
 export function reviewedFiles(ledger: Ledger, stream: string, root: string): Checked<string[]> {
   const r = activeReview(ledger, stream);

@@ -39,10 +39,16 @@ export type DestructiveVerdict =
   | { class: "archive"; paths: string[] }
   | { class: "ask"; kind: DestructiveKind; what: string; lost: string[]; ownWork: boolean };
 
+/** What the files a verdict says are lost hold now, as their snapshot's blobs (#708). A file no snapshot keeps (an ignored key) has none. */
+export function contentOf(state: WorkState | undefined, lost: string[] | undefined): string[] {
+  const names = new Set((lost ?? []).map((l) => l.replace(/ \((?:never committed|uncommitted changes)\)$/, "")));
+  return (state?.changed ?? []).filter((c) => c.blob && names.has(c.path)).map((c) => `${c.path}\0${c.blob}`);
+}
+
 /** What Orchid knows about the place the command runs in, from the latest snapshot (src/backup). */
 export interface WorkState {
   /** Paths (relative to the boundary) with uncommitted changes: modified, deleted or untracked and not ignored. */
-  changed: { path: string; status: "M" | "D" | "A" }[];
+  changed: { path: string; status: "M" | "D" | "A"; blob?: string }[];
   /** Whether `rel` (or something under it) is tracked at HEAD. */
   tracked(rel: string): string[];
   /** One-line commits a ref range holds (`a..b`), for what a history edit drops. */

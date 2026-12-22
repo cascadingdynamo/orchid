@@ -79,9 +79,9 @@ import { fixDoneWhen, formatSelfCheck, selfCheck, selfcheckTag, unreadDoneWhen }
 import { noteFoundationChange } from "../streams/foundations.js";
 import { askOwnerOverride } from "../ledger/override.js";
 import { workerLine, workerStatuses } from "../streams/worker-status.js";
-import { actor, agentPath, askerTag, sessionRecord, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireIdentityEdit, requireOwner, requireReviewRegistrar, sessionHolder, supervision, UNCONFIRMED_VAR, withOwnerActionLog } from "../authority/index.js";
+import { actor, agentPath, askerTag, sessionRecord, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, approvalRecord, requireIdentityEdit, requireOwner, requireReviewRegistrar, sessionHolder, supervision, UNCONFIRMED_VAR, withOwnerActionLog } from "../authority/index.js";
 import { confirmInDiscord } from "./owner-confirm.js";
-import { oneLine, pickChoices, questionList, shellArg, START_NO_DISCORD } from "../ledger/answer-how.js";
+import { oneLine, pickChoices, questionDetail, questionList, shellArg, START_NO_DISCORD } from "../ledger/answer-how.js";
 import { bindChecker, isCheckerFor, needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
 import { registerRegenerateCommand } from "./regenerate.js";
@@ -2116,6 +2116,20 @@ export async function runCli(argv, deps) {
         // With Discord, the inbox is where an answer counts while agents run; a terminal answer asks there first.
         if (waiting.length && sup.running && sup.discord)
             deps.out("Orchid is running with Discord: answer in #inbox. A command typed here asks you to confirm it there.");
+    });
+    question
+        .command("show <id>")
+        .description("One question in full, open or settled: its text, everything its command would lose, and what came of it. Read-only: agents may run it too; only the owner answers.")
+        .option("--json", "print JSON")
+        .action((id, opts) => {
+        const ledger = open().ledger;
+        const q = ledger.getQuestion(parseIntStrict(id));
+        if (!q)
+            throw new Error(`No question with id ${id}`);
+        const more = approvalRecord(ledger, q);
+        if (opts.json)
+            return json({ ...q, ...more });
+        deps.out(questionDetail(ledger.withRevision(q), more, { running: sup.running && !sup.discord }));
     });
     question
         .command("ask <text>")

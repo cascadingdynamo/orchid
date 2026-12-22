@@ -1,4 +1,4 @@
-import { commandPreview, REDACTED, redactSecrets } from "../ledger/redact.js";
+import { commandPreview, redactSecrets } from "../ledger/redact.js";
 import { createHash } from "node:crypto";
 import { consumeAnswer } from "../ledger/answers.js";
 import type { Ledger, Question } from "../ledger/ledger.js";
@@ -18,6 +18,10 @@ export const ALLOW = "Allow";
 export const DENY = "Deny";
 /** How long an agent's command waits for the answer before it is refused with the question's number. */
 export const APPROVAL_WAIT_MS = 10 * 60_000;
+/** The longest command the owner is asked to review, in characters (#707): a longer one is refused, so the agent splits it. */
+export const MAX_REVIEW_COMMAND = 10_000;
+/** How many of the things a command loses its question names; `orchid question show` lists them all. */
+const LOST_SHOWN = 15;
 
 export interface ApprovalAsk {
   /** `unseen`: the command may read what Orchid cannot see (tar reading an archive, #226 round 10). */
@@ -33,6 +37,8 @@ export interface ApprovalAsk {
   risk: string;
   /** What would be lost: files, commits. */
   lost?: string[];
+  /** What the files it would lose hold now (contentOf): a yes is for that work, not for whatever has the same names later. */
+  content?: string[];
   recommend: typeof ALLOW | typeof DENY;
   why: string;
   /** The latest snapshot of the agent's place (src/backup), named so the owner knows what can come back. */
@@ -63,103 +69,187 @@ export function approvalQuestionText(a: ApprovalAsk): string {
  * own, so none of it can ask the owner to run a command.
  */
 export function approvalQuestionParts(a: ApprovalAsk): QuestionPart[] {
-  const lost = a.lost?.length ? `${a.lost.slice(0, 15).join(", ")}${a.lost.length > 15 ? `, and ${a.lost.length - 15} more` : ""}` : undefined;
+  const more = (a.lost?.length ?? 0) - LOST_SHOWN;
   return [
     ...(a.agent === "orchestrator" ? [own`The orchestrator`] : [own`Agent `, a.agent]),
     ...(a.stream ? [own` (stream `, a.stream, own`)`] : []),
     own` asks to run a command that `,
     a.risk,
     own`.\n\n`,
-    quotedCommand(commandPreview(a.command, 1500)),
+    quotedCommand(a.command),
     own`\nIn: `,
     a.cwd,
     own`\nIt: `,
     a.what,
-    ...(lost ? [own`\nWould lose: `, lost] : []),
+    ...(a.lost?.length ? [own`\nWould lose: `, a.lost.slice(0, LOST_SHOWN).join(", ")] : []),
+    ...(more > 0 ? [own`, and ${more} more (\`orchid question show\` with this question's number lists them all)`] : []),
     ...(a.kind === "destructive" ? [own`\nOn Allow, Orchid saves an undo point before it runs: \`orchid undo\` with this question's number puts things back.`] : []),
     ...(a.snapshot ? [own`\nLatest snapshot: `, a.snapshot] : []),
     own`\nAllow covers this one run only.`,
   ];
 }
 
-export type ApprovalState = { status: "approved"; question: Question } | { status: "denied"; question: Question } | { status: "pending"; question: Question };
+export interface ApprovalState {
+  /** withdrawn: the question was taken back while the command waited on it (awaitApproval only). */
+  status: "approved" | "denied" | "pending" | "withdrawn";
+  question: Question;
+}
 
-/** Everything the owner's yes was given for, but who asks and the latest snapshot: the exact command, its folder, what it does and what it would lose. */
+/** Everything the owner's yes was given for, but who asks and the latest snapshot: the exact command, its folder, what it does and the work it would lose. */
 function askDigest(a: ApprovalAsk): string {
-  return createHash("sha256").update(JSON.stringify([a.kind, a.command, a.cwd, a.stream ?? null, a.what, a.risk, a.lost ?? []])).digest("hex");
+  return createHash("sha256").update(JSON.stringify([a.kind, a.command, a.cwd, a.stream ?? null, a.what, a.risk, a.lost ?? [], ...(a.content?.length ? [a.content] : [])])).digest("hex");
 }
 
 /**
- * The question an ended worker asked for this same command, open or with its answer unused: it
- * stands for the worker that took its place (#615). By the supervisor's own records of which task and
- * folder each worker was started for, never the agents' rows, which agents can change. The last such
- * question only: one used or withdrawn since is asked again.
+ * What a worker was started to do, by the supervisor's own worker.started record: never the agents'
+ * rows, which agents can change. A checking agent's work is the commit it checks, so it has a head.
  */
-function fromEndedWorker(ledger: Ledger, ask: ApprovalAsk): Question | undefined {
-  const started = ledger.eventsSince(0, "worker.started").map((e) => e.payload as { agent?: string; task?: string; place?: string; session?: string });
-  const me = started.filter((s) => s.agent === ask.agent).at(-1);
-  if (!me?.task) return undefined;
-  const ended = endedPeers(ledger, me.task, String(me.place), ask.agent);
-  const about = askDigest(ask);
-  const last = ledger.eventsSince(0, "approval.asked").filter((e) => e.payload.about === about && (e.payload.agent === ask.agent || ended.has(String(e.payload.agent)))).at(-1);
-  const q = last && ledger.getQuestion(Number(last.payload.question));
-  return q && (q.status === "open" || (ownerAnswered(q) && !q.acted_at)) ? q : undefined;
+export interface WorkerWork {
+  agent: string;
+  task?: string;
+  type: string;
+  place: string;
+  head?: string;
 }
 
-/** The other workers started for `task` in `place` whose sessions Orchid no longer has open, by its own worker.started records. */
-function endedPeers(ledger: Ledger, task: string, place: string, agent: string): Set<string | undefined> {
-  const started = ledger.eventsSince(0, "worker.started").map((e) => e.payload as { agent?: string; task?: string; place?: string; session?: string });
-  return new Set(started.filter((s) => s.agent !== agent && s.task === task && s.place === place && !sessionOpen(ledger, String(s.session))).map((s) => s.agent));
+/** Whether two workers were started for the very same work. With neither a task nor a commit to tell, never. */
+const sameWork = (a: WorkerWork, b: WorkerWork) => a.type === b.type && a.place === b.place && a.task === b.task && a.head === b.head && !!(a.task ?? a.head);
+
+/** The workers before `me` of its type in its place whose sessions Orchid no longer has open. */
+function endedBefore(ledger: Ledger, me: WorkerWork): WorkerWork[] {
+  return ledger
+    .eventsSince(0, "worker.started")
+    .map((e) => e.payload as unknown as WorkerWork & { session: string })
+    .filter((w) => w.agent !== me.agent && w.place === me.place && w.type === me.type && !sessionOpen(ledger, String(w.session)));
+}
+
+interface Asked {
+  q: Question;
+  about?: string;
+  /** Asked for this same work: by this agent, or by one it took over from (#615, #708). */
+  same: boolean;
 }
 
 /**
- * The commands the owner allowed for an ended worker of `task` in `place` that never ran (#617): a
- * restart ends the worker that asked, and its replacement writes its own line, which the carry-over
- * (fromEndedWorker) can't match. Told to the replacement, so it can run the exact line once; any
- * other line, or the same line once the circumstances changed, asks again.
+ * Every time this same command was asked about in this folder, oldest first: by this agent, or by an
+ * ended worker of its place. The question's tag holds the whole line, secrets included, so no text
+ * kept shortened or redacted is ever compared.
  */
-export function carriedApprovals(ledger: Ledger, task: string, place: string, agent: string): { question: number; command: string; cwd: string }[] {
-  const ended = endedPeers(ledger, task, place, agent);
-  const out = new Map<number, { question: number; command: string; cwd: string }>();
-  for (const e of ledger.eventsSince(0, "approval.asked")) {
-    const p = e.payload as { question?: number; command?: string; cwd?: string; agent?: string; about?: string };
-    if (!ended.has(p.agent) || !p.about || typeof p.command !== "string" || p.command.length >= 500 || p.command.includes(REDACTED)) continue; // a line kept without its secret is asked about again (#508)
+function askedBefore(ledger: Ledger, ask: ApprovalAsk): Asked[] {
+  const me = ledger.eventsSince(0, "worker.started").map((e) => e.payload as unknown as WorkerWork).filter((w) => w.agent === ask.agent).at(-1);
+  const others = new Map((me ? endedBefore(ledger, me) : []).map((w) => [w.agent, w]));
+  return ledger.eventsSince(0, "approval.asked").flatMap((e) => {
+    const agent = String(e.payload.agent);
+    const other = others.get(agent);
+    if (agent !== ask.agent && !other) return [];
+    const q = ledger.getQuestion(Number(e.payload.question));
+    if (q?.agent_id !== approvalTag({ ...ask, agent })) return [];
+    return [{ q, about: e.payload.about as string | undefined, same: !other || sameWork(other, me!) }];
+  });
+}
+
+/** Questions asked again as another, by its number: an answer to them covers nothing any more. */
+const replacedBy = (ledger: Ledger) => new Map(ledger.eventsSince(0, "approval.asked").flatMap((e) => ((e.payload.replaces as number[] | undefined) ?? []).map((id) => [id, Number(e.payload.question)] as const)));
+
+/** Why the owner is asked about a command they were asked about before. */
+function askedAgain(last: Asked | undefined, about: string): QuestionPart[] {
+  if (!last) return [];
+  const { q } = last;
+  const changed = last.same && last.about === about ? own`` : own` It is asked again because the work, or what the command would lose, is not exactly what it was then.`;
+  if (q.status === "open") return !last.same ? [] : [own`\nThis replaces your open request (#${q.id}).${changed}`];
+  if (!ownerAnswered(q)) return [];
+  if (q.answer !== ALLOW) return [own`\nYou denied this before (#${q.id}).${changed}`];
+  return q.acted_at ? [own`\nYour earlier Allow (#${q.id}) covered one run, and it was used.`] : [own`\nYou allowed this before (#${q.id}) and it never ran.${changed}`];
+}
+
+/**
+ * What the owner decided about commands of the workers `me` takes over from (#617, #708): a restart
+ * ends the worker that asked, and its replacement writes its own line, which no answer can match.
+ * Told to the replacement, so it can run an allowed line once, exactly, and leaves a denied one. A
+ * line kept without its secret is in neither list: it is asked about again (#508).
+ */
+export function carriedDecisions(ledger: Ledger, me: WorkerWork): { question: number; command: string; cwd: string; allowed: boolean }[] {
+  const ended = new Set(endedBefore(ledger, me).filter((w) => sameWork(w, me)).map((w) => w.agent));
+  const replaced = replacedBy(ledger);
+  const out = new Map<string, { question: number; command: string; cwd: string; allowed: boolean }>();
+  for (const e of ended.size ? ledger.eventsSince(0, "approval.asked") : []) {
+    const p = e.payload as { question?: number; command?: string; cwd?: string; agent?: string };
+    if (!ended.has(String(p.agent)) || typeof p.command !== "string") continue;
     const q = ledger.getQuestion(Number(p.question));
-    if (q?.answer === ALLOW && ownerAnswered(q) && !q.acted_at) out.set(q.id, { question: q.id, command: p.command, cwd: String(p.cwd) });
+    const cwd = String(p.cwd);
+    if (q?.agent_id !== approvalTag({ command: p.command, cwd, agent: String(p.agent) })) continue;
+    // Only the last word on each line counts.
+    const line = JSON.stringify([p.command, cwd]);
+    out.delete(line);
+    if (!ownerAnswered(q) || replaced.has(q.id) || (q.answer === ALLOW && q.acted_at)) continue;
+    out.set(line, { question: q.id, command: p.command, cwd, allowed: q.answer === ALLOW });
   }
   return [...out.values()];
 }
 
+/** Why the owner is not asked about this command at all: it is longer than they could review (#707). Both ways to ask check it first. */
+export function tooLongToReview(ask: Pick<ApprovalAsk, "command">): string | undefined {
+  if (ask.command.length <= MAX_REVIEW_COMMAND) return undefined;
+  return `This command needs the owner's yes, but at ${ask.command.length} characters it is too long for the owner to review (at most ${MAX_REVIEW_COMMAND}), so nothing was asked and nothing ran. Split it into smaller commands and run each on its own; only the ones that need the owner's yes ask for it.`;
+}
+
+/** What an approval question's owner may want to know past its text (`orchid question show`): everything it would lose, and what came of it. */
+export function approvalRecord(ledger: Ledger, q: Question): { lost: string[]; state: string } {
+  const about = (kind: string) => ledger.eventsSince(0, kind).filter((e) => Number(e.payload.question ?? e.payload.id) === q.id).at(-1)?.payload;
+  const lost = about("approval.asked")?.lost;
+  const why = about("question.cancelled")?.why;
+  const by = replacedBy(ledger).get(q.id);
+  const state =
+    q.status === "open" ? "Waiting for your answer."
+    : q.status === "cancelled" ? `Withdrawn${why ? `: ${String(why)}` : ""}${by ? ` (question #${by})` : ""}.`
+    : !q.agent_id?.startsWith("approval:") ? `Answered: ${q.answer ?? ""}`
+    : q.answer !== ALLOW ? `Answered: ${q.answer ?? ""}. The command did not run.`
+    : about("approval.used") ? "Allowed, and it ran once. That yes is used."
+    : q.acted_at ? "Allowed, and that yes is used."
+    : by ? `Allowed, but it never ran: question #${by} replaced it.` : "Allowed; it has not run yet.";
+  return { lost: Array.isArray(lost) ? lost.map((l) => renderQuestionText([String(l)])) : [], state };
+}
+
 /**
  * Where this exact invocation stands: an owner answer not used yet (approved or denied, and now
- * used), an open question (pending), or a new question when there is neither.
+ * used), an open question (pending), or a new question when there is neither. An answer covers one
+ * thing only: the same line, in the same folder, for the same work, losing the same files as they
+ * were. It is found by those, so it holds for the worker that takes over (askedBefore) and for no
+ * other; anything that differs asks again and says why.
  */
 export function requestApproval(ledger: Ledger, ask: ApprovalAsk): ApprovalState {
+  const long = tooLongToReview(ask);
+  if (long) throw new Error(long);
   const tag = approvalTag(ask);
-  const mine = ledger.listQuestions().filter((q) => q.agent_id === tag);
-  const unused = mine.filter((q) => q.status === "answered" && ownerAnswered(q) && !q.acted_at).at(-1);
-  if (unused) {
-    const q = consumeAnswer(ledger, unused)!;
-    return { status: q.answer === ALLOW ? "approved" : "denied", question: q };
+  const about = askDigest(ask);
+  const before = askedBefore(ledger, ask);
+  const replaced = replacedBy(ledger);
+  const live = before.filter((b) => b.same && b.about === about && !replaced.has(b.q.id)).at(-1)?.q;
+  if (live?.status === "open") return { status: "pending", question: live };
+  if (ownerAnswered(live)) {
+    const denied = live!.answer !== ALLOW;
+    // Each worker is told of a No once, even one an earlier worker was told of; asking for it again on purpose reaches the owner.
+    const told = ledger.eventsSince(0, "approval.denied").some((e) => e.payload.question === live!.id && e.payload.agent === ask.agent);
+    if (!live!.acted_at || (denied && !told)) {
+      const question = consumeAnswer(ledger, live)!;
+      if (denied) ledger.logEvent("approval.denied", { question: question.id, agent: ask.agent }, "supervisor");
+      return { status: denied ? "denied" : "approved", question };
+    }
   }
-  const open = mine.find((q) => q.status === "open");
-  const before = open ? undefined : fromEndedWorker(ledger, ask);
-  if (before?.status === "answered") {
-    const q = consumeAnswer(ledger, before)!;
-    return { status: q.answer === ALLOW ? "approved" : "denied", question: q };
-  }
-  if (before) return { status: "pending", question: before };
-  if (open) return { status: "pending", question: open };
+  const again = askedAgain(before.at(-1), about);
+  // What this request takes the place of: an open question is withdrawn, and a yes nobody used covers nothing any more.
+  const replaces = before.filter((b) => b.same && !replaced.has(b.q.id) && (b.q.status === "open" || (ownerAnswered(b.q) && b.q.answer === ALLOW && !b.q.acted_at))).map((b) => b.q.id);
+  for (const b of before) if (b.same && b.q.status === "open") ledger.cancelQuestion(b.q.id, "the command, or what it would lose, changed, so it was asked again");
   const question = ledger.askQuestion({
     agent_id: tag,
     subject: tag,
-    text: approvalQuestionParts(ask),
+    text: [...approvalQuestionParts(ask), ...again],
     options: [ALLOW, DENY],
     recommend: ask.recommend,
     why: ask.why,
     unblocks: [ask.agent, own`'s command: `, quotedCommand(commandPreview(normalizeCommand(ask.command), 80), true)],
   });
-  ledger.logEvent("approval.asked", { question: question.id, kind: ask.kind, command: redactSecrets(ask.command).slice(0, 500), cwd: ask.cwd, agent: ask.agent, about: askDigest(ask) }, "supervisor");
+  ledger.logEvent("approval.asked", { question: question.id, kind: ask.kind, command: redactSecrets(ask.command), cwd: ask.cwd, agent: ask.agent, about, lost: (ask.lost ?? []).map(redactSecrets), ...(replaces.length ? { replaces } : {}) }, "supervisor");
   return { status: "pending", question };
 }
 
@@ -171,7 +261,10 @@ export async function awaitApproval(ledger: Ledger, ask: ApprovalAsk, options: {
   let state = requestApproval(ledger, ask);
   while (state.status === "pending" && now() < until) {
     await sleep(options.pollMs ?? 1000);
-    state = requestApproval(ledger, ask);
+    // Only an answer is worth asking about again: a question withdrawn meanwhile is not asked a second time by the run it was withdrawn from.
+    const q = ledger.getQuestion(state.question.id);
+    if (q?.status === "cancelled") state = { status: "withdrawn", question: q };
+    else if (q?.status !== "open") state = requestApproval(ledger, ask);
   }
   return state;
 }
@@ -179,6 +272,10 @@ export async function awaitApproval(ledger: Ledger, ask: ApprovalAsk, options: {
 /** What the agent is told while (or after) it waits. */
 export function waitingMessage(ask: ApprovalAsk, q: Question): string {
   return `Waiting for the owner to approve: ${commandPreview(normalizeCommand(ask.command), 200)} (question #${q.id}). Run exactly the same command again once they answer; it runs only if they chose Allow, and only that once. Meanwhile work on something else.`;
+}
+
+export function withdrawnMessage(ask: ApprovalAsk, q: Question): string {
+  return `The owner was not asked to the end about this command (question #${q.id} was withdrawn), so it did not run: ${commandPreview(normalizeCommand(ask.command), 200)}. Run it again if you still need it; that asks anew.`;
 }
 
 export function deniedMessage(ask: ApprovalAsk, q: Question): string {

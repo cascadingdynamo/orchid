@@ -48,7 +48,8 @@ export function redactSecrets(text) {
         .replace(ASSIGNED, (_m, head, value) => `${head}${/^["']/.test(value) ? `${value[0]}${REDACTED}${value[0]}` : REDACTED}`)
         .replace(FLAG, (_m, head, value) => `${head}${/^["']/.test(value) ? `${value[0]}${REDACTED}${value[0]}` : REDACTED}`);
 }
-/** Cut only after redacting. A password's trailing @ can be beyond the preview. */
+/** Cut only after redacting (a password's trailing @ can be beyond the preview), and a cut is always marked with … (#707). */
 export function commandPreview(command, limit) {
-    return redactSecrets(command).slice(0, limit);
+    const shown = redactSecrets(command);
+    return shown.length > limit ? `${shown.slice(0, limit)}…` : shown;
 }

@@ -4,7 +4,7 @@ import { checkWorktreePath } from "../git/check-worktree.js";
 import { agentPath, callerOf, ownerAnswered } from "../authority/index.js";
 import { ownerRequest } from "../direction/record.js";
 import { objectiveOf, requestContext } from "../streams/checklist.js";
-import { askedAbout } from "../streams/worker-status.js";
+import { askedAbout, questionRefs, reviewWaitsFor } from "../streams/worker-status.js";
 import { maintenanceKeeps } from "../actors/index.js";
 import { reachLines } from "../docs/hits.js";
 import { loadConfig } from "../config.js";
@@ -32,7 +32,11 @@ export function freshAgentWork(p, cmd) {
     if (toVerify.length) {
         out.push(`Also: ${toVerify.length} landed task(s) wait for a verifier (an issue closes only after): ${toVerify.slice(0, 3).map((t) => (t.issue ? `${t.id} (issue #${t.issue})` : t.id)).join(", ")}. Register it with \`${cmd} agent register --role worker --kind reviewer --verify <id>\` (Orchid makes its worktree on the default branch) and start an orchid:verifier worker there with \`${cmd} task checklist <id>\`; it records \`${cmd} task verify <id> --file -\`, the report on stdin.`);
     }
-    const pending = pendingBlindReviews(p.ledger);
+    const reviews = pendingBlindReviews(p.ledger).map((r) => ({ ...r, waits: reviewWaitsFor(p.ledger, r).map((q) => q.id) }));
+    for (const r of reviews)
+        if (r.waits.length)
+            out.push(`The blind review of ${r.stream} waits for the owner's answer to ${questionRefs(r.waits)}: its reviewer asked and ended. Start no other reviewer for it until they answer.`);
+    const pending = reviews.filter((r) => !r.waits.length);
     const spawn = `Register it with \`${cmd} agent register --role worker --kind reviewer --review <stream>\` (Orchid makes its worktree at the commit under review) and start a fresh orchid:blind-reviewer worker there with only the output of \`${cmd} review brief <stream>\`, nothing else.`;
     const pre = pending.filter((r) => r.when === "before-merge");
     if (pre.length)

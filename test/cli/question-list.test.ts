@@ -274,7 +274,7 @@ describe("a mistyped question command (#495 review)", () => {
   it("names the mistake and the commands, not \"too many arguments for 'list'\"", async () => {
     const r = await orchid(tempRepo(), ["question", "anwser", "1", "foo"]);
     expect(r.code).toBe(1);
-    expect(r.err).toBe('orchid: orchid question has no command "anwser". Its commands: list, ask, answer (orchid question answer <id> <answer>).');
+    expect(r.err).toBe('orchid: orchid question has no command "anwser". Its commands: list, show, ask, answer (orchid question answer <id> <answer>).');
   });
 });
 

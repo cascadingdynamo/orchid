@@ -1,6 +1,7 @@
 import type { Question } from "../ledger/ledger.js";
 import { actionLabel } from "../ledger/owner-actions.js";
 import { widgetFor } from "../ledger/questions.js";
+import { LINE_BREAK } from "../text/lines.js";
 import type { Button } from "./chat.js";
 
 /**
@@ -16,6 +17,9 @@ export function answerBadge(q: Pick<Question, "status" | "answer">): string {
   if (/^(rejected|declined)\b/i.test(a)) return `❌ ${a}`;
   return `✅ ${a}`;
 }
+
+/** A long question's first line, for a card that says where the rest is. */
+export const cardLead = (text: string): string => text.split(LINE_BREAK)[0]!.slice(0, 500);
 
 export interface QuestionContext {
   /** " for <project>" with several projects. */
