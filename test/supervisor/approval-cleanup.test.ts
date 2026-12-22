@@ -301,6 +301,22 @@ describe("a reviewer's cleanup never holds its review (#709)", () => {
         await waitFor(() => t.status(q.id) === status, `the request to be ${status}`);
       });
 
+    it("the whole stream: a task built and still being checked keeps the request until it is reviewed too", async () => {
+      const t = await finished(RESTRICTED);
+      t.ledger.updateTask("T2", { status: "verifying" });
+      await t.reviewer("r1");
+      await t.as("r1", "task", "review", "T1", "--verdict", "clean");
+      await t.run("r1", CHECK);
+      const q = t.open()[0]!;
+      await t.ends("r1");
+      await new Promise((r) => setTimeout(r, 50));
+      expect(t.status(q.id)).toBe("open");
+      await t.reviewer("r2");
+      await t.as("r2", "task", "review", "T2", "--verdict", "clean");
+      await t.ends("r2");
+      await waitFor(() => t.status(q.id) === "cancelled", "the request to be withdrawn");
+    });
+
     it("the whole stream: one task still to review keeps the request; one passed before it began need not be passed again", async () => {
       const t = await finished(RESTRICTED);
       await t.reviewer("r1");

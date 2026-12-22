@@ -96,7 +96,7 @@ function taskReviewOver(ledger: Ledger, w: WorkerWork, since: number, tasks: Tas
   // Work goes on where it was already going on, and one not finished yet that is made ready changes nothing until it runs.
   const again = moves.find((m) => m.at > since && tasks.some((t) => t.id === m.id) && ((m.status === "running" && was(m.id, since) !== "running") || (m.status === "ready" && (w.task ? m.id === w.task : was(m.id, m.at) === "done"))));
   if (again) return `${again.id} was taken up again after the review began`;
-  const asked = tasks.filter((t) => (w.task ? t.id === w.task : t.status === "done"));
+  const asked = tasks.filter((t) => (w.task ? t.id === w.task : t.status === "done" || t.status === "verifying"));
   const reviews = ledger.eventsSince(0, "task.reviewed");
   // One of the whole stream that spoke need not repeat a verdict that was there when it began.
   const spoke = !w.task && reviews.some((e) => e.id > since && e.actor === w.agent);
