@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { DISCORD_OWNER_LABEL, watching } from "../../src/authority/applied.js";
 import { ControlBot } from "../../src/discord/control.js";
@@ -162,6 +164,37 @@ describe("ControlBot", () => {
     const [reply] = await client.command("resume", OWNER);
     expect(reply).toContain("Trying now");
     expect(resumed).toBe(1);
+  });
+
+  it("a config that stops loading is named in /status, and announces no merge that may not be the owner's (#432)", async () => {
+    const t = await setup();
+    const config = (value: object) => writeFileSync(path.join(t.repo, "orchid.config.json"), JSON.stringify(value));
+    let minutes = 0;
+    const real = Date.now;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => real() + minutes * 61_000);
+    try {
+      const status = async (value: object) => {
+        config(value);
+        // The bot reads it again once a minute, and says it anew once something happened.
+        minutes++;
+        t.ledger.setSetting("test.minute", String(minutes));
+        return (await t.client.command("status", OWNER))[0]!;
+      };
+      t.ledger.addStream({ id: "web", display_name: "Web", lane: "feature" });
+      t.ledger.addTask({ id: "T1", title: "Page", status: "done", stream_id: "web" });
+      // Its PRs land the work, so nothing waits on the owner, whether the config loads or not.
+      const github = { github: { repo: "o/r" }, maxStreams: 8 };
+      const [good, broken, fixed] = [await status(github), await status({ ...github, contextThreshold: 5 }), await status({})];
+      expect(good.split("\n")[0]).not.toContain("waiting");
+      expect(broken.split("\n")[0]).toBe(good.split("\n")[0]);
+      expect(broken).toContain("orchid.config.json: contextThreshold must be between 0 and 1, got 5.");
+      expect(good).not.toContain("orchid.config.json");
+      // The owner lands this one's streams, so a config that loads says the merge waits.
+      expect(fixed.split("\n")[0]).not.toBe(good.split("\n")[0]);
+      expect(fixed).not.toContain("orchid.config.json");
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("shows API spend in /status for API billing only, and a budget stop in its own words (#142)", async () => {

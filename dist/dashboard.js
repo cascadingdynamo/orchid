@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { ownerIdle, ownerResume } from "./actors/index.js";
 import { withOwnerInteraction } from "./authority/applied.js";
-import { loadConfig } from "./config.js";
+import { configOrDefaults } from "./config.js";
 import { buildBoard } from "./streams/board.js";
 import { ORCHID_FAVICON_SVG } from "./dashboard-icon.js";
 import { renderPage, renderRegions } from "./dashboard-page.js";
@@ -84,12 +84,11 @@ export function startDashboard(projects, port, host = "127.0.0.1", jobs, options
     // Built at most once per cacheMs and shared by every viewer; nothing is built while no one asks.
     const view = cachedEvery(cacheMs, () => buildView(projects, jobs, undefined, login()));
     const status = cachedEvery(cacheMs, () => {
-        const snapshots = projects.map((p) => ({
-            name: p.entry.name,
-            supervisor: p.supervisor?.status() ?? null,
-            snapshot: p.project.snapshot().snapshot,
-            board: buildBoard(p.project.ledger, loadConfig(p.project.paths.root)),
-        }));
+        const snapshots = projects.map((p) => {
+            let configProblem;
+            const config = configOrDefaults(p.project.paths.root, (text) => (configProblem = text));
+            return { name: p.entry.name, configProblem, supervisor: p.supervisor?.status() ?? null, snapshot: p.project.snapshot().snapshot, board: buildBoard(p.project.ledger, config) };
+        });
         return JSON.stringify(jobs ? { projects: snapshots, queue: jobs.list() } : snapshots, null, 2);
     });
     /** Forget the unused code and delete the link file. */
@@ -284,7 +283,7 @@ export function startDashboard(projects, port, host = "127.0.0.1", jobs, options
             if (action === "idle")
                 ownerIdle(ledger, sup, DASHBOARD_OWNER_LABEL);
             else
-                await ownerResume(ledger, sup, DASHBOARD_OWNER_LABEL, loadConfig(r.project.paths.root));
+                await ownerResume(ledger, sup, DASHBOARD_OWNER_LABEL, configOrDefaults(r.project.paths.root));
         });
         send(res, 200, "application/json", JSON.stringify(renderRegions(view.fresh())));
     }

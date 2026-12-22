@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli/app.js";
@@ -193,5 +194,23 @@ describe("orchid resume speaks for Idle too (#538)", () => {
     expect(r.out).toMatch(/^Pause lifted: the orchestrator starts when `orchid supervise` runs\. Idle since \S+, turned on by you: no new development starts\. `orchid idle off` turns it off\.$/);
     expect(pausedIn(repo)).toBe(false);
     expect(await idleIn(repo)).toMatch(/^Idle since /);
+  });
+
+  it("a config that does not load never blocks a resume or the Idle commands, and is named beside the answer (#432)", async () => {
+    const repo = tempRepo();
+    for (const verb of ["pause", "idle"]) expect((await orchid(repo, [verb])).code).toBe(0);
+    writeFileSync(path.join(repo, "orchid.config.json"), "{ broken");
+    const said = /^orchid\.config\.json is not valid JSON: .+ This command can't read your working hours from it, and a running Orchid may not follow them until it loads\.$/;
+    const status = await orchid(repo, ["idle", "status"]);
+    expect(status).toMatchObject({ code: 0, out: expect.stringMatching(/^Idle since .+ turned on by /) });
+    expect(status.err).toMatch(said);
+    const resumed = await orchid(repo, ["resume"]);
+    expect(resumed).toMatchObject({ code: 0, out: expect.stringMatching(/^Pause lifted: .+ Idle since /) });
+    expect(resumed.err).toMatch(said);
+    expect(pausedIn(repo)).toBe(false);
+    expect(await orchid(repo, ["idle", "off"])).toMatchObject({ code: 0, out: "Idle is off; development continues.", err: expect.stringMatching(said) });
+    // Mended: nothing more to say.
+    writeFileSync(path.join(repo, "orchid.config.json"), "{}");
+    expect(await orchid(repo, ["idle", "status"])).toEqual({ code: 0, out: "Not idle.", err: "" });
   });
 });
