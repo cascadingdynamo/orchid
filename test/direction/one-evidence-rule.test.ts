@@ -39,8 +39,8 @@ describe("one rule decides what proves a failure (#317 class 5, #314)", () => {
   it("has admission and bug proof call the rule, and read no run as proof themselves", () => {
     const serves = text("direction/serves.ts");
     for (const fn of ["judgeServes", "admissionFor"]) expect(body(serves, fn), fn).toMatch(/\bfailureEvidence\(/);
-    // Reading a run's exit code, its hits or its flakiness here would be a second rule.
-    expect(serves).not.toMatch(/\bgetRun\(|\bbugHits\(|\bisFlaky\(|\bexit_code\b|\.clean\b/);
+    // Reading a run's exit code, its hits or its mixed results here would be a second rule.
+    expect(serves).not.toMatch(/\bgetRun\(|\bbugHits\(|\bmixedResults\(|\bexit_code\b|\.clean\b/);
   });
 
   it("lets only Orchid's own forge read mark a run as forge CI: the mark is written by ci sync alone and read by the rule alone", () => {

@@ -1,4 +1,5 @@
-import { bugHits, isFlaky } from "../bugs/bugs.js";
+import { bugHits } from "../bugs/bugs.js";
+import { mixedResults } from "../bugs/mixed.js";
 import { isAncestor as gateIsAncestor } from "../git/gate-read.js";
 import type { Ledger, Run } from "../ledger/ledger.js";
 import { baseHead, remoteOf, type baseOf } from "../streams/landed.js";
@@ -20,7 +21,7 @@ import { baseHead, remoteOf, type baseOf } from "../streams/landed.js";
  *
  * And always:
  *
- * - the run failed, on a known commit, and is not flaky (the same checks on that commit also passed);
+ * - the run failed, on a known commit, and the same checks on that commit did not also pass;
  * - the run's stream is the stream the proof is for (the parent task's, for a follow-up);
  * - the commit is in that stream's branch and not on the default branch, so it is the stream's own
  *   work, not an old or unrelated red commit.
@@ -149,7 +150,7 @@ export function whyNotEvidence(ledger: Ledger, ctx: EvidenceContext, r: Run, str
   if (r.stream_id !== stream || mark.stream !== stream) return recordedUnder(r, stream);
   if (!onStreamBranch(ctx, ledger, stream, r.commit_sha)) return `run ${r.id}'s commit ${r.commit_sha.slice(0, 10)} is not in stream ${stream}'s branch`;
   if (onBase(ctx, r.commit_sha)) return `run ${r.id}'s commit ${r.commit_sha.slice(0, 10)} is on the default branch already, so it is not stream ${stream}'s own work`;
-  if (isFlaky(ledger, r)) return `run ${r.id} is flaky: the same checks on that commit also passed`;
+  if (mixedResults(ledger, r)) return `run ${r.id} does not prove a failure alone: the same checks on that commit also passed`;
   return undefined;
 }
 

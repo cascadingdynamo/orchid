@@ -1,9 +1,9 @@
 import { dependencyTag, packageKey, pyName } from "../ledger/dependency-question.js";
 import path from "node:path";
 import { baseRefs } from "../git/refs.js";
-import { blobAt, changes, mergeBase } from "../git/gate-read.js";
+import { blobAt, changes, mergeBase, topLevel, trackedFiles } from "../git/gate-read.js";
 import { unreadableFinding } from "../maintenance/diff.js";
-import { LINE_BREAK } from "../text/lines.js";
+import { LINE_BREAK, readText } from "../text/lines.js";
 
 /**
  * Dependencies a branch adds (#641): adding a library is the owner's call, asked once per package
@@ -138,6 +138,28 @@ export function manifestNames(file: string, text: string): string[] | undefined 
 
 const isManifest = (file: string) => /^(package\.json|requirements.*\.txt|pyproject\.toml|Cargo\.toml|go\.mod)$/.test(path.posix.basename(file));
 
+/** What goes before a manifest's names in a package key (packageKey): nothing for npm. */
+function registryOf(file: string): string {
+  const manifest = path.posix.basename(file);
+  return manifest === "package.json" ? "" : manifest === "go.mod" ? "go:" : manifest === "Cargo.toml" ? "cargo:" : "pypi:";
+}
+
+/** Every package the manifests tracked in the checkout at `cwd` declare, as package keys. A manifest that can't be read declares none. */
+export function declaredPackages(cwd: string): Set<string> {
+  const top = topLevel(cwd);
+  const files = top.ok ? trackedFiles(top.out) : top;
+  if (!top.ok || !files.ok) return new Set();
+  return new Set(
+    files.out.filter(isManifest).flatMap((file) => {
+      try {
+        return (manifestNames(file, readText(path.join(top.out, file))) ?? []).map((name) => registryOf(file) + name);
+      } catch {
+        return [];
+      }
+    }),
+  );
+}
+
 /**
  * The packages a plan says it adds, from its "## Dependencies" section: the first word of each
  * list item ("- markdown-it-py >=3, MIT: parses CommonMark"); "None" or an empty section names none.
@@ -201,11 +223,9 @@ export function manifestFindings(cwd: string, base: string, commit: string, file
     }
     const before = new Set(was.out.kind === "file" ? manifestNames(file, was.out.text) ?? [] : []);
     const lines = head.out.text.split(LINE_BREAK);
-    const manifest = path.posix.basename(file);
-    const registry = manifest === "package.json" ? "" : manifest === "go.mod" ? "go:" : manifest === "Cargo.toml" ? "cargo:" : "pypi:";
     for (const name of new Set(now)) {
       if (before.has(name)) continue;
-      const pkg = registry + name;
+      const pkg = registryOf(file) + name;
       const said = answer(pkg);
       if (said.kind === "approved") continue;
       const line = lines.findIndex((l) => l.toLowerCase().includes(name.toLowerCase())) + 1;

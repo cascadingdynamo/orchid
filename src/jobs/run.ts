@@ -3,10 +3,11 @@ import { redactSecrets } from "../ledger/redact.js";
 import { wrapCommand, type SandboxConfig } from "../sandbox/sandbox.js";
 import { createWriteStream, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { isFlaky, recordBug } from "../bugs/bugs.js";
+import { recordBug } from "../bugs/bugs.js";
+import { describeMixed, mixedCause, mixedResults, noteMissingDependency } from "../bugs/mixed.js";
 import type { OrchidConfig } from "../config.js";
 import { readGitState, type GitState, type GitStateReader } from "../git/git-state.js";
-import type { Ledger } from "../ledger/ledger.js";
+import type { Ledger, Run } from "../ledger/ledger.js";
 import { checkRepeatedFailure } from "../streams/heal.js";
 import { noteRunBase } from "../streams/landed.js";
 import type { JobQueue, JobRank } from "./queue.js";
@@ -34,7 +35,7 @@ export interface RunJobOptions {
   pollMs?: number;
   /** How often free memory is read while the command runs, for the kind's peak. Default 1000. */
   sampleMs?: number;
-  /** Part of `orchid run --repeat`, which sums up flakiness itself. */
+  /** Part of `orchid run --repeat`, which sums up mixed results itself. */
   repeating?: boolean;
   /** Progress lines for the person or agent running it. */
   log?: (line: string) => void;
@@ -199,27 +200,32 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
     }
     const finished = options.ledger.finishRun(run.id, exitCode, durationMs);
     if (jobId !== undefined) options.queue.release(jobId, { durationMs, peakMb });
-    const flaky = finished.clean === 1 && isFlaky(options.ledger, finished);
-    if (flaky) {
-      // Passed and failed on the same commit: earlier failures there were the test, not the code.
-      options.ledger.db
-        .prepare("UPDATE bug_hits SET flaky = 1 WHERE run_id IN (SELECT id FROM runs WHERE kind = ? AND command = ? AND commit_sha = ? AND exit_code != 0)")
-        .run(finished.kind, finished.command, finished.commit_sha);
-      options.ledger.logEvent("run.flaky", { run: finished.id, task: options.task_id ?? null, kind: finished.kind, commit: finished.commit_sha }, "orchid-run");
-      // Said once per command and commit, and not inside --repeat, which prints its own tally (round 4).
-      const said = `run.flakysaid:${finished.kind}:${finished.commit_sha}:${createHash("sha256").update(finished.command).digest("hex")}`;
-      if (!options.repeating && !options.ledger.getSetting(said)) {
-        log(`orchid run: ${options.kind} both passed and failed on this commit: it is flaky. Flaky failures do not count against the task's retries. Confirm with --repeat 5.`);
-      }
-      options.ledger.setSetting(said, "1");
-    }
+    let logText = "";
     if (exitCode !== 0) {
-      let logText = "";
       try {
         logText = readFileSync(logPath, "utf8");
       } catch {
         // No log; nothing to fingerprint.
       }
+      noteMissingDependency(options.ledger, finished, logText);
+    }
+    const mixed = finished.clean === 1 ? mixedResults(options.ledger, finished) : undefined;
+    if (mixed) {
+      // Passed and failed on the same commit: its failures are not shown to be the code's (mixed.ts), so they are not counted.
+      options.ledger.db
+        .prepare("UPDATE bug_hits SET flaky = 1 WHERE run_id IN (SELECT id FROM runs WHERE kind = ? AND command = ? AND commit_sha = ? AND exit_code != 0)")
+        .run(finished.kind, finished.command, finished.commit_sha);
+      // Said once per command, commit and cause, and not inside --repeat, which prints its own tally (round 4).
+      const cause = mixedCause(mixed);
+      const said = `run.mixedsaid:${finished.kind}:${finished.commit_sha}:${createHash("sha256").update(finished.command).digest("hex")}`;
+      if (options.ledger.getSetting(said) !== cause) {
+        const ids = (runs: Run[]) => runs.map((r) => r.id);
+        options.ledger.logEvent("run.mixed", { run: finished.id, task: options.task_id ?? null, kind: finished.kind, commit: finished.commit_sha, cause, failed: ids(mixed.failed), passed: ids(mixed.passed) }, "orchid-run");
+        if (!options.repeating) log(`orchid run: ${describeMixed(mixed)} These failures do not count against the task's retries.`);
+        options.ledger.setSetting(said, cause);
+      }
+    }
+    if (exitCode !== 0) {
       const bug = recordBug(options.ledger, options.config, {
         text: logText,
         kind: options.kind,
@@ -228,7 +234,7 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
         stream_id: options.stream_id,
         run_id: finished.id,
         commit_sha: finished.commit_sha ?? undefined,
-        flaky,
+        flaky: !!mixed,
       });
       if (bug.action === "escalated") log(`orchid run: this failure (bug #${bug.bug.id}) has now shown up in ${bug.cases.join(", ")}. ${bug.taskId} in the inbox is for finding its root cause once.`);
       else if (bug.action === "reopened") log(`orchid run: bug #${bug.bug.id} was fixed at ${bug.fixedCommit?.slice(0, 10) ?? "an earlier commit"} and is back. It is reopened as ${bug.taskId}.`);
@@ -237,7 +243,7 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
     if (exitCode !== 0 && options.task_id) {
       // A failed run sends a task in verifying back to running.
       if (options.ledger.getTask(options.task_id)?.status === "verifying") options.ledger.updateTask(options.task_id, { status: "running" });
-      const repeated = flaky ? { escalated: false } : checkRepeatedFailure(options.ledger, options.config, finished);
+      const repeated = mixed ? { escalated: false } : checkRepeatedFailure(options.ledger, options.config, finished);
       if (repeated.escalated) {
         log(`orchid run: ${options.task_id} failed the same way ${options.config.repeatFailureLimit} times in a row. It is paused and the owner is asked (question #${repeated.questionId}). Stop working on it.`);
       }
