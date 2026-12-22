@@ -5,7 +5,7 @@ import { baseOf, landsLocally, mainFirst, streamTasks } from "./merge.js";
 import { awaitingMerge } from "./next.js";
 import { preMergeHold } from "./pre-merge.js";
 import { spikeNeverLands } from "./spike.js";
-import { reviewHold } from "./task-review.js";
+import { builtKey, reviewHold, taskBuiltKey } from "./task-review.js";
 import { recordLanding } from "./work-state.js";
 import { noteProtectedWrite } from "../authority/protected-write.js";
 import { runGit, spawnGit } from "../git/daemon-git.js";
@@ -31,9 +31,6 @@ export interface LocalHold {
 }
 
 export type LocalLanding = { merged: true; base: string; commit: string; lines: string[] } | { merged: false; hold: LocalHold };
-
-export const builtKey = (stream: string) => `stream.built:${stream}`;
-export const taskBuiltKey = (task: string) => `task.built:${task}`;
 
 /** Keep the commit a task of the stream was called done at: what its checks judged, and what may land. */
 export function noteBuilt(ledger: Ledger, stream: string, commit: string, task?: string): void {
@@ -102,7 +99,7 @@ export function landApproved(env: LocalEnv): { stream: string; landing: LocalLan
     if (!awaitingMerge(ledger, s)) continue;
     // A review started since the yes: the merge would take its worktree away (#710).
     const review = reviewHold(ledger, stream);
-    const landing = review ? held("orchid", `Its task review is not over: ${review.text}. Orchid merges it once a review passes that work.`) : landLocally(env, stream, sha);
+    const landing = review ? held("orchid", `Its task review is not over: ${review.why}. Orchid merges it once a review passes that work.`) : landLocally(env, stream, sha);
     if (landing.merged) {
       ledger.setSetting(key, undefined);
       ledger.setSetting(heldKey(stream), undefined);

@@ -14,7 +14,7 @@ import { AGENT_STATUS_HOLDS_SESSION, AGENT_STATUSES } from "../../src/ledger/sch
 import { LOST_REASON } from "../../src/supervisor/supervisor.js";
 import { WORKER_STARTING } from "../../src/supervisor/workers.js";
 import { HANDLERS } from "../../src/hooks/handlers.js";
-import { reviewHold } from "../../src/streams/task-review.js";
+import { noteUnread, reviewHold } from "../../src/streams/task-review.js";
 
 const isWorker = (s: FakeSession) => s.options.env.ORCHID_ROLE === "worker";
 const settle = (ms = 30) => new Promise((r) => setTimeout(r, ms));
@@ -91,16 +91,25 @@ describe("workers in sessions of their own, under the supervisor (#106)", () => 
   });
 
   it("keeps a finished stream's merge back until a turn that worked has read the worker's result (#710)", async () => {
-    const t = await setup();
+    let end!: () => void;
+    const t = await setup(() => new Promise<void>((r) => (end = r)));
     t.ledger.addStream({ id: "web", display_name: "web", lane: "feature" });
     t.ledger.addTask({ id: "T1", title: "Page", status: "done", stream_id: "web" });
-    t.ledger.updateAgent("w1", { task_id: "T1" });
-    // The turn that carries the result fails: the orchestrator has read nothing.
-    t.runner.script = (_m, s) => (isWorker(s) ? undefined : s.endTurn(false, "overloaded"));
-    await t.supervisor.startWorker({ agent: "w1", type: "orchid:implementer", prompt: "Do it." });
+    t.ledger.registerAgent({ id: "w2", role: "worker", task_id: "T1", stream_id: "web", worktree_path: t.place });
+    const held = { task: "T1", busy: true, why: "the orchestrator has not read the result of T1 yet, and may start a review of it" };
+    await t.supervisor.startWorker({ agent: "w2", type: "orchid:implementer", prompt: "Do it." });
+    // As `orchid task done` and `orchid agent update --status done` leave it, the session's last message still to come.
+    noteUnread(t.ledger, "web", "T1");
+    t.ledger.updateAgent("w2", { status: "done" });
+    t.supervisor.sendFromHuman("How is it going?", true);
     await settle();
-    expect(t.orchestrator.received.at(-1)).toContain("worker w1");
-    expect(reviewHold(t.ledger, "web")).toMatchObject({ task: "T1", text: expect.stringContaining("has not finished reading the result of T1") });
+    expect(reviewHold(t.ledger, "web")).toEqual(held);
+    // The turn that carries the result fails: the orchestrator has read nothing.
+    t.runner.script = (_m, s) => s.endTurn(false, "overloaded");
+    end();
+    await settle();
+    expect(t.orchestrator.received.at(-1)).toContain("worker w2");
+    expect(reviewHold(t.ledger, "web")).toEqual(held);
     // It is sent again, and read.
     t.runner.script = () => {};
     t.supervisor.sendFromHuman("Go on.", true);
@@ -232,17 +241,15 @@ describe("a starting daemon settles the worker rows an earlier daemon left claim
     });
   }
 
-  it("keeps the merge of a stream back whose worker finished its task as the earlier daemon stopped, until the new orchestrator's first turn ends (#710)", async () => {
+  it("keeps the merge of a stream back whose task was finished as the earlier daemon stopped, until the new orchestrator's first turn ends (#710)", async () => {
     const w = world();
     w.ledger.addStream({ id: "s1", display_name: "s1", lane: "feature" });
     w.ledger.addTask({ id: "t2", title: "Page", status: "done", stream_id: "s1" });
-    w.ledger.registerAgent({ id: "old", role: "worker", task_id: "t2", worktree_path: w.place, session_id: "s-old", status: "running" });
-    w.ledger.logEvent(WORKER_STARTING, { agent: "old", session: "s-old" }, "supervisor");
+    noteUnread(w.ledger, "s1", "t2");
     let read!: () => void;
     w.runner.script = () => new Promise<void>((r) => (read = r));
     await w.start();
-    expect(w.ledger.getAgent("old")!.status).toBe("abandoned");
-    expect(reviewHold(w.ledger, "s1")?.text).toContain("has not finished reading the result of t2");
+    expect(reviewHold(w.ledger, "s1")?.why).toContain("has not read the result of t2");
     read();
     await settle();
     expect(reviewHold(w.ledger, "s1")).toBeUndefined();

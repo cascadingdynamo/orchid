@@ -366,14 +366,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (!awaitingMerge(ledger, s)) continue;
       // A task review not over yet (#710): what it waits for is said once, and the offer comes after.
       const review = reviewHold(ledger, s.id);
-      const key = `${r.entry.name} ${s.id} ${review?.text ?? ledger.getSetting(`stream.built:${s.id}`) ?? ""}`;
+      const key = `${r.entry.name} ${s.id} ${review?.why ?? ledger.getSetting(`stream.built:${s.id}`) ?? ""}`;
       if (mergeTold.has(key)) continue;
       const cfg = configOf(r);
       if (!cfg) return;
       mergeTold.add(key);
       if (!waitsForOwner({ ledger, root: paths.root, config: cfg }, s.id)) continue;
       if (review) {
-        log(`[${r.entry.name}] Stream ${terminalSafe(s.id)} is built, and ${review.text}. Orchid tells you when it is ready to merge.`);
+        log(`[${r.entry.name}] Stream ${terminalSafe(s.id)} is built, and ${review.why}. Orchid tells you when it is ready to merge.`);
         continue;
       }
       const sha = builtCommit(ledger, paths.root, s.id);

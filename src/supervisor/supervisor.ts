@@ -33,7 +33,7 @@ import { SandboxStillWider, SessionLife, sessionStartOptions, type SessionHooks,
 import { giveTaskBack, refuseWorker, supervisedSpawnProblem, WORKER_STARTING, WorkerPool, type WorkerEnd, type WorkerSessionInfo, type WorkerStart } from "./workers.js";
 import { SOCKET_VAR, type AgentServer, type BoundIdentity, type SocketPath } from "../daemon/rpc.js";
 import { endedByEnvironment, healAfterFailure, noteStream } from "../streams/heal.js";
-import { clearUnread, noteUnread } from "../streams/task-review.js";
+import { clearUnread } from "../streams/task-review.js";
 import { decidePermission, sandboxIsControl, summarizeInput } from "./permissions.js";
 import { forgetSession, ORCHID_SUPERVISOR_ASKER, OWNER, recordSession, tagWorkerCommand, untagWorkerCommand, type Actor, type BoundCaller } from "../authority/index.js";
 import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
@@ -547,7 +547,6 @@ export class Supervisor {
    * through healStreams, except one for a cause in the machine, which gets no fresh agent and is told here (#498).
    */
   private workerEnded(end: WorkerEnd): void {
-    noteUnread(this.ledger, end.agent);
     if (!end.ok && end.cause) {
       const hold = envHolds(this.ledger).find((h) => h.cause === end.cause);
       const held = hold?.tasks.length ? ` Orchid holds ${hold.tasks.join(", ")} until it is fixed and refuses every worker start meanwhile; the owner is asked once. Work on what needs no worker.` : "";
@@ -832,7 +831,6 @@ export class Supervisor {
         if (!lost(a)) continue;
         giveTaskBack(ledger, a);
         ledger.updateAgent(a.id, { status: "abandoned", last_summary: `Interrupted by Orchid restarting: ${LOST_REASON}.` }, "supervisor");
-        noteUnread(ledger, a);
         const row = a.session_id ? ledger.getSession(a.session_id) : undefined;
         if (row && !row.ended_at) ledger.endSession(row.id, "crash");
         ledger.logEvent("worker.ended", { agent: a.id, session: a.session_id, ok: false, error: LOST_REASON, was: a.status }, "supervisor");

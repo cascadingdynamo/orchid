@@ -29,7 +29,7 @@ import { SandboxStillWider, SessionLife, sessionStartOptions } from "./session-s
 import { giveTaskBack, refuseWorker, supervisedSpawnProblem, WORKER_STARTING, WorkerPool } from "./workers.js";
 import { SOCKET_VAR } from "../daemon/rpc.js";
 import { endedByEnvironment, healAfterFailure, noteStream } from "../streams/heal.js";
-import { clearUnread, noteUnread } from "../streams/task-review.js";
+import { clearUnread } from "../streams/task-review.js";
 import { decidePermission, sandboxIsControl, summarizeInput } from "./permissions.js";
 import { forgetSession, ORCHID_SUPERVISOR_ASKER, OWNER, recordSession, tagWorkerCommand, untagWorkerCommand } from "../authority/index.js";
 import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
@@ -389,7 +389,6 @@ export class Supervisor {
      * through healStreams, except one for a cause in the machine, which gets no fresh agent and is told here (#498).
      */
     workerEnded(end) {
-        noteUnread(this.ledger, end.agent);
         if (!end.ok && end.cause) {
             const hold = envHolds(this.ledger).find((h) => h.cause === end.cause);
             const held = hold?.tasks.length ? ` Orchid holds ${hold.tasks.join(", ")} until it is fixed and refuses every worker start meanwhile; the owner is asked once. Work on what needs no worker.` : "";
@@ -685,7 +684,6 @@ export class Supervisor {
                     continue;
                 giveTaskBack(ledger, a);
                 ledger.updateAgent(a.id, { status: "abandoned", last_summary: `Interrupted by Orchid restarting: ${LOST_REASON}.` }, "supervisor");
-                noteUnread(ledger, a);
                 const row = a.session_id ? ledger.getSession(a.session_id) : undefined;
                 if (row && !row.ended_at)
                     ledger.endSession(row.id, "crash");

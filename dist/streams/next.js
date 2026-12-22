@@ -422,7 +422,7 @@ export function nextWork(ledger, config, orchidDir, root, options = {}) {
             continue;
         const review = local ? reviewHold(ledger, s.id) : undefined;
         if (review) {
-            parts.push(`stream ${s.id} is built, and ${review.text}`);
+            parts.push(`stream ${s.id} is built, and ${review.why}`);
             continue;
         }
         parts.push(`stream ${s.id} is finished and waits to be merged${local ? ": the owner says yes with ✅ in Discord or `orchid stream merge " + s.id + "` in their terminal, and Orchid merges it" : ""}`);

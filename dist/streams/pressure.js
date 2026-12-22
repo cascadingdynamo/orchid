@@ -280,7 +280,7 @@ export function waitLabel(ledger, stream) {
         return "waiting on CI capacity";
     if (kinds.includes("ci-running"))
         return "CI running";
-    return reviewHold(ledger, stream.id)?.text ?? "waiting to merge";
+    return reviewHold(ledger, stream.id)?.why ?? "waiting to merge";
 }
 /** Orchid's open PRs with a fresh record: the head the land pass saw and the files it changes (conflicts.ts). */
 export function recordedHeads(ledger) {

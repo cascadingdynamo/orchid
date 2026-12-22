@@ -20,9 +20,10 @@ owner was asked to merge while the review ran, and the merge would have removed 
 - **A review counts once it was started or recorded.** Orchid keeps no fact that says a task needs
   one: the orchestrator decides by risk, and a strict task's done gate requires one. Reading a need
   out of the risk tier or `standards` would stop documentation and other work nobody reviews.
-- **The orchestrator reads the result first.** Between a worker's end and the turn that starts its
-  reviewer nothing in the ledger shows a review is coming. The supervisor marks the stream
-  (`task.unread:<stream>`) and clears it at the end of a turn that worked with nothing left to deliver.
+- **The orchestrator reads the result first.** Between `task done` and the turn that starts a reviewer
+  nothing in the ledger shows a review is coming. An agent's `task done` marks the stream
+  (`task.unread:<stream>`) while Orchid runs, and the supervisor clears it at the end of a turn that worked,
+  with nothing left to deliver and that worker's session closed.
 - **A verdict speaks for one commit.** The done gate now records each task's commit
   (`task.built:<task>`), so later tasks of a stream, or main merged in, leave a clean review standing.
 - **The owner's yes waits, their command does not.** A ✅ already given lands once a review passes the

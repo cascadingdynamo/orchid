@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { idleState } from "../../src/actors/index.js";
 import { runCli } from "../../src/cli/app.js";
 import { loadConfig } from "../../src/config.js";
@@ -10,7 +10,7 @@ import { streamState } from "../../src/discord/forum-tags.js";
 import { waitingOnOwner } from "../../src/owner/waiting.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 import { blindReview } from "../../src/streams/blind-review.js";
-import { approveLanding, builtCommit, landApproved, LAND_APPROVED_PREFIX, landLocally, noteBuilt } from "../../src/streams/local-land.js";
+import { approveLanding, builtCommit, landApproved, LAND_APPROVED_PREFIX, landLocally } from "../../src/streams/local-land.js";
 import { bringBackStreams } from "../../src/streams/bring-back.js";
 import { landsLocally } from "../../src/streams/merge.js";
 import { waitLabel } from "../../src/streams/pressure.js";
@@ -18,6 +18,7 @@ import { awaitingVerification } from "../../src/streams/verify.js";
 import { recordedLanding } from "../../src/streams/work-state.js";
 import { readText } from "../../src/text/lines.js";
 import { git, tempRepo, testEnv, testLedger } from "../helpers.js";
+import { budget } from "../time-budget.js";
 
 /**
  * Landing on local main with no remote (#609): the owner's yes to one commit, Orchid's merge of it,
@@ -442,39 +443,51 @@ describe("a merge is offered only once the review of its tasks is over (#710)", 
     t.ledger.updateTask("T1", { status: "running" });
     const register = (id: string, kind: "implementer" | "reviewer") => t.ledger.registerAgent({ id, role: "worker", kind, task_id: "T1", stream_id: "web", worktree_path: t.place, branch: "feat/web" });
     register("w-impl", "implementer");
+    const said: string[] = [];
     const gate = () => {
       let open!: () => void;
       return { wait: new Promise<void>((r) => (open = r)), open: () => open() };
     };
-    const [reads, reviews] = [gate(), gate()];
+    const [reports, reads, reviews] = [gate(), gate(), gate()];
+    // The commands a worker's brief ends with, on the socket Orchid bound to its session.
+    writeFileSync(path.join(t.repo, "orchid.config.json"), JSON.stringify({ enforcement: "off" }));
+    const as = async (id: string, ...argv: string[]) => {
+      const err: string[] = [];
+      const code = await runCli(argv, { cwd: t.place, env: testEnv({ ORCHID_ROLE: "worker" }), bound: { role: "worker", agent: id, session: t.ledger.getAgent(id)!.session_id! }, out: () => {}, err: (e) => err.push(e) });
+      if (code) said.push(`FAILED ${argv.join(" ")}: ${err.join("\n")}`);
+    };
     let sha = "";
     const runner = new FakeSessionRunner(async (m, s) => {
       const who = s.options.env.ORCHID_AGENT_ID;
       if (who === "w-impl") {
         sha = t.commit({ "web.txt": "page two\n" }, "feat: page two");
-        // What `orchid task done` records once its gates pass.
-        noteBuilt(t.ledger, "web", sha, "T1");
-        t.ledger.updateTask("T1", { status: "done" });
+        await as("w-impl", "task", "done", "T1");
+        await as("w-impl", "agent", "update", "w-impl", "--status", "done", "--summary", "Built.");
         bringBackStreams(t.ledger, t.repo, "main");
+        await reports.wait;
       } else if (who === "w-rev") {
         await reviews.wait;
         await verdict(t, "w-rev", "clean");
       } else if (m.includes("worker w-impl")) await reads.wait;
     });
-    const said: string[] = [];
     daemon = await startDaemon({ projects: [{ name: "proj", root: t.repo }], runner, questionMs: 0, watchMs: 0, log: (l) => said.push(l) });
     const d = daemon;
     const supervisor = d.projects[0]!.supervisor!;
     const notices = () => (d.tellOwner(), said.filter((l) => l.includes("To merge it into main")));
     await settle();
     await supervisor.startWorker({ agent: "w-impl", type: "orchid:implementer", prompt: "Do T1." });
-    await settle();
+    await vi.waitFor(() => expect([t.ledger.getAgent("w-impl")!.status, ...said.filter((l) => l.startsWith("FAILED"))]).toEqual(["done"]), { timeout: 8_000 });
 
-    // Built, and the orchestrator is only now reading the result: it decides here whether to start a review.
-    expect(t.ledger.getAgent("w-impl")!.status).toBe("done");
+    // Built by its own word, its last message still to come: no one has read it.
     expect(t.ledger.getTask("T1")!.status).toBe("done");
+    expect(builtCommit(t.ledger, t.repo, "web")).toBe(sha);
     expect(notices()).toEqual([]);
-    withheld(t, /orchestrator has not finished reading the result of T1/);
+    withheld(t, /orchestrator has not read the result of T1 yet/);
+    // The orchestrator reads the result: it decides in this turn whether to start a review.
+    reports.open();
+    await settle();
+    expect(notices()).toEqual([]);
+    withheld(t, /orchestrator has not read the result of T1 yet/);
 
     register("w-rev", "reviewer");
     await supervisor.startWorker({ agent: "w-rev", type: "orchid:reviewer", prompt: "Review T1." });
@@ -497,7 +510,7 @@ describe("a merge is offered only once the review of its tasks is over (#710)", 
     expect(t.main()).toBe(sha);
     expect(awaitingVerification(t.ledger).map((x) => x.id)).toEqual(["T1"]);
     expect(blindReview(t.ledger, "web")).toMatchObject({ status: "pending", head: sha });
-  });
+  }, budget(30_000, "a daemon with two worker sessions, a worker's real task done and agent update in a stream clone, and a local landing"));
 
   it("work no one reviews (documentation, say) is offered as before", async () => {
     const t = await built({ "README.md": "# Page\n" });
@@ -543,6 +556,18 @@ describe("a merge is offered only once the review of its tasks is over (#710)", 
     withheld(t, /w-three \(queued\) has yet to review T1/);
     expect((await orchid(t.repo, ["next"], { ORCHID_ROLE: "orchestrator" })).out).toMatch(/Also: 1 finished stream\(s\) wait for a task review .*--kind reviewer --task <id>/);
     await verdict(t, "w-two", "clean");
+    offered(t);
+  });
+
+  it("a diagnoser of an earlier attempt is no review of the finished work", async () => {
+    const t = await built();
+    t.ledger.registerAgent({ id: "w-diag", role: "worker", kind: "reviewer", task_id: "T1", stream_id: "web", status: "stalled", session_id: "s-diag" });
+    withheld(t, /w-diag \(stalled\) has yet to review T1/);
+    await new Promise((r) => setTimeout(r, 5));
+    t.ledger.updateTask("T1", { status: "running" });
+    t.ledger.updateTask("T1", { status: "done" });
+    offered(t);
+    t.ledger.updateAgent("w-diag", { status: "abandoned" });
     offered(t);
   });
 

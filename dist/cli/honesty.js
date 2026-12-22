@@ -35,7 +35,7 @@ export function freshAgentWork(p, cmd) {
     }
     const unreviewed = reviewHolds(p.ledger).filter((h) => !h.hold.busy);
     if (unreviewed.length && landsLocally(p.paths.root, loadConfig(p.paths.root))) {
-        out.push(`Also: ${unreviewed.length} finished stream(s) wait for a task review before Orchid asks the owner to merge: ${unreviewed.slice(0, 3).map((h) => `${h.stream} (${h.hold.text})`).join(", ")}. If the work needs changes, send the task back first (\`${cmd} task update <id> --status ready\`). Then register a reviewer with \`${cmd} agent register --role worker --kind reviewer --task <id>\` and start a fresh orchid:reviewer worker; it records \`${cmd} task review <id> --verdict clean|issues\`.`);
+        out.push(`Also: ${unreviewed.length} finished stream(s) wait for a task review before Orchid asks the owner to merge: ${unreviewed.slice(0, 3).map((h) => `${h.stream} (${h.hold.why})`).join(", ")}. If the work needs changes, send the task back first (\`${cmd} task update <id> --status ready\`). Then register a reviewer with \`${cmd} agent register --role worker --kind reviewer --task <id>\` and start a fresh orchid:reviewer worker; it records \`${cmd} task review <id> --verdict clean|issues\`.`);
     }
     const pending = pendingBlindReviews(p.ledger);
     const spawn = `Register it with \`${cmd} agent register --role worker --kind reviewer --review <stream>\` (Orchid makes its worktree at the commit under review) and start a fresh orchid:blind-reviewer worker there with only the output of \`${cmd} review brief <stream>\`, nothing else.`;
