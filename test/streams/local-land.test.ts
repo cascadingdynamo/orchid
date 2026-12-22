@@ -769,6 +769,22 @@ describe("a merge is offered only once the review of its tasks is over (#710)", 
     offered(t);
   });
 
+  it("a reviewer set running again in the session it had is no new reviewer: it can't withdraw its own request, nor does it owe a clean verdict twice", async () => {
+    const t = await built();
+    const again = (id: string) => (ended(t, id), t.ledger.updateAgent(id, { status: "running" }));
+    await reviewer(t, "w-one");
+    await verdict(t, "w-one", "issues");
+    again("w-one");
+    await verdict(t, "w-one", "clean");
+    ended(t, "w-one");
+    withheld(t, /^a review of T1 .* asked for changes, and no reviewer that started since has passed it$/);
+    await reviewer(t, "w-two");
+    await verdict(t, "w-two", "clean");
+    again("w-two");
+    ended(t, "w-two");
+    offered(t);
+  });
+
   it("a round of work under a reviewer: its clean verdict, crash or silence frees nothing", async () => {
     for (const end of ["clean", "failed", "silent"] as const) {
       const t = await built();

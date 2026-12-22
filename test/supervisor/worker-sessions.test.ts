@@ -193,11 +193,12 @@ describe("workers in sessions of their own, under the supervisor (#106)", () => 
     expect(t.orchestrator.received.join("\n")).not.toContain("worker w2 failed");
   });
 
-  it("a worker that hangs after its task is done keeps the merge back no longer than stallMinutes (#710)", async () => {
+  // One registered with neither its task nor its stream called the task done all the same.
+  it.each([["its task's worker", { task_id: "T1", stream_id: "web" }], ["one registered without its task", {}]])("%s that hangs after the task is done keeps the merge back no longer than stallMinutes (#710)", async (_, of) => {
     const t = await setup(() => new Promise(() => {}));
     t.ledger.addStream({ id: "web", display_name: "web", lane: "feature" });
     t.ledger.addTask({ id: "T1", title: "Page", status: "done", stream_id: "web" });
-    t.ledger.registerAgent({ id: "w2", role: "worker", task_id: "T1", stream_id: "web", worktree_path: t.place });
+    t.ledger.registerAgent({ id: "w2", role: "worker", ...of, worktree_path: t.place });
     await t.supervisor.startWorker({ agent: "w2", type: "orchid:implementer", prompt: "Do it." });
     noteUnread(t.ledger, "T1", t.workers()[0]!.options.sessionId);
     t.ledger.updateAgent("w2", { status: "done" });

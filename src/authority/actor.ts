@@ -127,8 +127,8 @@ export const RESERVED_TAG_PREFIXES = [
   "decision-merge:", "orchid-update:", "ratchet:", "gates:", "approval:", "owner-action:", "intent:", "piece:",
 ] as const;
 
-/** Names that are not an agent's to use. */
-export const RESERVED_NAMES: readonly string[] = Object.freeze(["supervisor", "owner", "orchid", "hook", "github", "daemon"]);
+/** Names that are not an agent's to use: Orchid's own, and those the CLI records the owner under. */
+export const RESERVED_NAMES: readonly string[] = Object.freeze(["supervisor", "owner", "orchid", "hook", "github", "daemon", "cli", "terminal", "reviewer"]);
 
 /** The asker of the supervisor's own questions (a weekly usage limit, say). */
 export const ORCHID_SUPERVISOR_ASKER = "supervisor";
