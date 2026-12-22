@@ -33,6 +33,7 @@ import { SandboxStillWider, SessionLife, sessionStartOptions, type SessionHooks,
 import { giveTaskBack, refuseWorker, supervisedSpawnProblem, WORKER_STARTING, WorkerPool, type WorkerEnd, type WorkerSessionInfo, type WorkerStart } from "./workers.js";
 import { SOCKET_VAR, type AgentServer, type BoundIdentity, type SocketPath } from "../daemon/rpc.js";
 import { endedByEnvironment, healAfterFailure, noteStream } from "../streams/heal.js";
+import { landsLocally } from "../streams/merge.js";
 import { clearUnread } from "../streams/task-review.js";
 import { decidePermission, sandboxIsControl, summarizeInput } from "./permissions.js";
 import { askDigest, askProblem, changedMessage, changedSince, contentOf, forgetSession, historyOf, onlyDeletes, ORCHID_SUPERVISOR_ASKER, OWNER, placeContent, recordSession, tagWorkerCommand, untagWorkerCommand, type Actor, type BoundCaller, type WorkState } from "../authority/index.js";
@@ -2379,8 +2380,10 @@ export class Supervisor {
         const agent = ledger.getAgent(String(e.payload.id));
         if (!agent || agent.role !== "worker") continue;
         // A fresh agent is new development: in Idle the task waits, and resuming picks it up.
-        // When the roadmap is done, a fix task still gets one.
-        if (workerStartHeld(ledger, agent.task_id, checking(ledger, agent.id, agent.task_id))) {
+        // When the roadmap is done, a fix task still gets one. A finished task gets none in any case: where
+        // its merge waits for the orchestrator to read this (#710), it is told now.
+        const readNow = () => ledger.getTask(agent.task_id ?? "")?.status === "done" && landsLocally(this.options.project.paths.root, config);
+        if (workerStartHeld(ledger, agent.task_id, checking(ledger, agent.id, agent.task_id)) && !readNow()) {
           trace(ledger, "supervisorTimer", `${agent.id} ${to.status}${agent.task_id ? ` on ${agent.task_id}` : ""}; no fresh agent while Orchid is idle`);
           continue;
         }

@@ -78,6 +78,7 @@ import { spikeBranches } from "./streams/spike.js";
 import { NEEDS_YOU, openQuestionsBlock, questionBlock, START_NO_DISCORD, terminalSafe } from "./ledger/answer-how.js";
 import { roadmapPath } from "./authority/owner-files.js";
 import { keepOwnerState, ownerState, ownerStateKey } from "./owner/snapshot.js";
+import { ownerLands } from "./owner/waiting.js";
 
 export interface ProjectEntry {
   name: string;
@@ -360,12 +361,19 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   };
   /** Without Discord: each finished stream that waits for the owner's yes, once per commit, with how they give it (#609). What was last said of each. */
   const mergeTold = new Map<string, string>();
+  /** The ledger and the minute as tellMerges last saw them (ownerStateKey): a review is read from the events, too much for every look. */
+  const mergesSeen = new Map<Project, string>();
   const tellMerges = (r: Pick<RunningProject, "entry" | "project" | "supervisor">) => {
     const { ledger, paths } = r.project;
-    for (const s of ledger.listStreams()) {
-      if (!awaitingMerge(ledger, s)) continue;
+    const seen = ownerStateKey(ledger, r.supervisor);
+    if (mergesSeen.get(r.project) === seen) return;
+    mergesSeen.set(r.project, seen);
+    const finished = ledger.listStreams().filter((s) => awaitingMerge(ledger, s));
+    const known = finished.length ? (stateTold.get(r.project)?.config ?? configOf(r)) : undefined;
+    if (!known || !ownerLands(paths.root, known)) return;
+    for (const s of finished) {
       // A task review not over yet (#710): what it waits for is said once, and the offer comes after, again if it was made before.
-      const review = reviewHold(ledger, s.id, stateTold.get(r.project)?.config ?? configOf(r));
+      const review = reviewHold(ledger, s.id, known);
       const key = `${r.entry.name} ${s.id}`;
       const news = review?.why ?? ledger.getSetting(builtKey(s.id)) ?? "";
       if (mergeTold.get(key) === news) continue;

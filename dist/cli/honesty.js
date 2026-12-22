@@ -35,14 +35,17 @@ export function freshAgentWork(p, cmd) {
     }
     const held = reviewHolds(p.ledger, p.paths.root, loadConfig(p.paths.root));
     for (const { stream, hold } of held.filter((h) => h.hold.next === "redo").slice(0, 3)) {
-        out.push(`Also: ${hold.task} of stream ${stream} has to be called done again before Orchid asks the owner to merge: ${hold.reason}. Send it back with \`${cmd} task update ${hold.task} --status ready\`, then have a worker check that commit, add nothing to it and run \`${cmd} task done ${hold.task}\`. No new review is needed.`);
+        out.push(`Also: ${hold.task} of stream ${stream} has to be called done again before Orchid asks the owner to merge: ${hold.reason}. Send it back with \`${cmd} task update ${hold.task} --status ready\`, then have a worker check the branch as it is, add nothing to it and run \`${cmd} task done ${hold.task}\`. It needs a review after that, and this command says so then.`);
     }
     for (const { hold } of held)
         if (hold.next === "answer")
-            out.push(`Also: ${hold.reason}. Start no other reviewer for it until then.`);
+            out.push(`Also: ${hold.why}. Start no other reviewer for it until then.`);
+    for (const { stream, hold } of held)
+        if (hold.next === "end")
+            out.push(`Also: stream ${stream} is built, and ${hold.why}. This command then says what the review still needs.`);
     const unreviewed = held.filter((h) => h.hold.next === "review");
     if (unreviewed.length) {
-        out.push(`Also: ${unreviewed.length} finished stream(s) wait for a task review before Orchid asks the owner to merge: ${unreviewed.slice(0, 3).map((h) => `${h.stream} (${h.hold.why})`).join(", ")}. If the work needs changes, send the task back first (\`${cmd} task update <id> --status ready\`). Then register a reviewer with \`${cmd} agent register --role worker --kind reviewer --task <id>\` and start a fresh orchid:reviewer worker; it records \`${cmd} task review <id> --verdict clean|issues\`.`);
+        out.push(`Also: ${unreviewed.length} finished stream(s) wait for a task review before Orchid asks the owner to merge: ${unreviewed.slice(0, 3).map((h) => `${h.stream} (${h.hold.why})`).join(", ")}. If the work needs changes, send the task back first (\`${cmd} task update <id> --status ready\`). Then register a reviewer with \`${cmd} agent register --role worker --kind reviewer --task <id>\`, or for one review of several finished tasks of a stream with \`--stream <stream>\` in place of \`--task\`, and start a fresh orchid:reviewer worker; it records \`${cmd} task review <id> --verdict clean|issues\` for each.`);
     }
     const reviews = pendingBlindReviews(p.ledger).map((r) => ({ ...r, waits: reviewWaitsFor(p.ledger, r).map((q) => q.id) }));
     for (const r of reviews)

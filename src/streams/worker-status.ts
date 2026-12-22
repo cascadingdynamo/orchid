@@ -44,23 +44,21 @@ export function taskWaitsFor(ledger: Ledger, task: Task, open = ledger.listQuest
 /** The questions that ask only to delete something, whatever kind of approval that needs. A reviewer never waits for one: its files may stay where they are (#709). */
 const deletesAsked = (ledger: Ledger) => new Set(ledger.eventsSince(0, "approval.asked").filter((e) => e.payload.optional === true || e.payload.kind === "destructive").map((e) => e.payload.question));
 
-/**
- * The open questions that reviewers `of` picks ended to wait for. Starting reviewer after reviewer would
- * only ask them again (#708).
- */
+/** The open questions of the reviewers `of` picks. Starting reviewer after reviewer would only ask them again (#708). */
 export function reviewersWaitFor(ledger: Ledger, of: (reviewer: Agent) => boolean, open = ledger.listQuestions("open")): Question[] {
   if (!open.length) return [];
   const optional = deletesAsked(ledger);
   return open.filter((q) => {
     if (optional.has(q.id)) return false;
     const a = questionAgent(ledger, q);
-    return !!a && a.status !== "running" && a.status !== "queued" && of(a);
+    return !!a && of(a);
   });
 }
 
-/** Those a pending blind review waits for. */
+/** Those a pending blind review waits for: its reviewer ended to wait for them. */
 export function reviewWaitsFor(ledger: Ledger, r: BlindReview, open?: Question[]): Question[] {
   return reviewersWaitFor(ledger, (a) => {
+    if (a.status === "running" || a.status === "queued") return false;
     const of = reviewOf(ledger, a.id);
     return of?.stream === r.stream && of.when === r.when;
   }, open);
