@@ -165,7 +165,7 @@ describe("the weekly review", () => {
     expect(Date.parse(t.client.events[0]!.start)).toBeGreaterThan(Date.now());
   });
 
-  it("keeps the usage and gate lines in the event however long the bug report is, and leaves log paths to #activity", async () => {
+  it("keeps the usage and gate lines in the event however long the bug report is, and posts run numbers but no log path, which names the home folder", async () => {
     const t = await setup();
     for (const [i, word] of ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"].entries()) {
       const commit_sha = String(i).repeat(40);
@@ -183,6 +183,8 @@ describe("the weekly review", () => {
     expect(said).toMatch(/Quiet guards to review [^\n]*\.\n/);
     expect(said).toContain("cause unknown");
     expect(said).not.toContain(".log");
-    expect(t.client.sent.filter((m) => m.channelId === CHANNELS.activity).map((m) => m.content).join("\n")).toContain("(log /work/.orchid/runs/1.log)");
+    const posted = t.client.sent.filter((m) => m.channelId === CHANNELS.activity).map((m) => m.content).join("\n");
+    expect(posted).toContain("run #1 failed and run #2 passed on the same commit");
+    expect(posted).not.toContain(".log");
   });
 });

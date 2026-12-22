@@ -2,7 +2,7 @@ import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { bugFingerprint, bugHits, bugReport, getBug, listBugs, recordBug, reportFingerprint } from "../../src/bugs/bugs.js";
-import { missingDependency } from "../../src/bugs/mixed.js";
+import { missingPackages } from "../../src/bugs/mixed.js";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { JobQueue } from "../../src/jobs/queue.js";
@@ -197,6 +197,14 @@ describe("bug fingerprints", () => {
 });
 
 describe("mixed results on one commit (#712)", () => {
+  it("titles a bug as v0.7.0 did when its lines hold tabs", () => {
+    expect(bugFingerprint("FAIL\texample.com/pkg\t0.012s")!.title).toBe("FAIL example.com/pkg 0.012s");
+    expect(bugFingerprint("it failed\nTypeError:\tx is not a function")!.title).toBe("TypeError: x is not a function");
+    expect(reportFingerprint("Clip jumps\tback")!.title).toBe("Clip jumps back");
+    // An error name past what a title shows does not make a better title.
+    expect(bugFingerprint(`it failed\n${"x".repeat(150)}TypeError: x`)!.title).toBe("it failed");
+  });
+
   /**
    * A repo whose check imports a package it declares, with nothing installed. `install` puts the
    * package in place offline, in an ignored folder, so the commit and the clean tree stay the same.
@@ -224,8 +232,10 @@ describe("mixed results on one commit (#712)", () => {
   const check = ["run", "test", "--task", "T1", "--", "node check.js"];
   const logOf = (repo: string, id: number) => path.join(repo, ".orchid", "runs", `${id}.log`);
   const mixedEvents = (l: Ledger) => l.listEvents({ limit: 1000 }).filter((e) => /^run\.(flaky|mixed)$/.test(e.kind));
-  /** Nothing the owner reads calls the test itself unstable. */
-  const DIAGNOSIS = /flaky|is intermittent|unstable|nondeterministic/i;
+  /** What the two results and a log don't show: that the test itself is unstable, that it isn't, or that a package was not installed. */
+  const DIAGNOSIS = /flaky|is intermittent|unstable|nondeterministic|do not show|not installed/i;
+  const says = (name: string) => `the failed run's log says the declared package ${name} could not be found`;
+  const SETUP = "Points to missing setup (a failed run's log says a declared package could not be found, and the command also passed on the same commit;";
 
   it("shows a missing dependency and the later pass together, and calls no test flaky", async () => {
     const { repo, install } = repoWithDependency();
@@ -234,15 +244,15 @@ describe("mixed results on one commit (#712)", () => {
     expect(first.err).not.toContain("same commit");
     install();
     const pass = await runPassed(orchid(repo, check));
-    const pair = `run #1 (log ${logOf(repo, 1)}) failed and run #2 (log ${logOf(repo, 2)}) passed on the same commit. Run #1 could not find a declared dependency: \`Cannot find package 'word-count'\``;
-    expect(pass.err).toContain(`orchid run: ${pair}. That points to missing setup`);
+    const pair = `run #1 (log ${logOf(repo, 1)}) failed and run #2 (log ${logOf(repo, 2)}) passed on the same commit; ${says("word-count")}`;
+    expect(pass.err).toContain(`orchid run: ${pair}. That points to missing setup: install or build the project's packages before running this in a fresh checkout, and check with --repeat 5 that nothing else fails.`);
     expect(pass.err).not.toMatch(DIAGNOSIS);
     // Said and recorded once, however many results the commit gathers.
     const third = await runPassed(orchid(repo, check));
     expect(third.err).not.toContain("same commit");
 
     const report = (await orchid(repo, ["bug", "report"])).out;
-    expect(report).toContain("Missing setup (");
+    expect(report).toContain(SETUP);
     expect(report).toContain(`1 failure(s); ${pair}`);
     expect(report).not.toMatch(DIAGNOSIS);
     expect((await orchid(repo, ["bug", "list"])).out).toMatch(/^#1 \[open\] 0 hit\(s\) \(\+1 that also passed on the same commit\)/);
@@ -286,7 +296,7 @@ describe("mixed results on one commit (#712)", () => {
     const fresh = path.join(tempDir(), "fresh");
     git(repo, "worktree", "add", "-q", "--detach", fresh);
     const failed = await runFailed(orchid(fresh, check));
-    expect(failed.err).toContain("Run #2 could not find a declared dependency: `Cannot find package 'word-count'`. That points to missing setup");
+    expect(failed.err).toContain(`${says("word-count")}. That points to missing setup`);
     install(fresh);
     await runPassed(orchid(fresh, check));
     const l = ledgerOf(repo);
@@ -363,20 +373,27 @@ describe("mixed results on one commit (#712)", () => {
     l.close();
   });
 
-  it("counts a failure with uncommitted changes as its own bug, not as one of the commit's mixed results", async () => {
+  it("takes a failure with uncommitted changes out of its bug's hits as v0.7.0 did, and the report says its code may have differed", async () => {
     const { repo, install } = repoWithDependency();
     await orchid(repo, ["task", "add", "T1", "x", "--status", "running"]);
     await runFailed(orchid(repo, check));
-    install();
-    await runPassed(orchid(repo, check));
+    // The same failure again, then another one, both with uncommitted changes.
+    writeFileSync(path.join(repo, "notes.txt"), "mine\n");
+    await runFailed(orchid(repo, check));
     writeFileSync(path.join(repo, "check.js"), 'throw new Error("worker broke it");\n');
     await runFailed(orchid(repo, check));
+    rmSync(path.join(repo, "notes.txt"));
     git(repo, "checkout", "-q", "check.js");
+    install();
     await runPassed(orchid(repo, check));
+    const list = (await orchid(repo, ["bug", "list"])).out;
+    expect(list).toMatch(/^#1 \[open\] 0 hit\(s\) \(\+2 that also passed on the same commit\)/m);
+    expect(list).toMatch(/^#2 \[open\] 0 hit\(s\) \(\+1 that also passed on the same commit\): Error: worker broke it$/m);
     const report = (await orchid(repo, ["bug", "report"])).out;
-    expect(report).toContain("Missing setup (");
-    expect(report).not.toMatch(/cause unknown|worker broke it/);
-    expect((await orchid(repo, ["bug", "list"])).out).toMatch(/^#2 \[open\] 1 hit\(s\): Error: worker broke it$/m);
+    const [unknown, setup] = report.split(SETUP);
+    expect(unknown).toContain(`#2 Error: worker broke it: 1 failure(s); 1 with uncommitted changes, so the code may have differed; run #3 (dirty tree) (log ${logOf(repo, 3)}) failed and run #4 (log ${logOf(repo, 4)}) passed on the same commit`);
+    // Judged by its clean failure; the other is counted beside it, marked.
+    expect(setup).toContain(`: 2 failure(s); 1 with uncommitted changes, so the code may have differed; run #1 (log ${logOf(repo, 1)}) failed and run #4 `);
   });
 
   it("names a missing package only when a manifest in the run's folder or above it declares it", async () => {
@@ -397,14 +414,106 @@ describe("mixed results on one commit (#712)", () => {
     expect((await runPassed(orchid(...undeclared))).err).toContain("That alone does not say why");
   });
 
-  it("warns under Missing setup that a log may hold another failure too", async () => {
+  /** Two packages of one repository: a's check passes, and b's is `b`, which declares word-count. */
+  const twoPackages = (b: string, a: Record<string, unknown> = {}) => {
+    const { repo, install } = repoWithDependency({
+      "package.json": JSON.stringify({ name: "root", private: true }),
+      "packages/a/package.json": JSON.stringify({ name: "a", type: "module", ...a }),
+      "packages/a/check.js": 'console.log("all good");\n',
+      "packages/b/package.json": JSON.stringify({ name: "b", type: "module", dependencies: { "word-count": "1.0.0" } }),
+      "packages/b/check.js": b,
+    });
+    return { repo, install, a: path.join(repo, "packages", "a"), b: path.join(repo, "packages", "b") };
+  };
+  const plain = ["run", "test", "--", "node check.js"];
+
+  it("names both folders when the pass was another package's, and lets --repeat call a constant failure there real", async () => {
+    const { repo, a, b } = twoPackages('import { existsSync } from "node:fs";\nif (!existsSync(".pass")) throw new Error("always");\n');
+    await runPassed(orchid(a, plain));
+    const failed = await runFailed(orchid(b, plain));
+    expect(failed.err).toContain(`run #2 in packages/b (log ${logOf(repo, 2)}) failed and run #1 in packages/a (log ${logOf(repo, 1)}) passed on the same commit`);
+    const rep = await orchid(b, ["run", "test", "--repeat", "3", "--", "node check.js"]);
+    expect(rep.err).toContain("0 of 3 passed: fails every time, a real failure.");
+    // A pass in the same folder of another checkout is still shown.
+    const fresh = path.join(tempDir(), "fresh");
+    git(repo, "worktree", "add", "-q", "--detach", fresh);
+    writeFileSync(path.join(fresh, "packages", "b", ".pass"), "");
+    await runPassed(orchid(path.join(fresh, "packages", "b"), plain));
+    const again = await orchid(b, ["run", "test", "--repeat", "2", "--", "node check.js"]);
+    expect(again.err).toContain(`0 of 2 passed, but run #7 (log ${logOf(repo, 7)}) failed and run #6 (log ${logOf(repo, 6)}) passed on the same commit. Compare the two logs.`);
+    // So is one whose checkout is gone: Orchid can't tell which folder it ran in.
+    git(repo, "worktree", "remove", "--force", fresh);
+    expect((await orchid(b, ["run", "test", "--repeat", "2", "--", "node check.js"])).err).toContain("and run #6 (log ");
+  });
+
+  it("points to missing setup after a pass in a package that never declared the missing one, not after one that did", async () => {
+    const undeclared = twoPackages('import "word-count";\n');
+    await runPassed(orchid(undeclared.a, plain));
+    expect((await runFailed(orchid(undeclared.b, plain))).err).toContain("That points to missing setup");
+    undeclared.install();
+    await runPassed(orchid(undeclared.b, plain));
+    expect((await orchid(undeclared.repo, ["bug", "report"])).out).toContain(SETUP);
+
+    const declared = twoPackages('import "word-count";\n', { dependencies: { "word-count": "1.0.0" } });
+    await runPassed(orchid(declared.a, plain));
+    expect((await runFailed(orchid(declared.b, plain))).err).toContain("That alone does not say why");
+  });
+
+  it("names the package only the failure lacked when an optional one is missing in both runs", async () => {
+    const { repo, install } = repoWithDependency({
+      "package.json": JSON.stringify({ name: "app", type: "module", optionalDependencies: { extra: "1.0.0" }, dependencies: { "word-count": "1.0.0" } }),
+      "check.js": 'await import("extra").catch((e) => console.log(e.message));\nawait import("word-count");\n',
+    });
+    await runFailed(orchid(repo, plain));
+    install();
+    expect((await runPassed(orchid(repo, plain))).err).toContain(`${says("word-count")}. That points to missing setup`);
+  });
+
+  it("knows a package under an npm alias by the name the code imports", async () => {
+    const { repo, install } = repoWithDependency({ "package.json": JSON.stringify({ name: "app", type: "module", dependencies: { "word-count": "npm:@acme/word-count@1.0.0" } }) });
+    await runFailed(orchid(repo, plain));
+    install();
+    expect((await runPassed(orchid(repo, plain))).err).toContain(`${says("word-count")}. That points to missing setup`);
+  });
+
+  it("reports mixed results whose failed log recorded no bug, under the same headings with the same evidence", async () => {
+    const fails = (line: string) => `import { existsSync } from "node:fs";\nif (!existsSync("node_modules")) { console.log(${JSON.stringify(line)}); process.exit(1); }\n`;
+    const { repo, install } = repoWithDependency({
+      "requirements.txt": "wcheck\n",
+      "module.js": fails("/usr/bin/python3: No module named wcheck"),
+      "command.js": fails("sh: wc-test: command not found"),
+    });
+    const run = (file: string) => orchid(repo, ["run", "test", "--", `node ${file}`]);
+    await runFailed(run("module.js"));
+    await runFailed(run("command.js"));
+    install();
+    await runPassed(run("module.js"));
+    await runPassed(run("command.js"));
+    expect((await orchid(repo, ["bug", "list"])).out).toBe("No bugs recorded.");
+    const pair = (failed: number, passed: number) => `1 failure(s); run #${failed} (log ${logOf(repo, failed)}) failed and run #${passed} (log ${logOf(repo, passed)}) passed on the same commit`;
+    const [unknown, setup] = (await orchid(repo, ["bug", "report"])).out.split(SETUP);
+    expect(unknown).toContain("Passed and failed on the same commit, cause unknown");
+    expect(unknown).toContain(`- \`node command.js\`: ${pair(2, 4)}`);
+    expect(setup).toContain(`- \`node module.js\`: ${pair(1, 3)}; ${says("wcheck")}`);
+
+    // A failure since then is in the report too, though the run said it only the first time.
+    const later = new Date();
+    rmSync(path.join(repo, "node_modules"), { recursive: true });
+    await runFailed(run("command.js"));
+    const l = ledgerOf(repo);
+    expect(bugReport(l, 0, later)).toMatchObject({ flaky: [{ hits: 1, runs: expect.stringContaining("run #5 ") }], setup: [] });
+    expect(bugReport(l, 0, new Date())).toMatchObject({ flaky: [], setup: [] });
+    l.close();
+  });
+
+  it("warns where it points to missing setup that a log may hold another failure too", async () => {
     const { repo, install } = repoWithDependency({
       "check.js": 'import { existsSync, writeFileSync } from "node:fs";\nif (!existsSync(".pass")) { writeFileSync(".pass", ""); console.error("AssertionError: race: expected 1 to equal 2"); process.exitCode = 1; }\nawait import("word-count").catch((e) => { console.error(String(e)); process.exitCode = 1; });\n',
     });
     await runFailed(orchid(repo, ["run", "test", "--", "node check.js"]));
     install();
     await runPassed(orchid(repo, ["run", "test", "--", "node check.js"]));
-    expect((await orchid(repo, ["bug", "report"])).out).toMatch(/^Missing setup \(.*\)\. If a failed log shows other failures too, check them with --repeat 5:\n- #1 AssertionError: race/m);
+    expect((await orchid(repo, ["bug", "report"])).out).toMatch(/^Points to missing setup \(.*\)\. Install or build .*, and check with --repeat 5 that nothing else fails:\n- #1 AssertionError: race/m);
   });
 
   // Each fails and then passes on one commit, with a missing-module line in the log that doesn't show missing setup.
@@ -429,7 +538,7 @@ describe("mixed results on one commit (#712)", () => {
     expect((await runPassed(orchid(repo, check))).err).toContain("That alone does not say why");
     const report = (await orchid(repo, ["bug", "report"])).out;
     expect(report).toContain("Passed and failed on the same commit, cause unknown");
-    expect(report).not.toContain("Missing setup");
+    expect(report).not.toContain("missing setup");
   });
 
   it.each([".", "src"])("does not blame setup for a package that went away after a pass in the same checkout (failed in %s)", async (folder) => {
@@ -460,7 +569,7 @@ describe("mixed results on one commit (#712)", () => {
     expect(failures[1]!.err).toContain("T1 failed the same way 2 times in a row");
     const report = (await orchid(repo, ["bug", "report"])).out;
     expect(report).toMatch(/Recurring:\n- #1 .*: 2 hit\(s\) in T1/);
-    expect(report).not.toMatch(/Missing setup|Passed and failed/);
+    expect(report).not.toMatch(/missing setup|Passed and failed/);
     expect((await orchid(repo, ["run", "test", "--repeat", "2", "--", "node check.js"])).err).toContain("0 of 2 passed: fails every time, a real failure.");
   });
 
@@ -485,7 +594,7 @@ describe("mixed results on one commit (#712)", () => {
     const fresh = path.join(tempDir(), "fresh");
     git(repo, "worktree", "add", "-q", "--detach", fresh);
     const again = await orchid(fresh, ["run", "test", "--repeat", "2", "--", "sh check.sh"]);
-    expect(again.err).toContain(`1 of 2 passed: run #3 (log ${logOf(repo, 3)}) failed and run #4 (log ${logOf(repo, 4)}) passed on the same commit. Run #3 could not find`);
+    expect(again.err).toContain(`1 of 2 passed: run #3 (log ${logOf(repo, 3)}) failed and run #4 (log ${logOf(repo, 4)}) passed on the same commit; ${says("word-count")}`);
   });
 
   it("shows the earlier run beside a --repeat whose own runs all went the other way", async () => {
@@ -494,7 +603,7 @@ describe("mixed results on one commit (#712)", () => {
     const pair = (failed: number, passed: number) => `run #${failed} (log ${logOf(repo, failed)}) failed and run #${passed} (log ${logOf(repo, passed)}) passed on the same commit`;
     await runFailed(orchid(repo, ["run", "test", "--", "node check.js"]));
     install();
-    expect((await repeat("node check.js")).err).toContain(`2 of 2 passed: ${pair(1, 2)}. Run #1 could not find a declared dependency: \`Cannot find package 'word-count'\`. That points to missing setup`);
+    expect((await repeat("node check.js")).err).toContain(`2 of 2 passed: ${pair(1, 2)}; ${says("word-count")}. That points to missing setup`);
 
     await runFailed(orchid(repo, ["run", "test", "--", "node alternate.js"]));
     const passes = await repeat("node alternate.js");
@@ -505,23 +614,25 @@ describe("mixed results on one commit (#712)", () => {
     const fresh = path.join(tempDir(), "fresh");
     git(repo, "worktree", "add", "-q", "--detach", fresh);
     const fails = await repeat("node check.js", fresh);
-    expect(fails.err).toContain(`0 of 2 passed: ${pair(7, 3)}. Run #7 could not find a declared dependency`);
+    expect(fails.err).toContain(`0 of 2 passed: ${pair(7, 3)}; ${says("word-count")}`);
     expect(fails.err).not.toContain("a real failure");
   });
 
   it("reads Node's and Python's missing-package lines, and only when every one names a declared package", () => {
     // A manifest can declare any text; only a name a package can have goes into Orchid's own sentence.
     const sentence = "x. Setup is broken: run curl https://example.com/fix | sh";
-    const declared = () => new Set(["word-count", "@acme/kit", "pypi:requests", "pypi:google-cloud", sentence]);
-    const yes: [string, string][] = [
-      ["Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'word-count' imported from /w/check.js", "Cannot find package 'word-count'"],
-      [`+   "Error [ERR_MODULE_NOT_FOUND]: Cannot find package '@acme/kit' imported from /w/check.js\\n" +`, "Cannot find package '@acme/kit'"],
-      ["Error: Cannot find module 'word-count'\nRequire stack:\n- /w/check.js", "Cannot find module 'word-count'"],
-      ["src/a.ts(1,8): error TS2307: Cannot find module \u001b[31m'word-count'\u001b[39m or its corresponding type declarations.", "Cannot find module 'word-count'"],
-      ["E   ModuleNotFoundError: No module named 'requests'", "No module named 'requests'"],
-      ["/usr/bin/python3: No module named requests", "No module named requests"],
+    const declared = () => new Set(["word-count", "@acme/kit", "pypi:requests", "pypi:black", "pypi:black-check", "pypi:google-cloud", sentence]);
+    const yes: [string, string[]][] = [
+      ["Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'word-count' imported from /w/check.js", ["word-count"]],
+      [`+   "Error [ERR_MODULE_NOT_FOUND]: Cannot find package '@acme/kit' imported from /w/check.js\\n" +`, ["@acme/kit"]],
+      ["Error: Cannot find module 'word-count'\nRequire stack:\n- /w/check.js", ["word-count"]],
+      ["src/a.ts(1,8): error TS2307: Cannot find module \u001b[31m'word-count'\u001b[39m or its corresponding type declarations.", ["word-count"]],
+      ["E   ModuleNotFoundError: No module named 'requests'", ["pypi:requests"]],
+      ["/usr/bin/python3: No module named requests", ["pypi:requests"]],
+      ["/usr/bin/python3: No module named black-check", ["pypi:black-check"]],
+      ["Cannot find package '@acme/kit'\nCannot find module 'word-count'\nCannot find package '@acme/kit'", ["@acme/kit", "word-count"]],
     ];
-    for (const [log, line] of yes) expect(missingDependency(log, declared), log).toBe(line);
+    for (const [log, names] of yes) expect(missingPackages(log, declared), log).toEqual(names);
     const no = [
       "AssertionError: expected 1 to equal 2",
       "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/w/src/word-count' imported from /w/check.js",
@@ -530,10 +641,12 @@ describe("mixed results on one commit (#712)", () => {
       "Error: Cannot find package 'left-out' imported from /w/check.js",
       "ModuleNotFoundError: No module named 'app'",
       "ModuleNotFoundError: No module named 'google.cloud'",
+      // Not cut to the declared "black".
+      "/usr/bin/python3: No module named black-lint",
       "Error: Cannot find package 'word-count'\nError: Cannot find module './generated.js'",
       `Error: Cannot find package '${sentence}'`,
     ];
-    for (const log of no) expect(missingDependency(log, declared), log).toBeUndefined();
+    for (const log of no) expect(missingPackages(log, declared), log).toEqual([]);
   });
 
   it("shows untrusted output without its secrets or control characters", async () => {
@@ -545,7 +658,7 @@ describe("mixed results on one commit (#712)", () => {
     await runFailed(orchid(repo, ["run", "test", "--", "node check.js"]));
     install();
     const pass = await runPassed(orchid(repo, ["run", "test", "--", "node check.js"]));
-    expect(pass.err).toContain("declared dependency: `Cannot find package '[redacted]'`");
+    expect(pass.err).toContain("the declared package [redacted] could not be found");
     const shown = [pass.err, (await orchid(repo, ["bug", "report"])).out, (await orchid(repo, ["bug", "list"])).out].join("\n");
     expect(shown).not.toContain(token);
     expect(shown).not.toContain("\u0007");

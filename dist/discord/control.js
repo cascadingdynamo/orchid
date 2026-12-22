@@ -2517,8 +2517,9 @@ export class ControlBot {
         if (!last)
             return; // start the clock the first time
         const config = loadConfig(this.options.project.paths.root);
-        const bugs = bugReport(this.ledger, days);
-        await this.post("activity", formatBugReport(bugs));
+        // Run numbers without their logs' paths, which name the home folder; `orchid bug report` has those.
+        const bugs = formatBugReport(bugReport(this.ledger, days, new Date(now), false));
+        await this.post("activity", bugs);
         // The review slot: a server event an hour from now, with the week's reports in its description.
         if (!this.client.createScheduledEvent)
             return;
@@ -2528,8 +2529,8 @@ export class ControlBot {
         const description = [
             holdReason(budget, config.usage, { cmd: config.hookCommand }) ?? `Usage: ${budget.cap} of ${config.maxStreams} stream slots.`,
             ...gates,
-            // Last, so a long one is what the limit cuts; #activity has all of it, with the logs.
-            formatBugReport(bugs, false),
+            // Last, so a long one is what the limit cuts; #activity has all of it.
+            bugs,
         ]
             .filter(Boolean)
             .join("\n\n")

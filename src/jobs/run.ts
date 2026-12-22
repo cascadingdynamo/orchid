@@ -212,9 +212,9 @@ export async function runJob(options: RunJobOptions): Promise<RunJobResult> {
     const mixed = finished.clean === 1 ? mixedResults(options.ledger, finished) : undefined;
     if (mixed) {
       // Passed and failed on the same commit: its failures are not shown to be the code's (mixed.ts), so they are not counted.
-      // One with uncommitted changes is not the commit's.
+      // One with uncommitted changes there is not counted either; the bug report marks it.
       options.ledger.db
-        .prepare("UPDATE bug_hits SET flaky = 1 WHERE run_id IN (SELECT id FROM runs WHERE kind = ? AND command = ? AND commit_sha = ? AND clean = 1 AND exit_code != 0)")
+        .prepare("UPDATE bug_hits SET flaky = 1 WHERE run_id IN (SELECT id FROM runs WHERE kind = ? AND command = ? AND commit_sha = ? AND exit_code != 0)")
         .run(finished.kind, finished.command, finished.commit_sha);
       // Said once per command, commit and cause, and not inside --repeat, which prints its own tally (round 4).
       const cause = mixedCause(mixed);

@@ -13,7 +13,7 @@ import { LINE_BREAK, readText } from "../text/lines.js";
  * pyproject.toml, Cargo.toml and go.mod, wherever they sit in the tree.
  */
 const PY_REQUIREMENT = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)/;
-function packageJson(text) {
+function packageJson(text, imported) {
     let json;
     try {
         json = JSON.parse(text);
@@ -26,7 +26,7 @@ function packageJson(text) {
         if (!v || typeof v !== "object")
             return [];
         return Object.entries(v).map(([alias, spec]) => {
-            const actual = typeof spec === "string" && /^npm:((?:@[^/@]+\/)?[^/@]+)(?:@|$)/.exec(spec);
+            const actual = !imported && typeof spec === "string" && /^npm:((?:@[^/@]+\/)?[^/@]+)(?:@|$)/.exec(spec);
             return actual ? actual[1] : alias;
         });
     });
@@ -131,11 +131,14 @@ function goMod(text) {
     }
     return names;
 }
-/** The dependency names a manifest declares, by its file name; undefined for a file that is no manifest, or one that can't be read. */
-export function manifestNames(file, text) {
+/**
+ * The dependency names a manifest declares, by its file name; undefined for a file that is no manifest, or one that can't be read.
+ * `imported`: an npm alias by the name code imports, not by the package it installs.
+ */
+export function manifestNames(file, text, imported = false) {
     const base = path.posix.basename(file);
     if (base === "package.json")
-        return packageJson(text);
+        return packageJson(text, imported);
     if (/^requirements.*\.txt$/.test(base))
         return requirements(text);
     if (base === "pyproject.toml")
@@ -153,8 +156,9 @@ function registryOf(file) {
     return manifest === "package.json" ? "" : manifest === "go.mod" ? "go:" : manifest === "Cargo.toml" ? "cargo:" : "pypi:";
 }
 /**
- * Every package the tracked manifests in `cwd` or a folder above it declare, as package keys: what
- * only a sibling package declares is not this one's. A manifest that can't be read declares none.
+ * Every package the tracked manifests in `cwd` or a folder above it declare, as package keys by the
+ * name code imports: what only a sibling package declares is not this one's. A manifest that can't
+ * be read declares none.
  * shortcut: seen from the root, a package only a workspace member declares is undeclared. Read the
  * importing file's folder when that leaves a real project's missing setup unnamed.
  */
@@ -166,7 +170,7 @@ export function declaredPackages(cwd) {
         return new Set();
     return new Set(files.out.filter((file) => isManifest(file) && within(from, path.join(top.out, path.posix.dirname(file)))).flatMap((file) => {
         try {
-            return (manifestNames(file, readText(path.join(top.out, file))) ?? []).map((name) => registryOf(file) + name);
+            return (manifestNames(file, readText(path.join(top.out, file)), true) ?? []).map((name) => registryOf(file) + name);
         }
         catch {
             return [];

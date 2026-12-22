@@ -11,8 +11,9 @@ import { noteStream } from "../streams/heal.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 import { findingEvidence } from "../streams/blind-review.js";
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
-import { besidePass, mixedResults } from "./mixed.js";
+import { besidePass, mixedResults, type MixedResults } from "./mixed.js";
 
 export { DEFAULT_BUGS, type BugsConfig } from "./bugs-config.js";
 
@@ -63,8 +64,8 @@ const ERROR_HEAD = /^(?:Uncaught\s+)?\w*(Error|Exception)(\s*\[[\w-]+\])?:\s/;
 /** Summary lines that change with every run and say nothing about which bug. */
 const NOISE = /^(tests?|test files|suites?|duration|start at|time|ran \d|ok \d|not ok \d+ -? *$|# (pass|fail|tests))/i;
 
-/** A bug's title is output nobody vetted, and reports, tasks and issues all quote it: one line, no secrets. */
-const shownTitle = (line: string) => commandPreview(oneLine(line), 140);
+/** A bug's title is output nobody vetted, and reports, tasks and issues all quote it: one line, no secrets. A tab separates words, as Go's test output does. */
+const shownTitle = (line: string) => commandPreview(oneLine(line.replace(/\t/g, " ")), 140);
 
 /** Make one line comparable across machines and runs. */
 export function normalizeLine(line: string): string {
@@ -100,14 +101,14 @@ export function bugFingerprint(text: string): { fingerprint: string; title: stri
     if (NOISE.test(line) || !ERROR_LINE.test(line)) continue;
     const n = normalizeLine(line);
     if (errors.includes(n)) continue;
-    const clean = shownTitle(line.replace(/\x1b\[[0-9;]*m/g, ""));
+    const clean = line.replace(/\x1b\[[0-9;]*m/g, "");
     title ??= clean;
-    if (!headTitle && ERROR_HEAD.test(clean)) headTitle = clean;
+    if (!headTitle && ERROR_HEAD.test(clean.slice(0, 140))) headTitle = clean;
     if (errors.length < 6) errors.push(n);
   }
   if (!errors.length) return undefined;
   const fingerprint = createHash("sha256").update([...errors, ...frames].join("\n")).digest("hex").slice(0, 16);
-  return { fingerprint, title: headTitle ?? title! };
+  return { fingerprint, title: shownTitle(headTitle ?? title!) };
 }
 
 /**
@@ -334,18 +335,20 @@ export interface BugReport {
   regressed: Bug[];
   /** Failures whose command also passed on that commit, cause not known: `runs` names one of each. */
   flaky: MixedBug[];
-  /** The same, where every failure's log says a declared package was not installed. */
+  /** The same, where every failure's log says a declared package could not be found. */
   setup: MixedBug[];
 }
 
+/** Failures of one bug or, where a failed log had no error line and so recorded no bug, of one command. */
 export interface MixedBug {
-  bug: Bug;
+  bug?: Bug;
+  command?: string;
   hits: number;
   runs: string;
 }
 
-/** The weekly report: top recurring classes, which areas produce bugs, fixes that did not hold, and failures whose command also passed on that commit. */
-export function bugReport(ledger: Ledger, days: number, now = new Date()): BugReport {
+/** The weekly report: top recurring classes, which areas produce bugs, fixes that did not hold, and failures whose command also passed on that commit. `logs`: with the paths of those runs' logs (besidePass). */
+export function bugReport(ledger: Ledger, days: number, now = new Date(), logs = true): BugReport {
   const since = new Date(now.getTime() - days * 86_400_000).toISOString();
   const hits = ledger.db.prepare("SELECT * FROM bug_hits WHERE at >= ?").all(since) as BugHit[];
   const byBug = new Map<number, BugHit[]>();
@@ -361,24 +364,39 @@ export function bugReport(ledger: Ledger, days: number, now = new Date()): BugRe
   const regressed = ledger.db
     .prepare("SELECT b.* FROM bugs b WHERE b.reopened > 0 AND EXISTS (SELECT 1 FROM events e WHERE e.kind = 'bug.reopened' AND e.ts >= ? AND json_extract(e.payload, '$.bug') = b.id)")
     .all(since) as Bug[];
+  const seen = new Map<number | string, { run?: Run; mixed?: MixedResults }[]>();
+  const add = (key: number | string, run?: Run) => seen.set(key, [...(seen.get(key) ?? []), { run, mixed: run && mixedResults(ledger, run) }]);
+  for (const h of hits) if (h.flaky) add(h.bug_id, h.run_id === null ? undefined : ledger.getRun(h.run_id));
+  // `orchid run` said these failed and passed too (run.mixed). It says so once, so a later failure is in by its own time.
+  const said = ledger.db
+    .prepare(
+      `SELECT DISTINCT f.* FROM events e JOIN runs m ON m.id = json_extract(e.payload, '$.run')
+       JOIN runs f ON f.kind = m.kind AND f.command = m.command AND f.commit_sha = m.commit_sha AND f.clean = 1 AND f.exit_code != 0
+       WHERE e.kind = 'run.mixed' AND (e.ts >= ? OR f.ended_at >= ?) ORDER BY f.id`,
+    )
+    .all(since, since) as Run[];
+  const listed = new Set(hits.map((h) => h.run_id));
+  for (const run of said) if (!listed.has(run.id)) add(shownTitle(run.command.replaceAll(homedir() + path.sep, "~/")), run);
   const flaky: MixedBug[] = [];
   const setup: MixedBug[] = [];
-  for (const [id, hs] of byBug) {
-    const seen = hs.filter((h) => h.flaky).map((h) => {
-      const run = h.run_id === null ? undefined : ledger.getRun(h.run_id);
-      const mixed = run && mixedResults(ledger, run);
-      return { missing: !!mixed?.missing.has(run!.id), runs: mixed ? besidePass(mixed, run!) : "" };
+  for (const [key, failures] of seen) {
+    // Judged by its failures from a clean tree. Another one's code may not be the commit's, so it explains nothing and is marked.
+    const clean = failures.filter((f) => f.run?.clean === 1);
+    const unexplained = clean.find((f) => !f.mixed?.missing.has(f.run!.id));
+    const { run, mixed } = unexplained ?? clean[0] ?? failures[0]!;
+    const unclean = failures.filter((f) => f.run && f.run.clean !== 1);
+    const mark = unclean.length ? `${unclean.length} with uncommitted changes${unclean.some((f) => f.run!.clean === null) ? " or a tree Orchid couldn't read" : ""}, so the code may have differed` : "";
+    (unexplained || !clean.length ? flaky : setup).push({
+      ...(typeof key === "number" ? { bug: getBug(ledger, key)! } : { command: key }),
+      hits: failures.length,
+      runs: [mark, mixed ? besidePass(mixed, run, logs) : ""].filter(Boolean).join("; "),
     });
-    if (!seen.length) continue;
-    const unexplained = seen.find((s) => !s.missing);
-    (unexplained ? flaky : setup).push({ bug: getBug(ledger, id)!, hits: seen.length, runs: (unexplained ?? seen[0]!).runs });
   }
   for (const list of [flaky, setup]) list.sort((a, b) => b.hits - a.hits);
   return { days, recurring, areas, regressed, flaky, setup };
 }
 
-/** `pairs`: name the two runs and their logs beside each bug that both passed and failed. */
-export function formatBugReport(r: BugReport, pairs = true): string {
+export function formatBugReport(r: BugReport): string {
   const lines = [`Bugs over the last ${r.days} days`];
   if (!r.recurring.length && !r.regressed.length && !r.flaky.length && !r.setup.length) return `${lines[0]}: nothing recurring, nothing regressed, nothing that both passed and failed on one commit.`;
   if (r.recurring.length) {
@@ -391,9 +409,9 @@ export function formatBugReport(r: BugReport, pairs = true): string {
     for (const b of r.regressed) lines.push(`- #${b.id} ${b.title.slice(0, 80)} (fixed at ${b.fixed_commit?.slice(0, 10) ?? "?"}, reopened ${b.reopened} time(s))`);
   }
   const mixed = (head: string, bugs: MixedBug[]) => {
-    if (bugs.length) lines.push("", head, ...bugs.map((m) => `- #${m.bug.id} ${m.bug.title.slice(0, 80)}: ${m.hits} failure(s)${pairs && m.runs ? `; ${m.runs}` : ""}`));
+    if (bugs.length) lines.push("", head, ...bugs.map((m) => `- ${m.bug ? `#${m.bug.id} ${m.bug.title.slice(0, 80)}` : `\`${m.command!.slice(0, 80)}\``}: ${m.hits} failure(s)${m.runs ? `; ${m.runs}` : ""}`));
   };
   mixed("Passed and failed on the same commit, cause unknown (an intermittent test, or a change in its setup or surroundings; not counted against retries). Compare the logs, or run the command again with --repeat 5:", r.flaky);
-  mixed("Missing setup (a declared dependency was not installed, and the command passed on the same commit; not counted against retries). If a failed log shows other failures too, check them with --repeat 5:", r.setup);
+  mixed("Points to missing setup (a failed run's log says a declared package could not be found, and the command also passed on the same commit; not counted against retries). Install or build the project's packages, and check with --repeat 5 that nothing else fails:", r.setup);
   return lines.join("\n");
 }

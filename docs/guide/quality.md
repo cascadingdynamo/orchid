@@ -108,10 +108,11 @@ peaks err high; a run shorter than one reading records none. `orchid doctor` rec
 not a measurement.
 
 When a command fails and passes on the same commit, `orchid run` names both runs and their logs. If
-the failed log says a package was not installed that a manifest in the run's folder or above it
-declares, it reports missing setup. Otherwise the cause is unknown: the test may be intermittent, or
-its setup may have changed. Compare the logs and run the command again with `--repeat 5`. These
-failures don't count against retries. `orchid bug report` lists the two kinds apart.
+the failed log says a package could not be found that a manifest in the run's folder or above it
+declares, that points to missing setup: install or build the project's packages. Otherwise the cause
+is unknown: the test may be intermittent, or its setup may have changed. Compare the logs and run the
+command again with `--repeat 5`. These failures don't count against retries. `orchid bug report`
+lists the two kinds apart, and marks failures with uncommitted changes, whose code may have differed.
 
 ## Code health: budgets and ratchets
 
