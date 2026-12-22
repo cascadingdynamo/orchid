@@ -86,8 +86,11 @@ function workOver(ledger: Ledger, w: WorkerWork, since: number): string | undefi
  * their stream, so the next review is of another commit. That they are done is where it starts, not its end.
  */
 function taskReviewOver(ledger: Ledger, w: WorkerWork, since: number, tasks: Task[]): string | undefined {
-  const again = ledger.eventsSince(since, "task.updated").find((e) => ["ready", "running"].includes(String((e.payload.to as Partial<Task> | undefined)?.status)) && tasks.some((t) => t.id === e.payload.id));
-  if (again) return `${String(again.payload.id)} was taken up again after the review began`;
+  const moves = ledger.eventsSince(0, "task.updated").map((e) => ({ at: e.id, id: String(e.payload.id), to: (e.payload.to as Partial<Task> | undefined)?.status }));
+  // One not finished yet that is made ready changes nothing until it runs.
+  const reviewed = (id: string, before: number) => (w.task ? id === w.task : moves.some((m) => m.id === id && m.at < before && m.to === "done"));
+  const again = moves.find((m) => m.at > since && tasks.some((t) => t.id === m.id) && (m.to === "running" || (m.to === "ready" && reviewed(m.id, m.at))));
+  if (again) return `${again.id} was taken up again after the review began`;
   const asked = tasks.filter((t) => (w.task ? t.id === w.task : t.status === "done"));
   const reviews = ledger.eventsSince(0, "task.reviewed");
   // One of the whole stream that spoke need not repeat a verdict that was there when it began.

@@ -88,6 +88,12 @@ describe("destructive commands: permanent deletion", () => {
   it("asks before deleting one whose name starts with a dash, named after `--`", () => {
     for (const command of ["rm -- -notes.txt", "rm -f -- -notes.txt", "rm ./-notes.txt"]) expect(worker(command, state({ changed: [{ path: "-notes.txt", status: "A" }] })), command).toMatchObject({ class: "ask", lost: ["-notes.txt (never committed)"] });
   });
+  it("git clean -e names what stays: everything else that was never committed is asked about", () => {
+    const s = state({ changed: [{ path: "notes.txt", status: "A" }, { path: "src/a.ts", status: "A" }] });
+    for (const command of ["git clean -fd -e build", "git clean -fde build", "git clean -f --exclude build -d", "git clean -fd --exclude=build"]) expect(worker(command, s), command).toMatchObject({ class: "ask", lost: ["notes.txt (never committed)", "src/a.ts (never committed)"] });
+    expect(worker("git clean -fd -e build src", s)).toMatchObject({ class: "ask", lost: ["src/a.ts (never committed)"] });
+    expect(worker("git clean -fd -e build out", s)).toBeUndefined();
+  });
   it("lets an ignored build output go without asking", () => {
     expect(worker("rm -rf dist")).toBeUndefined();
     expect(worker("rm -rf /tmp/scratch")).toBeUndefined();

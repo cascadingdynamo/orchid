@@ -4,7 +4,8 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, lstatSync, readdirSync, statSync } from "node:fs";
 import { eachPiece, readRegularFile } from "../fs/regular-file.js";
 import { resolveGitDirs, stampPaths, stampRefs } from "../fs/stamp-cache.js";
-import { OWNER_SESSION_FILES, worktreesRoot } from "../git/admin.js";
+import { worktreesRoot } from "../git/admin.js";
+import { OWNER_SESSION_FILES, SANDBOX_PLACEHOLDERS } from "../git/owner-files.js";
 import os from "node:os";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
@@ -68,8 +69,8 @@ export function placeOf(state, place) {
         nested: (state.nested ?? []).map((dir) => [dir, createHash("sha256").update(stampPaths(files(path.join(place, dir))).text).digest("hex")]),
     };
 }
-/** The owner's own files, which Orchid copies into each place as a session starts: no one's work there. */
-const OWNER_FILES = new Set(OWNER_SESSION_FILES.map((f) => f.split(path.sep).join("/")));
+/** No one's work in a place: the owner's own files, which Orchid copies there as a session starts, and what the sandbox puts there while a command runs (#601), where no agent may write. */
+const NO_WORK = new Set([...OWNER_SESSION_FILES.map((f) => f.split(path.sep).join("/")), ...SANDBOX_PLACEHOLDERS]);
 /** The files and inner repositories that differ between two looks at a place; `between` names those of two trees. */
 export function placeChanges(then, now, between) {
     const other = (a, b) => {
@@ -81,7 +82,7 @@ export function placeChanges(then, now, between) {
     const tree = then.tree === now.tree ? [] : between(then.tree, now.tree);
     if (then.tree !== now.tree && !tree.length)
         tree.push("which ones, Orchid can no longer tell");
-    return [...tree.filter((name) => !OWNER_FILES.has(name)), ...other(then.large, now.large), ...other(then.nested, now.nested)];
+    return [...tree.filter((name) => !NO_WORK.has(name)), ...other(then.large, now.large), ...other(then.nested, now.nested)];
 }
 /** The largest named file whose content is read to tell it from another; a larger one goes by its size and times. */
 const NAMED_MAX = 64 << 20;
@@ -99,8 +100,14 @@ export function namedFiles(command, cwd) {
         for (const p of words.flatMap((w) => ("paths" in w ? w.paths : []))) {
             const said = path.resolve(dir, globUnescape(p));
             const file = p.includes("\0") ? undefined : tryReal(said);
-            if (!file || out.has(said) || !statSync(file, { throwIfNoEntry: false })?.isFile())
+            try {
+                if (!file || out.has(said) || !statSync(file).isFile())
+                    continue;
+            }
+            catch {
+                // Not there, too long to be a name, or past a folder Orchid may not enter.
                 continue;
+            }
             const hash = createHash("sha256");
             let id = sizeAndTimes(file);
             try {
@@ -317,7 +324,7 @@ function closedFolder(file, boundary) {
     catch {
         // On the way there is a folder it may not even look in.
     }
-    for (let dir = path.dirname(file); within(boundary, dir); dir = path.dirname(dir))
+    for (let dir = path.dirname(file); within(boundary, dir) && dir !== path.dirname(dir); dir = path.dirname(dir))
         if (closed(dir))
             return dir;
     return under(file);
@@ -526,7 +533,7 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
             const unplaced = copied.find((w) => resolvePath(dir, w, sourceOf(w)) === undefined && !free(w));
             if (unlisted && unplaced !== undefined && over)
                 return [nameThem(words.join(" "), unplaced)];
-            if (file === undefined || file === LOOP || boundary === undefined || holdsWork(file) || closedFolder(file, boundary) || (existsSync(file) && !lstatSync(file).isDirectory() && secretsAt(file, scope).length))
+            if (file === undefined || file === LOOP || boundary === undefined || holdsWork(file) || (!isFolder(file) && closedFolder(file, boundary)) || (existsSync(file) && !lstatSync(file).isDirectory() && secretsAt(file, scope).length))
                 del(target, `${name} over`, copied);
             else if (!within(boundary, file) && !(tmp !== undefined && within(tmp, file)) && !(scope.ownTmp && within(place(scope.ownTmp) ?? "\0", file)))
                 del(target, `${name} over`);
@@ -538,11 +545,13 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
             for (const w of p.slice(0, -1)) {
                 const into = args.includes("-T") || args.includes("--no-target-directory") ? folder : resolvePath(folder, path.basename(w), undefined);
                 const from = resolvePath(dir, w, sourceOf(w));
-                if (!into || into === LOOP || !existsSync(into))
+                if (!into || into === LOOP)
                     continue;
                 const shut = closedVerdict(into, scope, `${name} ${w} ${target}`);
                 if (shut)
                     out.push(shut);
+                if (!existsSync(into))
+                    continue;
                 const secrets = from && !isFolder(from) && isFolder(into) ? [] : secretsAt(into, scope);
                 const work = changedIn(scope.state, (c) => {
                     const at = scope.unlisted && place(path.join(top, c.path));
@@ -610,9 +619,12 @@ function gitVerdicts(all, dir0, scope, sourceOf) {
         case "clean": {
             if (!(has("-f", "--force") || short(/f/)) || has("-n", "--dry-run") || short(/n/))
                 return [];
-            const paths = positional(args);
+            // The word after `-e` names what stays.
+            const options = args.includes("--") ? args.indexOf("--") : args.length;
+            const paths = positional(args.filter((_, i) => i > options || !/^(-[a-zA-Z]*e|--ex[clude]*)$/.test(args[i - 1] ?? "")));
             const top = place(scope.worktree ?? scope.root) ?? "";
-            const shut = (paths.length ? paths.map(rel) : ["."]).map((p) => closedVerdict(path.join(top, p), scope, `git clean ${args.join(" ")}`)).find((v) => v);
+            // A folder Orchid can't list git can't either, and leaves alone, unless the line opens it first.
+            const shut = !scope.opens ? undefined : (paths.length ? paths.map(rel) : ["."]).map((p) => closedVerdict(path.join(top, p), scope, `git clean ${args.join(" ")}`)).find((v) => v);
             if (shut)
                 return [shut];
             const lost = changedIn(st, (c) => c.status === "A" && (!paths.length || paths.some((p) => takes(p, c.path)))).map(lossOf);
@@ -721,6 +733,8 @@ function destructiveDecision(command, scope) {
         const args = words.slice(1);
         const verdicts = commandVerdicts(words, at.dir, now, sources, { dirKnown: at.dir !== UNKNOWN, ...(at.lastCd ? { cd: at.lastCd } : {}) });
         found.push(...(moved && (deletes(name, args) || verdicts.some((v) => v.class === "ask" && v.kind === "delete")) ? [runAlone(words.join(" "))] : verdicts));
+        if (["chmod", "chown", "chgrp", "setfacl"].includes(name))
+            now = { ...now, opens: true };
         if (!scope.unlisted || !moves(name, args))
             return undefined;
         moved = true;
