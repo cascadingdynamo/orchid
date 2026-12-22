@@ -26,6 +26,7 @@ const EXEMPT: { file: string; holds: string; why: string }[] = [
   { file: "authority/git-line.ts", holds: "nameMayBeGit(words[0]!)", why: "reads only the program's name" },
   { file: "archive/archive.ts", holds: 'if (name === "rm" || name === "unlink"', why: "reads rm, unlink, rmdir, shred, git rm and find -delete only, none of which takes a word on another host" },
   { file: "streams/landing.ts", holds: "gitLanding(words.slice(1)", why: "reads git only, whose remotes its own rules judge" },
+  { file: "authority/approval.ts", holds: "RESULTS.has(sub)", why: "looks for the `orchid` commands that record a review or a check only (#709)" },
   { file: "streams/landing.ts", holds: 'x === "stream" && words[i + 1] === "merge"', why: "looks for `orchid stream merge` only" },
   { file: "supervisor/restricted.ts", holds: "assignedVariables(words, dynamic).length", why: "reads variables and builtins only (lineSetsEnv)" },
   { file: "shell/write-target.ts", holds: '["alias", "hash", "enable", "source", ".", "eval"].includes(name)', why: "reads which variables the line sets, the links it may make and the program's name only, to tell whether $TMPDIR and mktemp are the session's own (#617, #634)" },

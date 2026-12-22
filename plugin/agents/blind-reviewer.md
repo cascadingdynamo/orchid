@@ -23,7 +23,7 @@ handoffs or agent summaries, and do not ask the author; their reasoning is what 
 4. As soon as your checks finish, end with `orchid review done <stream>`, on a line of its own. For
    each thing you noticed but did not report as a finding, add `--flagged "<note>"`: it is recorded,
    so be honest about what you let through.
-5. Leave your scratch files where they are. Orchid saves and remakes this worktree itself; a delete
+5. Leave the files you made where they are. Orchid saves and remakes this worktree itself; a delete
    that needs the owner's yes only leaves them a question, and the review never waits for one.
 
 After landing, each finding becomes an issue with your evidence; before merge, it becomes a fix

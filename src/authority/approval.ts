@@ -224,18 +224,18 @@ export function askProblem(ask: Pick<ApprovalAsk, "command" | "cwd">): string | 
 /** What an approval question's owner may want to know past its text (`orchid question show`): everything it would lose, and what came of it. */
 export function approvalRecord(ledger: Ledger, q: Question): { lost: string[]; state: string } {
   const about = (kind: string) => ledger.eventsSince(0, kind).filter((e) => Number(e.payload.question ?? e.payload.id) === q.id).at(-1)?.payload;
-  const lost = about("approval.asked")?.lost;
+  const asked = about("approval.asked");
   const why = about("question.cancelled")?.why;
   const by = replacedBy(ledger).get(q.id);
   const state =
     q.status === "open" ? "Waiting for your answer."
     : q.status === "cancelled" ? `Withdrawn${why ? `: ${String(why)}` : ""}${by ? ` (question #${by})` : ""}.`
-    : !q.agent_id?.startsWith("approval:") ? `Answered: ${q.answer ?? ""}`
+    : !asked ? `Answered: ${q.answer ?? ""}`
     : q.answer !== ALLOW ? `Answered: ${q.answer ?? ""}. The command did not run.`
     : about("approval.used") ? "Allowed, and it ran once. That yes is used."
     : q.acted_at ? "Allowed, and that yes is used."
     : by ? `Allowed, but it never ran: question #${by} replaced it.` : "Allowed; it has not run yet.";
-  return { lost: Array.isArray(lost) ? lost.map((l) => renderQuestionText([String(l)])) : [], state };
+  return { lost: Array.isArray(asked?.lost) ? asked.lost.map((l) => renderQuestionText([String(l)])) : [], state };
 }
 
 /**

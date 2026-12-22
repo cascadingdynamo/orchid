@@ -231,6 +231,6 @@ describe("a reviewer's cleanup never holds its review (#709)", () => {
     const t = await reviewing();
     const brief = await t.cli("review", "brief", "s1");
     expect(brief).toContain("as soon as your checks finish");
-    expect(brief).toContain("Leave your scratch files where they are");
+    expect(brief).toContain("Leave the files you made where they are");
   });
 });
