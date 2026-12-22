@@ -177,7 +177,7 @@ failed) or `bug:bug#<n>` (a bug class with a hit from such a run), from the pare
 stream. The run must be red CI Orchid read from the forge itself (`orchid ci sync`, which
 asks the forge about a full commit and records the commit the forge reports), recorded under the
 parent's stream, on a commit in that stream's branch and not already on the default branch, and
-not flaky (the same checks on that commit did not also pass). A run in an agent's own shell never
+only when the same checks on that commit did not also pass. A run in an agent's own shell never
 counts, not even your configured `npm test`: the agent controls that shell (its environment, its
 ignored files, which commit is checked out, and the exit code it reports back), so it could make
 the run fail. Such a follow-up waits in the inbox and you decide. A failure Orchid reproduces

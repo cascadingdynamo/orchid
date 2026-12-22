@@ -104,7 +104,7 @@ In an agent's session these run in Orchid's daemon, sent over its socket; see
 - `orchid bug show <id>`
 - `orchid bug lesson <id> <text>`: Record what to remember from a fix. It goes into the owning stream's notes, which every new agent there reads.
 - `orchid bug wontfix <id>`: Owner only: stop tracking a bug; new hits are counted but nothing is filed.
-- `orchid bug report`: Recurring bug classes, the areas they come from, fixes that did not hold, and flaky tests.
+- `orchid bug report`: Recurring bug classes, the areas they come from, fixes that did not hold, and failures whose command also passed on the same commit.
 - `orchid discord`: Discord helpers.
 - `orchid discord setup`: Create the channels Orchid needs that your server lacks (#inbox, #orchestrator, #alerts, #activity and the tasks forum), in an Orchid category, and save their ids. Uses DISCORD_TOKEN and DISCORD_GUILD_ID.
 - `orchid update`: Update Orchid to its newest release (a git checkout pulls and builds; an npm install reinstalls), smoke test, roll back on failure. With a supervisor running, it waits for a task boundary, checkpoints the orchestrator and restarts it.

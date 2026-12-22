@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { recordBug } from "../../src/bugs/bugs.js";
 import { runCli } from "../../src/cli/app.js";
+import { DEFAULT_CONFIG } from "../../src/config.js";
 import { ControlBot } from "../../src/discord/control.js";
 import { FakeChatClient } from "../../src/discord/fake.js";
 import { DISCORD_DIRECT } from "../../src/hooks/handlers.js";
@@ -161,5 +163,28 @@ describe("the weekly review", () => {
     expect(t.client.events).toHaveLength(1);
     expect(t.client.events[0]).toMatchObject({ name: "Orchid weekly review", location: "#orchestrator" });
     expect(Date.parse(t.client.events[0]!.start)).toBeGreaterThan(Date.now());
+  });
+
+  it("keeps the usage and gate lines in the event however long the bug report is, and posts run numbers but no log path, which names the home folder", async () => {
+    const t = await setup();
+    for (const [i, word] of ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"].entries()) {
+      const commit_sha = String(i).repeat(40);
+      for (const code of [1, 0]) {
+        const run = t.ledger.startRun({ kind: "test", command: "npm test", cwd: t.repo, commit_sha, clean: true });
+        t.ledger.db.prepare("UPDATE runs SET log_path = ? WHERE id = ?").run(`/work/.orchid/runs/${run.id}.log`, run.id);
+        t.ledger.finishRun(run.id, code, 1);
+        if (code) recordBug(t.ledger, DEFAULT_CONFIG, { text: `AssertionError: ${word} ${"x".repeat(80)}`, kind: "test", source: "orchid-run", run_id: run.id, commit_sha, flaky: true });
+      }
+    }
+    t.ledger.setSetting("discord.bugReportAt", new Date(Date.now() - 8 * 86_400_000).toISOString());
+    await t.bot.sync();
+    const said = t.client.events[0]!.description;
+    expect(said).toContain("Usage: ");
+    expect(said).toMatch(/Quiet guards to review [^\n]*\.\n/);
+    expect(said).toContain("cause unknown");
+    expect(said).not.toContain(".log");
+    const posted = t.client.sent.filter((m) => m.channelId === CHANNELS.activity).map((m) => m.content).join("\n");
+    expect(posted).toContain("run #1 failed and run #2 passed on the same commit");
+    expect(posted).not.toContain(".log");
   });
 });
