@@ -1,6 +1,6 @@
 import { idleStatus, isPaused, type IdleStatus } from "./actors/index.js";
 import { answerCommand, plainWord } from "./ledger/answer-how.js";
-import { loadConfig, type OrchidConfig } from "./config.js";
+import { configOrDefaults, type OrchidConfig } from "./config.js";
 import type { RunningProject } from "./daemon.js";
 import type { JobQueue, JobRow } from "./jobs/queue.js";
 import type { Ledger, Question } from "./ledger/ledger.js";
@@ -97,7 +97,7 @@ export interface DashboardView {
   /** The machine's test and build queue in one line; null when the page has no queue. */
   queue: string | null;
   waitingCount: number;
-  /** The browser tab's title: "(2) orchid" while two things wait. */
+  /** The browser tab's title: "(2) orchid" while two things wait, "orchid (Idle)" in Idle. */
   title: string;
   builtAt: number;
 }
@@ -304,10 +304,20 @@ export function queueLine(jobs: JobRow[]): string {
 
 /** Everything the page shows, for every project this process runs. */
 export function buildView(projects: RunningProject[], jobs?: Pick<JobQueue, "list">, now = Date.now(), login?: LoginKind): DashboardView {
-  const views = projects.map((p) =>
-    projectView({ name: p.entry.name, root: p.project.paths.root, ledger: p.project.ledger, config: loadConfig(p.project.paths.root), supervisor: p.supervisor, login }, now),
-  );
+  const views = projects.map((p) => {
+    let problem: string | undefined;
+    const config = configOrDefaults(p.project.paths.root, (text) => (problem = text));
+    const src = { name: p.entry.name, root: p.project.paths.root, ledger: p.project.ledger, supervisor: p.supervisor, login };
+    if (!problem) return projectView({ ...src, config }, now);
+    // Who lands the streams is in the config too: no merge is offered that may not be the owner's.
+    const view = projectView({ ...src, config: { ...config, merge: { ...config.merge, requirePr: true } } }, now);
+    const badge: Badge = { text: "Config does not load", tone: "crit", title: `${problem} Until it loads, this page shows default limits and billing, and lists no merges.` };
+    return { ...view, health: [badge, ...view.health] };
+  });
   const waitingCount = views.reduce((n, v) => n + v.waiting.length, 0);
   const name = views.length === 1 ? views[0]!.name : "orchid";
-  return { projects: views, queue: jobs ? queueLine(jobs.list()) : null, waitingCount, title: waitingCount ? `(${waitingCount}) ${name}` : name, builtAt: now };
+  // A state that lasts shows in the title, with several projects only once it holds for all of them.
+  const states = new Set(views.flatMap((v) => v.control ?? []));
+  const state = states.size > 1 ? "" : states.has("idle") ? " (Idle)" : states.has("maintenance") ? " (Maintenance)" : "";
+  return { projects: views, queue: jobs ? queueLine(jobs.list()) : null, waitingCount, title: `${waitingCount ? `(${waitingCount}) ` : ""}${name}${state}`, builtAt: now };
 }

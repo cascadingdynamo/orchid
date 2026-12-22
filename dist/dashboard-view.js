@@ -1,6 +1,6 @@
 import { idleStatus, isPaused } from "./actors/index.js";
 import { answerCommand, plainWord } from "./ledger/answer-how.js";
-import { loadConfig } from "./config.js";
+import { configOrDefaults } from "./config.js";
 import { ownerState } from "./owner/snapshot.js";
 import { waitingOnOwner } from "./owner/waiting.js";
 import { accountFromEnv } from "./streams/account.js";
@@ -166,8 +166,21 @@ export function queueLine(jobs) {
 }
 /** Everything the page shows, for every project this process runs. */
 export function buildView(projects, jobs, now = Date.now(), login) {
-    const views = projects.map((p) => projectView({ name: p.entry.name, root: p.project.paths.root, ledger: p.project.ledger, config: loadConfig(p.project.paths.root), supervisor: p.supervisor, login }, now));
+    const views = projects.map((p) => {
+        let problem;
+        const config = configOrDefaults(p.project.paths.root, (text) => (problem = text));
+        const src = { name: p.entry.name, root: p.project.paths.root, ledger: p.project.ledger, supervisor: p.supervisor, login };
+        if (!problem)
+            return projectView({ ...src, config }, now);
+        // Who lands the streams is in the config too: no merge is offered that may not be the owner's.
+        const view = projectView({ ...src, config: { ...config, merge: { ...config.merge, requirePr: true } } }, now);
+        const badge = { text: "Config does not load", tone: "crit", title: `${problem} Until it loads, this page shows default limits and billing, and lists no merges.` };
+        return { ...view, health: [badge, ...view.health] };
+    });
     const waitingCount = views.reduce((n, v) => n + v.waiting.length, 0);
     const name = views.length === 1 ? views[0].name : "orchid";
-    return { projects: views, queue: jobs ? queueLine(jobs.list()) : null, waitingCount, title: waitingCount ? `(${waitingCount}) ${name}` : name, builtAt: now };
+    // A state that lasts shows in the title, with several projects only once it holds for all of them.
+    const states = new Set(views.flatMap((v) => v.control ?? []));
+    const state = states.size > 1 ? "" : states.has("idle") ? " (Idle)" : states.has("maintenance") ? " (Maintenance)" : "";
+    return { projects: views, queue: jobs ? queueLine(jobs.list()) : null, waitingCount, title: `${waitingCount ? `(${waitingCount}) ` : ""}${name}${state}`, builtAt: now };
 }

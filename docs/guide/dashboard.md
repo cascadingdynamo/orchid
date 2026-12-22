@@ -92,6 +92,8 @@ remains and what work is underway.
     ([Claude login and billing](setup.md#claude-login-and-billing)). Orchid checks your
     login every five minutes.
   - If you enable the top model tier, a badge names the model, for example **Fable on**.
+  - A red **Config does not load** means `orchid.config.json` has a mistake; its tooltip says which. Until
+    it is mended, the page shows default limits and billing, and lists no merges.
 - **Waiting on you** starts with the project's state for you, the same line the supervise window
   and `orchid status` print (Working, Waiting on you (n), Idle, Paused or Blocked). It lists open questions, finished streams waiting for you to merge them, blocked
   tasks and a halted orchestrator, critical ones first. A stream Orchid lands itself through its PR
@@ -112,7 +114,8 @@ remains and what work is underway.
   tasks than that are in flight; see [What a fresh session is told](context.md)), not every task; `orchid task list --all --json`
   has them all.
 
-The tab title carries the waiting count, e.g. "(2) orchid". The page updates in place every 15
+The tab title carries the waiting count, e.g. "(2) orchid", and "(Idle)" or "(Maintenance)" while
+every project whose orchestrator runs here is in it. The page updates in place every 15
 seconds from `/api/view` while the tab is visible and pauses while it is hidden; opened streams
 stay open. The server builds that view at most once every 10 seconds and shares it between open
 tabs; `/api/status` is built the same way, at most once every 10 seconds. While no one has the

@@ -66,6 +66,26 @@ async function raw(port: number, opts: { path?: string; method?: string; headers
 }
 
 describe("dashboard server", () => {
+  it.each([
+    // The config approved when Orchid started stands in for a file that is not JSON.
+    ["not JSON", "{ broken", false],
+    ["one wrong value", '{"contextThreshold": 5}', true],
+  ])("a config that stops loading (%s) blocks neither the page nor its Resume (#432)", async (_, broken, named) => {
+    const { daemon, base, file } = await serve({ cacheMs: 0 });
+    const cookie = await signIn(file);
+    const { ledger, paths } = daemon.projects[0]!.project;
+    expect((await action(base, { project: "app", action: "idle" }, { cookie })).status).toBe(200);
+    writeFileSync(path.join(paths.root, "orchid.config.json"), broken);
+    for (const url of ["/", "/api/status", "/api/view"]) expect((await fetch(`${base}${url}`, { headers: { cookie } })).status, url).toBe(200);
+    expect((await (await fetch(`${base}/`, { headers: { cookie } })).text()).includes("Config does not load")).toBe(named);
+    const [raw] = (await (await fetch(`${base}/api/status`, { headers: { cookie } })).json()) as { configProblem?: string }[];
+    expect(raw!.configProblem).toBe(named ? "orchid.config.json: contextThreshold must be between 0 and 1, got 5." : undefined);
+    const res = await action(base, { project: "app", action: "active" }, { cookie });
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(await res.json()).toMatchObject({ projects: [{ control: "active" }] });
+    expect(ledger.getSetting("idle")).toBeUndefined();
+  });
+
   it("serves the page, the raw status and the view the page updates from", async () => {
     const { daemon, base } = await serve();
     daemon.projects[0]!.project.ledger.addTask({ id: "T1", title: "Dashboard <check>" });

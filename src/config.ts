@@ -24,6 +24,7 @@ import { agentSandboxConfig, DEFAULT_AGENT_SANDBOX, type AgentSandboxConfig } fr
 import { healthConfig, type HealthConfig } from "./maintenance/health-config.js";
 import { actorSwitches, idleConfig, type ActorSwitches, type IdleConfig } from "./actors/index.js";
 import { checkTimeZone } from "./actors/hours.js";
+import { sentence } from "./text/sentence.js";
 import { attributionConfig, DEFAULT_ATTRIBUTION, type AttributionConfig } from "./attribution/attribution.js";
 
 /** A config error that knows its fix, for doctor's fix line. */
@@ -444,6 +445,20 @@ function ownerApproved(root: string, file: string): Record<string, unknown> | un
 function shownEntry(v: unknown): string {
   const s = visibleText(JSON.stringify(v) ?? String(v));
   return s.length > 80 ? `${s.slice(0, 80)}…` : s;
+}
+
+/**
+ * The config for showing Orchid's state and for a resume: the defaults, so no working hours, when it does
+ * not load. A typo never stops either (#432); loadConfig's error reaches the owner where the config is read
+ * for work, and here through `problem`, to which each caller adds what it could not tell.
+ */
+export function configOrDefaults(root: string, problem?: (text: string) => void): OrchidConfig {
+  try {
+    return loadConfig(root);
+  } catch (err) {
+    problem?.(sentence((err as Error).message));
+    return DEFAULT_CONFIG;
+  }
 }
 
 export function loadConfig(root: string): OrchidConfig {

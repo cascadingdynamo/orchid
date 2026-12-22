@@ -5,7 +5,7 @@ import { ACTORS, actorHeld, enterIdle, idleStatus, idleStatusText, isPaused, own
 import { usageBudget } from "../streams/usage.js";
 import { modeLine, usageLines } from "../streams/usage-hold.js";
 import { Account, defaultAccountDbPath } from "../streams/account.js";
-import { loadConfig } from "../config.js";
+import { configOrDefaults, loadConfig } from "../config.js";
 /** `orchid idle` and `orchid actors`. */
 export function registerActorCommands(program, ctx) {
     const { deps } = ctx;
@@ -13,6 +13,7 @@ export function registerActorCommands(program, ctx) {
     const ownerOnly = () => {
         requireOwner(callerOf(deps), "idle");
     };
+    const configFor = (root) => configOrDefaults(root, (problem) => deps.err(`${problem} This command can't read your working hours from it, and a running Orchid may not follow them until it loads.`));
     program
         .command("idle [state]")
         .description("Idle: the orchestrator keeps chatting with its context, and no new development starts. `orchid idle` turns it on, `orchid idle off` turns it off, `orchid idle status` shows it.")
@@ -21,7 +22,7 @@ export function registerActorCommands(program, ctx) {
         const s = (state ?? "on").toLowerCase();
         if (s === "status") {
             // The reason and the next change come from the one formatter every status display uses (#415).
-            return deps.out(idleStatusText(idleStatus(p.ledger, loadConfig(p.paths.root))));
+            return deps.out(idleStatusText(idleStatus(p.ledger, configFor(p.paths.root))));
         }
         if (s !== "on" && s !== "off")
             throw new Error("Use `orchid idle`, `orchid idle off` or `orchid idle status`.");
@@ -29,7 +30,7 @@ export function registerActorCommands(program, ctx) {
         if (s === "on")
             deps.out(enterIdle(p.ledger, who()) ? "Idle: no new development; running work finishes. `orchid idle off` turns it off." : "Already idle.");
         else
-            deps.out(ownerLeaveIdle(p.ledger, who(), loadConfig(p.paths.root)) ? "Idle is off; development continues." : "Not idle.");
+            deps.out(ownerLeaveIdle(p.ledger, who(), configFor(p.paths.root)) ? "Idle is off; development continues." : "Not idle.");
     });
     // The same stored pause as /orchid pause and /orchid resume (#120). Run from Discord's Run in the
     // daemon's process, the supervisor follows it at once (daemon.ts); with no daemon, at the next start.
@@ -54,7 +55,7 @@ export function registerActorCommands(program, ctx) {
             else {
                 // "Resume" covers every state that holds work (#538). Idle is its own owner decision (an
                 // authority-watch revert asks the owner to redo the change first), so it is named, not lifted.
-                const st = idleStatus(p.ledger, loadConfig(p.paths.root));
+                const st = idleStatus(p.ledger, configFor(p.paths.root));
                 const idle = st.state === "working" ? [] : [idleStatusText(st)];
                 if (!isPaused(p.ledger))
                     return deps.out(["Not paused.", ...idle].join(" "));

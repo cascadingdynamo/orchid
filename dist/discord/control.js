@@ -5,7 +5,7 @@ import { DECLINE_MEMORY_DAYS, streamModel } from "../models/record.js";
 import { modeBadge } from "../authority/sandbox.js";
 import { BACKUP_FAILED } from "../backup/index.js";
 import { bugReport, formatBugReport } from "../bugs/bugs.js";
-import { DEFAULT_CONFIG, loadConfig } from "../config.js";
+import { configOrDefaults, loadConfig } from "../config.js";
 import { ownerState, ownerStateKey } from "../owner/snapshot.js";
 import { eventGate, gatesReport, reviewSlotLines } from "../ledger/gates-report.js";
 import { changeable, noteable, pollAnswer, recommendationLine, tasksWithOpenQuestion, widgetFor } from "../ledger/questions.js";
@@ -1870,7 +1870,7 @@ export class ControlBot {
             return reply("Orchid only takes answers from its owner.");
         if (customId === IDLE_RESUME) {
             // The notice's edit is the confirmation.
-            if (ownerLeaveIdle(this.ledger, "owner (Discord)", this.hoursSource()))
+            if (ownerLeaveIdle(this.ledger, "owner (Discord)", configOrDefaults(this.options.project.paths.root)))
                 this.options.supervisor?.noticeIdle?.();
             return this.sync();
         }
@@ -1970,19 +1970,6 @@ export class ControlBot {
         this.updateStatus(this.waitingCount());
     }
     /**
-     * The working hours for the status line, /orchid status and a resume: a config that does not
-     * load reads as no hours here, so a typo never stops the status or a resume (loadConfig's error
-     * reaches the owner where the config is read for work).
-     */
-    hoursSource() {
-        try {
-            return loadConfig(this.options.project.paths.root);
-        }
-        catch {
-            return {};
-        }
-    }
-    /**
      * The owner's state (src/owner/snapshot.ts): the line the supervise window, `orchid status` and the
      * dashboard print (#539). Built again only when ownerStateKey changes, as the daemon's window
      * does, since the sync reads it every 2 s.
@@ -1996,15 +1983,7 @@ export class ControlBot {
         // Read again once a minute: loading it runs git (the base branch).
         let config = this.owner && now - this.owner.configAt < 60_000 ? this.owner.config : undefined;
         const configAt = config ? this.owner.configAt : now;
-        if (!config) {
-            try {
-                config = loadConfig(root);
-            }
-            catch {
-                // As hoursSource: a config that does not load never stops the status.
-                config = DEFAULT_CONFIG;
-            }
-        }
+        config ??= configOrDefaults(root);
         const value = ownerState({ ledger: this.ledger, root, config, supervisor: this.options.supervisor }, now);
         this.owner = { key, value, config, configAt };
         return value;
@@ -2014,7 +1993,7 @@ export class ControlBot {
         const owner = this.ownerNow();
         // Idle is a lasting state, so it stays in the status line beside the waiting count, with
         // when work starts again for the working-hours Idle; Maintenance is the roadmap-done Idle (#415).
-        const st = idleStatus(this.ledger, this.hoursSource());
+        const st = idleStatus(this.ledger, configOrDefaults(this.options.project.paths.root));
         const idle = st.state === "maintenance" ? "Maintenance" : st.state !== "idle" ? undefined : st.idle?.by === HOURS && st.untilText ? `Idle until ${st.untilText}` : "Idle";
         // Unsandboxed agents are a lasting state too: the badge leads the line (src/authority/sandbox.ts).
         const badge = modeBadge(this.ledger);
@@ -2135,7 +2114,7 @@ export class ControlBot {
                 return reply(entered ? "✅ Idle" : "Already idle.", { ephemeral: true });
             }
             case "resume":
-                switch (await ownerResume(this.ledger, sup, "owner (Discord)", this.hoursSource())) {
+                switch (await ownerResume(this.ledger, sup, "owner (Discord)", configOrDefaults(this.options.project.paths.root))) {
                     case "left-idle":
                         return reply("✅ Resumed", { ephemeral: true });
                     case "no-supervisor":
@@ -2594,7 +2573,7 @@ export class ControlBot {
             lines.push("No supervisor running.");
         }
         // The reason and the next change come from the one formatter every status display uses (#415).
-        const st = idleStatus(this.ledger, this.hoursSource());
+        const st = idleStatus(this.ledger, configOrDefaults(this.options.project.paths.root));
         const since = st.idle ? `<t:${Math.round(Date.parse(st.idle.since) / 1000)}:f>` : "";
         if (st.state === "maintenance")
             lines.push(`**Maintenance** since ${since}: the roadmap is done. Orchid fixes reproduced bugs and security issues, and starts no new features. /orchid resume starts development again.`);
