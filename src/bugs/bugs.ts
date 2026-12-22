@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import type { OrchidConfig } from "../config.js";
 import { oneLine } from "../ledger/answer-how.js";
 import type { Ledger, Run, Task } from "../ledger/ledger.js";
-import { commandPreview } from "../ledger/redact.js";
+import { commandPreview, redactSecrets } from "../ledger/redact.js";
 import { noteStream } from "../streams/heal.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 import { findingEvidence } from "../streams/blind-review.js";
@@ -136,14 +136,18 @@ export function mixedFailure(ledger: Ledger, taskId: string): Run | undefined {
   return failed && mixedResults(ledger, failed) ? failed : undefined;
 }
 
+/** A stored bug as Orchid shows it: v0.7.0 and earlier stored titles and samples with their secrets. */
+const redacted = (bug: Bug): Bug => ({ ...bug, title: redactSecrets(bug.title), sample: bug.sample && redactSecrets(bug.sample) });
+
 export function getBug(ledger: Ledger, id: number): Bug | undefined {
-  return ledger.db.prepare("SELECT * FROM bugs WHERE id = ?").get(id) as Bug | undefined;
+  const bug = ledger.db.prepare("SELECT * FROM bugs WHERE id = ?").get(id) as Bug | undefined;
+  return bug && redacted(bug);
 }
 
 export function listBugs(ledger: Ledger, status?: BugStatus): Bug[] {
-  return (status
+  return ((status
     ? ledger.db.prepare("SELECT * FROM bugs WHERE status = ? ORDER BY last_seen DESC").all(status)
-    : ledger.db.prepare("SELECT * FROM bugs ORDER BY last_seen DESC").all()) as Bug[];
+    : ledger.db.prepare("SELECT * FROM bugs ORDER BY last_seen DESC").all()) as Bug[]).map(redacted);
 }
 
 export function bugHits(ledger: Ledger, bugId: number): BugHit[] {
@@ -151,7 +155,8 @@ export function bugHits(ledger: Ledger, bugId: number): BugHit[] {
 }
 
 export function bugForTask(ledger: Ledger, taskId: string): Bug | undefined {
-  return ledger.db.prepare("SELECT * FROM bugs WHERE task_id = ?").get(taskId) as Bug | undefined;
+  const bug = ledger.db.prepare("SELECT * FROM bugs WHERE task_id = ?").get(taskId) as Bug | undefined;
+  return bug && redacted(bug);
 }
 
 /** The distinct places a bug was seen, hits whose command also passed on that commit (`flaky`) left out: tasks, or streams for hits with no task. */
@@ -192,8 +197,9 @@ export function recordBug(ledger: Ledger, config: OrchidConfig, input: RecordInp
   const task = input.task_id ? ledger.getTask(input.task_id) : undefined;
   const stream = input.stream_id ?? task?.stream_id ?? null;
   return ledger.transaction(() => {
-    let bug = ledger.db.prepare("SELECT * FROM bugs WHERE fingerprint = ?").get(fp.fingerprint) as Bug | undefined;
-    const sample = input.text.split(LINE_BREAK).filter(Boolean).slice(-40).join("\n").slice(0, 4000);
+    const known = ledger.db.prepare("SELECT * FROM bugs WHERE fingerprint = ?").get(fp.fingerprint) as Bug | undefined;
+    let bug = known && redacted(known);
+    const sample = redactSecrets(input.text).split(LINE_BREAK).filter(Boolean).slice(-40).join("\n").slice(0, 4000);
     let fresh = false;
     if (!bug) {
       const id = ledger.db
@@ -361,9 +367,9 @@ export function bugReport(ledger: Ledger, days: number, now = new Date(), paths 
   const areaCount = new Map<string, number>();
   for (const h of hits) if (!h.flaky) areaCount.set(h.stream_id ?? "(no stream)", (areaCount.get(h.stream_id ?? "(no stream)") ?? 0) + 1);
   const areas = [...areaCount.entries()].map(([stream, n]) => ({ stream, hits: n })).sort((a, b) => b.hits - a.hits);
-  const regressed = ledger.db
+  const regressed = (ledger.db
     .prepare("SELECT b.* FROM bugs b WHERE b.reopened > 0 AND EXISTS (SELECT 1 FROM events e WHERE e.kind = 'bug.reopened' AND e.ts >= ? AND json_extract(e.payload, '$.bug') = b.id)")
-    .all(since) as Bug[];
+    .all(since) as Bug[]).map(redacted);
   const seen = new Map<number | string, { run?: Run; mixed?: MixedResults }[]>();
   const add = (key: number | string, run?: Run) => seen.set(key, [...(seen.get(key) ?? []), { run, mixed: run && mixedResults(ledger, run) }]);
   for (const h of hits) if (h.flaky) add(h.bug_id, h.run_id === null ? undefined : ledger.getRun(h.run_id));

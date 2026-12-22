@@ -672,7 +672,14 @@ describe("mixed results on one commit (#712)", () => {
     install();
     const pass = await runPassed(orchid(repo, ["run", "test", "--", "node check.js"]));
     expect(pass.err).toContain("the declared package [redacted] could not be found");
-    const shown = [pass.err, (await orchid(repo, ["bug", "report"])).out, (await orchid(repo, ["bug", "list"])).out].join("\n");
+    // One an earlier version stored as it was.
+    const l = ledgerOf(repo);
+    expect(getBug(l, 1)!.sample).toContain("[redacted]");
+    l.db.prepare("UPDATE bugs SET title = ?, sample = ? WHERE id = 1").run(`Error: ${token}`, `at x\nError: ${token}`);
+    l.close();
+    const show = (await orchid(repo, ["bug", "show", "1"])).out;
+    expect(JSON.parse(show)).toMatchObject({ title: "Error: [redacted]", sample: "at x\nError: [redacted]", hits: [{ run_id: 1 }] });
+    const shown = [pass.err, show, (await orchid(repo, ["bug", "report"])).out, (await orchid(repo, ["bug", "list"])).out].join("\n");
     expect(shown).not.toContain(token);
     expect(shown).not.toContain("\u0007");
   });
