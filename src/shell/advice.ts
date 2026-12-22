@@ -1,6 +1,6 @@
 import { tryReal, within } from "../authority/real-path.js";
 import { globUnescape, LIT, textSource } from "./glob.js";
-import { namesTmpdir, type Distrust, type LineTargets } from "./write-target.js";
+import { inSessionTmp, namesTmpdir, type Distrust, type LineTargets } from "./write-target.js";
 
 /**
  * A refusal of a write Orchid can't place names every unknown part of that write (the sandboxed checks
@@ -112,10 +112,14 @@ function forDistrust(d: Distrust, self: boolean, r: Refused): string {
 export function namedCauses(r: Refused): string {
   // Each cause with its instruction; causes that share an instruction are listed together, and it is said once.
   const parts: string[] = [];
-  const nameOut = r.tmpOk === false ? INSTRUCTIONS.nameOutHere.say : INSTRUCTIONS.nameOut.say;
+  // Writing an alias out as "$TMPDIR/..." doesn't help if the line itself changes the folder.
+  const blocked = r.line?.distrusts.some((d) => d.kind !== "path" || d.command !== r.writer);
+  const tmpOk = r.tmpOk !== false && !blocked;
+  const nameOut = tmpOk ? INSTRUCTIONS.nameOut.say : INSTRUCTIONS.nameOutHere.say;
   const source = r.target ? (r.target.source ?? textSource(r.target.text)) : "";
   const shown = r.target ? `\`${cut(r.target.source && /[$`~*?[{]/.test(globUnescape(source)) ? asWritten(source) : r.target.text)}\`` : "";
-  const xs = r.target ? expansions(source, r.line !== undefined && namesTmpdir(r.target)) : [];
+  const inTmp = (word: { text: string; source?: string }) => namesTmpdir(word) || (r.line !== undefined && inSessionTmp(word, r.line));
+  const xs = r.target ? expansions(source, r.line !== undefined && inTmp(r.target)) : [];
   for (const x of xs) parts.push(`\`${x}\` in ${shown} is known only when the line runs: ${nameOut}`);
   if (r.target) {
     if (source.includes(`${LIT}$`)) {
@@ -123,7 +127,7 @@ export function namedCauses(r: Refused): string {
       const parts_ = source.split("/");
       const at = parts_.findIndex((c) => c.includes(`${LIT}$`));
       const name = globUnescape(parts_[at]!);
-      parts.push(`the \`$\` in ${shown} is quoted, so \`${name}\` is a plain name here: ${at === 0 && name === "$TMPDIR" && r.tmpOk !== false ? INSTRUCTIONS.quotedDollar.say : nameOut}`);
+      parts.push(`the \`$\` in ${shown} is quoted, so \`${name}\` is a plain name here: ${at === 0 && name === "$TMPDIR" && tmpOk ? INSTRUCTIONS.quotedDollar.say : nameOut}`);
     }
     if (globUnescape(source).split("/").includes("..")) parts.push(`\`..\` in ${shown} may lead out of the folder it starts in: ${INSTRUCTIONS.noDotDot.say}`);
   }
@@ -134,21 +138,21 @@ export function namedCauses(r: Refused): string {
     const cdXs = folder ? expansions(folder.source, r.line !== undefined && namesTmpdir(folder)) : [];
     // Joined with &&, a cd leads where its folder does: only a literal folder inside the worktree is safe to write through (#675).
     const inside = r.cd?.to !== undefined && r.worktree !== undefined && within(tryReal(r.cd.to) ?? r.cd.to, tryReal(r.worktree) ?? r.worktree);
-    const notThrough = r.tmpOk === false ? INSTRUCTIONS.notThroughCdHere.say : INSTRUCTIONS.notThroughCd.say;
-    for (const x of cdXs) parts.push(`\`${x}\` in \`${r.cd!.shown}\` is known only when the line runs: ${namesTmpdir(folder!) ? notThrough : INSTRUCTIONS.cdOut.say}`);
+    const notThrough = tmpOk ? INSTRUCTIONS.notThroughCd.say : INSTRUCTIONS.notThroughCdHere.say;
+    for (const x of cdXs) parts.push(`\`${x}\` in \`${r.cd!.shown}\` is known only when the line runs: ${inTmp(folder!) ? notThrough : INSTRUCTIONS.cdOut.say}`);
     if (r.cd && !cdXs.length) parts.push(`\`${r.cd.shown}\` before it may fail, and the shell then stays where it was: ${inside ? INSTRUCTIONS.joinCd.say : notThrough}`);
     if (!r.cd) parts.push(`Orchid can't tell which folder the shell is in here: ${r.redirect ? INSTRUCTIONS.fullPath.say : r.tee ? INSTRUCTIONS.fullPathTee.say : INSTRUCTIONS.alone.say}`);
   }
   // Every command that stops Orchid trusting `$TMPDIR`, where the write depends on it; the writer itself
   // only where nothing in its target is unknown already (writing the name out is then enough).
-  if (r.target && (namesTmpdir(r.target) || r.dirKnown === false))
+  if (r.target && (namesTmpdir(r.target) || r.dirKnown === false || (xs.length && blocked && (r.redirect || r.tee))))
     for (const d of r.line?.distrusts ?? []) {
       const self = d.command !== "" && d.command === r.writer;
       if (self && xs.length) continue;
       const what = d.command ? `\`${cut(d.command)}\` ${d.why}` : d.why;
       parts.push(`${what}${UNTRUSTED}: ${forDistrust(d, self, r)}`);
     }
-  if (!parts.length && r.target && namesTmpdir(r.target)) parts.push(`${shown} may lead out of your temp folder through a link: ${INSTRUCTIONS.noLink.say}`);
+  if (!parts.length && r.target && inTmp(r.target)) parts.push(`${shown} may lead out of your temp folder through a link: ${INSTRUCTIONS.noLink.say}`);
   if (!parts.length) return "";
   // Grouped by instruction first, so every instruction that fits is shown; the causes under each are capped.
   const bySay = new Map<string, string[]>();

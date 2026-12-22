@@ -2,11 +2,11 @@ import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { UNKNOWN, walkCommands } from "../../src/shell/walk.js";
+import { namesText, UNKNOWN, walkCommands } from "../../src/shell/walk.js";
 import { inSessionTmp, lineTargets, writeTarget, type Target } from "../../src/shell/write-target.js";
 
 /**
- * The one write-target reader (#634), cut to main's following (#648; following more is #665). These pin
+ * The one write-target reader (#634, #665). These pin
  * what the reader follows and what it leaves unknown, and guard that no other module reads a
  * `$NAME/...` path word, `$TMPDIR` or a mktemp folder on its own again.
  */
@@ -23,19 +23,55 @@ function targets(command: string): (Target | undefined)[] {
 }
 
 describe("one write-target reader (#634)", () => {
-  it("follows $TMPDIR, and a variable set once to $TMPDIR/... or a plain mktemp folder only as holding no work (main's rule)", () => {
+  it("keeps the actual path of a $TMPDIR variable for disk checks and treats a plain mktemp name as fresh", () => {
     expect(targets('printf x > "$TMPDIR/a b/c.md"')).toEqual([{ paths: [path.join(OWN, "a b/c.md")], tmp: "own" }]);
     // Compared relative to OWN: a cd's folder is resolved, which on Windows adds a drive.
     const [inT] = targets('cd "$TMPDIR/t" && printf x > a.md');
     expect(inT?.paths.map((p) => path.relative(OWN, p))).toEqual([path.join("t", "a.md")]);
     expect(inT?.tmp).toBeUndefined();
     expect(targets('d=$(mktemp -d); printf x > "$d/x"')).toEqual([{ paths: [], tmp: "made" }]);
-    expect(targets('R=$TMPDIR/fx; printf x > "$R/x"')).toEqual([{ paths: [], tmp: "made" }]);
+    expect(targets('R=$TMPDIR/fx; printf x > "$R/x"')).toEqual([{ paths: [path.join(OWN, "fx", "x")], tmp: "own" }]);
     // Never past the folder, never the folder itself.
     expect(targets('printf x > "$TMPDIR/../a.ts"')).toEqual([undefined]);
     expect(targets('printf x > "$TMPDIR/"')).toEqual([undefined]);
-    // A literal path in a variable is not followed (#665), nor one set twice, by read, or to anything else.
+    // Literal path variables remain unknown, as do assignments made twice, by read, or to anything else.
     for (const line of ['f=sub; printf x > "$f/a"', 'd=$(mktemp -d); d=x; printf x > "$d/a"', 'read d < a; printf x > "$d/a"', 'd=$HOME; printf x > "$d/a"']) expect(targets(line), line).toEqual([undefined]);
+  });
+
+  it("requires an earlier, unconditional, unquoted NAME= whose expansion actually names scratch", () => {
+    for (const line of [
+      'printf x > "$d/a"; d=$(mktemp -d)',
+      'false && d=$(mktemp -d); printf x > "$d/a"',
+      'if false; then d=$TMPDIR/x; fi; printf x > "$d/a"',
+      '(d=$TMPDIR/x); printf x > "$d/a"',
+      'd=$TMPDIR/x & printf x > "$d/a"',
+      `d='$TMPDIR/x'; printf x > "$d/a"`,
+      `d='$(mktemp -d)'; printf x > "$d/a"`,
+      '"d"=$TMPDIR/x; printf x > "$d/a"',
+      'd=$TMPDIR/x; read d; printf x > "$d/a"',
+      'd=$TMPDIR/x; export -p d=sub; printf x > "$d/a"',
+      'd=$TMPDIR/x; getopts -- ab d; printf x > "$d/a"',
+    ]) expect(targets(line), line).toEqual([undefined]);
+    expect(targets('true && d="$(mktemp -d)" && printf x > "$d/a"')).toEqual([{ paths: [], tmp: "made" }]);
+  });
+
+  it("allows literal options, plain names and expanding values, refusing names bash can split or evaluate", () => {
+    for (const name of ["declare", "export", "local", "typeset", "readonly"]) {
+      const known = (assignment: string) => lineTargets(`d=$(mktemp -d); ${name} ${assignment}; cp README.md "$d/"`, START, OWN).tmpVars.has("d");
+      for (const ok of ['x="$PWD"', "x=$(echo one)", "x=$v", "-- x=1"]) expect(known(ok), `${name} ${ok}`).toBe(true);
+      for (const no of ['"x"=$v', "\\x=$v", "-$opt x=1", "$var=1", "x[n]=1"]) expect(known(no), `${name} ${no}`).toBe(false);
+    }
+    for (const option of ["n", "i", "a", "A", "I"]) expect(lineTargets(`d=$TMPDIR/x; declare -${option} x=1; echo x > "$d/a"`, START, OWN).tmpVars.size).toBe(0);
+  });
+
+  it("recognizes names after quote removal and traces only where the line can't assign PS4", () => {
+    for (const spelling of ['P"S4"', "P\\S4", "P''S4", "$'PS\\x34'"]) expect(namesText(spelling)).toBe("PS4");
+    expect(namesText("C''DPATH")).toBe("CDPATH");
+    for (const trace of ["set -x", "set -euxo pipefail", "set -o xtrace"]) {
+      const script = `${trace}; d=$(mktemp -d); cp a.ts "$d/x"`;
+      expect(lineTargets(script, START, OWN).tmpVars.has("d"), trace).toBe(true);
+      expect(lineTargets(`read P"S4" < a.ts; ${script}`, START, OWN).distrusts.map((d) => d.command)).toContain(trace);
+    }
   });
 
   it("reads mixed quoting the way bash does", () => {
@@ -64,7 +100,7 @@ describe("one write-target reader (#634)", () => {
       ['PATH=/x printf x > "$TMPDIR/a"', "sets PATH for `printf x`", 0],
     ];
     for (const [line, why] of cases) expect(lineTargets(line, START).distrusts.map((d) => d.why), line).toEqual([why]);
-    expect(lineTargets('declare -i n=1; ulimit -n 9; printf x > "$TMPDIR/a"', START).distrusts).toEqual([]);
+    expect(lineTargets('declare -i n=1; ulimit -n 9; printf x > "$TMPDIR/a"', START).distrusts.map((d) => d.command)).toEqual(["declare -i n=1"]);
     // Every cause on the line, in order (cut review 2: a refusal names them all).
     expect(lineTargets('ln -s a.ts sub/l; PATH=./bin:$PATH make > "$TMPDIR/x"', START).distrusts.map((d) => d.why)).toEqual(["may make or move a link", "sets PATH for `make`"]);
   });

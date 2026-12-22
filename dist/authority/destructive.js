@@ -7,10 +7,11 @@ import path from "node:path";
 import { commandName } from "../shell/command-name.js";
 import { mayExpand, mayStartWith, textSource } from "../shell/glob.js";
 import { UNKNOWN, walkCommands } from "../shell/walk.js";
-import { namedCauses } from "../shell/advice.js";
-import { holdsNoWork, inSessionTmp, lineTargets, writeTarget } from "../shell/write-target.js";
+import { INSTRUCTIONS, namedCauses } from "../shell/advice.js";
+import { freshChild, holdsNoWork, inSessionTmp, lineTargets, writeTarget } from "../shell/write-target.js";
 import { gitSubcommand, parseGitArgs } from "./git-args.js";
 import { checkedDecision, tryReal } from "./real-path.js";
+import { shellWriteProblem } from "./paths.js";
 import { LINE_BREAK } from "../text/lines.js";
 import { localPathWords } from "./remote.js";
 /** What a destructive command does, as the owner's question says it (src/authority/approval.ts): one wording for every caller. */
@@ -37,6 +38,29 @@ function resolvePath(dir, word, source) {
     // `<stdin>` stands for what xargs reads. No variable is read here: holdsNoWork reads the temp folder's.
     const t = word === "<stdin>" ? undefined : writeTarget({ text: word, source }, dir);
     return t?.paths.length === 1 ? (tryReal(t.paths[0]) ?? LOOP) : undefined;
+}
+/**
+ * A redirect after `cd "$TMPDIR" && ... && cd sub` on an earlier line (#665). Every cd may have
+ * failed. All later places and their targets must stay inside the worker's own scratch folder,
+ * links followed. Return the worktree fallback for the ordinary protected and dirty-file checks.
+ */
+function afterScratchCd(places, target, scope) {
+    if (places.length < 2 || !scope.ownTmp || !scope.worktree || !scope.unlisted)
+        return undefined;
+    const own = place(scope.ownTmp);
+    const boundary = place(scope.worktree);
+    const fallback = resolvePath(places[0], target.text, target.source);
+    if (!own || !boundary || !fallback || fallback === LOOP || !within(boundary, fallback) || fallback === boundary)
+        return undefined;
+    if (scope.state.changed.some((c) => c.path === "*") || shellWriteProblem(fallback, { kind: "worker", root: scope.root, worktree: scope.worktree }))
+        return undefined;
+    for (const dir of places.slice(1)) {
+        const at = place(dir);
+        const to = resolvePath(dir, target.text, target.source);
+        if (!at || !within(own, at) || !to || to === LOOP || !within(own, to) || own === to)
+            return undefined;
+    }
+    return fallback;
 }
 /** The worst of several verdicts: never, then ask, then archive. */
 function worst(vs) {
@@ -179,7 +203,10 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
         return all.size === 1 ? [...all][0] : undefined;
     };
     // What the session's own temp folder holds is no work (#617).
-    const free = (w) => scope.targets !== undefined && sourceOf(w) !== undefined && holdsNoWork({ text: w, source: sourceOf(w) }, scope.targets);
+    const free = (w, copied) => {
+        const source = sourceOf(w);
+        return scope.targets !== undefined && source !== undefined && holdsNoWork({ text: w, source }, scope.targets, copied);
+    };
     // A word bash may turn into an option (`find . ?delete` with a file named -delete there, round 12):
     // what the program deletes is unknown, so a worker is told to name the files and anyone else asks. The checks below read words as written.
     const hidden = DELETERS.has(name) ? args.findIndex((a, k) => mayExpand(sources[k + 1] ?? textSource(a)) && mayStartWith(sources[k + 1] ?? textSource(a), "-") && !(scope.targets && inSessionTmp({ text: a, source: sources[k + 1] }, scope.targets))) : -1;
@@ -194,11 +221,11 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
     }
     // A word on another host (`rsync --delete src/ host:x`) deletes there, not here (#317).
     const local = localPathWords(words, sources);
-    const del = (w, how = name) => {
+    const del = (w, how = name, copied) => {
         if (!local(w))
             return;
         const file = resolvePath(dir, w, sourceOf(w));
-        if (file === undefined && free(w))
+        if (file === undefined && free(w, copied))
             return;
         // A glob alone still asks where the owner listed the program, as everywhere else.
         if (file === undefined && (unlisted || (scope.unlisted && /[$`]|^<stdin>$/.test(w)))) {
@@ -254,13 +281,14 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
             // Which names land there is unknown: any file there may be written over.
             if (unlisted && args.some((a) => /^-[a-zA-Z]*t|^--target-directory/.test(a)))
                 return [refuse(`Write \`${name}\` with the folder last, not with -t, so Orchid can tell what it writes over.`)];
-            const over = file === undefined && free(target) ? undefined : deleteVerdict(file, target, scope, "cp over");
+            const copied = p.slice(0, -1);
+            const over = file === undefined && free(target, copied) ? undefined : deleteVerdict(file, target, scope, "cp over");
             // A source in the session's own temp folder is a backup being restored (#634): judged by what the target holds, as any copy.
-            const unplaced = p.slice(0, -1).find((w) => resolvePath(dir, w, sourceOf(w)) === undefined && !free(w));
+            const unplaced = copied.find((w) => resolvePath(dir, w, sourceOf(w)) === undefined && !free(w));
             if (unlisted && unplaced !== undefined && over)
                 return [nameThem(words.join(" "), unplaced)];
             if (file === undefined || file === LOOP || boundary === undefined || holdsWork(file) || (existsSync(file) && !lstatSync(file).isDirectory() && secretsAt(file, scope).length))
-                del(target, `${name} over`);
+                del(target, `${name} over`, copied);
             else if (!within(boundary, file) && !(tmp !== undefined && within(tmp, file)) && !(scope.ownTmp && within(place(scope.ownTmp) ?? "\0", file)))
                 del(target, `${name} over`);
         }
@@ -446,15 +474,24 @@ function destructiveDecision(command, scope) {
         if (to && to !== LOOP)
             now = { ...now, state: { ...now.state, changed: [...now.state.changed, ...(isFolder(to) ? p.slice(0, -1).map((w) => path.join(to, path.basename(w))) : [to]).map((f) => ({ path: path.relative(boundary, f).split(path.sep).join("/"), status: "A" }))] } };
         return undefined;
-    }, () => undefined, 0, (r, at) => {
+    }, () => undefined, 0, (r, at, places) => {
         // `> file` empties a file: a loss only when it held uncommitted work.
         if (r.op !== ">" && r.op !== ">|" && r.op !== "&>")
             return undefined;
         if (/^\/dev\//.test(r.target.text))
             return undefined;
-        const file = resolvePath(at.dir, r.target.text, r.target.source);
+        const file = resolvePath(at.dir, r.target.text, r.target.source) ?? (places && places !== "fresh" ? afterScratchCd(places, r.target, now) : undefined);
+        // The cd itself landed in scratch, but a child may still be a link out.
+        if (file && scope.ownTmp && scope.unlisted && at.dir !== UNKNOWN && within(scope.ownTmp, at.dir) && !path.isAbsolute(r.target.text)) {
+            const own = place(scope.ownTmp);
+            const worktree = scope.worktree && place(scope.worktree);
+            // A link to the worker's own checkout still gets its protected-file and dirty-file checks.
+            const checked = worktree && within(worktree, file) && !shellWriteProblem(file, { kind: "worker", root: scope.root, worktree: scope.worktree });
+            if (!own || file === LOOP || (!within(own, file) && !checked))
+                found.push(refuse(`\`> ${r.target.text}\` may lead out of your temp folder: ${INSTRUCTIONS.noLink.say}.`));
+        }
         // The session's own temp folder holds no work.
-        const temp = holdsNoWork(r.target, targets);
+        const temp = (places === "fresh" && freshChild(r.target)) || holdsNoWork(r.target, targets);
         if (file === undefined && scope.unlisted && !temp)
             found.push(refuse(`Orchid can't tell which file \`> ${r.target.text}\` empties.${namedCauses({ target: r.target, redirect: true, line: targets, dirKnown: at.dir !== UNKNOWN, ...(at.lastCd ? { cd: at.lastCd } : {}), ...(scope.worktree ? { worktree: scope.worktree } : {}) })}`));
         const boundary = place(scope.worktree ?? scope.root);

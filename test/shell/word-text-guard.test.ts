@@ -132,7 +132,15 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["shell/write-target.ts", "if (/[*?[\\]{}$`]/.test(text) || driveRelative(text)) return undefined;"],
     ["shell/write-target.ts", "const p = placeText(source.startsWith(\"~\") ? homedir()"],
   ] as const).map(([file, holds]) => ({ file, holds, why: "a glob source, or the text it names once mayExpandPastTilde said bash rewrites nothing in it but a leading ~ (an unmarked one is the home folder)" })),
-  { file: "shell/write-target.ts", holds: 'return rel !== "" && !rel.startsWith("..")', why: "a resolved relative path" },
+  { file: "shell/write-target.ts", holds: 'if (rel === "" || rel.startsWith("..")', why: "a resolved relative path" },
+  { file: "shell/write-target.ts", holds: 'if (/^(?:if|then|else|elif|for|select|while|until|do|function|coproc)$/.test(w.text))', why: "the shell recognizes control words before expansion, and a match only stops following a variable" },
+  { file: "shell/write-target.ts", holds: 'if (SPECIAL.has(name) || /^(BASH|COMP_|READLINE_|HIST|PS)/.test(name))', why: "the plain variable name in the parser's NAME= prefix" },
+  { file: "shell/write-target.ts", holds: 'if (expansion.startsWith("$((") || expansion.startsWith("$["))', why: "the shell reader's expansion syntax" },
+  { file: "shell/write-target.ts", holds: 'if (!expansion.startsWith("${"))', why: "the shell reader's expansion syntax" },
+  { file: "shell/write-target.ts", holds: 'if (name === "[[" && /^-(eq|ne|lt|le|gt|ge)$/.test(op))', why: "[[ parses its comparison operators before expansion, and both operands must be literal numbers" },
+  { file: "shell/write-target.ts", holds: 'return /^-[vR]$/.test(op)', why: "a variable test with a name bash may rewrite is refused by plain()" },
+  { file: "shell/walk.ts", holds: 'if (e[0] === "c" && e.length === 2)', why: "an ANSI-C string's escape sequence inside namesText" },
+  { file: "supervisor/permissions.ts", holds: 'say(PARSE_PROBLEM.expansion(first.startsWith("$")', why: "shortens only the excerpt shown in a refusal" },
   { file: "shell/write-target.ts", holds: 'if (typeof word === "string" && /[*?[\\]{}~]/.test(word)) return false;', why: "text whose quoting is lost: any glob or ~ letter, quoted or not, is read as bash's, so the word is refused as a temp name (stricter than the source)" },
   // Cut review 4: what kind of command stops Orchid trusting $TMPDIR, for the instruction a refusal gives (advice only; the distrust itself is mayLink's).
   { file: "shell/write-target.ts", holds: 'const makes = name === "ln" || (name === "cp" && words.slice(1).some((w) => /^-[a-zA-Z]*[sl]|^--(?:symbolic-)?link$/.test(w)))', why: "advice only: whether the cause makes a link (its instruction: copy instead)" },
@@ -180,8 +188,8 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   { file: "shell/walk.ts", holds: "/^-[a-z]*c[a-z]*$/.test(x.text)", why: "as above (sh -c)" },
   {
     file: "shell/walk.ts",
-    holds: 'if (a.length < 2 || !(a.startsWith("-")',
-    why: "builtinOptions, for assignedVariables: an option word bash may rewrite reads as unknown letters (over-counting what is assigned), and a name operand it may rewrite counts as ANY_VARIABLE",
+    holds: 'if (name === "getopts" || a.length < 2 || !(a.startsWith("-")',
+    why: "builtinArgs reads the options as written. The write-target check requires literal options and assignedVariables counts a name operand bash rewrites as ANY_VARIABLE.",
   },
   // Restricted mode: reached only when no word may be rewritten.
   { file: "supervisor/restricted.ts", holds: "branch: (a) =>", why: "GIT_LISTS: gitReads runs only when no word bash may rewrite is on the command (restrictedTier's `rewritten`)" },
@@ -273,8 +281,8 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["shell/walk.ts", "for (const m of word.matchAll(/\\$\\{[#!]?[A-Za-z_]\\w*\\[([^\\]]*)\\]/g)) if "],
   ] as const).map(([file, holds]) => ({ file, holds, why: "the text of a $ expansion, for what it assigns: expansions are read as written here, and any other may assign is ANY_VARIABLE" })),
   ...([
-    ["shell/walk.ts", "if (a === \"--\") return { letters, values, operands: i + 1 };"],
-  ] as const).map(([file, holds]) => ({ file, holds, why: "builtinOptions, for assignedVariables: an option word bash may rewrite reads as unknown letters (over-counting what is assigned), and a name operand it may rewrite counts as ANY_VARIABLE" })),
+    ["shell/walk.ts", "if (a === \"--\") {"],
+  ] as const).map(([file, holds]) => ({ file, holds, why: "builtinArgs reads the literal end of options. The write-target check requires these words to be literal." })),
   ...([
     ["shell/options.ts", "const list = could.some((c) => c === \"--include\" || c === \"--exclude\") &"],
     ["shell/options.ts", "if (a === \"--\") {"],
