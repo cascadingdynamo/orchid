@@ -17,26 +17,58 @@ Max). API billing is an opt-in: see [Claude login and billing](docs/guide/setup.
 
 You need Node.js 22.13+ (no compiler or build tools), git, and Claude Code installed and logged in (`claude`, then `/login`).
 
-On Windows, use WSL2: the agent sandbox works there (`wsl -l -v` shows VERSION 2). Keep the project
-on WSL's own disk, not under /mnt/<drive> (e.g. /mnt/c, /mnt/d), and install Claude Code inside
-WSL. Native Windows has no agent sandbox (Claude Code sandboxes only under WSL2), so agents there
-run only in restricted mode. See [the agent sandbox](docs/guide/sandbox.md#platforms).
+On Windows, [start in WSL2](#windows-with-wsl2) before running any of these commands.
+On Linux and WSL2 the [sandbox](docs/guide/sandbox.md#platforms) needs bubblewrap and socat.
+
+[Releases and changes](https://github.com/cascadingdynamo/orchid/releases) lists the newest
+version first. Releases before v1 are marked **Pre-release** on GitHub. The command below
+installs the highest numbered release tag. Check it with `orchid --version`.
 
 ```sh
-npm install -g github:cascadingdynamo/orchid   # or: git clone, npm install, npm link
-cd your-project                                # a git repository
-orchid setup                                   # checks, a preset, the plugin, Discord if you want it
-orchid supervise                               # add --no-discord to stay in the terminal
+npm install -g "github:cascadingdynamo/orchid#semver:*"
+orchid --version
+cd your-project                # a new folder or a git repository
+orchid setup
+orchid doctor
+orchid supervise --no-discord  # terminal only
 ```
 
 `orchid setup` checks the machine, writes `orchid.config.json` from a preset (node, python or
 default), adds Orchid's hooks to `.claude/settings.json`, installs Orchid's Claude Code
 plugin (skills and role subagents), and, if you want Discord, prints the bot's invite link
 and saves its token in `~/.config/orchid/.env`, outside every repository. Agents never see
-it. `orchid doctor` checks everything again later, with a fix for each problem.
+it. [Check what Discord sees and which controls need it](docs/guide/discord.md) before opting in.
+With Discord configured, use `orchid supervise` to connect. `orchid doctor` checks the setup again.
 
 A plain Claude Code session in the project works too: on startup and after every `/clear`
 the orchestrator gets its agents, tasks, open questions and last checkpoint from the ledger.
+
+## Windows with WSL2
+
+Check `wsl -l -v` in PowerShell for version 2. Open your Linux terminal and work under
+`~/projects`. Windows and WSL need separate installations of Node.js, npm, Claude Code and
+Orchid. Here's a check that runs **before Node**, even if `orchid` fails with
+`exec: node: not found`.
+
+```sh
+for tool in node npm claude orchid; do
+  location=$(command -v "$tool" || true)
+  case "$location" in
+    /mnt/[a-zA-Z]/*) echo "$tool uses Windows ($location). Install it inside WSL." ;;
+    "") echo "$tool is missing. Install it inside WSL." ;;
+    *) echo "$tool uses $location" ;;
+  esac
+done
+```
+
+Inside WSL install [Node and npm](https://learn.microsoft.com/en-us/windows/dev-environment/javascript/nodejs-on-wsl)
+(`nvm install --lts` with nvm), Git, bubblewrap and socat (`sudo apt install git bubblewrap socat`
+on Ubuntu), then [Claude Code for Linux](https://code.claude.com/docs/en/setup#install-in-wsl)
+and log in there. Install Orchid with the Linux npm command above. Run `hash -r`, then
+`which -a node npm claude orchid`. For each tool the first result should be a Linux path
+such as `/usr/…` or `/home/…`. Keep your project off Windows drives such as `/mnt/c` or
+`/mnt/d`. Continue at `orchid --version` in the quickstart.
+[More on mixed installations](docs/guide/setup.md#windows-and-wsl2).
 
 ## What agents can do on your machine
 

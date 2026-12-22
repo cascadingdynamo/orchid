@@ -70,6 +70,26 @@ that already has release goals is not asked. One that has none and was never ask
 later either: its open roadmap sections stand for your intent, and you check each piece drafted
 from them.
 
+## Connecting Discord
+
+To answer while agents work, review [what goes to Discord](discord.md#should-i-set-up-discord)
+and run `orchid setup --discord`. The wizard saves the bot token outside your project.
+Start with `orchid supervise`. To stay in the terminal, use `orchid supervise --no-discord`.
+
+## Windows and WSL2
+
+Start with the [shell check](../../README.md#windows-with-wsl2). A Windows npm launcher
+can fail before Orchid starts. If the wrong tool still comes first after installing inside
+WSL, open a new Linux terminal and check `which -a node npm claude orchid` again. If you use
+nvm, select your Linux Node version in that shell. Once Orchid can run, `orchid doctor`,
+`orchid setup` and `orchid supervise` warn about tools or projects on Windows drives.
+
+WSL normally adds Windows directories to your search path. You can [turn that off for the
+distribution](https://learn.microsoft.com/en-us/windows/wsl/wsl-config#interop-settings) with
+`appendWindowsPath=false` under `[interop]` in `/etc/wsl.conf`. This affects other Windows
+tools too. It's optional. [Keep your checkout in the Linux file system](https://learn.microsoft.com/en-us/windows/wsl/filesystems#file-storage-and-performance-across-file-systems)
+for better performance.
+
 ## A project that already exists
 
 `orchid adopt` reads a project Orchid has never seen and drafts what Orchid needs, for you
