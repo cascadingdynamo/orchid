@@ -1,10 +1,10 @@
 import { commandPreview } from "../ledger/redact.js";
 import { commitAt, commits, remoteBranchesWith, treeFiles } from "../git/gate-read.js";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, readdirSync, statSync } from "node:fs";
 import { eachPiece, readRegularFile } from "../fs/regular-file.js";
 import { resolveGitDirs, stampPaths, stampRefs } from "../fs/stamp-cache.js";
-import { worktreesRoot } from "../git/admin.js";
+import { OWNER_SESSION_FILES, worktreesRoot } from "../git/admin.js";
 import os from "node:os";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
@@ -68,6 +68,8 @@ export function placeOf(state, place) {
         nested: (state.nested ?? []).map((dir) => [dir, createHash("sha256").update(stampPaths(files(path.join(place, dir))).text).digest("hex")]),
     };
 }
+/** The owner's own files, which Orchid copies into each place as a session starts: no one's work there. */
+const OWNER_FILES = new Set(OWNER_SESSION_FILES.map((f) => f.split(path.sep).join("/")));
 /** The files and inner repositories that differ between two looks at a place; `between` names those of two trees. */
 export function placeChanges(then, now, between) {
     const other = (a, b) => {
@@ -79,7 +81,7 @@ export function placeChanges(then, now, between) {
     const tree = then.tree === now.tree ? [] : between(then.tree, now.tree);
     if (then.tree !== now.tree && !tree.length)
         tree.push("which ones, Orchid can no longer tell");
-    return [...tree, ...other(then.large, now.large), ...other(then.nested, now.nested)];
+    return [...tree.filter((name) => !OWNER_FILES.has(name)), ...other(then.large, now.large), ...other(then.nested, now.nested)];
 }
 /** The largest named file whose content is read to tell it from another; a larger one goes by its size and times. */
 const NAMED_MAX = 64 << 20;
@@ -95,8 +97,9 @@ export function namedFiles(command, cwd) {
     const see = (dir, source) => {
         const words = [source, source.slice(source.indexOf("=") + 1)].map((s) => expandWord(dir, s, { match: false }));
         for (const p of words.flatMap((w) => ("paths" in w ? w.paths : []))) {
-            const file = p.includes("\0") ? undefined : tryReal(globUnescape(p));
-            if (!file || out.has(file) || !statSync(file, { throwIfNoEntry: false })?.isFile())
+            const said = path.resolve(dir, globUnescape(p));
+            const file = p.includes("\0") ? undefined : tryReal(said);
+            if (!file || out.has(said) || !statSync(file, { throwIfNoEntry: false })?.isFile())
                 continue;
             const hash = createHash("sha256");
             let id = sizeAndTimes(file);
@@ -107,7 +110,7 @@ export function namedFiles(command, cwd) {
             catch {
                 // Too large, or not readable.
             }
-            out.set(file, id);
+            out.set(said, id);
         }
     };
     walkCommands(command, cwd, (words, at, _depth, _dynamic, _patterns, sources) => {
@@ -118,7 +121,10 @@ export function namedFiles(command, cwd) {
             see(at.dir, sources[i] ?? textSource(w));
         });
     }, () => undefined, 0, (r, at) => void (r.op === "<" && see(at.dir, sourceOf(r.target))));
-    return [...out].map(([file, id]) => [within(top, file) ? nameIn(top, file) : file, id]);
+    return [...out].map(([file, id]) => {
+        const dir = [cwd, top].find((d) => within(d, file));
+        return [dir ? nameIn(dir, file) : file, id];
+    });
 }
 /** git's commands that act on files or only read, whatever the commit; the rest act on history. */
 const GIT_FILES = new Set("add apply blame cat-file check-ignore clean describe diff grep help log ls-files ls-tree mv rev-list rev-parse rm shortlog show status version".split(" "));
@@ -131,8 +137,9 @@ function actsOnHistory(command, cwd) {
         const name = commandName(words[0] ?? "");
         if (dynamic[0] || mayExpand(sources[0]) || name === "gh")
             return true;
+        // The word alone is an argument of the script's own (`--from git`), not code.
         if (name !== "git")
-            return (INTERPRETERS.test(name) && GIT_IN_CODE.test(words.join(" "))) || undefined;
+            return (INTERPRETERS.test(name) && words.some((w) => GIT_IN_CODE.test(w) && !/^(git|gh)$/i.test(w))) || undefined;
         const all = words.slice(1);
         const at = parseGitArgs(all).end;
         const sub = gitSubcommand(all[at]) ?? "";
@@ -201,7 +208,8 @@ const LOOP = "\0loop";
  * short name on Windows), or undefined when it cannot be resolved.
  */
 const place = (p) => tryReal(p);
-const positional = (args) => args.filter((a) => !a.startsWith("-"));
+/** The arguments that are no options: after a `--`, every one. */
+const positional = (args) => args.filter((a, i) => !a.startsWith("-") || (args.indexOf("--") > -1 && i > args.indexOf("--")));
 /**
  * Where `word` (from `dir`) really leads, links followed as the OS walks them, so a link into the
  * project is judged as the project; undefined when it cannot be told before it runs, LOOP when it
@@ -277,6 +285,50 @@ function secretsAt(file, scope) {
     visit(file);
     return out;
 }
+/**
+ * The folder on the way to `file`, or in it, that Orchid can't list. git leaves such a folder out of a
+ * snapshot with only a warning, so what a command loses there can be neither told nor put back.
+ */
+function closedFolder(file, boundary) {
+    const closed = (dir) => {
+        try {
+            return isFolder(dir) && (accessSync(dir, constants.R_OK | constants.X_OK), false);
+        }
+        catch {
+            return true;
+        }
+    };
+    const under = (dir) => {
+        if (["node_modules", ".git"].includes(path.basename(dir)) || !isFolder(dir))
+            return undefined;
+        if (closed(dir))
+            return dir;
+        for (const e of readdirSync(dir, { withFileTypes: true })) {
+            const found = e.isDirectory() ? under(path.join(dir, e.name)) : undefined;
+            if (found)
+                return found;
+        }
+        return undefined;
+    };
+    try {
+        if (!lstatSync(file, { throwIfNoEntry: false }))
+            return undefined;
+    }
+    catch {
+        // On the way there is a folder it may not even look in.
+    }
+    for (let dir = path.dirname(file); within(boundary, dir); dir = path.dirname(dir))
+        if (closed(dir))
+            return dir;
+    return under(file);
+}
+/** The refusal for that folder, or undefined where there is none. */
+function closedVerdict(file, scope, shown) {
+    const boundary = place(scope.worktree ?? scope.root) ?? "";
+    const dir = closedFolder(file, boundary);
+    const rel = dir && (nameIn(boundary, dir) || ".");
+    return rel ? refuse(`Orchid can't list the folder ${commandPreview(rel, 80)}, so it can't tell what \`${commandPreview(shown, 80)}\` would lose there, or save it first. Nothing was asked and nothing ran. Make the folder readable in a command of its own, \`chmod u+rx ${/^[\w./-]+$/.test(rel) ? rel : "<that folder>"}\`; then run this again.`) : undefined;
+}
 const secretsAsk = (how, secrets) => ({ class: "ask", kind: "delete", what: `${how}: ${secrets.join(", ")} may hold keys, and no snapshot keeps an ignored file`, lost: secrets, ownWork: false });
 /**
  * A worker can write the names out, so a delete Orchid can't place is refused with that advice; the owner isn't asked.
@@ -349,6 +401,9 @@ function deleteVerdict(file, word, scope, how) {
     const rel = nameIn(boundary, file);
     if (rel === ".git" || rel.startsWith(".git/"))
         return { class: "never", kind: "delete", problem: `\`${how} ${word}\` deletes git's own files, which holds the history.` };
+    const shut = closedVerdict(file, scope, `${how} ${word}`);
+    if (shut)
+        return shut;
     const secrets = secretsAt(file, scope);
     // `.env` may itself be a link to a file of another name.
     if (!secrets.length && SECRETS.test(path.basename(word)) && !TEMPLATE.test(word) && existsSync(file))
@@ -471,7 +526,7 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
             const unplaced = copied.find((w) => resolvePath(dir, w, sourceOf(w)) === undefined && !free(w));
             if (unlisted && unplaced !== undefined && over)
                 return [nameThem(words.join(" "), unplaced)];
-            if (file === undefined || file === LOOP || boundary === undefined || holdsWork(file) || (existsSync(file) && !lstatSync(file).isDirectory() && secretsAt(file, scope).length))
+            if (file === undefined || file === LOOP || boundary === undefined || holdsWork(file) || closedFolder(file, boundary) || (existsSync(file) && !lstatSync(file).isDirectory() && secretsAt(file, scope).length))
                 del(target, `${name} over`, copied);
             else if (!within(boundary, file) && !(tmp !== undefined && within(tmp, file)) && !(scope.ownTmp && within(place(scope.ownTmp) ?? "\0", file)))
                 del(target, `${name} over`);
@@ -485,6 +540,9 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
                 const from = resolvePath(dir, w, sourceOf(w));
                 if (!into || into === LOOP || !existsSync(into))
                     continue;
+                const shut = closedVerdict(into, scope, `${name} ${w} ${target}`);
+                if (shut)
+                    out.push(shut);
                 const secrets = from && !isFolder(from) && isFolder(into) ? [] : secretsAt(into, scope);
                 const work = changedIn(scope.state, (c) => {
                     const at = scope.unlisted && place(path.join(top, c.path));
@@ -553,9 +611,13 @@ function gitVerdicts(all, dir0, scope, sourceOf) {
             if (!(has("-f", "--force") || short(/f/)) || has("-n", "--dry-run") || short(/n/))
                 return [];
             const paths = positional(args);
+            const top = place(scope.worktree ?? scope.root) ?? "";
+            const shut = (paths.length ? paths.map(rel) : ["."]).map((p) => closedVerdict(path.join(top, p), scope, `git clean ${args.join(" ")}`)).find((v) => v);
+            if (shut)
+                return [shut];
             const lost = changedIn(st, (c) => c.status === "A" && (!paths.length || paths.some((p) => takes(p, c.path)))).map(lossOf);
             // -x and -X delete ignored files too.
-            const ignored = short(/[xX]/) ? (paths.length ? paths.map(rel) : ["."]).flatMap((p) => secretsAt(path.join(place(scope.worktree ?? scope.root) ?? "", p), scope)) : [];
+            const ignored = short(/[xX]/) ? (paths.length ? paths.map(rel) : ["."]).flatMap((p) => secretsAt(path.join(top, p), scope)) : [];
             return ignored.length ? [secretsAsk("git clean", ignored)] : discard("git clean: deletes files that were never committed", lost);
         }
         case "reset": {
@@ -692,6 +754,9 @@ function destructiveDecision(command, scope) {
         const boundary = place(scope.worktree ?? scope.root);
         if (file && file !== LOOP && boundary !== undefined && within(boundary, file)) {
             const relp = nameIn(boundary, file);
+            const shut = closedVerdict(file, scope, `> ${relp}`);
+            if (shut)
+                found.push(shut);
             const secrets = secretsAt(file, scope);
             if (secrets.length)
                 found.push(secretsAsk(`> ${relp}`, secrets));

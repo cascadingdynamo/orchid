@@ -48,8 +48,12 @@ worker taking over must find the place as the last one left it. Each worker is t
 else while it waits, to commit and to end, so comparing with the time of the question lost the yes at
 every restart. When a session closes, for whatever reason, and leaves a request behind, Orchid takes one
 snapshot of its place and records it (`approval.left`). When Orchid itself was killed there is no such
-record, and the time of the question counts. Two things are always compared with that time: what a line
-acting on history finds, and the files the line names, since those are what the owner looked at. A
+record, and the time of the question counts. When that snapshot fails, what the worker's last command
+found stands in: work done since is then asked about, never missed. A reviewer's or verifier's place is
+made anew for each, so there the place as the asker found it counts too. How a worker found its place is
+looked at before its session starts, since Claude Code may let it edit without asking Orchid. Two things are always compared with that time: what a line
+acting on history finds, and the files the line names, since those are what the owner looked at; one
+that was not there then, they never saw. A
 pattern names no one file: holding `eslint src/*.ts` to each file it matches would lose the yes to
 ordinary work.
 None of this is asked of the worker that goes on by itself, as in v0.7.0, so it may change even the
@@ -61,6 +65,7 @@ script its command runs. The place is:
   its `.git`. Orchid runs no git in one, so files that repository ignores count as well.
 
 Files git ignores in the place itself are not compared; reading all of `node_modules` costs too much.
+Nor are the owner's own settings files, which Orchid copies in at each start.
 
 A line that acts on history (`git tag`, `git push`, `gh`, code that calls git) must also find the same
 commit, branch and tags, in the repositories inside the place as well. `git clean`, `git checkout -- <file>`
@@ -80,7 +85,9 @@ A yes is used when, and only when, the ledger says the command was let through (
 leaves it unused. One ledger transaction, after every other check, reads the answer again, checks that
 it is still an Allow with no run on record and that the session is still open, and records this run. So
 an ended session, an answer changed meanwhile, or a second process gets no run. When the place can't be snapshotted,
-a command that would lose work is refused before anyone is asked. If its undo point then can't be
+a command that would lose work is refused before anyone is asked. So is one that would lose something in a
+folder Orchid can't list: git leaves that out of a snapshot with only a warning. The agent is told to make
+the folder readable first. If its undo point then can't be
 saved, the yes stays unused. A Deny changed to Allow lets a command that never ran run once.
 
 An unused yes from v0.7.0 kept less about what it was for. Where that matters it is asked about again,

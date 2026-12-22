@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ALLOW, OWNER } from "../../src/authority/index.js";
@@ -113,6 +113,18 @@ describe("only a line that acts on history is held to the commit and the branch 
     if (!r.allow) for (const text of [said(r), t.open()[0]!.text]) expect(text).toMatch(/runs git.*another commit or branch, or has other tags/);
   });
 
+  it("git as a script's own argument is not git being run, so another commit keeps the yes", async () => {
+    const t = await approvalWorld(RESTRICTED, false);
+    put(t, "build.js", writes("built"));
+    await t.worker("w1");
+    await t.run("w1", "node build.js --from git");
+    commitAll(t);
+    await t.ends("w1");
+    t.answer(1, ALLOW)();
+    await t.worker("w2");
+    expect(said(await t.run("w2", "node build.js --from git"))).toBe("");
+  });
+
   it("the worker that asked goes on with its own commits, as in v0.7.0", async () => {
     const t = await approvalWorld(RESTRICTED, false);
     await t.worker("w1");
@@ -216,6 +228,93 @@ describe("a worker that takes over finds the place as the last one left it (#708
     const r = said(await t.run("w2", line));
     expect(has(t, "SWAPPED")).toBe(false);
     for (const text of [r, t.open()[0]!.text]) expect(text).toMatch(/file it names changed since.*build\.js/);
+  });
+
+  it("a script that was not there when the owner was asked is one they never saw: written since, it is asked about again by name", async () => {
+    const t = await approvalWorld(RESTRICTED, false);
+    await t.worker("w1");
+    await t.run("w1", RUN);
+    put(t, "build.js", writes("UNSEEN"));
+    await t.ends("w1");
+    t.answer(1, ALLOW)();
+    await t.worker("w2");
+    const r = said(await t.run("w2", RUN));
+    for (const text of [r, t.open()[0]!.text]) expect(text).toMatch(/file it names changed since: build\.js/);
+    expect(has(t, "UNSEEN")).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("a link the line names, pointed elsewhere since, is what changed, not the file it led to", async () => {
+    const t = await approvalWorld(RESTRICTED, false);
+    put(t, "a.js", writes("A"));
+    put(t, "b.js", writes("B"));
+    symlinkSync("a.js", path.join(t.place, "run.js"));
+    await t.worker("w1");
+    await t.run("w1", "node run.js");
+    unlinkSync(path.join(t.place, "run.js"));
+    symlinkSync("b.js", path.join(t.place, "run.js"));
+    await t.ends("w1");
+    t.answer(1, ALLOW)();
+    await t.worker("w2");
+    expect(said(await t.run("w2", "node run.js"))).toMatch(/file it names changed since: run\.js\./);
+    expect(has(t, "B")).toBe(false);
+  });
+
+  it.each([true, false])("a reviewer's place is made afresh for each: what the last one left there is no change (killed: %s)", async (killed) => {
+    const t = await approvalWorld(RESTRICTED, false);
+    put(t, "build.js", writes("built"));
+    commitAll(t);
+    requestPreMergeReview(t.ledger, "s1", { head: git(t.place, "rev-parse", "HEAD"), areas: [] });
+    writeFileSync(path.join(await t.reviewer("r1"), "report.txt"), "of an earlier check\n");
+    await t.run("r1", RUN);
+    writeFileSync(path.join(t.ledger.getAgent("r1")!.worktree_path!, "notes.txt"), "more\n");
+    await (killed ? t.kill(t.answer(1, ALLOW)) : t.restart(t.answer(1, ALLOW)));
+    await t.reviewer("r2");
+    expect(said(await t.run("r2", RUN))).toBe("");
+    expect(t.ledger.listQuestions()).toHaveLength(1);
+  });
+
+  it("the next worker's own edits made before its first command, with Claude Code's own yes, are no change", async () => {
+    const t = await asked();
+    await t.ends("w1");
+    t.answer(1, ALLOW)();
+    await t.worker("w2");
+    put(t, "mine.ts", "w2's\n");
+    expect(said(await t.run("w2", RUN))).toBe("");
+  });
+
+  it("the owner's own settings, which Orchid copies into each place, are no change, however many workers took over", async () => {
+    const t = await asked();
+    await t.restart(() => {
+      mkdirSync(path.join(t.repo, ".claude"), { recursive: true });
+      writeFileSync(path.join(t.repo, ".claude", "settings.local.json"), '{"permissions":{"allow":["Bash(ls:*)"]}}\n');
+      writeFileSync(path.join(t.repo, "CLAUDE.local.md"), "Be brief.\n");
+    });
+    await t.worker("w2");
+    put(t, "mine.ts", "w2's\n");
+    await t.ends("w2");
+    t.answer(1, ALLOW)();
+    await t.worker("w3");
+    expect(said(await t.run("w3", RUN))).toBe("");
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a place Orchid can't read just as its worker ends is taken as that worker's last command found it", async () => {
+    const t = await asked();
+    await t.run("w1", "git status");
+    chmodSync(path.join(t.place, "notes.md"), 0o000);
+    await t.ends("w1");
+    chmodSync(path.join(t.place, "notes.md"), 0o644);
+    t.answer(1, ALLOW)();
+    await t.worker("w2");
+    expect(said(await t.run("w2", RUN))).toBe("");
+  });
+
+  it("the same agent started again is told of its own answer, and runs the line once", async () => {
+    const t = await asked();
+    await t.restart(t.answer(1, ALLOW));
+    await t.supervisor().startWorker({ agent: "w1", type: "orchid:implementer", prompt: "Go on." });
+    expect(t.session("w1").options.systemPromptAppend).toContain(`\n${RUN}\n`);
+    expect(said(await t.run("w1", RUN))).toBe("");
+    expect((await t.run("w1", RUN)).allow).toBe(false);
   });
 
   it("a pattern names no one file, so the worker's own work on what it matches loses no yes", async () => {
@@ -385,6 +484,42 @@ describe("a delete whose files Orchid can't name (#708)", () => {
     put(t, "notes.tmp", "a day of notes\n");
     expect((await t.run("w1", "rm a.tmp")).allow).toBe(true);
     expect([has(t, "a.tmp"), has(t, "notes.tmp")]).toEqual([false, true]);
+  });
+});
+
+// Windows has no such modes, and root lists everything.
+describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a folder Orchid can't list (#708)", () => {
+  it.each([
+    ["rm locked/notes.txt"], ["echo > locked/notes.txt"], ["cp new.txt locked/notes.txt"], ["mv new.txt locked/"], ["chmod 700 locked && rm -rf locked"], ["rm -rf free.txt deep"], ["find deep -delete"], ["chmod 700 locked && git clean -fd"],
+  ])("`%s` is refused with the folder named, before anyone is asked; listed, it asks about what is there", async (command) => {
+    const t = await approvalWorld({ ...LISTS_RM, workerBash: [...LISTS_RM.workerBash, "chmod", "cp", "mv", "find"] });
+    for (const f of ["locked/notes.txt", "locked/new.txt", "deep/in/locked/notes.txt"]) put(t, f, "a day of work\n");
+    put(t, "new.txt", "x\n");
+    put(t, "free.txt", "x\n");
+    commitAll(t);
+    for (const f of ["locked/notes.txt", "locked/new.txt", "deep/in/locked/notes.txt"]) put(t, f, "another day\n");
+    git(t.place, "rm", "-rq", "--cached", "locked", "deep");
+    git(t.place, "commit", "-qm", "these were never to be kept");
+    const locked = ["locked", "deep/in/locked"].map((d) => path.join(t.place, d));
+    for (const d of locked) chmodSync(d, 0o300);
+    await t.worker("w1");
+    const r = said(await t.run("w1", command));
+    for (const d of locked) chmodSync(d, 0o700);
+    expect(r).toMatch(/can't list.*`chmod u\+rx (locked|deep\/in\/locked)`/s);
+    expect(t.ledger.listQuestions()).toEqual([]);
+    expect(readFileSync(path.join(t.place, "locked/notes.txt"), "utf8")).toBe("another day\n");
+    expect(said(await t.run("w1", command))).toContain("question #1");
+  });
+
+  it("a new file in it, or a delete elsewhere, loses nothing there and stays free", async () => {
+    const t = await approvalWorld(LISTS_RM);
+    put(t, "locked/notes.txt", "a day of work\n");
+    put(t, "clean.txt", "x\n");
+    commitAll(t);
+    chmodSync(path.join(t.place, "locked"), 0o300);
+    await t.worker("w1");
+    for (const command of ["echo > locked/other.txt", "rm clean.txt"]) expect(said(await t.run("w1", command)), command).toBe("");
+    chmodSync(path.join(t.place, "locked"), 0o700);
   });
 });
 

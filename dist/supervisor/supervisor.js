@@ -35,6 +35,7 @@ import { decidePermission, sandboxIsControl, summarizeInput } from "./permission
 import { askProblem, changedMessage, contentOf, forgetSession, historyOf, leftOver, namedFiles, onlyDeletes, ORCHID_SUPERVISOR_ASKER, OWNER, placeOf, recordSession, unnamedLoss, tagWorkerCommand, untagWorkerCommand } from "../authority/index.js";
 import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
 import { treeChanges } from "../backup/index.js";
+import { agentPlaceOf } from "../git/daemon-git.js";
 import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
@@ -361,6 +362,7 @@ export class Supervisor {
                     void this.enterLimit(limit);
             },
             limited: () => void this.enterLimit(this.lastLimit ?? { status: "rejected" }),
+            look: (place) => this.lookAt(place),
             closed: (life, place) => this.workerLeft(life, place),
             ended: (end) => this.workerEnded(end),
         });
@@ -387,13 +389,23 @@ export class Supervisor {
             throw refuseWorker(this.options.project.ledger, req, `Orchid is ${this._state}, so no worker starts now.`);
         return this.workers.start(req);
     }
-    /** Keep how a closed session left its place, when the next worker may still use a yes it asked for (#708). One snapshot, and only then. */
+    /** The files that differ between two snapshots. */
+    treesDiffer = (then, now) => treeChanges(this.options.project.paths.root, then, now);
+    /** What a worker's place holds, by a snapshot of it. */
+    lookAt(place) {
+        return placeOf(before(this.options.project.paths.root, place, this.options.config, this.ledger, (text) => this.alert("backupFailed", text), true).state, place) ?? undefined;
+    }
+    /**
+     * Keep how a closed session left its place, when the next worker may still use a yes it asked for
+     * (#708). One snapshot, and only then; where that fails, what its last command found: work done
+     * since then is asked about, never missed.
+     */
     workerLeft(life, place) {
         const agent = agentOf(life.identity, {});
-        const questions = leftOver(this.ledger, agent, life.found);
+        const questions = leftOver(this.ledger, agent, life.found, this.treesDiffer);
         if (!questions.length)
             return;
-        const files = placeOf(before(this.options.project.paths.root, place, this.options.config, this.ledger, (text) => this.alert("backupFailed", text), true).state, place);
+        const files = this.lookAt(place) ?? life.seen;
         if (files)
             this.ledger.logEvent("approval.left", { agent, questions, files }, "supervisor");
     }
@@ -896,8 +908,10 @@ export class Supervisor {
             // Before every agent command, a snapshot of its place (src/backup), taken here in the daemon.
             const look = () => {
                 const seen = WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, this.ledger, (text) => this.alert("backupFailed", text)) : undefined;
-                if (worker && seen)
-                    life.found ??= placeOf(seen.state, cwd) ?? undefined;
+                if (worker && seen) {
+                    life.seen = placeOf(seen.state, cwd) ?? life.seen;
+                    life.found ??= life.seen;
+                }
                 return seen;
             };
             const watched = look();
@@ -911,8 +925,8 @@ export class Supervisor {
             if (d.ask) {
                 const of = (a, seen) => ({
                     ...a, agent: agent?.id ?? identity.role, session: identity.session, stream: agent?.stream_id ?? undefined, cwd, content: contentOf(seen?.state, a.lost, cwd), snapshot: seen?.snapshot, unsaved: seen?.state.unsaved,
-                    ...(a.kind !== "destructive" || life.plan.mode === "restricted" || unnamedLoss(a.lost) ? { code: { now: placeOf(seen?.state, cwd), found: life.found ?? null, named: namedFiles(a.command, cwd) } } : {}),
-                    between: (then, now) => treeChanges(project.paths.root, then, now), history: historyOf(a.command, cwd, seen?.state, cwd),
+                    ...(a.kind !== "destructive" || life.plan.mode === "restricted" || unnamedLoss(a.lost) ? { code: { now: placeOf(seen?.state, cwd), found: life.found ?? null, named: namedFiles(a.command, cwd), fresh: agentPlaceOf(cwd)?.area === "checks" } } : {}),
+                    between: this.treesDiffer, history: historyOf(a.command, cwd, seen?.state, cwd),
                     optional: agent?.kind === "reviewer" && (a.kind === "destructive" || onlyDeletes(a.command, cwd)),
                 });
                 const ask = of(d.ask, watched);

@@ -11,6 +11,8 @@ import type { OrchidConfig } from "../config.js";
 import { ensureOrchestratorPlace } from "../git/admin.js";
 import { lastVerified } from "../authority/real-base.js";
 import type { Ledger } from "../ledger/ledger.js";
+import { visible } from "../ledger/questions.js";
+import { codeSpan } from "../cli/hint.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
 import { orchidRoot } from "../update/update.js";
 import { GIT_OUTPUT } from "../text/lines.js";
@@ -175,7 +177,7 @@ export function snapshotFailed(ledger: Ledger, root: string, place: string, err:
   ledger.setSetting(toldKey(place), JSON.stringify({ ...Object.fromEntries(kept), [key]: now }));
   ledger.logEvent("backup.failure_detail", { place, category, error: String((err as { stderr?: unknown }).stderr ?? "").trim().slice(0, 2000) || err.message.split(GIT_OUTPUT)[0] }, "hook");
   return (
-    `Orchid could not snapshot ${place} before an agent's command: ${failureText(err)}. ` +
+    `Orchid could not snapshot ${place} before an agent's command: ${failureText(err, (said) => codeSpan(visible(said)))}. ` +
     `Until a snapshot works there again, every delete an agent makes there is refused, since it could not be undone: the agent is told why, and you are not asked. ` +
     (category === "lease"
       ? `Orchid tries again before each command. If this keeps happening, restart Orchid (a process that has ended holds nothing), and report this message.`

@@ -40,6 +40,8 @@ export class SessionLife {
   loaded?: SessionLoaded;
   /** What a worker's place held at its first look at it, before anything it did (src/authority/approval.ts). */
   found?: PlaceState;
+  /** And at the last look. */
+  seen?: PlaceState;
   /** The skill each of its agents started last (agentOf). */
   readonly skills = new Map<string, { name: string; at: number; code: boolean }>();
 

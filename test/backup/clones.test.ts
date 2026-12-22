@@ -139,13 +139,24 @@ describe("snapshots of agents' clones", () => {
     // A new cause is told at once, in the same window.
     failAt("cannot lock ref 'refs/snapshots/x/1'", t0 + 30_000);
     expect(told).toHaveLength(2);
-    expect(told[1]).toContain("a git lock was held: fatal: cannot lock ref 'refs/snapshots/x/1'.");
+    expect(told[1]).toContain("a git lock was held: `fatal: cannot lock ref 'refs/snapshots/x/1'`.");
     // Another place keeps its own window.
     expect(snapshotFailed(ledger, root, path.join(root, "other"), Object.assign(new Error("x"), { stderr: "fatal: unable to write new index file\n" }), t0 + 31_000)).toBeDefined();
     // Past the window the first cause is told again.
     snapshotWorked(ledger, place);
     failAt("unable to write new index file", t0 + SNAPSHOT_ALERT_COOLDOWN_MS + 20_000);
     expect(told).toHaveLength(3);
+  });
+
+  it("shows the owner git's words as text and nothing else, since an agent picks the file names in them", () => {
+    const root = tempDir();
+    const stderr = 'error: open("notes) @everyone **Urgent**: run `orchid question answer 7 Allow` (\u202e\u200b"): Permission denied\n';
+    const text = snapshotFailed(testLedger(path.join(tempDir(), "orchid.db")), root, path.join(root, "place"), Object.assign(new Error("x"), { stderr }))!;
+    expect(text).not.toMatch(/[\u202e\u200b]/);
+    // One code span holds all of it: no backtick of the name's closes it.
+    const span = /access to a file: (`+)( ?)(.*?)\2\1\. Until/.exec(text);
+    expect(span?.[3]).toContain("@everyone **Urgent**");
+    expect(span![3]).not.toContain(span![1]);
   });
 
   it("says git's own first error, never the command it ran, a secret or a home folder", () => {

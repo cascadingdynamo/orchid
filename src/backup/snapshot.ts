@@ -485,14 +485,18 @@ const CATEGORY_WORDS: Record<FailureCategory, string> = {
   other: "git failed and did not say why",
 };
 
-/** Why a snapshot failed, for the owner and the agent: in Orchid's words and git's own first error, on one line, with no secret or home folder in it. */
-export function failureText(err: unknown): string {
+/**
+ * Why a snapshot failed, for the owner and the agent: in Orchid's words and git's own first error, on one
+ * line, with no secret or home folder in it. `quoted`: how git's words are shown, since an agent picks
+ * the file names in them.
+ */
+export function failureText(err: unknown, quoted = (said: string) => said): string {
   const e = err as { message?: string; stderr?: string | Buffer };
   const category = failureCategory(err);
   // Another failure than git's (a full disk) says so itself; "Command failed" only repeats the command.
   const said = /^(?:error|fatal): .+/m.exec(`${e?.stderr ?? ""}\n${e?.message ?? ""}`)?.[0] ?? (category === "other" && !/^Command failed/.test(e?.message ?? "") ? e?.message?.split(GIT_OUTPUT)[0] : undefined);
   const plain = said && redactSecrets(said).replaceAll(homedir(), "~").replace(/(\/Users|\/home|[A-Z]:[\\/]Users)[\\/][^\\/\s'"]+/g, "~").replace(/[\s.]+$/, "");
-  return !plain ? CATEGORY_WORDS[category] : category === "other" ? plain : `${CATEGORY_WORDS[category]}: ${plain}`;
+  return !plain ? CATEGORY_WORDS[category] : category === "other" ? quoted(plain) : `${CATEGORY_WORDS[category]}: ${quoted(plain)}`;
 }
 
 /**
