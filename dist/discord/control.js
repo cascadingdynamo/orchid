@@ -32,7 +32,7 @@ import { integrationPressure, pressureLines, waitLabel } from "../streams/pressu
 import { reviewHold } from "../streams/task-review.js";
 import { holdLines, holdReason, modeLine, usageLines } from "../streams/usage-hold.js";
 import { warningLine } from "../ledger/warnings.js";
-import { cantEdit, DISCORD_ERRORS, discordError, splitMessage } from "./chat.js";
+import { cantEdit, DISCORD_ERRORS, discordError, MAX_MESSAGE, splitMessage } from "./chat.js";
 import path from "node:path";
 import { listSkills, readLoaded, skillsEmbeds } from "../skills/skills.js";
 import { describeStreamModes, effectiveMode } from "../ledger/modes.js";
@@ -1497,7 +1497,10 @@ export class ControlBot {
         const settled = this.boardText(false);
         if (id && this.boardSettled?.text === settled && Date.now() - this.boardSettled.at < BOARD_EDIT_MS)
             return;
-        const stamped = `${text}\n-# Updated <t:${Math.floor(Date.now() / 1000)}:R>`;
+        // Discord refuses a longer message, and with it every later edit: room is left for the two lines below.
+        const [shown, ...rest] = splitMessage(text, MAX_MESSAGE - 100);
+        const more = rest.join("\n").split("\n").length;
+        const stamped = `${shown}${rest.length ? `\n…and ${more} more line${more === 1 ? "" : "s"}: /orchid streams lists every stream.` : ""}\n-# Updated <t:${Math.floor(Date.now() / 1000)}:R>`;
         try {
             if (id) {
                 await this.client.editMessage(this.ids.orchestrator, id, stamped);

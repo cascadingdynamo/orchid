@@ -585,6 +585,21 @@ describe("ControlBot", () => {
     expect(added).toEqual(["Now on Sonnet 4.8, was Sonnet 5: Sonnet 5 declined this work as security-sensitive."]);
   });
 
+  it("a board too long for one Discord message ends with how much it leaves out; one that fits is whole (#710)", async () => {
+    const t = await setup();
+    const board = () => t.client.inChannel("orchestrator").filter((m) => m.content.startsWith("**Orchid board**")).at(-1)!.content;
+    t.ledger.addStream({ id: "s0", display_name: "Checkout page 0" });
+    await t.bot.sync();
+    expect(board()).toMatch(/Checkout page 0\*\*: idle[^]*\n-# Updated <t:\d+:R>$/);
+    expect(board()).not.toContain("more line");
+    for (let n = 1; n < 60; n++) t.ledger.addStream({ id: `s${n}`, display_name: `Checkout page ${n}, with its forms` });
+    await t.bot.sync();
+    expect(board().length).toBeLessThanOrEqual(2000);
+    const shown = board().match(/^- \*\*Checkout/gm)!.length;
+    expect(board()).toMatch(/\n…and \d+ more lines: \/orchid streams lists every stream\.\n-# Updated <t:\d+:R>$/);
+    expect(shown).toBeGreaterThan(20);
+  });
+
   it("says how long a top-tier decline that went on with another model holds (#256 review)", async () => {
     const t = await setup();
     t.ledger.addStream({ id: "parser", display_name: "Parser" });
