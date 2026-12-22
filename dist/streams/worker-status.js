@@ -35,15 +35,16 @@ export function taskWaitsFor(ledger, task, open = ledger.listQuestions("open")) 
         return a?.task_id === task.id && (a.status === "done" || a.status === "abandoned");
     });
 }
+/** The questions that ask to delete something. A reviewer never waits for one: its files may stay where they are (#709). */
+const deletesAsked = (ledger) => new Set(ledger.eventsSince(0, "approval.asked").filter((e) => e.payload.kind === "destructive").map((e) => e.payload.question));
 /**
  * The open questions a pending review waits for: those of its reviewer that ended to wait for them.
- * Starting reviewer after reviewer would only ask them again (#708). A delete is never one: scratch
- * may stay where it is, so no review waits for it (#709).
+ * Starting reviewer after reviewer would only ask them again (#708).
  */
 export function reviewWaitsFor(ledger, r, open = ledger.listQuestions("open")) {
     if (!open.length)
         return [];
-    const optional = new Set(ledger.eventsSince(0, "approval.asked").filter((e) => e.payload.kind === "destructive").map((e) => e.payload.question));
+    const optional = deletesAsked(ledger);
     return open.filter((q) => {
         if (optional.has(q.id))
             return false;
@@ -150,12 +151,13 @@ export function workerStatuses(ledger, supervised = true) {
             rows.push(last);
     }
     const open = ledger.listQuestions("open");
+    const optional = open.length ? deletesAsked(ledger) : new Set();
     return rows.map((agent) => {
         const beat = ledger.getSetting(`heartbeat:${agent.id}`);
         const last = beat ?? agent.updated_at;
         const runs = agent.status === "running" && (supervised || !runByOrchid(ledger, agent));
         // A running worker that went on after it asked is working; one that failed or stalled does not wait, as in taskWaitsFor.
-        const waits = (q) => (runs ? !beat || q.created_at >= beat : agent.status === "done" || agent.status === "abandoned");
+        const waits = (q) => !(agent.kind === "reviewer" && optional.has(q.id)) && (runs ? !beat || q.created_at >= beat : agent.status === "done" || agent.status === "abandoned");
         const questions = [...openFrom(ledger, agent, open).filter(waits), ...(runs ? [] : open.filter((q) => askedAbout(ledger, q) === agent.task_id))].map((q) => q.id);
         if (questions.length)
             return { agent, state: "waiting", questions, last };

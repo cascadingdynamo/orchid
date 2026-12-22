@@ -3,11 +3,12 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { enterIdle, ROADMAP_DONE } from "../../src/actors/index.js";
 import { DENY } from "../../src/authority/approval.js";
+import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { ownerState } from "../../src/owner/snapshot.js";
 import { preMergeReview, requestPreMergeReview } from "../../src/streams/blind-review.js";
 import { recordVerification } from "../../src/streams/verify.js";
-import { git } from "../helpers.js";
+import { git, testEnv } from "../helpers.js";
 import { approvalWorld, said } from "./approval-world.js";
 
 const waitFor = (ok: () => boolean, what: string) => vi.waitFor(() => void (ok() || expect.fail(`waited for ${what}`)), { timeout: 5000, interval: 10 });
@@ -40,7 +41,13 @@ describe("a reviewer's cleanup never holds its review (#709)", () => {
     const reviews = () => t.ledger.eventsSince(0, "stream.reviewed").map((e) => e.payload);
     const owner = () => ownerState({ ledger: t.ledger, root: t.repo, config: t.config, supervisor: t.supervisor() });
     const ended = (id: string) => waitFor(() => t.ledger.eventsSince(0, "worker.ended").some((e) => e.payload.agent === id), `${id} to end`);
-    return { ...t, commit, head, reviewer, FINDING, reviews, owner, ended };
+    /** `orchid status` as the owner reads it while Orchid runs. */
+    const status = async () => {
+      const out: string[] = [];
+      await runCli(["status"], { cwd: t.repo, env: testEnv(), out: (l) => out.push(l), err: (l) => out.push(l), supervision: () => ({ running: true, pid: process.pid, token: null, discord: false, at: new Date().toISOString() }) });
+      return out.join("\n");
+    };
+    return { ...t, commit, head, reviewer, FINDING, reviews, owner, ended, status };
   }
 
   it("the request returns at once, and the owner reads that the review doesn't wait for it", async () => {
@@ -52,6 +59,11 @@ describe("a reviewer's cleanup never holds its review (#709)", () => {
     expect(said(r)).toContain("Your review does not wait for this");
     expect(existsSync(notes)).toBe(true);
     expect(t.open()[0]!.text).toContain("The review does not wait for this");
+    // The status says the same: the reviewer works on, while the question stays listed.
+    const status = await t.status();
+    expect(status).toContain("`r1`: working");
+    expect(status).not.toContain("waiting for your answer");
+    expect(status).toContain(`#${t.open()[0]!.id} from approval:`);
   });
 
   it("a task worker's delete, which its work may need, still waits for the owner", async () => {
@@ -61,6 +73,7 @@ describe("a reviewer's cleanup never holds its review (#709)", () => {
     const running = t.run("w1", "rm -rf health");
     await waitFor(() => t.open().length === 1, "the question");
     expect(t.open()[0]!.text).not.toContain("does not wait for this");
+    expect(await t.status()).toContain(`waiting for your answer to question #${t.open()[0]!.id}`);
     t.answer(t.open()[0]!.id, "Allow")();
     expect((await running).allow).toBe(true);
     expect(existsSync(path.join(t.place, "health"))).toBe(false);
