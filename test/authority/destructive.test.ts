@@ -116,7 +116,7 @@ describe("destructive commands: permanent deletion", () => {
     };
     const exact = [
       "-fd", "-fdx", "-fdX", "-fd -e build", "-fd --excl build", "-fd --exclude=build", "-fd -ebuild", "-fd -ebin", "-fd -enode", "-fde node", "-fd -e -n", "-fd --exclude -n", "-fd -en", "-fd -e build -e bin", "-fd -ebin src",
-      "-fd -e build -- src", "-fdq -enotes.txt", "-d --forc", "-n -fd", "-fd --dry", "-fd -n --no-dry-run", "-fdx -e .env", "-fdx -e.env -e notes.txt", "-fdxe conf", "-fdX -e notes.txt", "-fdX -enotes.txt src", "-fd -- -n", "-evendor -d --force", "-fdx '*.env'", "-fdx '**/.env'", "-fdx :/conf", "-fd 's*/*'",
+      "-fd -e build -- src", "-fdq -enotes.txt", "-d --forc", "-n -fd", "-fd --dry", "-fd -n --no-dry-run", "-fdx -e .env", "-fdx -e.env -e notes.txt", "-fdxe conf", "-fdX -e notes.txt", "-fdX -enotes.txt src", "-fd -- -n", "-evendor -d --force", "-fdx '*.env'", "-fdx '**/.env'", "-fdx :/conf", "-fdx 'con*'", "-fd 's*/*'",
     ];
     for (const options of exact) {
       const { asked, gone } = read(options);
@@ -137,11 +137,12 @@ describe("destructive commands: permanent deletion", () => {
     for (const command of ["git checkout -- . && git clean -fd", "git reset --hard && git clean -fd", "git reset --hard HEAD; git clean -fd"]) expect(keys(command), command).toEqual([...open].sort());
     // Another work tree or repository than the folder's own is refused; git's -C is read.
     for (const command of ["git --work-tree=src clean -fd", "git --work-tree src clean -fd", "cd src && git --git-dir=../.git clean -fd"]) expect(keys(command), command).toBe("never");
-    expect(keys("git -C conf clean -fdx .")).toEqual(["conf/.env", "conf/a.txt"]);
+    // It is held to the folder it runs in.
+    for (const command of ["git -C conf clean -fdx .", "git -C conf clean -fdx", "cd conf && git clean -fdx"]) expect(keys(command), command).toEqual(["conf/.env", "conf/a.txt"]);
     // Asking git how it works deletes nothing.
     for (const command of ["git clean -h", "git clean --help"]) expect(keys(command), command).toBeUndefined();
     // A pattern is not worked out: what it may keep is asked about too.
-    for (const options of ["-fd -e '*.txt'", "-fdx -e /build", "-fd -e notes.txt -e '!notes.txt'", "-fdX -e '*.txt'", "-fdX -e NOTES.TXT", "-fdx 'con*'", "-fX -e /src 'sr?'", "-fdX -ebuild -e /src '*a*'", "-fX -e conf '*.txt'"]) {
+    for (const options of ["-fd -e '*.txt'", "-fdx -e /build", "-fd -e notes.txt -e '!notes.txt'", "-fdX -e '*.txt'", "-fdX -e NOTES.TXT", "-fX -e /src 'sr?'", "-fdX -ebuild -e /src '*a*'", "-fX -e conf '*.txt'", "-fdx -e conf 'con*'"]) {
       const { asked, gone } = read(options);
       expect(asked, options).toEqual(expect.arrayContaining(gone));
     }
