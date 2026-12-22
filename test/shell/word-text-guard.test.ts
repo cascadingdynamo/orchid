@@ -350,7 +350,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["authority/destructive.ts", '(sub === "checkout" && (rest[0] === "--" ||'],
     ["authority/destructive.ts", '(sub === "restore" && !rest.some('],
     ["authority/destructive.ts", "const keys = rest.some((a) => /^-[a-zA-Z]*a|^--a/.test(a))"],
-    ["authority/destructive.ts", "const has = (...flags: string[]) => args.some((a) => flags.includes(a) |"],
+    ["authority/destructive.ts", "const given = (words: string[], flags: string[]) => words.some((a) => flags.includes(a) |"],
     ["authority/destructive.ts", "const short = (letters: RegExp) => args.some((a) => /^-[a-zA-Z]+$/.test("],
     ["authority/destructive.ts", "if (args[0] === \"prune\") return [history(\"git worktree prune: forgets wo"],
     ["authority/destructive.ts", "if (args[0] === \"remove\") {"],
@@ -488,7 +488,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["authority/destructive.ts", 'else if (args[i] === "-D" || args[i] === "-S") i++;'],
     ["authority/destructive.ts", "else if (!/^-([HLPEXdsx-]+|"],
     ["authority/destructive.ts", "while (i < args.length && !/^(-|[(!]$)/.test(args[i]!))"],
-    ["authority/destructive.ts", "} else if ((name === \"mv\" || name === \"cp\") && !args.includes(\"-n\") && !"],
+    ["authority/destructive.ts", "} else if ((name === \"mv\" || name === \"cp\") && !optionsOf(args).some("],
   ] as const).map(([file, holds]) => ({ file, holds, why: "destructive.ts commandVerdicts asks first about a deleter with a word bash may turn into an option (DELETERS); an operand with a glob does not resolve (resolvePath) and is asked about" })),
   ...([
     ["authority/sandbox.ts", "const raw = file === \"~\" ? globEscape(home) : file.startsWith(\"~/\") || ("],

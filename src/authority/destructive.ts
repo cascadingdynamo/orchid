@@ -315,6 +315,12 @@ const place = (p: string): string | undefined => tryReal(p);
 const positional = (args: string[]) => args.filter((a, i) => !a.startsWith("-") || (args.indexOf("--") > -1 && i > args.indexOf("--")));
 
 /**
+ * The arguments up to a `--`, for an option that spares files: a word after it is a file. One that
+ * loses them is looked for in every word, since a `--` may be another option's value (`git commit -m -- --amend`).
+ */
+const optionsOf = (args: string[]) => args.slice(0, args.indexOf("--") + 1 || undefined);
+
+/**
  * Where `word` (from `dir`) really leads, links followed as the OS walks them, so a link into the
  * project is judged as the project; undefined when it cannot be told before it runs, LOOP when it
  * goes through a symlink loop.
@@ -598,14 +604,14 @@ function commandVerdicts(words: string[], dir: string, scope: DestructiveScope, 
     const v = deleteVerdict(file, w, scope, how);
     if (v) out.push(v);
   };
-  if (unlisted && ((BLIND.has(name) && !args.includes("--dry-run") && !(name === "unzip" && args[0] === "-l")) || (name === "ln" && args.some((a) => /^-[a-zA-Z]*f|^--force/.test(a) || resolvePath(dir, a, sourceOf(a)) === undefined))))
+  if (unlisted && ((BLIND.has(name) && !optionsOf(args).includes("--dry-run") && !(name === "unzip" && args[0] === "-l")) || (name === "ln" && args.some((a) => /^-[a-zA-Z]*f|^--force/.test(a) || resolvePath(dir, a, sourceOf(a)) === undefined))))
     return [refuse(`\`${name}\` may write over or delete files Orchid can't see. Use cp, mv, rm or the Edit tool, and name each file.`)];
   if (name === "tee" || (name === "sed" && args.some((a) => /^-[a-zA-Z]*i|^--in-place/.test(a))))
     for (const w of positional(args)) {
       const file = resolvePath(dir, w, sourceOf(w));
       const secrets = file && file !== LOOP && isFolder(file) === false ? secretsAt(file, scope) : [];
       if (secrets.length) out.push(secretsAsk(`${name} ${quotedName(w)}`, secrets));
-      else if (unlisted && name === "tee" && !args.includes("-a") && !/^\/dev\//.test(w) && !free(w) && (file === undefined || (file !== LOOP && existsSync(file) && within(place(scope.worktree ?? scope.root) ?? "", file)))) out.push(file === undefined ? nameThem(`tee ${w}`, w, true) : teeOver(`tee ${w}`));
+      else if (unlisted && name === "tee" && !optionsOf(args).includes("-a") && !/^\/dev\//.test(w) && !free(w) && (file === undefined || (file !== LOOP && existsSync(file) && within(place(scope.worktree ?? scope.root) ?? "", file)))) out.push(file === undefined ? nameThem(`tee ${w}`, w, true) : teeOver(`tee ${w}`));
       else if (scope.unlisted && file === undefined && /\.env/.test(w)) out.push(nameThem(`${name} ${w}`, w));
     }
   if (["rm", "rmdir", "unlink", "shred"].includes(name)) for (const w of positional(args)) del(w);
@@ -619,7 +625,7 @@ function commandVerdicts(words: string[], dir: string, scope: DestructiveScope, 
   } else if (name === "rsync" && (unlisted || args.some((a) => a.startsWith("--delete") || a === "--remove-source-files"))) {
     const p = positional(args);
     if (p.length) del(p.at(-1)!, args.some((a) => a.startsWith("--delete")) ? "rsync --delete into" : "rsync into");
-  } else if ((name === "mv" || name === "cp") && !args.includes("-n") && !args.includes("--no-clobber")) {
+  } else if ((name === "mv" || name === "cp") && !optionsOf(args).some((a) => a === "-n" || a === "--no-clobber")) {
     const p = positional(args);
     const target = p.at(-1);
     if (p.length >= 2 && target) {
@@ -678,7 +684,9 @@ function gitVerdicts(all: string[], dir0: string, scope: DestructiveScope, sourc
   }
   const sub = gitSubcommand(all[head.end]);
   const args = all.slice(head.end + 1);
-  const has = (...flags: string[]) => args.some((a) => flags.includes(a) || flags.some((f) => f.startsWith("--") && a.startsWith(`${f}=`)));
+  const given = (words: string[], flags: string[]) => words.some((a) => flags.includes(a) || flags.some((f) => f.startsWith("--") && a.startsWith(`${f}=`)));
+  const has = (...flags: string[]) => given(args, flags);
+  const spares = (...flags: string[]) => given(optionsOf(args), flags);
   const short = (letters: RegExp) => args.some((a) => /^-[a-zA-Z]+$/.test(a) && letters.test(a.slice(1)));
   const st = scope.state;
   const own = Boolean(scope.worktree) && st.branch !== undefined && st.branch !== scope.base && !st.headPushed();
@@ -709,7 +717,7 @@ function gitVerdicts(all: string[], dir0: string, scope: DestructiveScope, sourc
   };
   switch (sub) {
     case "rm":
-      if (has("--cached")) return [];
+      if (spares("--cached")) return [];
       return positional(args).flatMap((w) => {
         const v = deleteVerdict(resolvePath(dir, w, sourceOf(w)), w, scope, "git rm");
         return v ? [v] : [];
@@ -761,7 +769,7 @@ function gitVerdicts(all: string[], dir0: string, scope: DestructiveScope, sourc
     }
     case "checkout":
     case "restore": {
-      if (sub === "restore" && has("--staged", "-S") && !has("--worktree", "-W")) return [];
+      if (sub === "restore" && spares("--staged", "-S") && !has("--worktree", "-W")) return [];
       const dash = args.indexOf("--");
       // Without `--`, a checkout's word that is a file here is one: git refuses a line that could mean a branch of that name too.
       const file = (w: string) => loose(w) || fromTop(w) || existsSync(path.resolve(dir === UNKNOWN ? inTop(".") : dir, w));
@@ -789,7 +797,7 @@ function gitVerdicts(all: string[], dir0: string, scope: DestructiveScope, sourc
     case "commit":
       return has("--amend") ? [history("git commit --amend: rewrites the last commit", st.commits("HEAD~1..HEAD"))] : [];
     case "rebase":
-      return has("--abort", "--continue", "--skip", "--quit", "--show-current-patch", "--edit-todo") ? [] : [history(`git rebase ${args.join(" ")}: rewrites commits`, st.commits(`${positional(args)[0] ?? "@{upstream}"}..HEAD`))];
+      return spares("--abort", "--continue", "--skip", "--quit", "--show-current-patch", "--edit-todo") ? [] : [history(`git rebase ${args.join(" ")}: rewrites commits`, st.commits(`${positional(args)[0] ?? "@{upstream}"}..HEAD`))];
     case "filter-repo":
     case "filter-branch":
       return [history(`git ${sub}: rewrites the whole history`, ["every commit"], false)];

@@ -325,6 +325,21 @@ describe("destructive commands: permanent deletion", () => {
     for (const command of ["find -type f -delete", "find -H -type f -delete", "find ! -name x -delete", "find -delete", "find . -type f -delete"]) expect(worker(command, s), command).toMatchObject({ class: "never" });
     for (const command of ["find src -name '*.ts'", "find -H src -type f", "find -type f", "find -- src", "find -H dist -delete", "find -- dist -type f -delete", "cd dist && find -type f -delete"]) expect(worker(command, s), command).toBeUndefined();
   });
+  it("a word after `--` is a file, never an option that spares one", () => {
+    const repo = tempRepo();
+    const place = addWorktree(repo, "w6");
+    const files = ["--cached", "--staged", "-a", "-n", "a.txt"];
+    for (const f of files) writeFileSync(path.join(place, f), "x\n");
+    const s = state({ changed: files.map((p) => ({ path: p, status: "M" as const })) });
+    const judge = (command: string) => destructiveCommand(command, { root: repo, worktree: place, cwd: place, base: "main", state: s, tmp: "/nowhere", unlisted: () => true });
+    const asks: Record<string, string[]> = { "cp -- -n a.txt": ["a.txt"], "mv -- -n a.txt": ["a.txt"], "cp a.txt -- -n": ["-n"], "git rm -f a.txt -- --cached": ["a.txt", "--cached"], "git rm -f -- a.txt --cached": ["a.txt", "--cached"], "git restore -- --staged": ["--staged"], "git restore -- a.txt --staged": ["--staged", "a.txt"] };
+    for (const [command, lost] of Object.entries(asks)) expect(judge(command), command).toMatchObject({ class: "ask", lost: lost.map((f) => `${f} (uncommitted changes)`) });
+    for (const command of ["tee -- -a", "tee a.txt -- -a", "patch -- --dry-run"]) expect(judge(command), command).toMatchObject({ class: "never" });
+    // Before it, or where a `--` is another option's value, the option counts.
+    for (const command of ["cp -n b.txt a.txt", "cp -n -- b.txt a.txt", "mv --no-clobber -- b.txt a.txt", "tee -a a.txt", "tee -a -- -n", "git rm --cached a.txt", "git rm --cached -- a.txt", "git restore --staged -- a.txt", "patch --dry-run -i p", "cp -- b.txt new.txt"]) expect(judge(command), command).toBeUndefined();
+    expect(judge("git commit -m -- --amend")).toMatchObject({ class: "ask", kind: "history" });
+    expect(judge("git restore --staged -W -- a.txt")).toMatchObject({ class: "ask" });
+  });
   it("reads through sh -c and git -C", () => {
     const s = state({ changed: [{ path: "a.txt", status: "A" }] });
     expect(worker("sh -c 'rm a.txt'", s)).toMatchObject({ class: "ask" });
