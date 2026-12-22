@@ -1,5 +1,5 @@
 import { heldWorkerPlace } from "../process/mac-worker-orphans.js";
-import { carriedDecisions } from "../authority/approval.js";
+import { carriedDecisions, takesOver } from "../authority/approval.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -11,7 +11,7 @@ import { isClosedDbError } from "../db/ticks.js";
 import { workerSocketPath } from "../daemon/rpc.js";
 import { copyOwnerSessionFiles, orchestratorPlace } from "../git/admin.js";
 import { preferenceBlock } from "../direction/preferences.js";
-import { placesIn } from "../git/daemon-git.js";
+import { agentPlaceOf, placesIn } from "../git/daemon-git.js";
 import { agentIdProblem } from "../ledger/ledger.js";
 import { claimReviewerSession, isBoundReviewer, releaseReviewerSession } from "../streams/blind-review.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
@@ -262,6 +262,10 @@ export class WorkerPool {
                 r.info.socket = r.server.path;
             }
             stillOurs();
+            // Before anything the session does, some of which asks Orchid nothing, where a yes may depend on it: an
+            // unused one it takes over, or its own in a place the next worker finds made anew (#708).
+            if (agentPlaceOf(place)?.area === "checks" || takesOver(ledger, work))
+                life.found = this.o.look?.(place);
             r.session = life.session = runner.start(sessionStartOptions({
                 config,
                 cwd: place,

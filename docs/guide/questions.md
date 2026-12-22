@@ -155,9 +155,10 @@ because the command is what you decide on.
     for the worker that asked too. Any edit there asks again, so the agent is told to name the files.
   - For a command that runs without a sandbox, so for every command in restricted mode, another worker
     must also find the folder as the last one left it, and each file the command names, such as
-    `build.js` in `node build.js`, as it was when you were asked. A pattern, such as `src/*.ts`, names no
-    one file. When Orchid was killed, nothing says how the folder was left, so all of it is compared with
-    how it was when you were asked.
+    `build.js` in `node build.js`, as it was when you were asked; one that was not there yet counts as
+    changed once it is. A pattern, such as `src/*.ts`, names no one file. When Orchid was killed, nothing
+    says how the folder was left, so all of it is compared with how it was when you were asked. A
+    reviewer's or verifier's folder is made anew for each, so it only has to be as the one that asked found it.
   - For a line that acts on git's history, such as `git tag` or `git push`, another worker must also find
     the same commit, branch and tags as when you were asked. Lines that only touch files, such as
     `git clean`, are not held to that, and a script that runs git itself is not seen as such a line.
@@ -165,7 +166,8 @@ because the command is what you decide on.
   The worker that asked may change anything but what its command would lose while it goes on, **the script
   it runs included**: your Allow still covers its command. In restricted mode, answer with that in mind.
 
-  "The folder" leaves out the files `.gitignore` names, such as `node_modules`, even a committed one,
+  "The folder" leaves out your own `.claude/settings.local.json` and `CLAUDE.local.md`, which Orchid
+  copies there, and the files `.gitignore` names, such as `node_modules`, even a committed one,
   though a delete whose files Orchid can't name also counts `.env` files. A file too large for a snapshot
   counts as the same while its committed content, or its size and times, are the same. In a git repository
   inside the folder, a submodule too, every file is compared by its size and times, ignored or not.
