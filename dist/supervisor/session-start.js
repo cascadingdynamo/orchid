@@ -13,6 +13,8 @@ export class SessionLife {
     session;
     /** What the session's own init said it loaded. */
     loaded;
+    /** What a worker's place held at its first look at it, before anything it did (src/authority/approval.ts). */
+    found;
     /** The skill each of its agents started last (agentOf). */
     skills = new Map();
     /** `remake`: the plan as it would be now, with the plugin folders the session loaded once it has said. */

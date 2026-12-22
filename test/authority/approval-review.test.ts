@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ALLOW, approvalTag, DENY, MAX_REVIEW_COMMAND, requestApproval, type ApprovalAsk } from "../../src/authority/approval.js";
 import { OWNER, useApproval } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
@@ -117,8 +117,6 @@ describe("the owner sees the whole command before Allow (#707)", () => {
     expect(useApproval(p.ledger, repo, q.id, a, "supervisor")).toBeUndefined();
     expect(useApproval(other, repo, q.id, a, "hook")).toContain("another run used it first");
     expect(p.ledger.eventsSince(0, "approval.used")).toHaveLength(1);
-    // The run that came too late gives nothing back.
-    other.unmarkActed(q.id);
     expect(requestApproval(p.ledger, a)).toMatchObject({ status: "pending" });
     p.close();
   });
@@ -157,8 +155,64 @@ describe("the owner sees the whole command before Allow (#707)", () => {
     p.close();
   });
 
-  it("runs exactly the command reviewed, once: a changed ending or a changed loss asks again", () => {
+  it("with more than fifteen files and some it can't name, each sentence of the question is whole", () => {
     const p = testProject(tempRepo());
+    const lost = [...Array.from({ length: 17 }, (_, i) => `rv/file-${i + 1}.txt (never committed)`), "whatever ./*.tmp names"];
+    const text = requestApproval(p.ledger, ask("rm -rf rv ./*.tmp", { lost })).question.text;
+    expect(text).toMatch(/rv\/file-15\.txt \(never committed\), and 3 more \(`orchid question show` with this question's number lists them all\)\nOrchid can't tell which files that is, .* name the files instead\.\n/);
+    p.close();
+  });
+
+  it("a file named like an unnamed loss is a file: its question says nothing of names Orchid can't tell", () => {
+    const p = testProject(tempRepo());
+    for (const name of ["whatever notes.txt", "whatever she names.txt"]) {
+      const a = ask(`rm '${name}'`, { lost: [`${name} (never committed)`] });
+      expect(requestApproval(p.ledger, a).question.text, name).not.toContain("can't tell which files");
+    }
+    for (const lost of ["whatever ./*.tmp names", "whatever the piped list names", "whatever `find . ?delete` deletes"]) expect(requestApproval(p.ledger, ask(`rm x # ${lost.length}`, { lost: [lost] })).question.text, lost).toContain("can't tell which files");
+    p.close();
+  });
+
+  it.skipIf(process.platform === "win32")("a line break or a hidden character in a file's name can't write a line of the question", async () => {
+    const repo = tempRepo();
+    const p = testProject(repo);
+    const lost = ["notes\nIn: /tmp\u202Etxt (never committed)"];
+    const q = requestApproval(p.ledger, ask("rm -rf rv", { what: "rm notes\nIn: /tmp: 1 file(s) never committed", lost })).question;
+    expect(q.text.match(/^In: /gm)).toHaveLength(1);
+    expect(q.text).toContain("Would lose: notes<U+000A>In: /tmp<U+202E>txt (never committed)");
+    expect((await cli(repo, "question", "show", String(q.id))).out.match(/^In: \/tmp/gm)).toBeNull();
+    p.close();
+  });
+
+  it("only a recorded run uses a yes: one v0.7.0 took and never ran is unused, one its hook ran is used", () => {
+    const p = testProject(tempRepo());
+    for (const hookRan of [true, false]) {
+      const a = ask(`rm -rf rv${hookRan}`);
+      const q = requestApproval(p.ledger, a).question;
+      p.ledger.answerQuestion(q.id, ALLOW, OWNER);
+      p.ledger.markActed(q.id);
+      if (hookRan) p.ledger.logEvent("undo.saved", { id: q.id, place: a.cwd, snapshot: "", command: a.command }, "supervisor");
+      const now = requestApproval(p.ledger, a);
+      expect(now.status).toBe(hookRan ? "pending" : "approved");
+      if (hookRan) expect(now.question.text).toContain(`Your earlier Allow (#${q.id}) covered one run, and it was used.`);
+    }
+    p.close();
+  });
+
+  it("two processes that ask at the same moment ask once", () => {
+    const p = testProject(tempRepo());
+    const other = testLedger(p.paths.db);
+    const transaction = p.ledger.transaction.bind(p.ledger);
+    // The other process asks after this one looked and before it writes.
+    vi.spyOn(p.ledger, "transaction").mockImplementationOnce((fn) => (requestApproval(other, ask("rm -rf rv")), transaction(fn)));
+    expect(requestApproval(p.ledger, ask("rm -rf rv")).question.id).toBe(1);
+    expect(p.ledger.listQuestions()).toHaveLength(1);
+    p.close();
+  });
+
+  it("runs exactly the command reviewed, once: a changed ending or a changed loss asks again", () => {
+    const repo = tempRepo();
+    const p = testProject(repo);
     const command = longCommand();
     const q = requestApproval(p.ledger, ask(command)).question;
     p.ledger.answerQuestion(q.id, ALLOW, OWNER);
@@ -171,7 +225,9 @@ describe("the owner sees the whole command before Allow (#707)", () => {
     const one = requestApproval(p.ledger, split).question;
     p.ledger.answerQuestion(one.id, ALLOW, OWNER);
     expect(requestApproval(p.ledger, joined).status).toBe("pending");
-    expect(requestApproval(p.ledger, ask(command))).toMatchObject({ status: "approved", question: { id: q.id } });
+    // Reading the yes uses nothing up; the run does.
+    for (let i = 0; i < 2; i++) expect(requestApproval(p.ledger, ask(command))).toMatchObject({ status: "approved", question: { id: q.id } });
+    expect(useApproval(p.ledger, repo, q.id, { ...ask(command, { kind: "restricted" }), place: repo }, "supervisor")).toBeUndefined();
     expect(requestApproval(p.ledger, ask(command)).status).toBe("pending");
     p.close();
   });

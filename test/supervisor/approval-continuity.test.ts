@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ALLOW, DENY } from "../../src/authority/approval.js";
 import { OWNER } from "../../src/authority/index.js";
 import { setHostAllowed } from "../../src/authority/network.js";
@@ -154,5 +154,66 @@ describe("a decision reaches the worker that takes over (#708)", () => {
     await t.worker("w2");
     expect((await t.run("w2", RM)).allow).toBe(true);
     expect(existsSync(path.join(t.place, "health"))).toBe(false);
+  });
+});
+
+describe("a yes is used only by a run (#708)", () => {
+  const CLOSES: [string, (t: Awaited<ReturnType<typeof world>>) => Promise<unknown>][] = [
+    ["crashed", (t) => t.ends("w1", () => t.session("w1").crash())],
+    ["was given up", async (t) => (t.ledger.updateAgent("w1", { status: "abandoned" }), await vi.waitFor(() => expect(t.session("w1").closed).toBe(true), { timeout: 8000 }))],
+    ["was paused", (t) => t.supervisor().pause()],
+    ["stopped at the usage limit", async (t) => (t.session("w1").emit({ type: "turn_end", ok: false, rateLimited: true }), await vi.waitFor(() => expect(t.session("w1").closed).toBe(true), { timeout: 8000 }))],
+  ];
+  it.each(CLOSES)("the worker %s while its command waited, then the owner allows it: it stays unused, for the next worker", async (_how, close) => {
+    const t = await world(undefined, true, 60_000);
+    const file = path.join(t.place, "health");
+    writeFileSync(file, "generated\n");
+    await t.worker("w1");
+    const waiting = t.run("w1", RM);
+    await vi.waitFor(() => expect(t.open()).toHaveLength(1), { timeout: 8000 });
+    const q = t.open()[0]!;
+    await close(t);
+    t.answer(q.id, ALLOW)();
+    expect(said(await waiting)).toMatch(/session.*ended.*did not run/s);
+    expect(existsSync(file)).toBe(true);
+    expect(t.ledger.eventsSince(0, "approval.used")).toEqual([]);
+    expect(await t.cli("question", "show", String(q.id))).toContain("Allowed; it has not run yet.");
+    await t.restart();
+    await t.supervisor().resume();
+    await t.worker("w2");
+    expect(t.session("w2").options.systemPromptAppend).toContain(RM);
+    expect(said(await t.run("w2", RM))).toBe("");
+    expect(existsSync(file)).toBe(false);
+    expect(t.ledger.listQuestions().filter((x) => x.agent_id?.startsWith("approval:"))).toHaveLength(1);
+  });
+
+  it("Orchid is killed after the command took the answer and before it ran: nothing says it ran, and the next worker runs it once", async () => {
+    const t = await world();
+    const file = path.join(t.place, "health");
+    writeFileSync(file, "generated\n");
+    await t.worker("w1");
+    await t.run("w1", RM);
+    const q = t.open()[0]!;
+    t.answer(q.id, ALLOW)();
+    // Its second look at the sandbox comes once it has the answer: Orchid ends there.
+    const s = t.session("w1");
+    setHostAllowed(t.ledger, OWNER, "api.example.com", true);
+    const taken = new Promise<void>((reached) => {
+      s.updateSandbox = async () => {
+        setHostAllowed(t.ledger, OWNER, "api.example.org", true);
+        s.updateSandbox = () => (reached(), new Promise(() => {}));
+      };
+    });
+    void t.run("w1", RM).catch(() => undefined);
+    await taken;
+    await t.kill();
+    expect(await t.cli("question", "show", String(q.id))).toContain("Allowed; it has not run yet.");
+    await t.worker("w2");
+    expect(t.session("w2").options.systemPromptAppend).toContain(RM);
+    expect(said(await t.run("w2", RM))).toBe("");
+    expect(existsSync(file)).toBe(false);
+    writeFileSync(file, "generated\n");
+    await t.run("w2", RM);
+    expect(t.open()[0]!.text).toContain(`Your earlier Allow (#${q.id}) covered one run, and it was used.`);
   });
 });

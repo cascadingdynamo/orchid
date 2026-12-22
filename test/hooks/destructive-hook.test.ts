@@ -88,7 +88,9 @@ describe("destructive commands in the hook, without a supervisor", () => {
     const first = await bash(t.repo, t.wt, "rm ./*.tmp");
     t.ledger.answerQuestion(t.ledger.listQuestions("open")[0]!.id, ALLOW, OWNER);
     if (change !== "nothing") writeFileSync(path.join(t.wt, "notes.tmp"), "a day of notes\n");
-    expect((await bash(t.repo, t.wt, "rm ./*.tmp")).decision === "deny").toBe(change !== "nothing");
+    const again = await bash(t.repo, t.wt, "rm ./*.tmp");
+    expect(again.decision === "deny").toBe(change !== "nothing");
+    if (change !== "nothing") expect(again.reason).toMatch(/files in its folder changed since: \S+\.tmp\./);
     expect(first.reason).toContain("name the files instead");
   });
 

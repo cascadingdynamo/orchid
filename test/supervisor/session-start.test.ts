@@ -67,7 +67,7 @@ describe("one way to start a session (#317)", () => {
     const plan = (...hosts: string[]) => ({ mode: "sandboxed", settings: { filesystem: { allowWrite: [], denyWrite: [], denyRead: [], allowRead: [] }, network: { allowedDomains: hosts } } }) as unknown as SandboxPlan;
     let now = plan("a.test");
     let broken = false;
-    const life = new SessionLife({ role: "orchestrator" }, now, () => {
+    const life = new SessionLife({ role: "orchestrator", session: "s" }, now, () => {
       if (broken) throw new Error("no disk");
       return now;
     });

@@ -409,7 +409,7 @@ export function quotedCommand(command: string, inline = false): QuotedCommand {
 }
 
 /** A command's hidden characters, written out: two words with a zero-width or odd space between them never read as one, or as other words (#707). */
-const visible = (command: string) => command.replace(/\t/g, "    ").replace(/(?![\n ])[\p{Cc}\p{Cf}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu, (c) => `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}>`);
+export const visible = (command: string) => command.replace(/\t/g, "    ").replace(/(?![\n ])[\p{Cc}\p{Cf}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu, (c) => `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}>`);
 
 const isOwnText = (p: unknown): p is OwnText => typeof p === "object" && p !== null && typeof (p as OwnText)[OWN] === "string";
 const isQuotedCommand = (p: unknown): p is QuotedCommand => typeof p === "object" && p !== null && typeof (p as QuotedCommand)[QUOTED] === "string";

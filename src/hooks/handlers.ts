@@ -15,9 +15,9 @@ import { getPurpose, purposeSection } from "../direction/purpose.js";
 import { commentsInText } from "../maintenance/comments.js";
 import { deletedByCommand } from "../archive/archive.js";
 import { readToolProcessProblem } from "../authority/sandbox.js";
-import { approvalMessage, contentOf, destructiveCommand, destructiveRisk, requestApproval, useApproval, askProblem, ALLOW, DENY } from "../authority/index.js";
+import { approvalMessage, contentOf, destructiveCommand, destructiveRisk, requestApproval, useApproval, askProblem, placeOf, unnamedLoss, ALLOW, DENY } from "../authority/index.js";
 import { before, WRITING_TOOLS } from "../supervisor/sandboxing.js";
-import { BACKUP_FAILED } from "../backup/index.js";
+import { BACKUP_FAILED, treeChanges } from "../backup/index.js";
 import { staysLocal, streamSandbox, wrapCommand } from "../sandbox/sandbox.js";
 import { DRAFTS, recordSkillUse, recordSkillWrite } from "../skills/manage.js";
 import { skillNameOf } from "../skills/skills.js";
@@ -638,6 +638,8 @@ export function preToolUse(payload: HookPayload, ctx: HookContext): HookResult {
         risk: destructiveRisk(d.kind),
         lost: d.lost,
         content: contentOf(watched.state, d.lost, place),
+        ...(unnamedLoss(d.lost) ? { code: { now: placeOf(watched.state, place) } } : {}),
+        between: (then: string, now: string) => treeChanges(root, then, now),
         place,
         recommend: d.ownWork ? ALLOW : DENY,
         why: d.ownWork ? "It only loses this agent's own unpushed work, and Orchid saves an undo point first." : "It can lose work that is not only this agent's own unpushed work.",

@@ -2,7 +2,7 @@ import { lstatSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:f
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { agentSandboxConfig, ALLOW, credentialPath, approvalTag, awaitApproval, DEFAULT_AGENT_SANDBOX, DENY, installHelp, OWNER, requestApproval, checksRoot, sandboxPlan, sandboxSupport, sessionCacheDir, worktreesRoot } from "../../src/authority/index.js";
+import { agentSandboxConfig, ALLOW, credentialPath, approvalTag, awaitApproval, DEFAULT_AGENT_SANDBOX, DENY, installHelp, OWNER, requestApproval, checksRoot, sandboxPlan, sandboxSupport, sessionCacheDir, useApproval, worktreesRoot } from "../../src/authority/index.js";
 import { addStreamWorktree, ensureOrchestratorPlace, isMainPlace } from "../../src/git/admin.js";
 import { restrictedTier, runsProjectCode } from "../../src/supervisor/restricted.js";
 import { hiddenRead, readableAround } from "../../src/authority/sandbox.js";
@@ -284,6 +284,7 @@ describe("per-command approvals", () => {
     expect(requestApproval(l, ask("make deploy")).question.id).toBe(first.question.id);
     l.answerQuestion(first.question.id, ALLOW, OWNER);
     expect(requestApproval(l, ask("make deploy")).status).toBe("approved");
+    expect(useApproval(l, project.paths.root, first.question.id, { ...ask("make deploy"), place: "/w" }, "supervisor")).toBeUndefined();
     expect(requestApproval(l, ask("make deploy")).status).toBe("pending");
     // A different folder or agent is a different invocation.
     expect(approvalTag({ command: "make deploy", cwd: "/w", agent: "w1" })).not.toBe(approvalTag({ command: "make deploy", cwd: "/w", agent: "w2" }));

@@ -31,7 +31,7 @@ another way. A secret that names nothing is still redacted and asked about.
 
 ## An answer is for one piece of work (#708)
 
-An answer covers the exact line, folder, effect and content of what it would lose. It is found by the
+An answer covers the exact line, folder and content of what it would lose, or less. It is found by the
 work, not by who asked: the worker that takes over has the same type, place, and task or commit, by the
 supervisor's own `worker.started` record, and the earlier session has ended. A blind reviewer has no
 task, so its work is the commit it checks. A Deny carries over like an Allow. Whatever differs asks
@@ -40,21 +40,32 @@ again and names the earlier question.
 "Content" is the snapshot's blob of each file, or the size and times of one no snapshot keeps. It is
 read again after a yes that waited.
 
-A command that runs without a sandbox, as each does in restricted mode, can depend on any file, so a
-worker taking over must find the place as it was. That is not asked of the worker that goes on by itself, which is told
-to work on something else while it waits: any edit would then ask the owner again. The place is:
+Every reader of what is uncommitted goes through one function (`changedIn`), where an unreadable place
+means that anything may be lost. Before, only deletes read it so, and `git checkout -- <file>` ran unasked.
 
-- The snapshot's tree: the files as they are, committed or not. A worker is told to commit what it has
-  and end when nothing is left to do without the answer, so comparing the commit would lose that yes.
-- Each file too large for a snapshot: HEAD's object if that is its content, else its size, times and inode.
+A command that runs without a sandbox, as each does in restricted mode, can depend on any file, so a
+worker taking over must find the place as the last one left it. Each worker is told to work on something
+else while it waits, to commit and to end, so comparing with the time of the question lost the yes at
+every restart. When a session closes, for whatever reason, and leaves a request behind, Orchid takes one
+snapshot of its place and records it (`approval.left`). When Orchid itself was killed there is no such
+record, and the time of the question counts. Two things are always compared with that time: what a line
+acting on history finds, and the files the line names, since those are what the owner looked at. A
+pattern names no one file: holding `eslint src/*.ts` to each file it matches would lose the yes to
+ordinary work.
+None of this is asked of the worker that goes on by itself, as in v0.7.0, so it may change even the
+script its command runs. The place is:
+
+- The snapshot's tree: the files as they are, committed or not.
+- Each file too large for a snapshot: HEAD's object if that is its content, or its size and times.
 - Each git repository inside the place, a submodule too: the size, times and inode of every file but
   its `.git`. Orchid runs no git in one, so files that repository ignores count as well.
 
 Files git ignores in the place itself are not compared; reading all of `node_modules` costs too much.
 
-A line that runs `git` or `gh` acts on history too, so a worker taking over must also find the same
-commit and branch, in the repositories inside the place as well. Orchid reads this from the line: a
-script that runs git itself is not seen, and its yes is for the files only.
+A line that acts on history (`git tag`, `git push`, `gh`, code that calls git) must also find the same
+commit, branch and tags, in the repositories inside the place as well. `git clean`, `git checkout -- <file>`
+and the like only lose files, which are compared already, so other work may be committed meanwhile. Orchid
+reads this from the line: a script that runs git itself is not seen, and its yes is for the files only.
 
 A delete whose files Orchid can't name (`rm ./*.tmp`, a list piped in) could take a file made after the
 yes. There the whole place counts, with its `.env` files, for the worker that asked too. The question
@@ -64,9 +75,11 @@ A log being written changes after every yes. The changed files are named to the 
 out: stop the writer, or name files that stay. After two yeses lost this way the owner is asked again
 only when two tries in a row find the same files.
 
-A yes is spent when the command is let through, after every other check. One ledger transaction reads
-the answer again, checks that it is still an Allow with no run on record, and records this one. So an
-answer changed meanwhile, or a second process, gets no second run. When the place can't be snapshotted,
+A yes is used when, and only when, the ledger says the command was let through (`approval.used`, or
+`undo.saved` from v0.7.0's hook). Nothing marks it earlier, so a crash or a kill at any moment before
+leaves it unused. One ledger transaction, after every other check, reads the answer again, checks that
+it is still an Allow with no run on record and that the session is still open, and records this run. So
+an ended session, an answer changed meanwhile, or a second process gets no run. When the place can't be snapshotted,
 a command that would lose work is refused before anyone is asked. If its undo point then can't be
 saved, the yes stays unused. A Deny changed to Allow lets a command that never ran run once.
 

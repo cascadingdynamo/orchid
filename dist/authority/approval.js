@@ -3,11 +3,11 @@ import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
 import path from "node:path";
 import { consumeAnswer } from "../ledger/answers.js";
-import { own, quotedCommand, renderQuestionText } from "../ledger/questions.js";
+import { own, quotedCommand, renderQuestionText, visible } from "../ledger/questions.js";
 import { commandName, isOrchid } from "../shell/command-name.js";
 import { mayExpand } from "../shell/glob.js";
 import { namesText, UNKNOWN, walkCommands } from "../shell/walk.js";
-import { unnamedLoss } from "./destructive.js";
+import { placeChanges, unnamedLoss } from "./destructive.js";
 import { sessionOpen } from "./session-record.js";
 import { ownerAnswered } from "./tags.js";
 /**
@@ -25,6 +25,8 @@ export const APPROVAL_WAIT_MS = 10 * 60_000;
 export const MAX_REVIEW_COMMAND = 10_000;
 /** How many of the things a command loses its question names; `orchid question show` lists them all. */
 const LOST_SHOWN = 15;
+/** A file's name as a sentence shows it: a line break in one would read as Orchid's next line. */
+const oneLineName = (name) => visible(name).replace(/\n/g, "<U+000A>");
 export const normalizeCommand = (c) => c.trim().replace(/\s+/g, " ");
 /** The tag a request's question carries: one per exact command, folder and agent. */
 export function approvalTag(a) {
@@ -57,10 +59,10 @@ export function approvalQuestionParts(a) {
         own `\nIn: `,
         redactSecrets(a.cwd),
         own `\nIt: `,
-        redactSecrets(a.what),
-        ...(a.lost?.length ? [own `\nWould lose: `, redactSecrets(a.lost.slice(0, LOST_SHOWN).join(", "))] : []),
-        ...(unnamedLoss(a.lost) ? [own `\nOrchid can't tell which files that is, so if anything in its folder changes before it runs, you are asked again. The agent was told to name the files instead.`] : []),
+        redactSecrets(oneLineName(a.what)),
+        ...(a.lost?.length ? [own `\nWould lose: `, redactSecrets(a.lost.slice(0, LOST_SHOWN).map(oneLineName).join(", "))] : []),
         ...(more > 0 ? [own `, and ${more} more (\`orchid question show\` with this question's number lists them all)`] : []),
+        ...(unnamedLoss(a.lost) ? [own `\nOrchid can't tell which files that is, so if anything in its folder changes before it runs, you are asked again. The agent was told to name the files instead.`] : []),
         ...(a.kind === "destructive" ? [own `\nOn Allow, Orchid saves an undo point before it runs: \`orchid undo\` with this question's number puts things back.`] : []),
         ...(a.snapshot ? [own `\nLatest snapshot: `, a.snapshot] : []),
         ...(a.optional ? [own `\nThe review does not wait for this: without your Allow the command does not run, and the review is recorded as it is.`] : []),
@@ -69,10 +71,10 @@ export function approvalQuestionParts(a) {
 }
 /** The most of a command v0.7.0 showed, with nothing to say it was cut. */
 const SHOWN_BEFORE = 1500;
-/** Everything the owner's yes was given for, but who asks and the latest snapshot: the exact command, its folder, what it does and the work it would lose. A longer command than v0.7.0 showed is marked, so no yes given to its beginning counts. */
-export function askDigest(a) {
-    return createHash("sha256").update(JSON.stringify([a.kind, a.command, a.cwd, a.stream ?? null, a.what, a.risk, a.lost ?? [], ...(a.content?.length ? [a.content] : []), ...(a.command.length > SHOWN_BEFORE ? ["shown whole"] : [])])).digest("hex");
-}
+/** What v0.7.0 kept of a request, for a yes it got that is still unused. It cut a longer command short, so no yes to one counts. */
+const oldDigest = (a) => (a.command.length > SHOWN_BEFORE ? "" : createHash("sha256").update(JSON.stringify([a.kind, a.command, a.cwd, a.stream ?? null, a.what, a.risk, a.lost ?? []])).digest("hex"));
+/** The exact command: the question's tag makes no difference between a space and a line break. */
+const exactly = (a) => createHash("sha256").update(a.command).digest("hex");
 /** Whether two workers were started for the very same work. With neither a task nor a commit to tell, only the same agent's is. */
 export const sameWork = (a, b) => a.type === b.type && a.place === b.place && a.task === b.task && a.head === b.head && (!!(a.task ?? a.head) || a.agent === b.agent);
 /** The workers before `me` of its type in its place whose sessions Orchid no longer has open. */
@@ -82,67 +84,101 @@ function endedBefore(ledger, me) {
         .map((e) => e.payload)
         .filter((w) => w.agent !== me.agent && w.place === me.place && w.type === me.type && !sessionOpen(ledger, String(w.session)));
 }
-/** What each file the command would lose holds, as its request records it: enough to tell later which changed. */
+/** The questions whose yes a run used: Orchid recorded that it let the command run, or v0.7.0's hook the undo point it ran after. Nothing else says so (#708). */
+export const usedYeses = (ledger) => new Set([...ledger.eventsSince(0, "approval.used").map((e) => Number(e.payload.question)), ...ledger.eventsSince(0, "undo.saved").map((e) => Number(e.payload.id))]);
+/** What each thing the command would lose holds, as its request records it: enough to tell later which changed. */
 const marksOf = (a) => (a.content ?? []).map((c) => createHash("sha256").update(c).digest("hex").slice(0, 16));
-/** The files the command would lose that are not as `marks` has them, for a message; undefined when all are. */
-function changedFiles(a, marks) {
-    const then = new Set(marks);
-    const now = marksOf(a);
-    const names = (a.content ?? []).filter((_, i) => !then.has(now[i])).map((c) => c.slice(0, c.indexOf("\0")));
-    if (names.length)
-        return redactSecrets(names.slice(0, 5).join(", ")) + (names.length > 5 ? ` and ${names.length - 5} more` : "");
-    return now.length < then.size ? "some of the files are gone" : undefined;
-}
-/** What changed between two looks at the same command, for the agent whose yes no longer fits. */
-export const changedSince = (now, then) => changedFiles(now, marksOf(then)) ?? "what Orchid can tell it does or would lose";
-/** What of `ask` is not as its request `p` recorded it. One a new worker takes over is compared with the place's code and history too. */
-function difference(ask, p, takenOver, same) {
-    const other = (key) => takenOver && ask[key] !== undefined && (ask[key] === null || ask[key] !== p[key]);
-    const [code, history] = [other("code"), other("history")];
-    if (same && !code && !history && p.about === askDigest(ask))
-        return {};
-    if (!Array.isArray(p.content))
-        return { differs: [own `an older Orchid asked it, and kept less about it`] };
-    const changed = changedFiles(ask, p.content);
-    const why = [
-        ...(same ? [] : [[own `it was asked for other work`]]),
-        ...(changed ? [[own `what it would lose changed since: `, changed]] : []),
-        ...(code ? [[own `files in its folder changed since`]] : []),
-        ...(history ? [[own `it runs git, and its folder is at another commit or branch than then`]] : []),
-    ];
-    if (!why.length)
-        why.push([own `what Orchid can tell it does or would lose is not what it was then`]);
-    return { differs: why.flatMap((w, i) => (i ? [own `; `, ...w] : w)), ...(changed ? { changed } : {}) };
+/** A few names, then a count, for a message. */
+const some = (names) => redactSecrets(names.slice(0, 5).map(oneLineName).join(", ")) + (names.length > 5 ? ` and ${names.length - 5} more` : "");
+/** The files the command names, as its request records them. */
+const namesOf = (a) => (a.code?.named ?? []).map(([name, id]) => [redactSecrets(name), id]);
+/**
+ * What of `ask` is not as its request `p` was. A run that would lose less than the owner saw, and
+ * nothing else, is covered: the rest was committed meanwhile, say. For one a worker takes over (`left`:
+ * how the last one left the place, or how it was when it was asked), what the command runs or acts on
+ * is compared too.
+ */
+function difference(ask, p, same, left) {
+    if (!p.content)
+        return same && p.about === oldDigest(ask) ? {} : { differs: [own `an older Orchid asked it, and kept less about it`] };
+    const then = new Set(p.content);
+    const lost = marksOf(ask).flatMap((m, i) => (then.has(m) ? [] : [ask.content[i].split("\0")[0]]));
+    const why = [];
+    if (!same)
+        why.push([own `it was asked for other work`]);
+    if (p.about !== exactly(ask))
+        why.push([own `its spaces or line breaks are not the same`]);
+    if (lost.length)
+        why.push([own `what it would lose changed since: `, some(lost)]);
+    // For files Orchid can't name, any change in the place counts, whoever made it.
+    const [was, now] = unnamedLoss(ask.lost) ? [p.files ?? NOWHERE, ask.code?.now ?? null] : left && ask.code ? [left, ask.code.found ?? null] : [];
+    const files = was?.tree && now ? placeChanges(was, now, ask.between ?? (() => [])) : [];
+    if (was === NOWHERE && now)
+        why.push([own `Orchid could not read its folder when it was asked`]);
+    if (files.length)
+        why.push([own `files in its folder changed since: `, some(files)]);
+    const moved = lost.length > 0 || (files.length > 0 && unnamedLoss(ask.lost));
+    if (left && ask.code) {
+        const is = new Map(namesOf(ask));
+        const named = (p.named ?? []).filter(([name, id]) => is.get(name) !== id).map(([name]) => name);
+        if (named.length)
+            why.push([own `a file it names changed since: `, some(named)]);
+    }
+    if (left && ask.history && ask.history !== p.history)
+        why.push(p.history ? [own `it runs git, and its folder is at another commit or branch, or has other tags, than then`] : [own `Orchid could not read its commit, branch and tags when it was asked`]);
+    if (why.length)
+        return { differs: why.flatMap((w, i) => (i ? [own `; `, ...w] : w)), moved };
+    return now === null || (left && ask.history === null) ? { unknown: true } : {};
 }
 /**
- * Every time this same command was asked about in this folder, oldest first: by this agent, or by an
- * ended worker of its place. The question's tag holds the whole line, secrets included, so no text
- * kept shortened or redacted is ever compared. A worker that goes on in one session may edit other
- * files meanwhile; one started since takes over a yes to run code only for the code as it was.
+ * Every request made in this agent's place by it, or by an ended worker of its type, oldest first,
+ * with whether it was for the same work and, when this session took it over, how the place was left:
+ * by the last worker whose session closed with it unused, or else as it was when it was asked.
  */
-function askedBefore(ledger, ask) {
+function requestsOf(ledger, agent) {
     const starts = ledger.eventsSince(0, "worker.started").map((e) => ({ at: e.id, work: e.payload }));
-    const last = starts.filter((s) => s.work.agent === ask.agent).at(-1);
+    const last = starts.filter((s) => s.work.agent === agent).at(-1);
     const me = last?.work;
-    const others = new Map((me ? endedBefore(ledger, me) : []).map((w) => [w.agent, w]));
+    const others = new Set((me ? endedBefore(ledger, me) : []).map((w) => w.agent));
+    const lefts = ledger.eventsSince(0, "approval.left");
     return ledger.eventsSince(0, "approval.asked").flatMap((e) => {
-        const agent = String(e.payload.agent);
-        const other = others.get(agent);
-        if (agent !== ask.agent && !other)
+        const by = String(e.payload.agent);
+        const q = by === agent || others.has(by) ? ledger.getQuestion(Number(e.payload.question)) : undefined;
+        if (!q)
             return [];
-        const q = ledger.getQuestion(Number(e.payload.question));
-        if (q?.agent_id !== approvalTag({ ...ask, agent }))
-            return [];
-        const asker = starts.filter((s) => s.work.agent === agent && s.at < e.id).at(-1);
+        const p = e.payload;
+        const asker = starts.filter((s) => s.work.agent === by && s.at < e.id).at(-1);
         const takenOver = !!asker && !!last && asker.at !== last.at;
-        const same = !takenOver || sameWork(asker.work, me);
-        return [{ q, same, marks: Array.isArray(e.payload.content) ? e.payload.content : [], ...difference(ask, e.payload, takenOver, same) }];
+        const left = takenOver ? (lefts.filter((l) => l.payload.questions.includes(q.id)).at(-1)?.payload.files ?? p.files ?? NOWHERE) : undefined;
+        return [{ q, agent: by, p, same: !takenOver || sameWork(asker.work, me), ...(left ? { left } : {}) }];
     });
+}
+/** A place Orchid could not read: no other is like it. */
+const NOWHERE = { tree: "", large: [], nested: [] };
+/**
+ * Every time this same command was asked about in this folder, oldest first. The question's tag holds
+ * the whole line, secrets included, so no text kept shortened or redacted is ever compared.
+ */
+const askedBefore = (ledger, ask) => requestsOf(ledger, ask.agent)
+    .filter((r) => r.q.agent_id === approvalTag({ ...ask, agent: r.agent }))
+    .map(({ q, p, same, left }) => ({ q, same, ...difference(ask, p, same, left) }));
+/** Whether this is the owner's Allow, and no run has used it. */
+const unusedYes = (used, q) => ownerAnswered(q) && q.answer === ALLOW && !used.has(q.id);
+/**
+ * The requests a worker's closing session leaves to the next one: not run, whatever the answer so far,
+ * and asked by it or taken over with the place as `found`. How it leaves the place is then what the
+ * next worker's is compared with (approval.left), so its own work loses no yes (#708).
+ */
+export function leftOver(ledger, agent, found) {
+    const [replaced, used] = [replacedBy(ledger), usedYeses(ledger)];
+    return requestsOf(ledger, agent)
+        .filter(({ q, p, same, left }) => same && p.files !== undefined && !replaced.has(q.id) && !used.has(q.id) && q.status !== "cancelled" && (!left || (!!found && !placeChanges(left, found, () => []).length)))
+        .map(({ q }) => q.id);
 }
 /** Questions asked again as another, by its number: an answer to them covers nothing any more. */
 const replacedBy = (ledger) => new Map(ledger.eventsSince(0, "approval.asked").flatMap((e) => (e.payload.replaces ?? []).map((id) => [id, Number(e.payload.question)])));
 /** Why the owner is asked about a command they were asked about before. */
-function askedAgain(last) {
+function askedAgain(used, last) {
     if (!last)
         return [];
     const { q } = last;
@@ -153,7 +189,7 @@ function askedAgain(last) {
         return [];
     if (q.answer !== ALLOW)
         return [own `\nYou denied this before (#${q.id}).`, ...why];
-    return q.acted_at ? [own `\nYour earlier Allow (#${q.id}) covered one run, and it was used.`] : [own `\nYou allowed this before (#${q.id}) and it never ran.`, ...why];
+    return used.has(q.id) ? [own `\nYour earlier Allow (#${q.id}) covered one run, and it was used.`] : [own `\nYou allowed this before (#${q.id}) and it never ran.`, ...why];
 }
 /**
  * What the owner decided about commands of the workers `me` takes over from (#617, #708): a restart
@@ -163,7 +199,7 @@ function askedAgain(last) {
  */
 export function carriedDecisions(ledger, me) {
     const ended = new Set(endedBefore(ledger, me).filter((w) => sameWork(w, me)).map((w) => w.agent));
-    const replaced = replacedBy(ledger);
+    const [replaced, used] = [replacedBy(ledger), usedYeses(ledger)];
     const out = new Map();
     for (const e of ended.size ? ledger.eventsSince(0, "approval.asked") : []) {
         const p = e.payload;
@@ -176,7 +212,7 @@ export function carriedDecisions(ledger, me) {
         // Only the last word on each line counts.
         const line = JSON.stringify([p.command, cwd]);
         out.delete(line);
-        if (!ownerAnswered(q) || replaced.has(q.id) || (q.answer === ALLOW && q.acted_at))
+        if (!ownerAnswered(q) || replaced.has(q.id) || (q.answer === ALLOW && used.has(q.id)))
             continue;
         out.set(line, { question: q.id, command: p.command, cwd, allowed: q.answer === ALLOW });
     }
@@ -258,51 +294,63 @@ export function approvalRecord(ledger, q) {
     const state = q.status === "open" ? "Waiting for your answer."
         : q.status === "cancelled" ? `Withdrawn${why ? `: ${String(why)}` : ""}${by ? ` (question #${by})` : ""}.`
             : !asked ? `Answered: ${q.answer ?? ""}`
-                : about("approval.used") ? (q.answer === ALLOW ? "Allowed, and it ran once. That yes is used." : `It ran once, before you changed your answer to ${q.answer ?? ""}.`)
+                : usedYeses(ledger).has(q.id) ? (q.answer === ALLOW ? "Allowed, and it ran once. That yes is used." : `It ran once, before you changed your answer to ${q.answer ?? ""}.`)
                     : q.answer !== ALLOW ? `Answered: ${q.answer ?? ""}. The command did not run.`
                         : by ? `Allowed, but it never ran: question #${by} replaced it.` : "Allowed; it has not run yet.";
     return { lost: Array.isArray(asked?.lost) ? asked.lost.map((l) => renderQuestionText([String(l)])) : [], state };
 }
 /**
- * Where this exact invocation stands: an owner answer not used yet (approved or denied, and now
- * used), an open question (pending), or a new question when there is neither. An answer covers one
- * thing only: the same line, in the same folder, for the same work, losing the same files as they
- * were. It is found by those, so it holds for the worker that takes over (askedBefore) and for no
- * other; anything that differs asks again and says why. The callers check askProblem first.
+ * Where this exact invocation stands: an owner answer not used yet (approved or denied), an open
+ * question (pending), or a new question when there is neither. An answer covers one thing only: the
+ * same line, in the same folder, for the same work, losing nothing the owner did not see. It is found
+ * by those, so it holds for the worker that takes over (askedBefore) and for no other; anything that
+ * differs asks again and says why. A yes is used by useApproval, not here. The callers check
+ * askProblem first. One transaction, so two processes never ask twice; the comparison may run git,
+ * which none may hold up, so it comes first, and again if another process asked meanwhile.
  */
 export function requestApproval(ledger, ask) {
+    const newest = () => ledger.eventsSince(0, "approval.asked").at(-1)?.id;
+    for (;;) {
+        const last = newest();
+        const before = askedBefore(ledger, ask);
+        const state = ledger.transaction(() => (newest() === last ? request(ledger, ask, before.map((b) => ({ ...b, q: ledger.getQuestion(b.q.id) }))) : undefined));
+        if (state)
+            return state;
+    }
+}
+function request(ledger, ask, before) {
     const tag = approvalTag(ask);
-    const about = askDigest(ask);
-    const before = askedBefore(ledger, ask);
-    const replaced = replacedBy(ledger);
-    const live = before.filter((b) => !b.differs && !replaced.has(b.q.id)).at(-1)?.q;
-    if (live?.status === "open")
-        return { status: "pending", question: live };
-    if (ownerAnswered(live)) {
-        const denied = live.answer !== ALLOW;
+    const [replaced, used] = [replacedBy(ledger), usedYeses(ledger)];
+    const live = before.filter((b) => !b.differs && !replaced.has(b.q.id)).at(-1);
+    if (live?.q.status === "open")
+        return { status: "pending", question: live.q };
+    if (live && unusedYes(used, live.q))
+        return { status: live.unknown ? "unknown" : "approved", question: live.q };
+    if (live && ownerAnswered(live.q) && live.q.answer !== ALLOW) {
         // Each worker is told of a No once, even one an earlier worker was told of; asking for it again on purpose reaches the owner.
-        const told = ledger.eventsSince(0, "approval.denied").some((e) => e.payload.question === live.id && e.payload.agent === ask.agent);
-        if (!live.acted_at || (denied && !told)) {
-            const question = consumeAnswer(ledger, live);
-            if (denied)
-                ledger.logEvent("approval.denied", { question: question.id, agent: ask.agent }, "supervisor");
-            return { status: denied ? "denied" : "approved", question };
+        const told = ledger.eventsSince(0, "approval.denied").some((e) => e.payload.question === live.q.id && e.payload.agent === ask.agent);
+        if (!live.q.acted_at || !told) {
+            ledger.logEvent("approval.denied", { question: live.q.id, agent: ask.agent }, "supervisor");
+            return { status: "denied", question: consumeAnswer(ledger, live.q) };
         }
     }
-    const last = before.at(-1);
-    const lostYes = (b) => b.same && !!b.changed && ownerAnswered(b.q) && b.q.answer === ALLOW && !b.q.acted_at;
-    const changed = last && lostYes(last) ? last.changed : undefined;
+    // This work's own requests first: what differs from another's is no news to the owner.
+    const mine = before.filter((b) => b.same);
+    const last = mine.at(-1) ?? before.at(-1);
+    const lost = last?.differs && unusedYes(used, last.q) ? { since: renderQuestionText(last.differs), moved: !!last.moved } : undefined;
+    const kept = { about: exactly(ask), content: marksOf(ask), ...(ask.code ? { files: ask.code.now } : {}), ...(ask.code?.named ? { named: namesOf(ask) } : {}), ...(ask.history ? { history: ask.history } : {}) };
     // Files that something keeps writing outrun every yes: after two, the owner is asked again only once two tries in a row find them the same.
-    if (changed && before.length > 1 && lostYes(before.at(-2))) {
-        const seen = ledger.eventsSince(0, "approval.held").filter((e) => e.payload.question === last.q.id).at(-1)?.payload.content ?? last.marks;
-        if (JSON.stringify(seen) !== JSON.stringify(marksOf(ask))) {
-            ledger.logEvent("approval.held", { question: last.q.id, agent: ask.agent, content: marksOf(ask) }, "supervisor");
-            return { status: "changing", question: last.q, changed };
+    const outrun = (b) => !!b?.moved && unusedYes(used, b.q);
+    if (outrun(mine.at(-1)) && outrun(mine.at(-2))) {
+        const held = ledger.eventsSince(0, "approval.held").filter((e) => e.payload.question === last.q.id).at(-1)?.payload;
+        if (!held || difference({ ...ask, between: undefined }, held, true).differs) {
+            ledger.logEvent("approval.held", { question: last.q.id, agent: ask.agent, ...kept }, "supervisor");
+            return { status: "changing", question: last.q, ...lost };
         }
     }
-    const again = askedAgain(last);
+    const again = askedAgain(used, last);
     // What this request takes the place of: an open question is withdrawn, and a yes nobody used covers nothing any more.
-    const replaces = before.filter((b) => b.same && !replaced.has(b.q.id) && (b.q.status === "open" || (ownerAnswered(b.q) && b.q.answer === ALLOW && !b.q.acted_at))).map((b) => b.q.id);
+    const replaces = before.filter((b) => b.same && !replaced.has(b.q.id) && (b.q.status === "open" || unusedYes(used, b.q))).map((b) => b.q.id);
     for (const b of before)
         if (b.same && b.q.status === "open")
             ledger.cancelQuestion(b.q.id, "the command, or what it would lose, changed, so it was asked again");
@@ -315,9 +363,11 @@ export function requestApproval(ledger, ask) {
         why: ask.why,
         unblocks: [ask.agent, own `'s command: `, quotedCommand(commandPreview(normalizeCommand(ask.command), 80), true)],
     });
-    ledger.logEvent("approval.asked", { question: question.id, kind: ask.kind, command: redactSecrets(ask.command), cwd: ask.cwd, agent: ask.agent, about, content: marksOf(ask), ...(ask.code ? { code: ask.code } : {}), ...(ask.history ? { history: ask.history } : {}), ...(ask.optional ? { optional: true } : {}), lost: (ask.lost ?? []).map(redactSecrets), ...(replaces.length ? { replaces } : {}) }, "supervisor");
-    return { status: "pending", question, ...(changed ? { changed } : {}) };
+    ledger.logEvent("approval.asked", { question: question.id, kind: ask.kind, command: redactSecrets(ask.command), cwd: ask.cwd, agent: ask.agent, ...kept, ...(ask.optional ? { optional: true } : {}), lost: (ask.lost ?? []).map((l) => redactSecrets(oneLineName(l))), ...(replaces.length ? { replaces } : {}) }, "supervisor");
+    return { status: "pending", question, ...lost };
 }
+/** Whether the session whose command this is has ended: the owner's answer is then for the next worker (#708). */
+export const sessionGone = (ledger, ask) => ask.session !== undefined && !sessionOpen(ledger, ask.session);
 /** Wait for the owner's answer to this invocation, up to `waitMs`. */
 export async function awaitApproval(ledger, ask, options = {}) {
     const now = options.now ?? Date.now;
@@ -328,7 +378,9 @@ export async function awaitApproval(ledger, ask, options = {}) {
         await sleep(options.pollMs ?? 1000);
         // Only an answer is worth asking about again: a question withdrawn meanwhile is not asked a second time by the run it was withdrawn from.
         const q = ledger.getQuestion(state.question.id);
-        if (q?.status === "cancelled")
+        if (sessionGone(ledger, ask))
+            state = { status: "ended", question: state.question };
+        else if (q?.status === "cancelled")
             state = { status: "withdrawn", question: q };
         else if (q?.status !== "open")
             state = requestApproval(ledger, ask);
@@ -337,21 +389,32 @@ export async function awaitApproval(ledger, ask, options = {}) {
 }
 /** How an agent gets past files that change after each yes. */
 const HOLD_STILL = "Stop what writes there first, or name files that stay as they are.";
-/** What the agent is told when what its command would lose changed between the question and the run. */
-export const changedMessage = (changed) => `What this command would lose changed after the owner was asked (${changed}), so it did not run and their yes was not used. ${HOLD_STILL} Look at what changed. If you still need the command, run exactly the same line again: the owner is asked about the files as they are now.`;
+/** What the agent is told when the yes to `question` does not cover its command as `ask` finds it just before the run; undefined when it does. */
+export function changedMessage(ledger, ask, question) {
+    const was = askedBefore(ledger, ask).find((b) => b.q.id === question);
+    if (was?.unknown)
+        return approvalMessage(ask, { status: "unknown", question: was.q });
+    return was?.differs && `This command changed after the owner was asked, because ${renderQuestionText(was.differs)}, so it did not run and their yes was not used.${was.moved ? ` ${HOLD_STILL}` : ""} Look at what changed. If you still need the command, run exactly the same line again: the owner is asked about it as it is now.`;
+}
+/** What is said for a command whose session ended before it ran. */
+export const ENDED = "The session this command came from has ended, so it did not run. If the owner allows it, their yes stays unused for the next worker.";
 /** What the agent is told about a command that may not run now; undefined when it is approved. */
-export function approvalMessage(ask, { status, question: q, changed }) {
+export function approvalMessage(ask, { status, question: q, since, moved }) {
     const line = commandPreview(normalizeCommand(ask.command), 200);
     if (status === "approved")
         return undefined;
     if (status === "denied")
         return `The owner denied this command (question #${q.id}): ${line}. Do not run it again; find another way, or ask why with orchid question ask.`;
+    if (status === "ended")
+        return ENDED;
+    if (status === "unknown")
+        return `The owner allowed this command (question #${q.id}), but Orchid could not read the files here to tell whether they are as they were then (${ask.unsaved ?? "git could not read this folder's commit, branch or tags"}), so it did not run and the yes is still unused: ${line}. If that names a file, let Orchid read it or move it out of this folder. Then run exactly the same command again.`;
     if (status === "withdrawn")
         return `The owner was not asked to the end about this command (question #${q.id} was withdrawn), so it did not run: ${line}. Run it again if you still need it; that asks anew.`;
     if (status === "changing")
-        return `The owner allowed this command twice, and what it would lose changed each time before it ran (now: ${changed}), so they were not asked again and it did not run: ${line}. ${HOLD_STILL} Then run it twice: once two tries in a row find the same files, the owner is asked.`;
+        return `The owner allowed this command twice, and what it would lose changed each time before it ran (now: ${since}), so they were not asked again and it did not run: ${line}. ${HOLD_STILL} Then run it twice: once two tries in a row find the same files, the owner is asked.`;
     const more = [
-        ...(changed ? [` What it would lose changed since their last yes (${changed}). ${HOLD_STILL}`] : []),
+        ...(since ? [` Their last yes no longer covers it, because ${since}.${moved ? ` ${HOLD_STILL}` : ""}`] : []),
         ...(unnamedLoss(ask.lost) ? [" Orchid can't tell which files this deletes, so any change in this folder before it runs asks them again: name the files instead."] : []),
     ].join("");
     if (ask.optional)

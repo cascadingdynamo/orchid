@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import path from "node:path";
-import { OWNER, worktreesRoot } from "../../src/authority/index.js";
+import { expect, vi } from "vitest";
+import { forgetAllSessions, OWNER, worktreesRoot } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
@@ -15,8 +16,8 @@ import { testSupervisor } from "../test-supervisor.js";
  */
 export async function approvalWorld(config: OrchidConfig = DEFAULT_CONFIG, sandboxed = true, approvalWaitMs = 0) {
   const repo = tempRepo();
-  const project = testProject(repo);
-  const { ledger } = project;
+  let project = testProject(repo);
+  let { ledger } = project;
   const place = path.join(worktreesRoot(repo), "s1");
   git(repo, "worktree", "add", "-q", "-b", "orchid/s1", place);
   ledger.addStream({ id: "s1", display_name: "Parser", branch: "orchid/s1" });
@@ -31,6 +32,16 @@ export async function approvalWorld(config: OrchidConfig = DEFAULT_CONFIG, sandb
   /** The owner stops Orchid, does `whileStopped` in the terminal and starts it again. */
   const restart = async (whileStopped?: () => void) => {
     await supervisor.stop();
+    whileStopped?.();
+    supervisor = make();
+    await supervisor.start();
+  };
+  /** Orchid is killed: nothing of its run goes on, and the daemon's next start forgets its sessions. */
+  const kill = async (whileStopped?: () => void) => {
+    project.close();
+    project = testProject(repo);
+    ({ ledger } = project);
+    forgetAllSessions(ledger);
     whileStopped?.();
     supervisor = make();
     await supervisor.start();
@@ -63,7 +74,14 @@ export async function approvalWorld(config: OrchidConfig = DEFAULT_CONFIG, sandb
   };
   const open = () => ledger.listQuestions("open").filter((q) => q.agent_id?.startsWith("approval:"));
   const answer = (id: number, a: string) => () => void ledger.answerQuestion(id, a, OWNER);
-  return { repo, project, ledger, place, config, restart, worker, reviewer, run, open, answer, session, cli, as, supervisor: () => supervisor };
+  /** The session ends by itself, its work done or cut off. */
+  const ends = async (id: string, how: () => void = () => session(id).endTurn()) => {
+    const times = () => ledger.eventsSince(0, "worker.ended").filter((e) => e.payload.agent === id).length;
+    const before = times();
+    how();
+    await vi.waitFor(() => expect(times()).toBe(before + 1), { timeout: 8000 });
+  };
+  return { repo, get project() { return project; }, get ledger() { return ledger; }, place, config, restart, kill, ends, worker, reviewer, run, open, answer, session, cli, as, supervisor: () => supervisor };
 }
 
 export const said = (r: ToolPermission) => (r.allow ? "" : r.message);
