@@ -13,6 +13,9 @@ import { tempRepo, testProject } from "../helpers.js";
 import { startTwoWorkers } from "../real-sandbox.js";
 import { testSupervisor } from "../test-supervisor.js";
 
+// Other projects' workers share this user's temp root: one starting now, such as another test file's, would change a plan here.
+vi.mock("../../src/authority/worker-tmp.js", async (real) => ({ ...(await real<typeof import("../../src/authority/worker-tmp.js")>()), otherWorkerTmps: () => [] }));
+
 const SRC = path.join(__dirname, "..", "..", "src");
 
 function files(dir: string): string[] {
