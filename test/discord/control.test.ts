@@ -10,7 +10,7 @@ import { MemoryNotifier, NtfyNotifier } from "../../src/discord/notify.js";
 import { splitMessage } from "../../src/discord/chat.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 
-import { tempRepo, testProject } from "../helpers.js";
+import { git, tempRepo, testProject } from "../helpers.js";
 import { recordLanding } from "../../src/streams/work-state.js";
 import { testSupervisor } from "../test-supervisor.js";
 
@@ -212,6 +212,30 @@ describe("ControlBot", () => {
     expect(t.ledger.getQuestion(q.id)).toMatchObject({ status: "answered", answer: "80" });
     writeFileSync(file, "{}");
     expect(t.bot.boardText()).not.toContain("orchid.config.json");
+  });
+
+  it("offers a merge only once the config that says how streams land loads, and until then keeps the settings it last read (#432)", async () => {
+    const t = await setup();
+    const file = path.join(t.repo, "orchid.config.json");
+    const offers = () => t.client.inChannel("orchestrator").filter((m) => m.content.includes("waits to be merged"));
+    writeFileSync(file, JSON.stringify({ actors: { discordSync: false } }));
+    await t.bot.sync();
+    writeFileSync(file, JSON.stringify({ actors: { discordSync: false }, contextThreshold: 5 }));
+    t.ledger.askQuestion({ text: "Which port?", options: ["80", "8080"], recommend: "80", why: "x" });
+    await t.bot.sync();
+    expect(t.client.inChannel("inbox").filter((m) => m.content.includes("Which port?"))).toEqual([]);
+    writeFileSync(file, JSON.stringify({ merge: { requirePr: false } }));
+    await t.bot.sync();
+    git(t.repo, "branch", "feat/web");
+    t.ledger.addStream({ id: "web", display_name: "Web", lane: "feature", branch: "feat/web" });
+    t.ledger.addTask({ id: "T1", title: "Page", status: "done", stream_id: "web" });
+    writeFileSync(file, JSON.stringify({ merge: { requirePr: false }, contextThreshold: 5 }));
+    await t.bot.sync();
+    expect(offers()).toEqual([]);
+    writeFileSync(file, JSON.stringify({ merge: { requirePr: false } }));
+    await t.bot.sync();
+    expect(offers()).toHaveLength(1);
+    expect(offers()[0]!.content).not.toContain("found no CI");
   });
 
   it("shows API spend in /status for API billing only, and a budget stop in its own words (#142)", async () => {

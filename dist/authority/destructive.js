@@ -798,9 +798,16 @@ const KEEPS_CLEAN = new Set(["status", "diff", "log", "show", "fetch", "push", "
 const READERS = new Set(["cd", "pwd", "cat", "ls", "echo", "printf", "grep", "rg", "head", "tail", "test", "[", "[[", "diff", "wc", "cut", "tr", "jq", "stat", "which", "basename", "dirname", "sleep", "kill", "wait"]);
 const IGNORE_FILE = /gitignore|info\/exclude|excludesfile/i;
 /** A line whose commands may not run in the order they are written. */
-const ANY_ORDER = /(?:^|[;&|(){}\n!]|\b(?:do|then|else|time|builtin|command)\s)\s*(?:for|while|until|select|function|trap|coproc)\b|\(\)|(?<![&>])&(?![&>\d])/;
-/** Whether that holds for `command`: quoted text is no command, but where a quote may be no quote (a comment, `<<`, `$'`) all of it counts. */
-const anyOrder = (command) => ANY_ORDER.test(/#|<<|\$'/.test(command) ? command : command.replace(/\\.|'[^']*'|"(?:[^"\\$`]|\\.)*"/gs, "_"));
+const ANY_ORDER = /(?:^|[;&|(){}\n!'"]|\b(?:do|then|else|time|builtin|command)\s)\s*(?:for|while|until|select|function|trap|coproc)\b|\(\)|(?<![&>])&(?![&>\d])/;
+/**
+ * Whether that holds for `command`. Quoted text is no command, but where a quote may be no quote (a comment, `<<`, `$'`),
+ * holds one that is run (`bash -c`, `eval`, `"$(...)"`) or is left unread, all of it counts.
+ */
+function anyOrder(command) {
+    const line = command.replace(/\\\n/g, "");
+    const bare = line.replace(/\\.|'[^']*'|"(?:[^"\\$`]|\\.|\$(?:\w|\{\w+\}))*"/gs, "_");
+    return ANY_ORDER.test(/#|<<|\$'|\s-\w*c\b|\beval\b/.test(line) || /['"]/.test(bare) ? line : bare);
+}
 /**
  * Whether a command may change which files a later `git clean` on its line deletes: an ignore file, or what git tracks.
  * shortcut: a script that edits .gitignore isn't seen; look for it in files the line names if that ever bites.

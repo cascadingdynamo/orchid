@@ -498,15 +498,20 @@ export class ControlBot {
     return tasksWithOpenQuestion(this.ledger.listQuestions("open"), (a) => this.ledger.getAgent(a)?.task_id).has(taskId);
   }
 
-  /** Whether finished streams land through PRs that Orchid opens and merges itself. */
-  /** How a finished stream reaches main: its PR, which Orchid merges; the owner's ✅; or a PR the orchestrator merges (a forge without CI). */
-  private landing(): "pr" | "local" | "hand" {
+  private lastConfig?: OrchidConfig;
+  /** The project's config, or the one last read here while it does not load (#432). */
+  private config(problem?: (text: string) => void): OrchidConfig {
+    return (this.lastConfig = configOrDefaults(this.options.project.paths.root, problem, this.lastConfig));
+  }
+
+  /** How a finished stream reaches main: its PR, which Orchid merges; the owner's ✅; or a PR the orchestrator merges (a forge without CI). Undefined while the config does not load. */
+  private landing(): "pr" | "local" | "hand" | undefined {
     try {
       const root = this.options.project.paths.root;
       const config = loadConfig(root);
       return prRequired(root, config).on ? "pr" : landsLocally(root, config) ? "local" : "hand";
     } catch {
-      return "hand";
+      return undefined;
     }
   }
 
@@ -965,7 +970,7 @@ export class ControlBot {
   }
 
   private async syncOnce(): Promise<void> {
-    if (!actorRuns(this.ledger, configOrDefaults(this.options.project.paths.root), "discordSync")) return;
+    if (!actorRuns(this.ledger, this.config(), "discordSync")) return;
     const last = Number(this.ledger.getSetting("discord.lastEvent") ?? "0");
       for (const event of this.ledger.eventsSince(last)) {
         await this.handleEvent(event);
@@ -1333,6 +1338,8 @@ export class ControlBot {
       const head = `Stream ${thread ? this.links.thread(stream.display_name, thread) : stream.display_name} has finished all its tasks and waits to be merged (branch ${stream.branch ?? "?"}${pr ? `, ${this.links.pr(pr.number)}` : ""}). Its slot is free.`;
       // Where streams land through PRs, Orchid merges them itself (src/streams/land.ts): nothing to ask.
       const how = this.landing();
+      // Said once per commit, so not before the config says how (#432).
+      if (!how) return;
       // A review of its tasks is not over (#710): asked once it is. The board says what it waits for.
       if (how === "local" && this.reviewOf(stream)) continue;
       let post: string | undefined;
@@ -1423,7 +1430,7 @@ export class ControlBot {
   /** The review of its tasks that holds the owner's merge of a finished stream (#710): none where streams land through PRs. */
   private reviewOf(stream: Stream): ReviewHold | undefined {
     const root = this.options.project.paths.root;
-    const config = configOrDefaults(root);
+    const config = this.config();
     return ownerLands(root, config) ? reviewHold(this.ledger, stream.id, config) : undefined;
   }
   private readonly inReview = (stream: Stream) => !!this.reviewOf(stream);
@@ -1503,7 +1510,7 @@ export class ControlBot {
 
   /** The config behind a list of the project's state; one that does not load is named in `problem` (#432). */
   private shownConfig(problem: string[]): OrchidConfig {
-    return configOrDefaults(this.options.project.paths.root, (text) => problem.push(`⚠️ ${text} Until it loads, limits shown here are Orchid's defaults, not yours.`));
+    return this.config((text) => problem.push(`⚠️ ${text} Until it loads, Orchid goes by the settings it last read here, or its defaults.`));
   }
 
   boardText(live = true): string {
@@ -1633,11 +1640,11 @@ export class ControlBot {
   }
 
   private changeWindowMs(): number {
-    return configOrDefaults(this.options.project.paths.root).questions.changeWindowMinutes * 60_000;
+    return this.config().questions.changeWindowMinutes * 60_000;
   }
 
   private noteWindowMs(): number {
-    return configOrDefaults(this.options.project.paths.root).questions.noteWindowMinutes * 60_000;
+    return this.config().questions.noteWindowMinutes * 60_000;
   }
 
   private canNote(q: Question): boolean {
@@ -1986,7 +1993,7 @@ export class ControlBot {
     if (ownerOnlyProblem(discordActor(userId, this.options.ownerId), "question.answer")) return reply("Orchid only takes answers from its owner.");
     if (customId === IDLE_RESUME) {
       // The notice's edit is the confirmation.
-      if (ownerLeaveIdle(this.ledger, "owner (Discord)", configOrDefaults(this.options.project.paths.root))) this.options.supervisor?.noticeIdle?.();
+      if (ownerLeaveIdle(this.ledger, "owner (Discord)", this.config())) this.options.supervisor?.noticeIdle?.();
       return this.sync();
     }
     const t = /^t:([^:]+):(promote|drop|merge)$/.exec(customId);
@@ -2069,7 +2076,7 @@ export class ControlBot {
     }
     if (due.length) {
       const list = due.map((q) => this.links.message(`#${q}`, this.ids.inbox, this.ledger.getQuestion(q)?.discord_message_id)).join(", ");
-      const minutes = configOrDefaults(this.options.project.paths.root).questionReminderMinutes;
+      const minutes = this.config().questionReminderMinutes;
       const waiting = this.links.message("Waiting on you", this.ids.inbox, this.ledger.getSetting("discord.waitingMessage"));
       await this.post("inbox", `<@${this.options.ownerId}> ${list} ${due.length === 1 ? "has" : "have"} waited ${minutes}+ minutes and the orchestrator is idle. See ${waiting}.`, undefined, [this.options.ownerId]);
     }
@@ -2089,7 +2096,7 @@ export class ControlBot {
     // Read again once a minute: loading it runs git (the base branch).
     let config = this.owner && now - this.owner.configAt < 60_000 ? this.owner.config : undefined;
     const configAt = config ? this.owner!.configAt : now;
-    config ??= configOrDefaults(root);
+    config ??= this.config();
     const value = ownerState({ ledger: this.ledger, root, config, supervisor: this.options.supervisor }, now);
     this.owner = { key, value, config, configAt };
     return value;
@@ -2101,7 +2108,7 @@ export class ControlBot {
     const owner = this.ownerNow();
     // Idle is a lasting state, so it stays in the status line beside the waiting count, with
     // when work starts again for the working-hours Idle; Maintenance is the roadmap-done Idle (#415).
-    const st = idleStatus(this.ledger, configOrDefaults(this.options.project.paths.root));
+    const st = idleStatus(this.ledger, this.config());
     const idle = st.state === "maintenance" ? "Maintenance" : st.state !== "idle" ? undefined : st.idle?.by === HOURS && st.untilText ? `Idle until ${st.untilText}` : "Idle";
     // Unsandboxed agents are a lasting state too: the badge leads the line (src/authority/sandbox.ts).
     const badge = modeBadge(this.ledger);
@@ -2216,7 +2223,7 @@ export class ControlBot {
         return reply(entered ? "✅ Idle" : "Already idle.", { ephemeral: true });
       }
       case "resume":
-        switch (await ownerResume(this.ledger, sup, "owner (Discord)", configOrDefaults(this.options.project.paths.root))) {
+        switch (await ownerResume(this.ledger, sup, "owner (Discord)", this.config())) {
           case "left-idle":
             return reply("✅ Resumed", { ephemeral: true });
           case "no-supervisor":
@@ -2561,13 +2568,13 @@ export class ControlBot {
   /** In warn mode, once a day: how many moves block mode would have refused. */
   /** Once every `bugs.reportDays` days, the bug report goes to #activity. */
   private async postWeeklyBugReport(): Promise<void> {
-    const days = configOrDefaults(this.options.project.paths.root).bugs.reportDays;
+    const days = this.config().bugs.reportDays;
     const last = this.ledger.getSetting("discord.bugReportAt");
     const now = Date.now();
     if (last && now - Date.parse(last) < days * 86_400_000) return;
     this.ledger.setSetting("discord.bugReportAt", new Date(now).toISOString());
     if (!last) return; // start the clock the first time
-    const config = configOrDefaults(this.options.project.paths.root);
+    const config = this.config();
     // Run numbers without their commands and logs, which can name the home folder; `orchid bug report` has those.
     const bugs = formatBugReport(bugReport(this.ledger, days, new Date(now), false));
     await this.post("activity", bugs);
@@ -2599,7 +2606,7 @@ export class ControlBot {
   }
 
   private async postDailyTally(): Promise<void> {
-    const config = configOrDefaults(this.options.project.paths.root);
+    const config = this.config();
     if (config.enforcement !== "warn") return;
     const today = new Date().toISOString().slice(0, 10);
     const last = this.ledger.getSetting("discord.tallyDate");
@@ -2622,7 +2629,7 @@ export class ControlBot {
 
   statusText(): string {
     const lines: string[] = [`State: ${this.ownerNow().line}`];
-    const config = configOrDefaults(this.options.project.paths.root, (problem) => lines.push(`⚠️ ${problem} Until it loads, Orchid can't tell your working hours here or which merges are yours, and says neither.`));
+    const config = this.config((problem) => lines.push(`⚠️ ${problem} Until it loads, Orchid goes by the settings it last read here, or its defaults, and can't tell which merges are yours.`));
     const sup = this.options.supervisor?.status();
     if (sup) {
       const ctx = sup.context ? `${Math.round(sup.context.fraction * 100)}% context` : "context unknown";

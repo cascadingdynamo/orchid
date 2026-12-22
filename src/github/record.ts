@@ -232,7 +232,7 @@ export async function syncGitHub(ledger: Ledger, config: OrchidConfig, source: I
       const onRecord = t.status === "inbox" ? gh.fileInbox !== false : !!t.roadmap_ref || t.status !== "done";
       if (!onRecord) continue;
       const labels = [label, `lane:${t.lane}`, ...(t.severity !== "normal" ? [`severity:${t.severity}`] : []), ...(t.status !== "inbox" ? [QUEUED_LABEL] : []), ...(t.id.startsWith("BUG-") ? ["bug"] : [])];
-      const issue = await source.create(`${t.title}`, issueBody(t, evidenceLines(ledger, t.id)), labels, t.milestone ? milestoneNumbers.get(t.milestone) : undefined);
+      const issue = await source.create(redactSecrets(t.title), redactSecrets(issueBody(t, evidenceLines(ledger, t.id))), labels, t.milestone ? milestoneNumbers.get(t.milestone) : undefined);
       ledger.updateTask(t.id, { issue: issue.number });
       markCreated(ledger, issue, t.id);
       // So the pull pass doesn't comment on what is already true.

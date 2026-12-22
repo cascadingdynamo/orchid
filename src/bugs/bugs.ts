@@ -5,7 +5,7 @@ import { addFoundTask } from "../direction/record.js";
 import { createHash } from "node:crypto";
 import type { OrchidConfig } from "../config.js";
 import { oneLine } from "../ledger/answer-how.js";
-import type { Ledger, Run, Task } from "../ledger/ledger.js";
+import type { Agent, Ledger, Run, Task } from "../ledger/ledger.js";
 import { commandPreview, redactSecrets } from "../ledger/redact.js";
 import { noteStream } from "../streams/heal.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
@@ -130,10 +130,13 @@ export function reportFingerprint(text: string): { fingerprint: string; title: s
   return { fingerprint, title: shownTitle(lines[0]!) };
 }
 
-/** The task's latest failed run, if the same command on that commit also passed. The agent may still have failed on something no run shows. */
-export function mixedFailure(ledger: Ledger, taskId: string): Run | undefined {
-  const failed = ledger.listRuns({ task_id: taskId, limit: 20 }).filter((r) => r.exit_code !== null && r.exit_code !== 0).at(-1);
-  return failed && mixedResults(ledger, failed) ? failed : undefined;
+/**
+ * The latest failed run of the agent's task since the agent started, if each of those failures was on a clean tree
+ * whose commit also passed the same command. The agent may still have failed on something no run shows.
+ */
+export function mixedFailure(ledger: Ledger, agent: Pick<Agent, "task_id" | "started_at">): Run | undefined {
+  const failed = ledger.listRuns({ task_id: agent.task_id!, limit: 1000 }).filter((r) => r.started_at >= agent.started_at && r.exit_code !== null && r.exit_code !== 0);
+  return failed.every((r) => r.clean === 1 && mixedResults(ledger, r)) ? failed.at(-1) : undefined;
 }
 
 /** A stored bug as Orchid shows it: v0.7.0 and earlier stored titles and samples with their secrets. */

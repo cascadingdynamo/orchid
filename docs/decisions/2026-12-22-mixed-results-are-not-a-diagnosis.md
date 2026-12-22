@@ -53,9 +53,11 @@ Orchid called the test flaky four times. A clean checkout does not show that its
 ## What counts
 
 - Repeated failures are counted as before. A later pass is evidence for its own commit only.
-- A worker is judged by its task's latest failed run. Up to v0.7.0 it was the oldest of the last 20, so
-  one old mixed result excused every later, real failure. The worker may still have failed on something
-  no run shows, so its note names the run that was not counted and gives no cause.
+- A worker is excused only when every run of its task that failed since the worker started was on a
+  clean tree, and the same command also passed on that commit. Up to v0.7.0 any mixed result among the
+  last 20 runs excused every later worker, one that failed on its own uncommitted changes included, so a
+  task could be retried without end. The worker may still have failed on something no run shows, so its
+  note names the latest run that was not counted and gives no cause.
 - Bug hits, cases, areas and escalation are unchanged too. A mixed result still takes every failure of
   that command and commit out of its bug's hits, one with uncommitted changes included. The report
   does not explain that one as the same code: it marks it and says the code may have differed.
