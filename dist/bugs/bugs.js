@@ -90,10 +90,13 @@ export function reportFingerprint(text) {
     const fingerprint = createHash("sha256").update(lines.map(normalizeLine).join("\n")).digest("hex").slice(0, 16);
     return { fingerprint, title: shownTitle(lines[0]) };
 }
-/** The task's latest failed run, if the same command on that commit also passed. The agent may still have failed on something no run shows. */
-export function mixedFailure(ledger, taskId) {
-    const failed = ledger.listRuns({ task_id: taskId, limit: 20 }).filter((r) => r.exit_code !== null && r.exit_code !== 0).at(-1);
-    return failed && mixedResults(ledger, failed) ? failed : undefined;
+/**
+ * The latest failed run of the agent's task since the agent started, if each of those failures was on a clean tree
+ * whose commit also passed the same command. The agent may still have failed on something no run shows.
+ */
+export function mixedFailure(ledger, agent) {
+    const failed = ledger.listRuns({ task_id: agent.task_id, limit: 1000 }).filter((r) => r.started_at >= agent.started_at && r.exit_code !== null && r.exit_code !== 0);
+    return failed.every((r) => r.clean === 1 && mixedResults(ledger, r)) ? failed.at(-1) : undefined;
 }
 /** A stored bug as Orchid shows it: v0.7.0 and earlier stored titles and samples with their secrets. */
 const redacted = (bug) => ({ ...bug, title: redactSecrets(bug.title), sample: bug.sample && redactSecrets(bug.sample) });
