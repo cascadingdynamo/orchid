@@ -33,6 +33,7 @@ start the real CLI in a real pseudo-terminal and assert on the screen an owner w
 
 | Journey | What it asserts |
 |---|---|
+| `dashboard.journey.test.ts` | A watch-only dashboard responds on its one-run port. A second terminal can check the page, replace its private link and see when it stops. |
 | `supervise.journey.test.ts`: start and stop | `orchid supervise --no-discord` starts, shows the orchestrator's first words and holds the lock. Ctrl+C prints "Stopping..." once, exits 0 and removes the lock. |
 | `supervise.journey.test.ts`: typed input | **Expected failure.** A line typed while Orchid runs gets no acknowledgement and never reaches the orchestrator. |
 | `supervise.journey.test.ts`: piped stdin | **Expected failure.** `printf 'accept\n' \| orchid supervise --no-discord` gets no "Not taken" line. The safety half holds: the piped text reaches no agent. |

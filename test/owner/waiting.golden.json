@@ -9,7 +9,8 @@
         "title": "T3 Tag check fails on macOS",
         "from": "Docs",
         "minutes": 193,
-        "command": "orchid task show T3"
+        "command": "orchid task show T3",
+        "commandTitle": "Inspect the blocked task in your terminal."
       },
       {
         "key": "halted",
@@ -18,7 +19,8 @@
         "title": "Claude Code has no sandbox here.",
         "from": "Orchid",
         "minutes": 0,
-        "command": "orchid supervise"
+        "command": "orchid supervise",
+        "commandTitle": "Restart Orchid after fixing the problem."
       },
       {
         "key": "t:T5",
@@ -27,7 +29,8 @@
         "title": "T5 Lexer",
         "from": "the task list",
         "minutes": 179,
-        "command": "orchid task show T5"
+        "command": "orchid task show T5",
+        "commandTitle": "Inspect the blocked task in your terminal."
       },
       {
         "key": "q:1",
@@ -36,7 +39,8 @@
         "title": "Tag v0.1.0 now?",
         "from": "Orchid",
         "minutes": 90,
-        "command": "orchid question answer 1 Approved"
+        "command": "orchid question answer 1 Approved",
+        "commandTitle": "Review the question and all your choices with orchid question list before answering."
       },
       {
         "key": "q:2",
@@ -45,7 +49,8 @@
         "title": "T4 failed 3 times. What next?",
         "from": "T4 Parser",
         "minutes": 80,
-        "command": "orchid question answer 2 --choice 1 --of r11"
+        "command": "orchid question answer 2 --choice 1 --of r11",
+        "commandTitle": "Review the question and all your choices with orchid question list before answering."
       },
       {
         "key": "q:3",
@@ -54,7 +59,8 @@
         "title": "Which name should the new command have? It is a longer question than the pin shows on one line, so it is cut.",
         "from": "Orchid",
         "minutes": 70,
-        "command": "orchid question answer 3 \"<your answer>\""
+        "command": "orchid question answer 3 \"<your answer>\"",
+        "commandTitle": "Review the question and all your choices with orchid question list before answering."
       },
       {
         "key": "q:4",
@@ -63,7 +69,8 @@
         "title": "Run the archive now?",
         "from": "Orchid",
         "minutes": 60,
-        "command": "orchid task promote T5"
+        "command": "orchid task promote T5",
+        "commandTitle": "Review the question and all your choices with orchid question list before answering."
       },
       {
         "key": "merge:api",
@@ -72,7 +79,8 @@
         "title": "Merge API?",
         "from": "API",
         "minutes": 45,
-        "command": "orchid stream merge api"
+        "command": "orchid stream merge api",
+        "commandTitle": "Merge this stream into the default branch."
       },
       {
         "key": "merge:web",
@@ -81,7 +89,8 @@
         "title": "Merge Web?",
         "from": "Web",
         "minutes": 35,
-        "command": "orchid stream merge web"
+        "command": "orchid stream merge web",
+        "commandTitle": "Merge this stream into the default branch."
       }
     ]
   },
@@ -95,7 +104,8 @@
         "title": "T3 Tag check fails on macOS",
         "from": "Docs",
         "minutes": 193,
-        "command": "orchid task show T3"
+        "command": "orchid task show T3",
+        "commandTitle": "Inspect the blocked task in your terminal."
       },
       {
         "key": "t:T5",
@@ -104,7 +114,8 @@
         "title": "T5 Lexer",
         "from": "the task list",
         "minutes": 179,
-        "command": "orchid task show T5"
+        "command": "orchid task show T5",
+        "commandTitle": "Inspect the blocked task in your terminal."
       },
       {
         "key": "q:1",
@@ -113,7 +124,8 @@
         "title": "Tag v0.1.0 now?",
         "from": "Orchid",
         "minutes": 90,
-        "command": "orchid question answer 1 Approved"
+        "command": "orchid question answer 1 Approved",
+        "commandTitle": "Review the question and all your choices with orchid question list before answering."
       },
       {
         "key": "q:2",
@@ -122,7 +134,8 @@
         "title": "T4 failed 3 times. What next?",
         "from": "T4 Parser",
         "minutes": 80,
-        "command": "orchid question answer 2 --choice 1 --of r11"
+        "command": "orchid question answer 2 --choice 1 --of r11",
+        "commandTitle": "Review the question and all your choices with orchid question list before answering."
       },
       {
         "key": "q:3",
@@ -131,7 +144,8 @@
         "title": "Which name should the new command have? It is a longer question than the pin shows on one line, so it is cut.",
         "from": "Orchid",
         "minutes": 70,
-        "command": "orchid question answer 3 \"<your answer>\""
+        "command": "orchid question answer 3 \"<your answer>\"",
+        "commandTitle": "Review the question and all your choices with orchid question list before answering."
       },
       {
         "key": "q:4",
@@ -140,7 +154,8 @@
         "title": "Run the archive now?",
         "from": "Orchid",
         "minutes": 60,
-        "command": "orchid task promote T5"
+        "command": "orchid task promote T5",
+        "commandTitle": "Review the question and all your choices with orchid question list before answering."
       }
     ]
   },

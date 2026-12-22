@@ -183,7 +183,7 @@ export function registerSetupCommands(program: Command, deps: CliDeps & { ask?: 
     });
     setExit(code);
     if (code === 0 && process.platform === "linux") {
-      // The owner opens the dashboard from the app menu, not a terminal (docs/guide/dashboard.md).
+      // The optional launcher runs the same dashboard --open command as the owner's terminal.
       const { installLauncher, orchidCommand } = await import("../dashboard-link.js");
       const root = deps.orchidRoot ?? orchidRoot();
       deps.out(`Added Orchid dashboard to your app menu (${installLauncher({ command: orchidCommand(root), orchidRoot: root, env: deps.env, home: deps.env.HOME })}).`);

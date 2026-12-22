@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/cli/app.js";
 import { startDashboard, type DashboardOptions } from "../src/dashboard.js";
+import { dashboardStatus } from "../src/dashboard-status.js";
 import { keyMatches, MAX_SESSIONS, newAccessKey, Sessions, WRONG_KEY_ADDRESSES, WRONG_KEY_HELD, WRONG_KEY_STEPS, WRONG_KEY_WINDOW_MS, WrongKeys, type StoredKey } from "../src/dashboard-access.js";
 import { closeNow, followDashboardSetting, hostPlan } from "../src/dashboard-host.js";
 import { LOGIN_TEXT } from "../src/dashboard-login.js";
@@ -403,7 +404,7 @@ describe("dashboard setting", () => {
   it("is off by default, and network sharing without a key stays on this machine", () => {
     const f = file();
     expect(readDashboardSettings(f)).toEqual(DEFAULT_SETTINGS);
-    expect(whoCanSee(readDashboardSettings(f))).toMatch(/^Off:/);
+    expect(whoCanSee(readDashboardSettings(f))).toBe("Off.");
     const s = writeDashboardSettings(f, { on: true, network: true });
     expect(listenAddress(s)).toEqual({ host: "127.0.0.1", refused: NO_KEY_REFUSAL });
     expect(whoCanSee(s)).toContain("this computer only");
@@ -411,8 +412,31 @@ describe("dashboard setting", () => {
     const keyed = writeDashboardSettings(f, { key: STORED });
     expect(listenAddress(keyed)).toEqual({ host: "0.0.0.0" });
     expect(whoCanSee(keyed)).toContain("shared on your network");
-    expect(dashboardCheck({ XDG_CONFIG_HOME: path.dirname(path.dirname(f)) })).toMatchObject({ level: "ok", detail: whoCanSee(keyed) });
+    expect(dashboardCheck({ XDG_CONFIG_HOME: path.dirname(path.dirname(f)) })).toMatchObject({ level: "ok", detail: expect.stringContaining(whoCanSee(keyed)) });
     expectMode(f, 0o600);
+  });
+
+  it("reports who can see the live page separately from the saved preference (#558)", async () => {
+    const env = { XDG_CONFIG_HOME: tempDir() };
+    const dir = path.join(env.XDG_CONFIG_HOME, "orchid");
+    const linkFile = path.join(dir, "dashboard-link");
+    const allowHosts = ["orchid.example.ts.net"];
+    const shared = await serve("0.0.0.0", { linkFile, accessKey: STORED });
+    const status = dashboardStatus(env);
+    expect(status.now).toContain("Shared on your network. Other devices need the access key.");
+    expect(status.detail).toContain("Saved setting — Off.");
+    expect(status.detail).not.toContain(STORED.hash);
+    shared.server.close();
+    const proxy = await serve("127.0.0.1", { linkFile, allowHosts, accessKey: STORED });
+    expect(dashboardStatus(env).now).toContain("need the access key at your proxy");
+    proxy.server.close();
+    await serve("127.0.0.1", { linkFile, allowHosts, oneRun: true });
+    expect(dashboardStatus(env).now).toContain("read-only access without signing in");
+    writeFileSync(path.join(dir, "dashboard.json"), "{");
+    const check = dashboardCheck(env);
+    expect(check.level).toBe("warn");
+    expect(check.detail).toContain("Dashboard running at");
+    expect(check.detail).toContain("cannot read the saved dashboard setting");
   });
 
   it("a running Orchid follows it: on starts the page, off closes it", async () => {
@@ -420,16 +444,20 @@ describe("dashboard setting", () => {
     const f = file();
     const port = await freePort();
     const log: string[] = [];
-    const follower = followDashboardSetting({ settingsFile: f, log: (l) => log.push(l), pollMs: 20, start: (p) => startDashboard(d.projects, p.port, p.host, undefined, { allowHosts: p.allowHosts, accessKey: p.accessKey }) });
+    const env = { XDG_CONFIG_HOME: path.dirname(path.dirname(f)) };
+    const linkFile = path.join(path.dirname(f), "dashboard-link");
+    const follower = followDashboardSetting({ settingsFile: f, log: (l) => log.push(l), pollMs: 20, start: (p) => startDashboard(d.projects, p.port, p.host, undefined, { linkFile, allowHosts: p.allowHosts, accessKey: p.accessKey }) });
     cleanup.push(() => follower.stop());
     await follower.check();
     await expect(call("127.0.0.1", port)).rejects.toThrow();
     writeDashboardSettings(f, { on: true, port });
     await waitFor(async () => (await call("127.0.0.1", port, { headers: { host: `127.0.0.1:${port}` } }).catch(() => undefined))?.status === 200);
     expect(log).toContain(`Dashboard on http://127.0.0.1:${port}`);
+    expect(dashboardStatus(env).live).toMatchObject({ port, oneRun: false });
     writeDashboardSettings(f, { on: false });
     await waitFor(async () => (await call("127.0.0.1", port).catch(() => undefined)) === undefined);
     expect(log).toContain("Dashboard off.");
+    expect(dashboardStatus(env).live).toBeUndefined();
   });
 
   // #303 review (round 3): the setting is rewritten in place, so a read during a write can see it cut
@@ -511,15 +539,19 @@ describe("dashboard setting", () => {
     const blocker = createServer().listen(port, "127.0.0.1");
     await new Promise((r) => blocker.once("listening", r));
     const log: string[] = [];
-    const follower = followDashboardSetting({ settingsFile: f, log: (l) => log.push(l), pollMs: 20, start: (p) => startDashboard(d.projects, p.port, p.host, undefined, {}) });
+    const env = { XDG_CONFIG_HOME: path.dirname(path.dirname(f)) };
+    const linkFile = path.join(path.dirname(f), "dashboard-link");
+    const follower = followDashboardSetting({ settingsFile: f, log: (l) => log.push(l), pollMs: 20, start: (p) => startDashboard(d.projects, p.port, p.host, undefined, { linkFile }) });
     cleanup.push(() => follower.stop());
     writeDashboardSettings(f, { on: true, port });
     await waitFor(async () => log.some((l) => l.startsWith("The dashboard could not start")));
     await new Promise((r) => setTimeout(r, 150));
     expect(log.filter((l) => l.startsWith("The dashboard could not start"))).toHaveLength(1);
+    expect(dashboardStatus(env).live).toBeUndefined();
     await new Promise<void>((r) => blocker.close(() => r()));
     await waitFor(async () => (await call("127.0.0.1", port, { headers: { host: `127.0.0.1:${port}` } }).catch(() => undefined))?.status === 200);
     expect(log).toContain(`Dashboard on http://127.0.0.1:${port}`);
+    expect(dashboardStatus(env).live).toMatchObject({ port });
   });
 
   it("plans network sharing only with a key", () => {
@@ -562,6 +594,7 @@ describe("orchid dashboard on, off, key", () => {
 
     const status = await cli([], env);
     expect(status.out).toContain("shared on your network");
+    expect(JSON.stringify(dashboardStatus(env))).not.toContain(readDashboardSettings(f).key!.hash);
 
     const removed = await cli(["key", "--remove"], env);
     expect(removed.code).toBe(0);
@@ -569,7 +602,7 @@ describe("orchid dashboard on, off, key", () => {
     expect(readDashboardSettings(f).key).toBeUndefined();
 
     const off = await cli(["off"], env);
-    expect(off.out).toMatch(/^Off:/);
+    expect(off.out).toMatch(/^Saved setting — Off\./);
     expect(readDashboardSettings(f).on).toBe(false);
   });
 

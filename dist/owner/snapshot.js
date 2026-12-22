@@ -45,7 +45,7 @@ export function ownerStateOf(i) {
         return say("blocked", firstLine(sup.haltReason ?? "the orchestrator halted."), "Blocked: halted");
     if (sup?.state === "limited" || sup?.limit) {
         if (sup.limit?.kind === "budget")
-            return say("blocked", "stopped at the API budget: raise apiBudget.monthlyUsd or wait for the next month.", "Blocked: API budget");
+            return say("blocked", "the monthly API budget ran out. Raise the budget or wait for next month.", "Blocked: API budget");
         const at = sup.limit?.resumeAt ? utc(sup.limit.resumeAt) : undefined;
         return say("blocked", at ? `usage limit reached; work resumes at ${at}.` : "usage limit reached; work resumes when it resets.", at ? `Usage limit until ${at}` : "Usage limit");
     }
@@ -97,7 +97,7 @@ export function ownerState(src, now = Date.now()) {
             if (!ledger.tasksWithStatus(["ready", "paused"]).some((t) => t.status === "ready" || !t.owner_agent))
                 return undefined;
             const b = usageBudget(ledger, config, now);
-            const reason = b.level === "limited" || b.level === "hard" ? holdReason(b, config.usage, { cmd: config.hookCommand }) : undefined;
+            const reason = b.level === "limited" || b.level === "hard" ? holdReason(b, config.usage, { cmd: config.hookCommand, plain: true }) : undefined;
             return reason ? { reason, short: holdShort(b) } : undefined;
         },
     });

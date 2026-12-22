@@ -17,11 +17,11 @@ import { modeText } from "../streams/usage-hold.js";
 import { shellGit, type Shell } from "../update/update.js";
 import { claudeVersionProblem, parseClaudeVersion } from "../update/versions.js";
 import { orchidEnvFile, readEnvFile, SECRET_VARS } from "./env.js";
-import { dashboardSettingsFile, listenAddress, readDashboardSettings, whoCanSee } from "../dashboard-settings.js";
+import { dashboardStatus } from "../dashboard-status.js";
 import { lockfileConflict, lockfileIn, lockfileList } from "./lockfile.js";
 import { Ledger } from "../ledger/ledger.js";
 import { emptyDir } from "./empty-dir.js";
-import { claudeConfigDir, envDir, holds, orchidUserDir, ownerUserDir, readRunningRecord, readRunningRecords, runningUserDirRecord, secretsFolderProblem } from "./user-paths.js";
+import { claudeConfigDir, envDir, holds, orchidUserDir, readRunningRecord, readRunningRecords, runningUserDirRecord, secretsFolderProblem } from "./user-paths.js";
 import { agentReach, agentWriteAreas, defaultDomains, installHelp, projectWritable, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
 import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
@@ -561,13 +561,12 @@ export function envFileCheck(env: NodeJS.ProcessEnv, home: string = os.homedir()
   };
 }
 
-/** Who can see the dashboard, in plain words (src/dashboard-settings.ts); a warning when sharing is asked for but has no key. Read from the running Orchid's folder (#188). */
+/** Show what is running and warn when sharing is saved without a key. */
 export function dashboardCheck(env: NodeJS.ProcessEnv, home?: string): Check {
-  const s = readDashboardSettings(dashboardSettingsFile(env, ownerUserDir(env, process.platform, home)));
-  const refused = s.on && (listenAddress(s).refused || (s.hosts.length && !s.key));
-  return refused
-    ? { name: "Dashboard", level: "warn", detail: whoCanSee(s), fix: "orchid dashboard key, or orchid dashboard on --this-computer-only" }
-    : { name: "Dashboard", level: "ok", detail: whoCanSee(s) };
+  const { detail, sharingBlocked, warning } = dashboardStatus(env, home);
+  return sharingBlocked
+    ? { name: "Dashboard", level: "warn", detail, fix: "orchid dashboard key, or orchid dashboard on --this-computer-only" }
+    : { name: "Dashboard", level: warning ? "warn" : "ok", detail };
 }
 
 /**

@@ -97,12 +97,11 @@ export function servedHosts(s, hostname = os.hostname()) {
     return [...new Set([...s.hosts, ...own])];
 }
 /**
- * Who can see the dashboard as set, in one plain sentence, for `orchid doctor`, setup and the
- * `orchid dashboard` commands.
+ * The saved setting for future starts. Only the running server knows what is live now.
  */
 export function whoCanSee(s) {
     if (!s.on)
-        return "Off: Orchid serves no dashboard (unless `orchid supervise` is started with --dashboard).";
+        return "Off.";
     const at = `port ${s.port}`;
     const names = !s.hosts.length
         ? ""
