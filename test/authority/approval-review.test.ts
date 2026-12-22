@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { ALLOW, approvalTag, DENY, MAX_REVIEW_COMMAND, requestApproval, type ApprovalAsk } from "../../src/authority/approval.js";
-import { OWNER } from "../../src/authority/index.js";
+import { OWNER, useApproval } from "../../src/authority/index.js";
 import { runCli } from "../../src/cli/app.js";
 import { MAX_MESSAGE } from "../../src/discord/chat.js";
 import { ControlBot } from "../../src/discord/control.js";
@@ -11,7 +11,7 @@ import { questionBlock } from "../../src/ledger/answer-how.js";
 import { own, quotedCommand } from "../../src/ledger/questions.js";
 import { commandPreview } from "../../src/ledger/redact.js";
 import { approve } from "../../src/supervisor/sandboxing.js";
-import { tempRepo, testEnv, testProject } from "../helpers.js";
+import { tempRepo, testEnv, testLedger, testProject } from "../helpers.js";
 
 /**
  * #707: the owner sees the whole operation before Allow. The class: a shortened command shown as
@@ -101,7 +101,25 @@ describe("the owner sees the whole command before Allow (#707)", () => {
       const now = requestApproval(p.ledger, a);
       expect(now.status).toBe(counts ? "approved" : "pending");
       if (!counts) expect(now.question.text).toContain(command);
+      // It kept no record of what the files held, so Orchid doesn't claim that they changed.
+      if (!counts) expect(now.question.text).toContain(`You allowed this before (#${q.id}) and it never ran. It is asked again because an older Orchid asked it, and kept less about it.`);
     }
+    p.close();
+  });
+
+  it("two processes that both took one yes: one run uses it, and the other is told", () => {
+    const repo = tempRepo();
+    const p = testProject(repo);
+    const a = { ...ask("rm -rf rv", { kind: "restricted" }), place: repo };
+    const q = requestApproval(p.ledger, a).question;
+    p.ledger.answerQuestion(q.id, ALLOW, OWNER);
+    const other = testLedger(p.paths.db);
+    expect(useApproval(p.ledger, repo, q.id, a, "supervisor")).toBeUndefined();
+    expect(useApproval(other, repo, q.id, a, "hook")).toContain("another run used it first");
+    expect(p.ledger.eventsSince(0, "approval.used")).toHaveLength(1);
+    // The run that came too late gives nothing back.
+    other.unmarkActed(q.id);
+    expect(requestApproval(p.ledger, a)).toMatchObject({ status: "pending" });
     p.close();
   });
 

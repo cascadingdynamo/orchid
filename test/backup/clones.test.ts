@@ -86,12 +86,12 @@ describe("snapshots of agents' clones", () => {
     rmSync(path.join(root, ".orchid"), { recursive: true, force: true });
     writeFileSync(path.join(root, ".orchid"), "not a folder\n");
     for (let i = 0; i < 3; i++) {
-      // Fails closed: every delete asks.
-      expect(run().state.changed).toEqual([{ path: "*", status: "A" }]);
+      // Fails closed: every delete counts as losing work, and none could be undone.
+      expect(run().state).toMatchObject({ changed: [{ path: "*", status: "A" }], unsaved: expect.any(String) });
     }
     expect(told).toHaveLength(1);
     expect(told[0]).toContain(`Orchid could not snapshot ${a}`);
-    expect(told[0]).toContain("every delete an agent makes there asks you first");
+    expect(told[0]).toContain("every delete an agent makes there is refused, since it could not be undone");
     expect(told[0]).toContain(path.join(root, ".orchid", "backup.git"));
     // It works again: nothing more is told. The same failure soon after is not told again (the
     // cooldown), and is once the cooldown is over.

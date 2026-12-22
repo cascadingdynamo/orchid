@@ -53,15 +53,14 @@ function redact(text, hide) {
 export function redactSecrets(text) {
     return redact(text, () => REDACTED);
 }
-/** Whether redactSecrets hides more than one plain word anywhere: what it hides could then be a command, which the owner would allow unread (#707). */
-export function hidesMore(text) {
-    let more = false;
-    redact(text, (value) => {
-        more ||= /[\s;&|<>()`]/.test(value);
-        return REDACTED;
-    });
-    return more;
+/** Every value redactSecrets hides in the text. */
+export function hiddenValues(text) {
+    const values = [];
+    redact(text, (value) => (values.push(value), REDACTED));
+    return values;
 }
+/** Whether redactSecrets hides more than one plain word anywhere: what it hides could then be a command, which the owner would allow unread (#707). */
+export const hidesMore = (text) => hiddenValues(text).some((value) => /[\s;&|<>()`]/.test(value));
 /** Cut only after redacting (a password's trailing @ can be beyond the preview), and a cut is always marked with … (#707). */
 export function commandPreview(command, limit) {
     const shown = redactSecrets(command);

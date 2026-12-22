@@ -217,7 +217,9 @@ in its own, so every snapshot's git (backup.git by GIT_DIR, no work tree but the
   place (`backup.failing:<place>`), so the supervisor and every hook process share it: the owner
   gets one alert per place and cause (the supervisor's alert, or the hook's `backup.failed` event,
   which chat posts in #alerts), naming the cause and that every delete there asks until a
-  snapshot works. One that works clears it. The fallback, every delete asks, stays.
+  snapshot works. One that works clears it. The fallback, every delete asks, stays. (Since
+  2026-12-22 they are refused instead: [a decision the owner can see, keep and
+  finish](2026-12-22-a-decision-the-owner-can-see-keep-and-finish.md).)
 - **No gitlink in a snapshot index.** Before each snapshot, Orchid drops every gitlink from its own
   index of the place (`ls-files --stage`, `update-index --index-info` with mode 0, no work tree:
   nothing is compared). The exclusion of an ignored gitlink made `add` fail; and a gitlink kept

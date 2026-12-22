@@ -34,7 +34,7 @@ import { giveTaskBack, refuseWorker, supervisedSpawnProblem, WORKER_STARTING, Wo
 import { SOCKET_VAR, type AgentServer, type BoundIdentity, type SocketPath } from "../daemon/rpc.js";
 import { endedByEnvironment, healAfterFailure, noteStream } from "../streams/heal.js";
 import { decidePermission, sandboxIsControl, summarizeInput } from "./permissions.js";
-import { askDigest, contentOf, forgetSession, ORCHID_SUPERVISOR_ASKER, OWNER, placeContent, recordSession, tagWorkerCommand, untagWorkerCommand, type Actor, type BoundCaller, type WorkState } from "../authority/index.js";
+import { askDigest, askProblem, changedMessage, changedSince, contentOf, forgetSession, historyOf, onlyDeletes, ORCHID_SUPERVISOR_ASKER, OWNER, placeContent, recordSession, tagWorkerCommand, untagWorkerCommand, type Actor, type BoundCaller, type WorkState } from "../authority/index.js";
 import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
 import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
@@ -1039,8 +1039,9 @@ export class Supervisor {
       if (d.allow) return allowed();
       if (d.ask) {
         const of = (a: NonNullable<typeof d.ask>, seen: typeof watched) => ({
-          ...a, agent: agent?.id ?? identity.role, stream: agent?.stream_id ?? undefined, cwd, content: contentOf(seen?.state, a.lost, cwd), snapshot: seen?.snapshot,
-          code: a.kind === "destructive" && life.plan.mode !== "restricted" ? undefined : placeContent(seen?.state), optional: a.kind === "destructive" && agent?.kind === "reviewer",
+          ...a, agent: agent?.id ?? identity.role, stream: agent?.stream_id ?? undefined, cwd, content: contentOf(seen?.state, a.lost, cwd), snapshot: seen?.snapshot, unsaved: seen?.state.unsaved,
+          code: a.kind === "destructive" && life.plan.mode !== "restricted" ? undefined : placeContent(seen?.state, cwd), history: historyOf(a.command, cwd, seen?.state, cwd),
+          optional: agent?.kind === "reviewer" && (a.kind === "destructive" || onlyDeletes(a.command, cwd)),
         });
         const ask = of(d.ask, watched);
         // Again after the yes: the owner may have taken a host back during the wait, or the files it was for changed.
@@ -1048,8 +1049,10 @@ export class Supervisor {
           const stale = await this.refreshSandbox(life);
           if (stale || !ask.lost?.length) return stale;
           const seen = look();
-          const now = judge(seen?.state);
-          return !now.allow && now.ask && askDigest(of(now.ask, seen)) === askDigest(ask) ? undefined : "What this command would lose changed after the owner was asked, so it did not run and their yes was not used. Look at what changed. If you still need the command, run exactly the same line again: the owner is asked about the files as they are now.";
+          const again = judge(seen?.state);
+          if (!again.allow && !again.ask) return again.reason;
+          const now = again.allow ? undefined : of(again.ask!, seen);
+          return now && askDigest(now) === askDigest(ask) ? undefined : ((now && askProblem(now)) ?? changedMessage(now ? changedSince(now, ask) : "it would lose nothing now"));
         };
         const r = await approve(this.ledger, project.paths.root, ask, { waitMs: this.options.approvalWaitMs, pollMs: this.options.approvalPollMs, ready });
         return r.allow ? allowed() : { allow: false, message: r.message };

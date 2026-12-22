@@ -92,7 +92,7 @@ describe("a decision reaches the worker that takes over (#708)", () => {
     expect((await t.run("w2", t.command)).allow).toBe(false);
     expect(readFileSync(t.file, "utf8")).toBe("a day of notes\n");
     expect(t.open()).toHaveLength(1);
-    expect(t.open()[0]!.text).toContain(`You allowed this before (#${t.q.id}) and it never ran. It is asked again because the work, or what the command would lose, is not exactly what it was then.`);
+    expect(t.open()[0]!.text).toContain(`You allowed this before (#${t.q.id}) and it never ran. It is asked again because what it would lose changed since: health.`);
     expect(await t.cli("question", "show", String(t.q.id))).toContain(`Allowed, but it never ran: question #${t.open()[0]!.id} replaced it.`);
   });
 

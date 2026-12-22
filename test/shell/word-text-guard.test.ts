@@ -64,6 +64,8 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
   ] as const).map((holds) => ({ file: "authority/git-line.ts", holds, why: "reads only literal words (a word bash expands ends the options); the script word must be one bash makes, from the temp folder (#617)" })),
   { file: "authority/destructive.ts", holds: 'args.includes("-name")', why: "both ways are refused; a word that may become an option already was" },
   { file: "authority/destructive.ts", holds: "else if (SECRETS.test(name))", why: "a file's name on disk, not a word" },
+  { file: "authority/destructive.ts", holds: "export const unnamedLoss", why: "what a verdict says is lost, which Orchid worded itself, not a word" },
+  { file: "authority/approval.ts", holds: "const holds = (text: string) => parts.some(", why: "whether a hidden value is in it; hidesName refuses a hidden word bash may rewrite (mayExpand) without looking further" },
   { file: "authority/destructive.ts", holds: "if (!(TEMPLATE.test(name)", why: "as above" },
   { file: "authority/destructive.ts", holds: "if (!secrets.length && SECRETS.test(path.basename(word))", why: "a word that resolved to a real path; one bash rewrites has already asked" },
   { file: "shell/glob.ts", holds: 'word === "<stdin>" ? "Name the files', why: "only picks the advice a refusal gives" },

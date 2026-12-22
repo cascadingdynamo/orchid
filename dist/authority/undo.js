@@ -1,25 +1,43 @@
 import { redactSecrets } from "../ledger/redact.js";
 import { isAncestor as gateIsAncestor } from "../git/gate-read.js";
 import { backupDir, backupNow, currentTips, saveTips, latestSnapshot, restoreFiles, restoreRef, savedTips, withBackupLease, worktreeKey } from "../backup/index.js";
+import { ALLOW } from "./approval.js";
+import { ownerAnswered } from "./tags.js";
 import { LINE_BREAK } from "../text/lines.js";
 const key = (id) => `undo:${id}`;
-export function saveUndoPoint(ledger, root, input, now = new Date()) {
+/** The git half of an undo point, which never runs in a ledger transaction. */
+function takeUndoPoint(ledger, root, input, now = new Date()) {
     const snap = backupNow(ledger, root, input.place, { now, force: true, label: `undo ${input.id}` });
-    const point = { ...input, command: redactSecrets(input.command), at: now.toISOString(), snapshot: snap?.commit ?? "", tips: currentTips(root) };
-    ledger.setSetting(key(input.id), JSON.stringify(point));
-    ledger.logEvent("undo.saved", { id: input.id, place: input.place, snapshot: point.snapshot, command: redactSecrets(input.command).slice(0, 300) }, "supervisor");
+    const { id, command, cwd, agent, place } = input;
+    return { id, cwd, agent, place, command: redactSecrets(command), at: now.toISOString(), snapshot: snap?.commit ?? "", tips: currentTips(root) };
+}
+function recordUndoPoint(ledger, point) {
+    ledger.setSetting(key(point.id), JSON.stringify(point));
+    ledger.logEvent("undo.saved", { id: point.id, place: point.place, snapshot: point.snapshot, command: redactSecrets(point.command).slice(0, 300) }, "supervisor");
     return point;
 }
+export const saveUndoPoint = (ledger, root, input, now = new Date()) => recordUndoPoint(ledger, takeUndoPoint(ledger, root, input, now));
 /**
- * Spend the owner's yes on the run that follows: a delete's undo point first, then the record that
- * it is used. When the point can't be saved nothing may run, and the yes stays unused (#708):
- * returns why.
+ * Spend the owner's yes on the run that follows: a delete's undo point first, then, in one ledger
+ * transaction, a last look that the answer is still an Allow no run has used, and the record that it
+ * is used now. So neither an answer changed meanwhile nor another process gets a second run out of
+ * it. When the point can't be saved nothing may run, and the yes stays unused (#708). Returns why not.
  */
 export function useApproval(ledger, root, question, ask, by) {
     try {
-        const undo = ask.kind === "destructive" ? { undo: saveUndoPoint(ledger, root, { id: question, command: ask.command, cwd: ask.cwd, agent: ask.agent, place: ask.place }).id } : {};
-        ledger.logEvent("approval.used", { question, ...undo }, by);
-        return undefined;
+        const point = ask.kind === "destructive" ? takeUndoPoint(ledger, root, { ...ask, id: question }) : undefined;
+        return ledger.db.transaction(() => {
+            if (ledger.eventsSince(0, "approval.used").some((e) => e.payload.question === question))
+                return `The owner's yes to this command (question #${question}) covered one run, and another run used it first, so this one did not run. Run it again if you still need it; that asks anew.`;
+            const q = ledger.getQuestion(question);
+            if (!ownerAnswered(q) || q.answer !== ALLOW)
+                return `The owner changed their answer (question #${question}) before this command ran, so it did not run. Do not run it again unless they allow it.`;
+            if (point)
+                recordUndoPoint(ledger, point);
+            ledger.markActed(question);
+            ledger.logEvent("approval.used", { question, ...(point ? { undo: question } : {}) }, by);
+            return undefined;
+        })();
     }
     catch (err) {
         ledger.unmarkActed(question);
