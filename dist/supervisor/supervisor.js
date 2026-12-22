@@ -1742,7 +1742,9 @@ export class Supervisor {
         return this.serial(() => this.resumeNow());
     }
     async pauseNow() {
-        setPaused(this.ledger, true);
+        // Written only when it changes something: each write is one decision of the owner's (src/measure/decisions.ts).
+        if (!isPaused(this.ledger))
+            setPaused(this.ledger, true);
         this.pauseSeen = true;
         this.stopLimitTimer();
         const work = this.runningWork();
@@ -1759,7 +1761,8 @@ export class Supervisor {
     }
     async resumeNow() {
         const wasPaused = this._state === "paused";
-        setPaused(this.ledger, false);
+        if (isPaused(this.ledger) || this.limit || this._state !== "running")
+            setPaused(this.ledger, false);
         this.pauseSeen = false;
         if (this.limit?.kind === "budget") {
             // The owner may have raised the budget: read it again. Still over: stay stopped, and the reply says why.
