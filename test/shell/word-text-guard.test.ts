@@ -360,6 +360,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["authority/git-args.ts", 'const unread = read.options.some('],
     ["authority/git-args.ts", 'deletes: !has("-h") &&'],
     ["authority/git-args.ts", 'patterns: read.options.flatMap('],
+    ["authority/git-args.ts", "twice: read.options.filter("],
     ["authority/git-args.ts", "if (!w.startsWith(\"-\") || Object.hasOwn(AS_SUBCOMMAND, w)) {"],
     ["authority/git-args.ts", "const eq = w.startsWith(\"--\") ? w.indexOf(\"=\") : -1;"],
     ["authority/git-args.ts", "if (how === undefined || (eq >= 0 && how === \"none\") || (eq < 0 && how ="],

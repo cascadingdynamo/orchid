@@ -209,6 +209,38 @@ describe("destructive commands: permanent deletion", () => {
       expect(judge(command), command).toBe("ask");
     for (const command of ["rm a/x.txt", "rm -rf dist", "rm -rf t", "rm t/.env.example", "mv .env .env.bak", "echo x > a/new.txt", "cp .env .env.copy", "git clean -fd"]) expect(judge(command), command).toBeUndefined();
   });
+  it("asks before a git repository inside the place goes, which no snapshot keeps, and not before a build folder or scratch space", () => {
+    const repo = tempRepo();
+    const place = addWorktree(repo, "w7");
+    writeFileSync(path.join(place, ".gitignore"), "cache\ndist\nnode_modules\n");
+    git(place, "add", "-A");
+    git(place, "commit", "-qm", "ignores");
+    const tmp = tempDir();
+    const ownTmp = tempDir();
+    const inner = (dir: string) => (mkdirSync(dir, { recursive: true }), git(dir, "init", "-q"), writeFileSync(path.join(dir, "work.txt"), "x\n"));
+    for (const dir of ["vendor/x", "deep/a/b", "cache/y", "node_modules/p"]) inner(path.join(place, dir));
+    for (const dir of [tmp, ownTmp]) inner(path.join(dir, "clone"));
+    git(repo, "worktree", "add", "-q", "-b", "check", path.join(tmp, "check"));
+    for (const f of ["dist/o.js", "e/a.txt", "plain/.git/notes"]) (mkdirSync(path.dirname(path.join(place, f)), { recursive: true }), writeFileSync(path.join(place, f), "x\n"));
+    const snap = backupNow(rootLedger(repo), repo, place)!;
+    const s = { ...state(), changed: snapshotChanges(repo, snap.commit).filter((c) => c.path !== "e/a.txt"), nested: snap.nested };
+    // The snapshot holds nothing of them, so only the disk tells.
+    expect(s.changed).toEqual([]);
+    const judge = (command: string, over: Partial<WorkState> = {}) => destructiveCommand(command, { root: repo, worktree: place, cwd: place, base: "main", state: { ...s, ...over }, tmp, ownTmp });
+    const lost: Record<string, string[]> = {
+      "rm -rf vendor/x": ["vendor/x"], "rm -rf vendor": ["vendor/x"], "rm -rf ./deep": ["deep/a/b"], "rm -rf vendor/x/.git": ["vendor/x"], "rm -rf dist cache": ["cache/y"], "find vendor -delete": ["vendor/x"],
+      "rsync -a --delete e/ vendor/": ["vendor/x"], "git clean -ffd": ["deep/a/b", "vendor/x"], "git clean -ffd vendor": ["vendor/x"], "git clean -d --force -f -e vendor": ["deep/a/b"], "git clean -ffdx": ["cache/y", "deep/a/b", "vendor/x"],
+    };
+    for (const [command, names] of Object.entries(lost)) {
+      const v = judge(command);
+      expect(v, command).toMatchObject({ class: "ask", what: expect.stringContaining("no snapshot keeps"), ownWork: false });
+      expect((v as { lost: string[] }).lost.sort(), command).toEqual(names);
+    }
+    // With other work beside it, both are named.
+    expect(judge("rm -rf vendor", { changed: [{ path: "vendor/new.ts", status: "A" }] })).toMatchObject({ class: "ask", what: expect.stringContaining("no snapshot keeps"), lost: ["vendor/new.ts (never committed)", "vendor/x"], ownWork: false });
+    // git clean leaves such a repository unless told twice, and git rm what it doesn't track.
+    for (const command of ["rm -rf dist", "rm -rf dist node_modules", "rm -rf plain", "rm -rf e", "git clean -fd", "git clean -fdx dist", "git clean -ffd e", "git rm -r vendor", `rm -rf ${bashPath(path.join(tmp, "clone"))} ${bashPath(path.join(tmp, "check"))} ${bashPath(path.join(ownTmp, "clone"))}`]) expect(judge(command), command).toBeUndefined();
+  });
   it("refuses a sandboxed worker what it can't see the loss of, as main refuses the program, and doesn't ask the owner", () => {
     const repo = tempRepo();
     const place = addWorktree(repo, "w8");

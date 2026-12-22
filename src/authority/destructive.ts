@@ -365,12 +365,13 @@ function mergeArchive(vs: DestructiveVerdict[]): DestructiveVerdict | undefined 
 const SECRETS = /^\.env(\..+)?$/i;
 const TEMPLATE = /\.(example|sample|template|dist)$/i;
 
-/** The `.env` files at or under `file`, links not followed; node_modules and .git are not searched, and a tracked template (`.env.example`) is not one. */
-function secretsAt(file: string, scope: DestructiveScope): string[] {
+/** The `.env` files at or under `file`, links not followed; node_modules and .git are not searched, and a tracked template (`.env.example`) is not one. Each git repository met on the way, but no linked worktree or submodule (a `.git` file), goes into `repos`. */
+function secretsAt(file: string, scope: DestructiveScope, repos: string[] = []): string[] {
   const boundary = place(scope.worktree ?? scope.root) ?? "";
   const out: string[] = [];
   const visit = (at: string) => {
     const name = path.basename(at);
+    if (name === ".git" && existsSync(path.join(at, "HEAD"))) repos.push(nameIn(boundary, path.dirname(at)));
     if (name === "node_modules" || name === ".git") return;
     try {
       if (lstatSync(at).isDirectory()) for (const e of readdirSync(at)) visit(path.join(at, e));
@@ -425,6 +426,8 @@ function closedVerdict(file: string, scope: DestructiveScope, shown: string): De
 }
 
 const secretsAsk = (how: string, secrets: string[]): DestructiveVerdict => ({ class: "ask", kind: "delete", what: `${how}: ${secrets.map(quotedName).join(", ")} may hold keys, and no snapshot keeps an ignored file`, lost: secrets, ownWork: false });
+
+const reposAsk = (how: string, repos: string[]): DestructiveVerdict[] => (repos.length ? [{ class: "ask", kind: "delete", what: `${how}: it holds a git repository of its own, which no snapshot keeps, so it can't be put back`, lost: repos, ownWork: false }] : []);
 
 /** Where a command runs, for a refusal's advice: whether its folder is known, the cd before it. */
 export interface Here {
@@ -512,27 +515,30 @@ function deleteVerdict(file: string | undefined, word: string, scope: Destructiv
   if (rel === ".git" || rel.startsWith(".git/")) return { class: "never", kind: "delete", problem: `\`${how} ${word}\` deletes git's own files, which holds the history.` };
   const shut = closedVerdict(file, scope, `${how} ${word}`);
   if (shut) return shut;
-  const secrets = secretsAt(file, scope);
+  const repos: string[] = [];
+  const secrets = secretsAt(file, scope, repos);
+  // git rm leaves what git doesn't track.
+  const inner = how === "git rm" ? [] : reposAsk(`${how} ${quotedName(rel)}`, repos);
   // `.env` may itself be a link to a file of another name.
   if (!secrets.length && SECRETS.test(path.basename(word)) && !TEMPLATE.test(word) && existsSync(file)) secrets.push(rel);
   const lost = changedIn(scope.state, (c) => c.status !== "D" && (c.path === rel || c.path.startsWith(`${rel}/`)));
   if (lost.length) {
     const untracked = lost.filter((c) => c.status === "A").map((c) => c.path);
     const modified = lost.filter((c) => c.status === "M").map((c) => c.path);
-    return {
+    return mergeAsks([{
       class: "ask",
       kind: "delete",
       what: `${how} ${quotedName(rel)}: ${[untracked.length && `${untracked.length} file(s) never committed`, modified.length && `${modified.length} file(s) with uncommitted changes`].filter(Boolean).join(" and ")}`,
       lost: lost.map(lossOf).concat(secrets),
       ownWork: Boolean(scope.worktree) && !secrets.length,
-    };
+    }, ...inner]);
   }
   // Committed files in a worktree come back from git; in the main checkout they go through the archive.
   if (!scope.worktree) {
     const tracked = scope.state.tracked(rel);
     if (tracked.length) return { class: "archive", paths: tracked };
   }
-  return secrets.length ? secretsAsk(`${how} ${quotedName(rel)}`, secrets) : undefined;
+  return mergeAsks([...(secrets.length ? [secretsAsk(`${how} ${quotedName(rel)}`, secrets)] : []), ...inner]);
 }
 
 /** The programs commandVerdicts reads the options of to tell what they delete. */
@@ -696,7 +702,7 @@ function gitVerdicts(all: string[], dir0: string, scope: DestructiveScope, sourc
         return v ? [v] : [];
       });
     case "clean": {
-      const { deletes, paths: named, patterns, ignored } = cleanArgs(args);
+      const { deletes, paths: named, patterns, ignored, twice } = cleanArgs(args);
       if (!deletes) return [];
       const elsewhere = head.options.find((o) => o.name === "--work-tree" || o.name === "--git-dir");
       if (elsewhere) return [refuse(`With \`${elsewhere.name}\` Orchid can't tell which files \`git clean\` deletes. Leave it out: run git clean in the folder itself.`)];
@@ -724,7 +730,11 @@ function gitVerdicts(all: string[], dir0: string, scope: DestructiveScope, sourc
       const secrets = ignored || whole ? keys().filter(goes) : [];
       const reignores = scope.reignores || head.options.some((o) => o.name === "-c" && /^core\./i.test(o.value ?? ""));
       if (reignores && (lost.length < inReach.length || secrets.length < keys().length)) return [refuse(`\`${commandPreview(`git clean ${args.join(" ")}`, 80)}\` runs on a line that may change which files git ignores or tracks, so Orchid can't tell what it deletes. Run it as its own command.`)];
-      return [...(secrets.length ? [secretsAsk("git clean", secrets)] : []), ...discard("git clean: deletes files that were never committed", lost.map(lossOf))];
+      // Told twice, it deletes the repositories inside too; without -x, none that git ignores (the snapshot lists the others).
+      const repos: string[] = [];
+      if (twice) for (const p of at) secretsAt(p, scope, repos);
+      const inner = repos.filter((r) => r && takes(r) && goes(r) && (ignored || whole || (st.nested?.includes(r) ?? true)));
+      return [...(secrets.length ? [secretsAsk("git clean", secrets)] : []), ...reposAsk("git clean", inner), ...discard("git clean: deletes files that were never committed", lost.map(lossOf))];
     }
     case "reset": {
       const target = positional(args)[0];

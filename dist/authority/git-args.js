@@ -263,7 +263,7 @@ export function parseGitArgs(words, sub) {
     }
     return out;
 }
-/** What `git clean <words>` does: whether it deletes (without -f too, as clean.requireForce may be off), the folders it is held to, and the patterns `-e` gives. */
+/** What `git clean <words>` does: whether it deletes (without -f too, as clean.requireForce may be off), the folders it is held to, the patterns `-e` gives, and whether -f is given twice (repositories inside go too). */
 export function cleanArgs(words) {
     const read = parseGitArgs(words, "clean");
     const has = (name) => read.options.some((o) => o.name === name);
@@ -274,5 +274,6 @@ export function cleanArgs(words) {
         paths: unread ? [] : read.plain,
         patterns: read.options.flatMap((o) => (o.name === "--exclude" ? [o.value ?? ""] : [])),
         ignored: has("-x") ? "too" : has("-X") ? "only" : undefined,
+        twice: read.options.filter((o) => o.name === "--force").length > 1,
     };
 }
