@@ -282,6 +282,25 @@ describe("a reviewer's cleanup never holds its review (#709)", () => {
         await waitFor(() => t.status(q.id) === "cancelled", "the request to be withdrawn");
       });
 
+    for (const task of ["T1", undefined])
+      it.each([
+        ["reopened before the review began, made ready", ["running", "done", "ready", "blocked"], ["ready"], "open"],
+        ["at work since before the review began, paused and taken up", ["running"], ["paused", "running"], "open"],
+        ["both reviewed ones, dropped", ["planned"], [], "cancelled"],
+      ] as const)(`the request of ${task ? "one task's" : "the stream's"} reviewer, with another task of the stream %s`, async (_what, before, after, status) => {
+        const t = await finished(RESTRICTED);
+        t.ledger.addTask({ id: "T3", title: "Next", status: before[0], stream_id: "s1" });
+        for (const s of before.slice(1)) t.ledger.updateTask("T3", { status: s });
+        await t.reviewer("r1", task);
+        await t.run("r1", CHECK);
+        const q = t.open()[0]!;
+        await t.ends("r1");
+        for (const s of after) t.ledger.updateTask("T3", { status: s });
+        if (status === "cancelled") for (const id of ["T1", "T2", "T3"]) t.ledger.updateTask(id, { status: "dropped" });
+        await new Promise((r) => setTimeout(r, 100));
+        await waitFor(() => t.status(q.id) === status, `the request to be ${status}`);
+      });
+
     it("the whole stream: one task still to review keeps the request; one passed before it began need not be passed again", async () => {
       const t = await finished(RESTRICTED);
       await t.reviewer("r1");

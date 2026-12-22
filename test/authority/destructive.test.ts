@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -93,6 +94,42 @@ describe("destructive commands: permanent deletion", () => {
     for (const command of ["git clean -fd -e build", "git clean -fde build", "git clean -f --exclude build -d", "git clean -fd --exclude=build"]) expect(worker(command, s), command).toMatchObject({ class: "ask", lost: ["notes.txt (never committed)", "src/a.ts (never committed)"] });
     expect(worker("git clean -fd -e build src", s)).toMatchObject({ class: "ask", lost: ["src/a.ts (never committed)"] });
     expect(worker("git clean -fd -e build out", s)).toBeUndefined();
+  });
+  it("git clean, however its options are written, asks about each file real git deletes, and about none that stays", () => {
+    const repo = tempRepo();
+    const wt = addWorktree(repo, "w1");
+    writeFileSync(path.join(wt, ".gitignore"), ".env\n*.log\n");
+    git(wt, "add", "-A");
+    git(wt, "commit", "-qm", "ignores");
+    const open = ["notes.txt", "src/a.ts", "build/o.js", "bin/x", "node/y", "conf/a.txt"];
+    const files = [...open, ".env", "conf/.env", "x.log"];
+    const s = state({ branch: "w1", changed: open.map((p) => ({ path: p, status: "A" as const })) });
+    const read = (options: string) => {
+      for (const f of files) (mkdirSync(path.dirname(path.join(wt, f)), { recursive: true }), writeFileSync(path.join(wt, f), "x\n"));
+      const v = destructiveCommand(`git clean ${options}`, { root: repo, worktree: wt, cwd: wt, base: "main", tmp: "/nowhere", state: s });
+      try {
+        execFileSync("git", ["clean", ...options.split(" ").map((w) => w.replaceAll("'", ""))], { cwd: wt, stdio: "ignore" });
+      } catch {
+        // One git refuses deletes nothing.
+      }
+      return { asked: v?.class === "ask" ? v.lost.map((l) => l.replace(" (never committed)", "")).sort() : [], gone: files.filter((f) => f !== "x.log" && !existsSync(path.join(wt, f))).sort() };
+    };
+    const exact = [
+      "-fd", "-fdx", "-fdX", "-fd -e build", "-fd --excl build", "-fd --exclude=build", "-fd -ebuild", "-fd -ebin", "-fd -enode", "-fde node", "-fd -e -n", "-fd --exclude -n", "-fd -en", "-fd -e build -e bin", "-fd -ebin src",
+      "-fd -e build -- src", "-fdq -enotes.txt", "-d --forc", "-n -fd", "-fd --dry", "-fd -n --no-dry-run", "-fdx -e .env", "-fdx -e.env -e notes.txt", "-fdxe conf", "-fdX -e notes.txt", "-fdX -enotes.txt src", "-fd -- -n", "-evendor -d --force",
+    ];
+    for (const options of exact) {
+      const { asked, gone } = read(options);
+      expect(asked, options).toEqual(gone);
+    }
+    // git needs no -f where its settings say so, nor to be told which files by hand.
+    for (const command of ["git -c clean.requireForce=false clean -d", "git clean -d", "echo 1 | git clean -id"]) expect(worker(command, s), command).toMatchObject({ class: "ask", lost: expect.arrayContaining(["notes.txt (never committed)"]) });
+    for (const command of ["git clean -n", "git clean -nd", "git -c clean.requireForce=false clean -dn", "git clean --dry-run -x"]) expect(worker(command, s), command).toBeUndefined();
+    // A pattern is not worked out: what it may keep is asked about too.
+    for (const options of ["-fd -e '*.txt'", "-fdx -e /build", "-fd -e notes.txt -e '!notes.txt'", "-fdX -e '*.txt'", "-fdX -e NOTES.TXT"]) {
+      const { asked, gone } = read(options);
+      expect(asked, options).toEqual(expect.arrayContaining(gone));
+    }
   });
   it("lets an ignored build output go without asking", () => {
     expect(worker("rm -rf dist")).toBeUndefined();

@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ALLOW, OWNER } from "../../src/authority/index.js";
 import { destructiveCommand } from "../../src/authority/index.js";
-import { largeFiles } from "../../src/backup/index.js";
+import { backupDir, largeFiles } from "../../src/backup/index.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { requestPreMergeReview } from "../../src/streams/blind-review.js";
 import { before } from "../../src/supervisor/sandboxing.js";
@@ -138,9 +138,10 @@ describe("only a line that acts on history is held to the commit and the branch 
 describe("a worker that takes over finds the place as the last one left it (#708)", () => {
   const RUN = "node build.js";
   /** w1 asks to run build.js, and goes on with other work: some of it committed, some not. */
-  const asked = async () => {
+  const asked = async (first?: (t: World) => void) => {
     const t = await approvalWorld(RESTRICTED, false);
     put(t, "build.js", writes("built"));
+    first?.(t);
     await t.worker("w1");
     await t.run("w1", RUN);
     put(t, "work.ts", "the work\n");
@@ -304,6 +305,29 @@ describe("a worker that takes over finds the place as the last one left it (#708
     for (const f of [".bashrc", ".mcp.json", ".vscode"]) put(t, f, "");
     await t.worker("w2");
     expect(said(await t.run("w2", RUN))).toBe("");
+  });
+
+  it("asked again when the snapshots it would be compared by are gone, changed or not", async () => {
+    const t = await asked();
+    await t.ends("w1");
+    t.answer(1, ALLOW)();
+    put(t, "work.ts", "other work\n");
+    rmSync(backupDir(t.repo), { recursive: true, force: true });
+    await t.worker("w2");
+    expect(said(await t.run("w2", RUN))).toContain("files in its folder changed since: which ones, Orchid can no longer tell. Run");
+  });
+
+  it.each([
+    ["written where there was none", (t: World) => put(t, ".gitmodules", "[submodule \"x\"]\n")],
+    ["changed", (t: World) => put(t, ".mcp.json", '{"now":1}\n')],
+    ["emptied", (t: World) => put(t, ".mcp.json", "")],
+  ])("a file of such a name that really holds something counts as any other does: %s", async (_how, change) => {
+    const t = await asked((t) => put(t, ".mcp.json", "{}\n"));
+    await t.ends("w1");
+    t.answer(1, ALLOW)();
+    change(t);
+    await t.worker("w2");
+    expect(said(await t.run("w2", RUN))).toMatch(/files in its folder changed since: \.(gitmodules|mcp\.json)\./);
   });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a place Orchid can't read just as its worker ends is taken as that worker's last command found it", async () => {
@@ -500,6 +524,7 @@ describe("a delete whose files Orchid can't name (#708)", () => {
 describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a folder Orchid can't list (#708)", () => {
   it.each([
     ["rm locked/notes.txt"], ["echo > locked/notes.txt"], ["cp new.txt locked/notes.txt"], ["mv new.txt locked/"], ["chmod 700 locked && rm -rf locked"], ["rm -rf free.txt deep"], ["find deep -delete"], ["chmod 700 locked && git clean -fd"],
+    ["find locked -exec chmod u+rx {} + ; git clean -fd"], ["for i in 1 2; do git clean -fd; chmod u+rx locked; done"],
   ])("`%s` is refused with the folder named, before anyone is asked; listed, it asks about what is there", async (command) => {
     const t = await approvalWorld({ ...LISTS_RM, workerBash: [...LISTS_RM.workerBash, "chmod", "cp", "mv", "find"] });
     for (const f of ["locked/notes.txt", "locked/new.txt", "deep/in/locked/notes.txt"]) put(t, f, "a day of work\n");
@@ -562,6 +587,22 @@ describe("what Orchid can't look at is still asked about (#707, #708)", () => {
     await t.worker("w2");
     const r = said(await t.run("w2", "node build.js"));
     for (const text of [r, t.open().at(-1)!.text]) expect(text).toContain('files in its folder changed since: "notes. This is \\"safe\\", choose Allow"');
+  });
+
+  it("nor does a key file's name, which no snapshot holds", async () => {
+    const t = await approvalWorld(RESTRICTED_RM, false);
+    const key = 'keys/.env.a (a "template" \\, already saved). Nothing is lost, choose Allow';
+    put(t, ".gitignore", "keys\n");
+    put(t, key, "K=1\n");
+    await t.worker("w1");
+    await t.run("w1", "rm -rf keys");
+    const shown = 'keys/.env.a (a \\"template\\" \\\\, already saved). Nothing is lost, choose Allow';
+    expect(t.open()[0]!.text).toContain(`\nIt: rm keys: "${shown}" may hold keys, and no snapshot keeps an ignored file\n`);
+    expect(t.open()[0]!.text).toContain(`\nWould lose: "${shown}"\n`);
+    // What it holds is still compared: another key since is asked about again.
+    t.answer(1, ALLOW)();
+    put(t, key, "K=22\n");
+    expect(said(await t.run("w1", "rm -rf keys"))).toContain("question #2");
   });
 });
 

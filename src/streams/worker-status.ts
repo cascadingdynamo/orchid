@@ -86,10 +86,15 @@ function workOver(ledger: Ledger, w: WorkerWork, since: number): string | undefi
  * their stream, so the next review is of another commit. That they are done is where it starts, not its end.
  */
 function taskReviewOver(ledger: Ledger, w: WorkerWork, since: number, tasks: Task[]): string | undefined {
-  const moves = ledger.eventsSince(0, "task.updated").map((e) => ({ at: e.id, id: String(e.payload.id), to: (e.payload.to as Partial<Task> | undefined)?.status }));
-  // One not finished yet that is made ready changes nothing until it runs.
-  const reviewed = (id: string, before: number) => (w.task ? id === w.task : moves.some((m) => m.id === id && m.at < before && m.to === "done"));
-  const again = moves.find((m) => m.at > since && tasks.some((t) => t.id === m.id) && (m.to === "running" || (m.to === "ready" && reviewed(m.id, m.at))));
+  if (tasks.length && tasks.every((t) => t.status === "dropped")) return `${tasks.map((t) => t.id).join(", ")} ${tasks.length === 1 ? "was" : "were"} dropped`;
+  const moves = ["task.added", "task.updated"]
+    .flatMap((kind) => ledger.eventsSince(0, kind))
+    .sort((a, b) => a.id - b.id)
+    .map((e) => ({ at: e.id, ...((e.kind === "task.added" ? e.payload.task : { id: e.payload.id, status: (e.payload.to as Partial<Task> | undefined)?.status }) as Partial<Task>) }))
+    .filter((m) => m.status);
+  const was = (id: string | undefined, at: number) => moves.filter((m) => m.id === id && m.at < at).at(-1)?.status;
+  // Work goes on where it was already going on, and one not finished yet that is made ready changes nothing until it runs.
+  const again = moves.find((m) => m.at > since && tasks.some((t) => t.id === m.id) && ((m.status === "running" && was(m.id, since) !== "running") || (m.status === "ready" && (w.task ? m.id === w.task : was(m.id, m.at) === "done"))));
   if (again) return `${again.id} was taken up again after the review began`;
   const asked = tasks.filter((t) => (w.task ? t.id === w.task : t.status === "done"));
   const reviews = ledger.eventsSince(0, "task.reviewed");

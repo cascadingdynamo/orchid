@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { GIT_OUTPUT } from "../text/lines.js";
 import { IGNORE_ORCHID, inOrchidDir } from "../git/own-state.js";
+import { SANDBOX_PLACEHOLDERS } from "../git/owner-files.js";
 import { forgetStampCaches, resolveGitDirs, StampCache, stampIndexFile, stampRefs, type GitDirs } from "../fs/stamp-cache.js";
 import type { Ledger } from "../ledger/ledger.js";
 import { LEASE_WAIT, withLease } from "../ledger/lease.js";
@@ -838,12 +839,21 @@ export function snapshotChanges(root: string, commit: string): { path: string; s
   });
 }
 
-/** The files that differ between two snapshots' trees; none when backup.git no longer holds them. */
-export function treeChanges(root: string, then: string, now: string): string[] {
+/** The empty file, as git names it. */
+const EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+
+/**
+ * The files that differ between two snapshots' trees, without what the sandbox puts there while a command
+ * runs: an empty file of a name it keeps (#601), come or gone. Undefined when backup.git no longer holds them.
+ */
+export function treeChanges(root: string, then: string, now: string): string[] | undefined {
   try {
-    return bgit(root, ["diff-tree", "-r", "-z", "--name-only", "--no-renames", then, now]).split("\0").filter(Boolean);
+    // Each file is two fields: `:<mode> <mode> <id> <id> <status>`, then its name.
+    const f = bgit(root, ["diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", then, now]).split("\0");
+    const left = (how: string, name: string) => /[AD]$/.test(how) && how.includes(EMPTY_BLOB) && SANDBOX_PLACEHOLDERS.includes(name);
+    return f.flatMap((name, i) => (i % 2 && !left(f[i - 1]!, name) ? [name] : []));
   } catch {
-    return [];
+    return undefined;
   }
 }
 
