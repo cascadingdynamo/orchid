@@ -813,6 +813,8 @@ const READERS = new Set(["cd", "pwd", "cat", "ls", "echo", "printf", "grep", "rg
 const IGNORE_FILE = /gitignore|info\/exclude|excludesfile/i;
 /** A line whose commands may not run in the order they are written. */
 const ANY_ORDER = /(?:^|[;&|(){}\n!]|\b(?:do|then|else|time|builtin|command)\s)\s*(?:for|while|until|select|function|trap|coproc)\b|\(\)|(?<![&>])&(?![&>\d])/;
+/** Whether that holds for `command`: quoted text is no command, but where a quote may be no quote (a comment, `<<`, `$'`) all of it counts. */
+const anyOrder = (command: string) => ANY_ORDER.test(/#|<<|\$'/.test(command) ? command : command.replace(/\\.|'[^']*'|"(?:[^"\\$`]|\\.)*"/gs, "_"));
 /**
  * Whether a command may change which files a later `git clean` on its line deletes: an ignore file, or what git tracks.
  * shortcut: a script that edits .gitignore isn't seen; look for it in files the line names if that ever bites.
@@ -829,6 +831,7 @@ function shiftsClean(words: string[], state: WorkState, dynamic: boolean[], free
   if (KEEPS_CLEAN.has(sub)) return rest.some((a) => a.startsWith("--ou"));
   // `list` only reads; a new branch here changes no file.
   const form = `${sub} ${rest[0]}`;
+  if (sub === "config" && /^(?:--get|--list$|-l$|get$|list$)/.test(rest[0] ?? "")) return false;
   if (form === "worktree list" || form === "stash list" || (rest.length === 2 && (form === "checkout -b" || form === "switch -c"))) return false;
   const cleaned = cleanArgs(rest);
   if (sub === "clean" && !cleaned.deletes) return false;
@@ -852,7 +855,7 @@ function destructiveDecision(command: string, scope: DestructiveScope): Destruct
   const shifts = () => (now = { ...now, reignores: true });
   const ignores = (r: { op: string; target: { text: string; source?: string } }) => void (r.op.includes(">") && (IGNORE_FILE.test(r.target.text) || (/[$`]/.test(r.target.text) && !holdsNoWork(r.target, targets))) && shifts());
   const look = (words: string[], dynamic: boolean[], sources: string[]) => void (shiftsClean(words, scope.state, dynamic, (i) => holdsNoWork({ text: words[i]!, source: sources[i]! }, targets)) && shifts());
-  if (ANY_ORDER.test(command)) walkCommands<true>(command, start, (words, _at, _depth, dynamic, _patterns, sources) => look(words, dynamic, sources), () => undefined as unknown as true, 0, (r) => ignores(r), undefined, { targets });
+  if (anyOrder(command)) walkCommands<true>(command, start, (words, _at, _depth, dynamic, _patterns, sources) => look(words, dynamic, sources), () => undefined as unknown as true, 0, (r) => ignores(r), undefined, { targets });
   walkCommands<true>(
     command,
     start,
