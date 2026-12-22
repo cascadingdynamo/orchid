@@ -1,4 +1,4 @@
-import { commandPreview, redactSecrets } from "../ledger/redact.js";
+import { commandPreview, hidesMore, redactSecrets } from "../ledger/redact.js";
 import { createHash } from "node:crypto";
 import { consumeAnswer } from "../ledger/answers.js";
 import { own, quotedCommand, renderQuestionText } from "../ledger/questions.js";
@@ -51,10 +51,10 @@ export function approvalQuestionParts(a) {
         own `.\n\n`,
         quotedCommand(a.command),
         own `\nIn: `,
-        a.cwd,
+        redactSecrets(a.cwd),
         own `\nIt: `,
-        a.what,
-        ...(a.lost?.length ? [own `\nWould lose: `, a.lost.slice(0, LOST_SHOWN).join(", ")] : []),
+        redactSecrets(a.what),
+        ...(a.lost?.length ? [own `\nWould lose: `, redactSecrets(a.lost.slice(0, LOST_SHOWN).join(", "))] : []),
         ...(more > 0 ? [own `, and ${more} more (\`orchid question show\` with this question's number lists them all)`] : []),
         ...(a.kind === "destructive" ? [own `\nOn Allow, Orchid saves an undo point before it runs: \`orchid undo\` with this question's number puts things back.`] : []),
         ...(a.snapshot ? [own `\nLatest snapshot: `, a.snapshot] : []),
@@ -62,12 +62,14 @@ export function approvalQuestionParts(a) {
         own `\nAllow covers this one run only.`,
     ];
 }
-/** Everything the owner's yes was given for, but who asks and the latest snapshot: the exact command, its folder, what it does and the work it would lose. */
-function askDigest(a) {
-    return createHash("sha256").update(JSON.stringify([a.kind, a.command, a.cwd, a.stream ?? null, a.what, a.risk, a.lost ?? [], ...(a.content?.length ? [a.content] : [])])).digest("hex");
+/** The most of a command v0.7.0 showed, with nothing to say it was cut. */
+const SHOWN_BEFORE = 1500;
+/** Everything the owner's yes was given for, but who asks and the latest snapshot: the exact command, its folder, what it does and the work it would lose. A longer command than v0.7.0 showed is marked, so no yes given to its beginning counts. */
+export function askDigest(a) {
+    return createHash("sha256").update(JSON.stringify([a.kind, a.command, a.cwd, a.stream ?? null, a.what, a.risk, a.lost ?? [], ...(a.content?.length ? [a.content] : []), ...(a.command.length > SHOWN_BEFORE ? ["shown whole"] : [])])).digest("hex");
 }
-/** Whether two workers were started for the very same work. With neither a task nor a commit to tell, never. */
-const sameWork = (a, b) => a.type === b.type && a.place === b.place && a.task === b.task && a.head === b.head && !!(a.task ?? a.head);
+/** Whether two workers were started for the very same work. With neither a task nor a commit to tell, only the same agent's is. */
+export const sameWork = (a, b) => a.type === b.type && a.place === b.place && a.task === b.task && a.head === b.head && (!!(a.task ?? a.head) || a.agent === b.agent);
 /** The workers before `me` of its type in its place whose sessions Orchid no longer has open. */
 function endedBefore(ledger, me) {
     return ledger
@@ -78,10 +80,13 @@ function endedBefore(ledger, me) {
 /**
  * Every time this same command was asked about in this folder, oldest first: by this agent, or by an
  * ended worker of its place. The question's tag holds the whole line, secrets included, so no text
- * kept shortened or redacted is ever compared.
+ * kept shortened or redacted is ever compared. A worker that goes on in one session may edit other
+ * files meanwhile; one started since takes over a yes to run code only for the code as it was.
  */
 function askedBefore(ledger, ask) {
-    const me = ledger.eventsSince(0, "worker.started").map((e) => e.payload).filter((w) => w.agent === ask.agent).at(-1);
+    const starts = ledger.eventsSince(0, "worker.started").map((e) => ({ at: e.id, work: e.payload }));
+    const last = starts.filter((s) => s.work.agent === ask.agent).at(-1);
+    const me = last?.work;
     const others = new Map((me ? endedBefore(ledger, me) : []).map((w) => [w.agent, w]));
     return ledger.eventsSince(0, "approval.asked").flatMap((e) => {
         const agent = String(e.payload.agent);
@@ -91,7 +96,10 @@ function askedBefore(ledger, ask) {
         const q = ledger.getQuestion(Number(e.payload.question));
         if (q?.agent_id !== approvalTag({ ...ask, agent }))
             return [];
-        return [{ q, about: e.payload.about, same: !other || sameWork(other, me) }];
+        const asker = starts.filter((s) => s.work.agent === agent && s.at < e.id).at(-1);
+        const takenOver = !!asker && !!last && asker.at !== last.at;
+        const codeChanged = takenOver && ask.code !== undefined && (ask.code === null || ask.code !== e.payload.code);
+        return [{ q, about: codeChanged ? undefined : e.payload.about, same: !takenOver || sameWork(asker.work, me) }];
     });
 }
 /** Questions asked again as another, by its number: an answer to them covers nothing any more. */
@@ -139,23 +147,32 @@ export function carriedDecisions(ledger, me) {
 }
 /** The `orchid` commands that record what a check found. */
 const RESULTS = new Set(["review done", "review finding", "task review", "task verify", "task repro"]);
-/** The result a line records beside its other commands, such as `orchid review done`. A line Orchid cannot read records none: its question shows it whole. */
+/** The result a line records beside its other commands, such as `orchid review done`; none when it does nothing else. A line Orchid cannot read records none: its question shows it whole. */
 function recordsResult(command, cwd) {
-    return walkCommands(command, cwd, (words) => {
+    let result;
+    let more = false;
+    walkCommands(command, cwd, (words) => {
         const at = isOrchid(words[0]) ? 1 : commandName(words[0]) === "node" && isOrchid(words[1] ?? "") ? 2 : undefined;
         const sub = at && words.slice(at, at + 2).join(" ");
-        return sub && RESULTS.has(sub) ? `orchid ${sub}` : undefined;
+        if (sub && RESULTS.has(sub))
+            result ??= `orchid ${sub}`;
+        else
+            more = true;
+        return undefined;
     }, () => undefined);
+    return more ? result : undefined;
 }
 /**
  * Why the owner is not asked about this command at all, or undefined. Both ways to ask check it
- * first. It is longer than they could review (#707), or it would hold a check's result until they
- * answer (#709): the agent splits it, and only the part that needs their yes asks.
+ * first. They could not review it, since it is too long or a redaction would cover part of it (#707),
+ * or it would hold a check's result until they answer (#709). The agent is told what to run instead.
  */
 export function askProblem(ask) {
     const result = recordsResult(ask.command, ask.cwd);
     if (result)
         return `This line needs the owner's yes, and it also records a check's result (\`${result}\`), which must not wait for them. Nothing was asked and nothing ran. Record the result on its own first; then run the rest on its own, only if it is still needed.`;
+    if (hidesMore(ask.command))
+        return "This command needs the owner's yes, but hiding the secret in it would hide part of this command from them too (the hidden text has a space, a line break or shell syntax in it), so nothing was asked and nothing ran. Take the secret from an environment variable or a file, so the command shows only its name, and run it again.";
     if (ask.command.length <= MAX_REVIEW_COMMAND)
         return undefined;
     return `This command needs the owner's yes, but at ${ask.command.length} characters it is too long for the owner to review (at most ${MAX_REVIEW_COMMAND}), so nothing was asked and nothing ran. Split it into smaller commands and run each on its own; only the ones that need the owner's yes ask for it.`;
@@ -169,10 +186,9 @@ export function approvalRecord(ledger, q) {
     const state = q.status === "open" ? "Waiting for your answer."
         : q.status === "cancelled" ? `Withdrawn${why ? `: ${String(why)}` : ""}${by ? ` (question #${by})` : ""}.`
             : !asked ? `Answered: ${q.answer ?? ""}`
-                : q.answer !== ALLOW ? `Answered: ${q.answer ?? ""}. The command did not run.`
-                    : about("approval.used") ? "Allowed, and it ran once. That yes is used."
-                        : q.acted_at ? "Allowed, and that yes is used."
-                            : by ? `Allowed, but it never ran: question #${by} replaced it.` : "Allowed; it has not run yet.";
+                : about("approval.used") ? (q.answer === ALLOW ? "Allowed, and it ran once. That yes is used." : `It ran once, before you changed your answer to ${q.answer ?? ""}.`)
+                    : q.answer !== ALLOW ? `Answered: ${q.answer ?? ""}. The command did not run.`
+                        : by ? `Allowed, but it never ran: question #${by} replaced it.` : "Allowed; it has not run yet.";
     return { lost: Array.isArray(asked?.lost) ? asked.lost.map((l) => renderQuestionText([String(l)])) : [], state };
 }
 /**
@@ -219,7 +235,7 @@ export function requestApproval(ledger, ask) {
         why: ask.why,
         unblocks: [ask.agent, own `'s command: `, quotedCommand(commandPreview(normalizeCommand(ask.command), 80), true)],
     });
-    ledger.logEvent("approval.asked", { question: question.id, kind: ask.kind, command: redactSecrets(ask.command), cwd: ask.cwd, agent: ask.agent, about, lost: (ask.lost ?? []).map(redactSecrets), ...(replaces.length ? { replaces } : {}) }, "supervisor");
+    ledger.logEvent("approval.asked", { question: question.id, kind: ask.kind, command: redactSecrets(ask.command), cwd: ask.cwd, agent: ask.agent, about, ...(ask.code ? { code: ask.code } : {}), lost: (ask.lost ?? []).map(redactSecrets), ...(replaces.length ? { replaces } : {}) }, "supervisor");
     return { status: "pending", question };
 }
 /** Wait for the owner's answer to this invocation, up to `waitMs`. */

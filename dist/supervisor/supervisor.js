@@ -31,7 +31,7 @@ import { SOCKET_VAR } from "../daemon/rpc.js";
 import { endedByEnvironment, healAfterFailure, noteStream } from "../streams/heal.js";
 import { clearUnread } from "../streams/task-review.js";
 import { decidePermission, sandboxIsControl, summarizeInput } from "./permissions.js";
-import { contentOf, forgetSession, ORCHID_SUPERVISOR_ASKER, OWNER, recordSession, tagWorkerCommand, untagWorkerCommand } from "../authority/index.js";
+import { askDigest, contentOf, forgetSession, ORCHID_SUPERVISOR_ASKER, OWNER, placeContent, recordSession, tagWorkerCommand, untagWorkerCommand } from "../authority/index.js";
 import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
 import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
@@ -881,15 +881,31 @@ export class Supervisor {
             if (stale)
                 return { allow: false, message: stale };
             // Before every agent command, a snapshot of its place (src/backup), taken here in the daemon.
-            const watched = WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, this.ledger, (text) => this.alert("backupFailed", text)) : undefined;
+            const look = () => (WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, this.ledger, (text) => this.alert("backupFailed", text)) : undefined);
+            const watched = look();
             // The policy tells a worker by its agentId: a worker session's is its own session.
-            const d = decidePermission(tool, asked, { ...ctx, agentId: worker?.session ?? ctx.agentId, worktree: agent?.worktree_path ?? undefined, task: agent ? agent.task_id : undefined, cwd, root: project.paths.root, state: watched?.state, restricted: life.plan.mode === "restricted", // A subagent has no sandbox of its own, so nothing keeps it in its place.
+            const judge = (state) => decidePermission(tool, asked, { ...ctx, agentId: worker?.session ?? ctx.agentId, worktree: agent?.worktree_path ?? undefined, task: agent ? agent.task_id : undefined, cwd, root: project.paths.root, state, restricted: life.plan.mode === "restricted", // A subagent has no sandbox of its own, so nothing keeps it in its place.
                 sandboxed: (worker !== undefined || !ctx.agentId) && life.plan.mode === "sandboxed" && !input.dangerouslyDisableSandbox && sandboxIsControl(config, [cwd, project.paths.root], this.ownEnv()), env: this.ownEnv(), skill: codeSkill, tmp: worker ? workerTmpDir(project.paths.root, worker.agent) : undefined }, config);
+            const d = judge(watched?.state);
             const allowed = () => (tool === "Bash" && ids ? { allow: true, updatedInput: { ...input, command: tagWorkerCommand(String(input.command ?? ""), ids) } } : { allow: true });
             if (d.allow)
                 return allowed();
             if (d.ask) {
-                const r = await approve(this.ledger, project.paths.root, { ...d.ask, agent: agent?.id ?? identity.role, stream: agent?.stream_id ?? undefined, cwd, content: contentOf(watched?.state, d.ask.lost), snapshot: watched?.snapshot, optional: d.ask.kind === "destructive" && agent?.kind === "reviewer" }, { waitMs: this.options.approvalWaitMs, pollMs: this.options.approvalPollMs, ready: () => this.refreshSandbox(life) }); // again: the owner may have taken a host back during the wait
+                const of = (a, seen) => ({
+                    ...a, agent: agent?.id ?? identity.role, stream: agent?.stream_id ?? undefined, cwd, content: contentOf(seen?.state, a.lost, cwd), snapshot: seen?.snapshot,
+                    code: a.kind === "destructive" && life.plan.mode !== "restricted" ? undefined : placeContent(seen?.state), optional: a.kind === "destructive" && agent?.kind === "reviewer",
+                });
+                const ask = of(d.ask, watched);
+                // Again after the yes: the owner may have taken a host back during the wait, or the files it was for changed.
+                const ready = async () => {
+                    const stale = await this.refreshSandbox(life);
+                    if (stale || !ask.lost?.length)
+                        return stale;
+                    const seen = look();
+                    const now = judge(seen?.state);
+                    return !now.allow && now.ask && askDigest(of(now.ask, seen)) === askDigest(ask) ? undefined : "What this command would lose changed after the owner was asked, so it did not run and their yes was not used. Look at what changed. If you still need the command, run exactly the same line again: the owner is asked about the files as they are now.";
+                };
+                const r = await approve(this.ledger, project.paths.root, ask, { waitMs: this.options.approvalWaitMs, pollMs: this.options.approvalPollMs, ready });
                 return r.allow ? allowed() : { allow: false, message: r.message };
             }
             this.ledger.logEvent("permission.denied", { tool, input: redactSecrets(summarizeInput(input)), agent: who, reason: redactSecrets(d.reason), ...(skill ? { skill } : {}) }, "supervisor");

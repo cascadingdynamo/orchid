@@ -1,4 +1,5 @@
 import { commandPreview } from "../ledger/redact.js";
+import { sameWork } from "../authority/approval.js";
 import { sessionOpen, sessionRecord } from "../authority/session-record.js";
 import { quotedCommand, renderQuestionText } from "../ledger/questions.js";
 import { commandName } from "../shell/command-name.js";
@@ -60,30 +61,34 @@ function workOver(ledger, w, since) {
     if (isBoundReviewer(ledger, w.agent))
         return reviewOf(ledger, w.agent) ? undefined : "the review it was asked for is over";
     const t = w.task ? ledger.getTask(w.task) : undefined;
-    if (!t)
-        return undefined;
+    if (!t) {
+        const s = ledger.getStream(ledger.getAgent(w.agent)?.stream_id ?? "");
+        return s && (s.status === "dropped" || s.status === "merged") ? `stream ${s.id} was ${s.status}` : undefined;
+    }
     if (t.status === "dropped")
         return `${t.id} was dropped`;
     const recorded = (kind, by) => ledger.eventsSince(since, kind).some((e) => e.payload.task === t.id && (!by || e.actor === by));
     // A verifier's check comes after its task is done, so only its record ends it.
     if (w.type === "orchid:verifier")
         return ["task.verified", "task.reproduced", "task.cant_reproduce"].some((k) => recorded(k)) ? `the check of ${t.id} is recorded` : undefined;
-    if (recorded("task.reviewed", w.agent))
+    if (recorded("task.reviewed", w.type === "orchid:reviewer" ? undefined : w.agent))
         return `the review of ${t.id} is recorded`;
     return t.status === "done" ? `${t.id} is done` : undefined;
 }
 /**
  * Withdraw each command approval nothing can use any more (#709): the session that asked has ended
- * and its work is over, so no worker takes it over. A replacement alone proves neither, and any
- * other question is the owner's to settle. The question and why it went stay in the ledger.
+ * and its work is over, so no worker takes it over, and none that already did is still running. A
+ * replacement alone proves neither, and any other question is the owner's to settle. The question
+ * and why it went stay in the ledger.
  */
 export function withdrawUnusable(ledger) {
+    const running = (w) => ledger.eventsSince(0, "worker.started").some((e) => sessionOpen(ledger, String(e.payload.session)) && sameWork(e.payload, w));
     for (const q of ledger.listQuestions("open")) {
         if (!q.agent_id?.startsWith("approval:"))
             continue;
         const agent = ledger.eventsSince(0, "approval.asked").find((e) => e.payload.question === q.id)?.payload.agent;
         const started = ledger.eventsSince(0, "worker.started").filter((e) => e.payload.agent === agent).at(-1);
-        if (!started || sessionOpen(ledger, String(started.payload.session)))
+        if (!started || sessionOpen(ledger, String(started.payload.session)) || running(started.payload))
             continue;
         const why = workOver(ledger, started.payload, started.id);
         if (why)

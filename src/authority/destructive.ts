@@ -1,5 +1,6 @@
 import { commandPreview } from "../ledger/redact.js";
 import { commitAt, commits, remoteBranchesWith, treeFiles } from "../git/gate-read.js";
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { worktreesRoot } from "../git/admin.js";
 import os from "node:os";
@@ -39,16 +40,34 @@ export type DestructiveVerdict =
   | { class: "archive"; paths: string[] }
   | { class: "ask"; kind: DestructiveKind; what: string; lost: string[]; ownWork: boolean };
 
-/** What the files a verdict says are lost hold now, as their snapshot's blobs (#708). A file no snapshot keeps (an ignored key) has none. */
-export function contentOf(state: WorkState | undefined, lost: string[] | undefined): string[] {
-  const names = new Set((lost ?? []).map((l) => l.replace(/ \((?:never committed|uncommitted changes)\)$/, "")));
-  return (state?.changed ?? []).filter((c) => c.blob && names.has(c.path)).map((c) => `${c.path}\0${c.blob}`);
+const LARGE = "; too large for the undo point";
+/** A lost file as the owner's question names it. */
+const lossOf = (c: WorkState["changed"][number]) => `${c.path} (${c.status === "A" ? "never committed" : "uncommitted changes"}${c.large ? LARGE : ""})`;
+const LOSS = new RegExp(` \\((?:never committed|uncommitted changes)(?:${LARGE})?\\)$`);
+
+/** What the files in `place` a verdict says are lost hold now (#708): their snapshot's blobs or, for one no snapshot keeps (an ignored key, a large file), its size and time. */
+export function contentOf(state: WorkState | undefined, lost: string[] | undefined, place: string): string[] {
+  const blobs = new Map((state?.changed ?? []).map((c) => [c.path, c.blob]));
+  return (lost ?? []).flatMap((l) => {
+    const name = l.replace(LOSS, "");
+    const s = blobs.get(name) ? undefined : lstatSync(path.resolve(place, name), { throwIfNoEntry: false });
+    const now = blobs.get(name) ?? (s && `${s.size} ${s.mtimeMs}`);
+    return now ? [`${name}\0${now}`] : [];
+  });
+}
+
+/** Everything a place holds, as one digest: its commit and what differs from it. Null when Orchid could not read it. Files git ignores are not in it. */
+export function placeContent(state: WorkState | undefined): string | null {
+  if (!state?.head) return null;
+  return createHash("sha256").update(JSON.stringify([state.head, state.changed.map((c) => [c.path, c.status, c.blob ?? null]).sort()])).digest("hex");
 }
 
 /** What Orchid knows about the place the command runs in, from the latest snapshot (src/backup). */
 export interface WorkState {
   /** Paths (relative to the boundary) with uncommitted changes: modified, deleted or untracked and not ignored. */
-  changed: { path: string; status: "M" | "D" | "A"; blob?: string }[];
+  changed: { path: string; status: "M" | "D" | "A"; blob?: string; /** Too large for a snapshot (backups.maxFileMb). */ large?: boolean }[];
+  /** The commit the place is at, when Orchid could read it. */
+  head?: string;
   /** Whether `rel` (or something under it) is tracked at HEAD. */
   tracked(rel: string): string[];
   /** One-line commits a ref range holds (`a..b`), for what a history edit drops. */
@@ -59,6 +78,8 @@ export interface WorkState {
   branch?: string;
   /** Whether a stash exists. */
   hasStash(): boolean;
+  /** The latest stash's commit, when Orchid could read it. */
+  stashTip?(): string | undefined;
 }
 
 export interface DestructiveScope {
@@ -249,7 +270,7 @@ function deleteVerdict(file: string | undefined, word: string, scope: Destructiv
       class: "ask",
       kind: "delete",
       what: `${how} ${rel}: ${[untracked.length && `${untracked.length} file(s) never committed`, modified.length && `${modified.length} file(s) with uncommitted changes`].filter(Boolean).join(" and ")}`,
-      lost: lost.map((c) => `${c.path}${c.status === "A" ? " (never committed)" : " (uncommitted changes)"}`).concat(secrets),
+      lost: lost.map(lossOf).concat(secrets),
       ownWork: Boolean(scope.worktree) && !secrets.length,
     };
   }
@@ -388,7 +409,7 @@ function gitVerdicts(all: string[], dir0: string, scope: DestructiveScope, sourc
   const own = Boolean(scope.worktree) && st.branch !== undefined && st.branch !== scope.base && !st.headPushed();
   const history = (what: string, lost: string[], ownWork = own): DestructiveVerdict => ({ class: "ask", kind: "history", what, lost: lost.length ? lost : ["(no commits found that only this holds)"], ownWork });
   const changedLost = (paths?: string[]) =>
-    st.changed.filter((c) => c.status !== "A" && (!paths || paths.some((p) => p === "." || c.path === p || c.path.startsWith(`${p.replace(/\/$/, "")}/`)))).map((c) => `${c.path} (uncommitted changes)`);
+    st.changed.filter((c) => c.status !== "A" && (!paths || paths.some((p) => p === "." || c.path === p || c.path.startsWith(`${p.replace(/\/$/, "")}/`)))).map(lossOf);
   const discard = (what: string, lost: string[]): DestructiveVerdict[] => (lost.length ? [{ class: "ask", kind: "discard", what, lost, ownWork: Boolean(scope.worktree) }] : []);
   const rel = (p: string) => {
     const abs = resolvePath(dir, p, sourceOf(p));
@@ -405,7 +426,7 @@ function gitVerdicts(all: string[], dir0: string, scope: DestructiveScope, sourc
     case "clean": {
       if (!(has("-f", "--force") || short(/f/)) || has("-n", "--dry-run") || short(/n/)) return [];
       const paths = positional(args).map(rel);
-      const lost = st.changed.filter((c) => c.status === "A" && (!paths.length || paths.some((p) => p === "." || c.path === p || c.path.startsWith(`${p}/`)))).map((c) => `${c.path} (never committed)`);
+      const lost = st.changed.filter((c) => c.status === "A" && (!paths.length || paths.some((p) => p === "." || c.path === p || c.path.startsWith(`${p}/`)))).map(lossOf);
       // -x and -X delete ignored files too.
       const ignored = short(/[xX]/) ? (paths.length ? paths : ["."]).flatMap((p) => secretsAt(path.join(place(scope.worktree ?? scope.root) ?? "", p), scope)) : [];
       return ignored.length ? [secretsAsk("git clean", ignored)] : discard("git clean: deletes files that were never committed", lost);
@@ -432,7 +453,7 @@ function gitVerdicts(all: string[], dir0: string, scope: DestructiveScope, sourc
     case "switch":
       return has("-f", "--force", "--discard-changes") ? discard("git switch --discard-changes: throws away uncommitted changes", changedLost()) : [];
     case "stash":
-      return ["drop", "clear"].includes(args[0] ?? "") && st.hasStash() ? [history(`git stash ${args[0]}: deletes saved stash entries`, ["stash entries"], false)] : [];
+      return ["drop", "clear"].includes(args[0] ?? "") && st.hasStash() ? [history(`git stash ${args[0]}: deletes saved stash entries`, [`stash entries${st.stashTip?.() ? ` (the latest is ${st.stashTip()!.slice(0, 10)})` : ""}`], false)] : [];
     case "worktree":
       if (args[0] === "prune") return [history("git worktree prune: forgets worktrees whose folders are gone", ["worktree records"], false)];
       if (args[0] === "remove") {
@@ -556,6 +577,7 @@ export function gitWorkState(root: string, input: { head?: string; branch?: stri
   const head = input.head;
   return {
     changed: input.changed,
+    head,
     branch: input.branch,
     tracked: (rel) => {
       if (!head) return [];
@@ -578,6 +600,10 @@ export function gitWorkState(root: string, input: { head?: string; branch?: stri
     hasStash: () => {
       const r = commitAt(root, "refs/stash");
       return !r.ok || r.out !== undefined;
+    },
+    stashTip: () => {
+      const r = commitAt(root, "refs/stash");
+      return r.ok ? r.out : undefined;
     },
   };
 }

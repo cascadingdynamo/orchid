@@ -17,7 +17,7 @@ export function cantEdit(err) {
     return code === DISCORD_ERRORS.unknownMessage || (status !== undefined && status >= 400 && status < 500 && status !== 429);
 }
 /**
- * The same, for text with ``` blocks: a block cut in two is closed in one message and opened again in
+ * splitMessage, for text with ``` blocks: a block cut in two is closed in one message and opened again in
  * the next, and a line cut in two says so, so no half of it reads as a line of its own (#707).
  */
 export function splitFenced(text, max = MAX_MESSAGE) {

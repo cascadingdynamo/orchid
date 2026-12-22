@@ -577,7 +577,8 @@ They are kept in `<project>/.orchid/backup.git`:
 - refs `refs/snapshots/<worktree>/<time>` and `refs/tips/<time>/...`;
 - objects copied in, not borrowed, so a gc in the project cannot remove them;
 - unchanged snapshots are skipped;
-- files over `backups.maxFileMb` (20) are skipped and noted;
+- files over `backups.maxFileMb` (20) are skipped and noted, and a question about deleting one says it
+  is too large for the undo point;
 - a repository nested in the worktree (a submodule too) is skipped: its files are its own
   repository's, and git in it would read config an agent wrote;
 - kept `backups.retentionDays` (14) days.

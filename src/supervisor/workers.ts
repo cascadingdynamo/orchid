@@ -660,7 +660,7 @@ export function workerPrompt(type: WorkerType, agent: Agent, cmd: string, networ
     ...carried.flatMap((c) => [
       "",
       c.allowed
-        ? `The owner allowed this command for your ${agent.task_id ? "task" : "review"} before you started, and it has not run. If you still need it, run it exactly as written, as its own command, from ${c.cwd}. It runs once, if what it would change is as it was; any other line asks the owner again.`
+        ? `The owner allowed this command for your ${agent.task_id ? "task" : "review"} before you started, and it has not run. If you still need it, run it exactly as written, as its own command, from ${c.cwd}. It runs once, only while the files are as they were, so run it before you change anything; any other line asks the owner again.`
         : `The owner denied this command for your ${agent.task_id ? "task" : "review"} before you started (question #${c.question}). Do not run it from ${c.cwd}, or another line that does the same; find another way.`,
       "```",
       c.command,

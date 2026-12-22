@@ -51,6 +51,17 @@ describe("destructive commands in the hook, without a supervisor", () => {
     expect((await bash(t.repo, t.wt, "rm draft.md")).decision).toBe("deny");
   });
 
+  it("a line another check refuses asks nobody and spends no yes; without that part, it is asked and runs", async () => {
+    const t = setup();
+    writeFileSync(path.join(t.wt, "draft.md"), "only copy\n");
+    const refused = await bash(t.repo, t.wt, "rm draft.md && curl https://discord.com/api/v10/users/@me");
+    expect(refused.reason).toContain("agents do not post to Discord directly");
+    expect(t.ledger.listQuestions("open")).toEqual([]);
+    expect((await bash(t.repo, t.wt, "rm draft.md")).decision).toBe("deny");
+    t.ledger.answerQuestion(t.ledger.listQuestions("open")[0]!.id, ALLOW, OWNER);
+    expect((await bash(t.repo, t.wt, "rm draft.md")).decision).not.toBe("deny");
+  });
+
   it("rm -rf dist (ignored) runs without a question", async () => {
     const t = setup();
     mkdirSync(path.join(t.wt, "dist"));

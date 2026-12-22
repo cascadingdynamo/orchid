@@ -38,15 +38,29 @@ const FLAG = new RegExp(String.raw `(?<![A-Za-z0-9_.-])(--${NAME}\s+)(?![$\-]|\[
 const URL_CREDENTIALS = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^\s/@:'"]*:)(?!\[redacted\]@)[^\s/@'"]+@/gi;
 // Already redacted, or a variable's name ($TOKEN) rather than its value.
 const kept = (value) => value.startsWith(REDACTED) || value.startsWith("$") || value.startsWith('"$');
+/** The text with every secret's value replaced; `hide` gives what stands in for each value. */
+function redact(text, hide) {
+    const quoted = (_m, head, value) => `${head}${/^["']/.test(value) ? `${value[0]}${hide(value.slice(1, -1))}${value[0]}` : hide(value)}`;
+    return text
+        .replace(PREFIXED, hide)
+        .replace(HEADER, (m, name, sep, scheme, value) => (kept(value) ? m : `${name}${sep}${scheme ? `${scheme} ` : ""}${hide(value)}`))
+        .replace(BEARER, (m, head, value) => (kept(value) ? m : `${head}${hide(value)}`))
+        .replace(URL_CREDENTIALS, (m, head) => `${head}${hide(m.slice(head.length, -1))}@`)
+        .replace(ASSIGNED, quoted)
+        .replace(FLAG, quoted);
+}
 /** The text with every secret's value replaced by [redacted]: for any agent text Orchid shows the owner or stores. */
 export function redactSecrets(text) {
-    return text
-        .replace(PREFIXED, REDACTED)
-        .replace(HEADER, (m, name, sep, scheme, value) => (kept(value) ? m : `${name}${sep}${scheme ? `${scheme} ` : ""}${REDACTED}`))
-        .replace(BEARER, (m, head, value) => (kept(value) ? m : `${head}${REDACTED}`))
-        .replace(URL_CREDENTIALS, `$1${REDACTED}@`)
-        .replace(ASSIGNED, (_m, head, value) => `${head}${/^["']/.test(value) ? `${value[0]}${REDACTED}${value[0]}` : REDACTED}`)
-        .replace(FLAG, (_m, head, value) => `${head}${/^["']/.test(value) ? `${value[0]}${REDACTED}${value[0]}` : REDACTED}`);
+    return redact(text, () => REDACTED);
+}
+/** Whether redactSecrets hides more than one plain word anywhere: what it hides could then be a command, which the owner would allow unread (#707). */
+export function hidesMore(text) {
+    let more = false;
+    redact(text, (value) => {
+        more ||= /[\s;&|<>()`]/.test(value);
+        return REDACTED;
+    });
+    return more;
 }
 /** Cut only after redacting (a password's trailing @ can be beyond the preview), and a cut is always marked with … (#707). */
 export function commandPreview(command, limit) {
