@@ -24,6 +24,7 @@ export class FakeChatClient {
     channels;
     forums = new Map();
     nextId = 1;
+    interactions = 0;
     /** Every channel by id, with its kind and category. */
     info = new Map();
     constructor(channels = { inbox: "c-inbox" }, forums = []) {
@@ -248,11 +249,16 @@ export class FakeChatClient {
         this.events.push(event);
         return { id: `e${this.nextId++}` };
     }
+    /** Discord gives each press, choice, form and command an id of its own. */
+    interactionId() {
+        return `interaction-${++this.interactions}`;
+    }
     /** Simulate picking from a dropdown. */
     async choose(messageId, values, userId) {
         const msg = this.sent.find((m) => m.id === messageId);
+        const interactionId = this.interactionId();
         for (const h of this.selectHandlers) {
-            await h({ customId: msg?.select?.id ?? "", userId, channelId: msg?.channelId ?? "", messageId, values, reply: async (text) => void this.replies.push({ text, ephemeral: true }) });
+            await h({ interactionId, customId: msg?.select?.id ?? "", userId, channelId: msg?.channelId ?? "", messageId, values, reply: async (text) => void this.replies.push({ text, ephemeral: true }) });
         }
     }
     /** Where each form was opened, by its custom id: a submission comes from the pressed message's channel. */
@@ -260,8 +266,9 @@ export class FakeChatClient {
     /** Simulate submitting a form a button opened. */
     async submitForm(customId, value, userId) {
         const channelId = this.formChannels.get(customId);
+        const interactionId = this.interactionId();
         for (const h of this.formHandlers)
-            await h({ customId, userId, value, ...(channelId ? { channelId } : {}), reply: async (text) => void this.replies.push({ text, ephemeral: true }) });
+            await h({ interactionId, customId, userId, value, ...(channelId ? { channelId } : {}), reply: async (text) => void this.replies.push({ text, ephemeral: true }) });
     }
     /** Simulate a poll vote. */
     async vote(messageId, answer, userId) {
@@ -419,8 +426,10 @@ export class FakeChatClient {
     /** Simulate a button press on a message the bot sent. */
     async press(messageId, customId, userId) {
         const msg = this.sent.find((m) => m.id === messageId);
+        const interactionId = this.interactionId();
         for (const handler of this.buttonHandlers) {
             await handler({
+                interactionId,
                 customId,
                 userId,
                 channelId: msg?.channelId ?? "",
@@ -440,8 +449,10 @@ export class FakeChatClient {
     async command(name, userId, options = {}, channel = "inbox") {
         const before = this.replies.length;
         const channelId = this.channels.get(channel) ?? (this.info.has(channel) ? channel : "");
+        const interactionId = this.interactionId();
         for (const handler of this.commandHandlers) {
             await handler({
+                interactionId,
                 name,
                 userId,
                 channelId,

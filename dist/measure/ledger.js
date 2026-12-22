@@ -1,9 +1,9 @@
 import { copyFileSync, existsSync, rmSync } from "node:fs";
 import { scratchDir } from "../git/scratch.js";
 import path from "node:path";
-import { DISCORD_OWNER_LABEL } from "../authority/applied.js";
 import { Ledger } from "../ledger/ledger.js";
 import { questionTaskId } from "../ledger/questions.js";
+import { isInboxClick, isIntervention, ownerDecisions } from "./decisions.js";
 /**
  * What one measured run's ledger says (#107): the owner's interventions, regressions, the blind
  * reviews, resets and time spent waiting for a usage limit. Counts only: no question text, answer,
@@ -17,20 +17,7 @@ import { questionTaskId } from "../ledger/questions.js";
  * many, so readers of the whole log that do not count them (the work summary, recall) skip them.
  */
 export const SENT_EVENTS = ["discord.posted", "push.sent"];
-const INTERVENTIONS = ["question.answered", "owner.action", "gate.forced", "orchid.paused", "orchid.resumed"];
-/** An inbox card's buttons, recorded as the owner's own events (src/discord/control.ts). */
-const INBOX_CLICKS = ["task.promoted", "task.dropped", "task.merged"];
-const isInboxClick = (e) => INBOX_CLICKS.includes(e.kind) && e.actor === DISCORD_OWNER_LABEL;
 const REGRESSIONS = ["task.regressed", "task.reopened_by_revert", "stream.revert_opened", "bug.reopened"];
-/**
- * Owner writes from Discord are also noted as authority.owner_applied. One that names a question
- * repeats the answer already counted; one that names a setting is the only record of that change.
- */
-function isIntervention(e) {
-    if (INTERVENTIONS.includes(e.kind) || isInboxClick(e))
-        return true;
-    return e.kind === "authority.owner_applied" && String(e.payload.what ?? "").startsWith("setting:");
-}
 export function measureLedger(file) {
     if (!existsSync(file))
         throw new Error(`No ledger at ${file}.`);
@@ -74,10 +61,12 @@ function read(ledger) {
     const sessions = ledger.db.prepare("SELECT id FROM sessions").all().map((r) => r.id);
     const agentSessions = ledger.listAgents().flatMap((a) => (a.session_id ? [a.session_id] : []));
     const reviewed = events.filter((e) => e.kind === "stream.reviewed" && e.payload.blind === true);
-    const ended = (reason) => count("session.ended", (e) => e.payload.reason === reason);
+    const decisions = ownerDecisions(events);
+    const { crashes, ...endings } = sessionEndings(events);
     return {
-        interventions: Object.values(interventionKinds).reduce((a, b) => a + b, 0),
+        interventions: Object.values(decisions.kinds).reduce((a, b) => a + b, 0),
         interventionKinds,
+        decisions,
         questionsAnswered: answered.length,
         recommendationTaken: answered.filter((q) => q.recommend_taken === true).length,
         regressions: events.filter((e) => REGRESSIONS.includes(e.kind)).length,
@@ -85,14 +74,76 @@ function read(ledger) {
         blindFindings: count("stream.blind_finding"),
         flaggedApproved: reviewed.filter((e) => e.payload.flagged_approved === true).length,
         verifications: { ok: count("task.verified", (e) => e.payload.ok === true), gaps: count("task.verified", (e) => e.payload.ok !== true) },
-        resets: ended("clear"),
-        crashes: ended("crash"),
+        resets: count("session.ended", (e) => e.payload.reason === "clear"),
         compactions: count("session.compacted"),
+        crashes,
+        endings,
         limitWaits,
         limitWaitMs,
         sessionIds: [...new Set([...sessions, ...agentSessions])].sort(),
         ownerLoad: ownerLoad(ledger, events, answered),
     };
+}
+/**
+ * Every session.ended recorded as a crash, by what the ledger shows of how it ended (#711):
+ * - An orchestrator's is a crash when Orchid was running to see it: it recorded the session's last
+ *   size, set out to restart it, or started the next one because of it. The next start records one it
+ *   finds open the same way but with none of these, so how that one ended is unknown.
+ * - A worker's is always the next start settling a worker the last run left (giveBackLost in
+ *   src/supervisor/supervisor.ts). It was planned only if that run's orchestrator session ended as a
+ *   `stop`, none was open since, and no usage limit had stopped the worker before that. Only sessions
+ *   the same actor started count: the owner's own Claude Code sessions, recorded by their hooks, say
+ *   nothing about the daemon.
+ */
+function sessionEndings(events) {
+    const n = { crashes: 0, workersFailed: 0, planned: 0, unknown: 0 };
+    const workers = new Set(events.filter((e) => e.kind.startsWith("worker.")).map((e) => e.payload.session));
+    const startedBy = new Map();
+    const runs = new Map();
+    const workerStarted = new Map();
+    let limited = -1;
+    for (const [i, e] of events.entries()) {
+        const { id, reason } = e.payload;
+        if (e.kind === "session.started") {
+            startedBy.set(id, e.actor);
+            if (!runs.has(e.actor))
+                runs.set(e.actor, { open: new Set() });
+            runs.get(e.actor).open.add(id);
+        }
+        else if (e.kind === "session.ended") {
+            const run = runs.get(startedBy.get(id) ?? "");
+            run?.open.delete(id);
+            if (run)
+                run.last = reason;
+            if (reason !== "crash")
+                continue;
+            if (workers.has(id)) {
+                const left = runs.get(e.actor);
+                if (left?.last === "stop" && !left.open.size && limited < (workerStarted.get(id) ?? 0))
+                    n.planned++;
+                else
+                    n.unknown++;
+            }
+            else {
+                const next = events.slice(i).find((x) => (x.kind === "session.started" && x.actor === e.actor) || (x.kind === "actor.trace" && x.actor === "crashRestart"));
+                if (typeof e.payload.tokens_at_end === "number" || next?.kind === "actor.trace" || next?.payload.source === "crash")
+                    n.crashes++;
+                else
+                    n.unknown++;
+            }
+        }
+        else if (e.kind === "worker.started") {
+            workerStarted.set(e.payload.session, i);
+        }
+        else if (e.kind === "usage.limited") {
+            limited = i;
+        }
+        else if (e.kind === "worker.ended" && e.payload.ok === false && e.payload.was === undefined) {
+            // `was` marks a worker the next start settled: its ending is judged above.
+            n.workersFailed++;
+        }
+    }
+    return n;
 }
 function ownerLoad(ledger, events, answered) {
     const questions = ledger.listQuestions();

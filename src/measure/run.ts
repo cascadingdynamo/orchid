@@ -38,7 +38,7 @@ export interface RunMetrics {
   transcript: TranscriptSummary;
   ledger: LedgerMeasure | null;
   /**
-   * The owner stepping in. With a ledger, its owner events (an Orchid session's later user turns
+   * The owner stepping in. With a ledger, the owner's decisions it shows, each once (an Orchid session's later user turns
    * are the supervisor's messages, not the owner's); without one, the typed messages after each
    * session's first.
    */
