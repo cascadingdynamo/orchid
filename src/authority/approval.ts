@@ -53,9 +53,10 @@ export interface ApprovalAsk {
    * What the whole place holds (placeOf; null: Orchid couldn't read it), for a delete whose files Orchid
    * can't name, or a command that runs the agent's code past no sandbox. A worker that takes over gets
    * the yes for the second only if it found the place (`found`) as the last one left it, and the files
-   * the command names (namedFiles) as they were when it was asked.
+   * the command names (namedFiles) as they were when it was asked. `fresh`: Orchid makes the place anew
+   * for each worker, so the next one finds it as this one did.
    */
-  code?: { now: PlaceState | null; found?: PlaceState | null; named?: [name: string, id: string][] };
+  code?: { now: PlaceState | null; found?: PlaceState | null; named?: [name: string, id: string][]; fresh?: boolean };
   /** Names the files that differ between two of its trees (treeChanges). */
   between?: (then: string, now: string) => string[];
   /** The commit, branch and tags a line that acts on history finds (historyOf): a worker that takes over gets the yes only for the same. Null: Orchid couldn't read them. */
@@ -150,12 +151,12 @@ export interface WorkerWork {
 /** Whether two workers were started for the very same work. With neither a task nor a commit to tell, only the same agent's is. */
 export const sameWork = (a: WorkerWork, b: WorkerWork) => a.type === b.type && a.place === b.place && a.task === b.task && a.head === b.head && (!!(a.task ?? a.head) || a.agent === b.agent);
 
-/** The workers before `me` of its type in its place whose sessions Orchid no longer has open. */
+/** The sessions before `me` of its type in its place that Orchid no longer has open, its own agent's too. */
 function endedBefore(ledger: Ledger, me: WorkerWork): WorkerWork[] {
   return ledger
     .eventsSince(0, "worker.started")
     .map((e) => e.payload as unknown as WorkerWork & { session: string })
-    .filter((w) => w.agent !== me.agent && w.place === me.place && w.type === me.type && !sessionOpen(ledger, String(w.session)));
+    .filter((w) => w.place === me.place && w.type === me.type && !sessionOpen(ledger, String(w.session)));
 }
 
 /** The questions whose yes a run used: Orchid recorded that it let the command run, or v0.7.0's hook the undo point it ran after. Nothing else says so (#708). */
@@ -176,6 +177,8 @@ interface Request {
   content?: string[];
   /** Null: Orchid could not read the place. */
   files?: PlaceState | null;
+  /** How the worker that asked found its place, where Orchid makes that afresh for the next one. */
+  found?: PlaceState;
   named?: [name: string, id: string][];
   history?: string;
 }
@@ -191,11 +194,11 @@ interface Difference {
 
 /**
  * What of `ask` is not as its request `p` was. A run that would lose less than the owner saw, and
- * nothing else, is covered: the rest was committed meanwhile, say. For one a worker takes over (`left`:
- * how the last one left the place, or how it was when it was asked), what the command runs or acts on
- * is compared too.
+ * nothing else, is covered: the rest was committed meanwhile, say. For one a worker takes over, what
+ * the command runs or acts on is compared too: `left` is each way the place may be with no one having
+ * touched it since (requestsOf).
  */
-function difference(ask: ApprovalAsk, p: Request, same: boolean, left?: PlaceState): Difference {
+function difference(ask: ApprovalAsk, p: Request, same: boolean, left?: PlaceState[]): Difference {
   if (!p.content) return same && p.about === oldDigest(ask) ? {} : { differs: [own`an older Orchid asked it, and kept less about it`] };
   const then = new Set(p.content);
   const lost = marksOf(ask).flatMap((m, i) => (then.has(m) ? [] : [ask.content![i]!.split("\0")[0]!]));
@@ -204,20 +207,25 @@ function difference(ask: ApprovalAsk, p: Request, same: boolean, left?: PlaceSta
   if (p.about !== exactly(ask)) why.push([own`its spaces or line breaks are not the same`]);
   if (lost.length) why.push([own`what it would lose changed since: `, some(lost)]);
   // For files Orchid can't name, any change in the place counts, whoever made it.
-  const [was, now] = unnamedLoss(ask.lost) ? [p.files ?? NOWHERE, ask.code?.now ?? null] : left && ask.code ? [left, ask.code.found ?? null] : [];
-  const files = was?.tree && now ? placeChanges(was, now, ask.between ?? (() => [])) : [];
-  if (was === NOWHERE && now) why.push([own`Orchid could not read its folder when it was asked`]);
+  const [was, now] = unnamedLoss(ask.lost) ? [[p.files ?? NOWHERE], ask.code?.now ?? null] : left && ask.code ? [left, ask.code.found ?? null] : [[]];
+  const files = now ? changedSince(was, now, ask.between) : [];
+  if (was[0] === NOWHERE && was.length === 1 && now) why.push([own`Orchid could not read its folder when it was asked`]);
   if (files.length) why.push([own`files in its folder changed since: `, some(files)]);
   const moved = lost.length > 0 || (files.length > 0 && unnamedLoss(ask.lost));
   if (left && ask.code) {
-    const is = new Map(namesOf(ask));
-    const named = (p.named ?? []).filter(([name, id]) => is.get(name) !== id).map(([name]) => name);
+    // One that was not there then counts too: the owner never saw what is written in it.
+    const [was, is] = [new Map(p.named), new Map(namesOf(ask))];
+    const named = p.named ? [...new Set([...was.keys(), ...is.keys()])].filter((name) => was.get(name) !== is.get(name)) : [];
     if (named.length) why.push([own`a file it names changed since: `, some(named)]);
   }
   if (left && ask.history && ask.history !== p.history) why.push(p.history ? [own`it runs git, and its folder is at another commit or branch, or has other tags, than then`] : [own`Orchid could not read its commit, branch and tags when it was asked`]);
   if (why.length) return { differs: why.flatMap((w, i) => (i ? [own`; `, ...w] : w)), moved };
   return now === null || (left && ask.history === null) ? { unknown: true } : {};
 }
+
+/** What differs from the likest of these looks at a place: none where one is the same. */
+const changedSince = (then: PlaceState[], now: PlaceState, between: ApprovalAsk["between"]) =>
+  then.filter((t) => t.tree).map((t) => placeChanges(t, now, between ?? (() => []))).sort((a, b) => a.length - b.length)[0] ?? [];
 
 interface Asked extends Difference {
   q: Question;
@@ -227,10 +235,11 @@ interface Asked extends Difference {
 
 /**
  * Every request made in this agent's place by it, or by an ended worker of its type, oldest first,
- * with whether it was for the same work and, when this session took it over, how the place was left:
- * by the last worker whose session closed with it unused, or else as it was when it was asked.
+ * with whether it was for the same work and, when this session took it over, how the place may be with
+ * no one having touched it since: as the last worker whose session closed with it unused left it, or
+ * else as it was when it was asked; or, made afresh, as the one that asked found it.
  */
-function requestsOf(ledger: Ledger, agent: string): { q: Question; agent: string; p: Request; same: boolean; left?: PlaceState }[] {
+function requestsOf(ledger: Ledger, agent: string): { q: Question; agent: string; p: Request; same: boolean; left?: PlaceState[] }[] {
   const starts = ledger.eventsSince(0, "worker.started").map((e) => ({ at: e.id, work: e.payload as unknown as WorkerWork }));
   const last = starts.filter((s) => s.work.agent === agent).at(-1);
   const me = last?.work;
@@ -243,7 +252,8 @@ function requestsOf(ledger: Ledger, agent: string): { q: Question; agent: string
     const p = e.payload as unknown as Request;
     const asker = starts.filter((s) => s.work.agent === by && s.at < e.id).at(-1);
     const takenOver = !!asker && !!last && asker.at !== last.at;
-    const left = takenOver ? ((lefts.filter((l) => (l.payload.questions as number[]).includes(q.id)).at(-1)?.payload.files as PlaceState | undefined) ?? p.files ?? NOWHERE) : undefined;
+    const closed = lefts.filter((l) => (l.payload.questions as number[]).includes(q.id)).at(-1)?.payload.files as PlaceState | undefined;
+    const left = takenOver ? [closed ?? p.files ?? NOWHERE, ...(p.found ? [p.found] : [])] : undefined;
     return [{ q, agent: by, p, same: !takenOver || sameWork(asker.work, me!), ...(left ? { left } : {}) }];
   });
 }
@@ -268,11 +278,24 @@ const unusedYes = (used: Set<number>, q: Question) => ownerAnswered(q) && q.answ
  * and asked by it or taken over with the place as `found`. How it leaves the place is then what the
  * next worker's is compared with (approval.left), so its own work loses no yes (#708).
  */
-export function leftOver(ledger: Ledger, agent: string, found: PlaceState | null | undefined): number[] {
-  const [replaced, used] = [replacedBy(ledger), usedYeses(ledger)];
+export function leftOver(ledger: Ledger, agent: string, found: PlaceState | null | undefined, between: ApprovalAsk["between"]): number[] {
+  const alive = usable(ledger);
   return requestsOf(ledger, agent)
-    .filter(({ q, p, same, left }) => same && p.files !== undefined && !replaced.has(q.id) && !used.has(q.id) && q.status !== "cancelled" && (!left || (!!found && !placeChanges(left, found, () => []).length)))
+    .filter(({ q, p, same, left }) => same && p.files !== undefined && alive(q) && (!left || (!!found && left[0] !== NOWHERE && !changedSince(left, found, between).length)))
     .map(({ q }) => q.id);
+}
+
+/** Whether a worker about to start takes over a request that may still get, or has, a yes no run used. */
+export function takesOver(ledger: Ledger, me: WorkerWork): boolean {
+  const before = new Set(endedBefore(ledger, me).filter((w) => sameWork(w, me)).map((w) => w.agent));
+  const alive = usable(ledger);
+  return before.size > 0 && ledger.eventsSince(0, "approval.asked").some((e) => before.has(String(e.payload.agent)) && alive(ledger.getQuestion(Number(e.payload.question))));
+}
+
+/** Tells the questions whose yes, given or still to come, a run may use. */
+function usable(ledger: Ledger): (q: Question | undefined) => boolean {
+  const [replaced, used] = [replacedBy(ledger), usedYeses(ledger)];
+  return (q) => !!q && !replaced.has(q.id) && !used.has(q.id) && q.status !== "cancelled";
 }
 
 /** Questions asked again as another, by its number: an answer to them covers nothing any more. */
@@ -439,7 +462,7 @@ function request(ledger: Ledger, ask: ApprovalAsk, before: Asked[]): ApprovalSta
   const mine = before.filter((b) => b.same);
   const last = mine.at(-1) ?? before.at(-1);
   const lost = last?.differs && unusedYes(used, last.q) ? { since: renderQuestionText(last.differs), moved: !!last.moved } : undefined;
-  const kept: Request = { about: exactly(ask), content: marksOf(ask), ...(ask.code ? { files: ask.code.now } : {}), ...(ask.code?.named ? { named: namesOf(ask) } : {}), ...(ask.history ? { history: ask.history } : {}) };
+  const kept: Request = { about: exactly(ask), content: marksOf(ask), ...(ask.code ? { files: ask.code.now, ...(ask.code.fresh && ask.code.found ? { found: ask.code.found } : {}) } : {}), ...(ask.code?.named ? { named: namesOf(ask) } : {}), ...(ask.history ? { history: ask.history } : {}) };
   // Files that something keeps writing outrun every yes: after two, the owner is asked again only once two tries in a row find them the same.
   const outrun = (b: Asked | undefined) => !!b?.moved && unusedYes(used, b.q);
   if (outrun(mine.at(-1)) && outrun(mine.at(-2))) {

@@ -20,7 +20,7 @@ const orchestrator = (command: string, s = state()) => destructiveCommand(comman
  */
 describe("an unknown state never reads as nothing to lose (#708)", () => {
   const SAMPLES: Record<string, string[]> = {
-    rm: ["rm a.txt", "rm -rf d"], rmdir: ["rmdir d"], unlink: ["unlink a.txt"], shred: ["shred a.txt"], truncate: ["truncate -s 0 a.txt"],
+    rm: ["rm a.txt", "rm -rf d", "rm -- a.txt"], rmdir: ["rmdir d"], unlink: ["unlink a.txt"], shred: ["shred a.txt"], truncate: ["truncate -s 0 a.txt"],
     find: ["find d -delete"], rsync: ["rsync -a --delete e/ d/"],
     mv: ["mv b.txt a.txt", "mv b.txt d/"], cp: ["cp b.txt a.txt", "cp b.txt d/", "cp b.txt d"],
     ">": ["echo x > a.txt", "echo x >| a.txt", "echo x &> a.txt"],
@@ -84,6 +84,9 @@ describe("destructive commands: permanent deletion", () => {
   it("asks before deleting a new file that was never committed", () => {
     const v = worker("rm notes.md", state({ changed: [{ path: "notes.md", status: "A" }] }));
     expect(v).toMatchObject({ class: "ask", kind: "delete", lost: ["notes.md (never committed)"], ownWork: true });
+  });
+  it("asks before deleting one whose name starts with a dash, named after `--`", () => {
+    for (const command of ["rm -- -notes.txt", "rm -f -- -notes.txt", "rm ./-notes.txt"]) expect(worker(command, state({ changed: [{ path: "-notes.txt", status: "A" }] })), command).toMatchObject({ class: "ask", lost: ["-notes.txt (never committed)"] });
   });
   it("lets an ignored build output go without asking", () => {
     expect(worker("rm -rf dist")).toBeUndefined();

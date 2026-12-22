@@ -100,8 +100,10 @@ interface Session {
   id: string;
   task: string;
   open: boolean;
-  /** What it found when Orchid first saw its place. */
+  /** What it found as it started, or when Orchid could first see its place. */
   found?: Files;
+  /** What Orchid last saw there. */
+  seen?: Files;
 }
 interface Asked {
   id: number;
@@ -146,7 +148,7 @@ function unlike(q: Asked, line: string, s: Session, w: World, restricted: boolea
   if (s === q.by || !(restricted || LINES[line]!.history)) return out;
   if (now[0] !== "*") out.push(...(!q.left ? ["could not read its folder"] : differing(q.left, s.found ?? {})));
   const { names, history } = LINES[line]!;
-  if (names && q.at.files[names] !== undefined && q.at.files[names] !== w.files[names]) out.push(names);
+  if (names && q.at.files[names] !== w.files[names]) out.push(names);
   if (history && (q.at.broken || q.at.history !== w.history)) out.push(q.at.broken ? "could not read its commit" : "another commit or branch");
   return [...new Set(out)];
 }
@@ -213,6 +215,8 @@ async function sequence(root: string, seed: number, steps: number): Promise<void
   const asked: Asked[] = [];
   let me: Session | undefined;
   let workers = 0;
+  /** The one Orchid's stop cut off, which may be started again. */
+  let stopped: Session | undefined;
   let seen = world();
   const text = (id: number) => project.ledger.getQuestion(id)!.text;
   const session = (s: Session) => runner.sessions.filter((x) => x.options.env.ORCHID_AGENT_ID === s.id).at(-1)!;
@@ -236,7 +240,9 @@ async function sequence(root: string, seed: number, steps: number): Promise<void
     seen = world();
   };
   repo.after = (files) => {
-    if (me?.open) me.found ??= files;
+    if (!me?.open) return;
+    me.found ??= files;
+    me.seen = files;
   };
 
   const answer = (a: string, q = r.of(asked)) => {
@@ -252,11 +258,11 @@ async function sequence(root: string, seed: number, steps: number): Promise<void
     put(f, `${f} ${v}`);
     trace.push(`${f} becomes ${v}`);
   };
-  /** The session's end, for any reason Orchid lives through: how it leaves the place is the next worker's to find. */
+  /** The session's end, for any reason Orchid lives through: how it leaves the place, or how Orchid last saw it, is the next worker's to find. */
   const closing = () => {
     const s = me!;
-    if (repo.broken) return;
-    const now = repo.read();
+    const now = repo.broken ? s.seen : repo.read();
+    if (!now) return;
     for (const q of asked) if (q.by.task === s.task && !q.replaced && !q.ran && (q.by === s || (s.found && q.left && !differing(s.found, q.left).length))) q.left = now;
   };
   const kill = () => {
@@ -410,10 +416,12 @@ async function sequence(root: string, seed: number, steps: number): Promise<void
     [2, () => !!me, "the worker ends", () => close(() => session(me!).endTurn())],
     [2, () => !!me, "the worker crashes", () => close(() => session(me!).crash())],
     [9, () => !me, "", async () => {
-      const task = r.chance(0.85) ? "T1" : "T2";
-      const s: Session = { id: `w${++workers}`, task, open: true };
-      trace.push(`${s.id} starts on ${task}`);
-      project.ledger.registerAgent({ id: s.id, role: "worker", task_id: task, stream_id: "s1", worktree_path: place, status: "queued" });
+      const again = r.chance(0.3) ? stopped : undefined;
+      stopped = undefined;
+      const task = again?.task ?? (r.chance(0.85) ? "T1" : "T2");
+      const s: Session = { id: again?.id ?? `w${++workers}`, task, open: true, ...(repo.broken ? {} : { found: repo.read() }) };
+      trace.push(`${s.id} starts ${again ? "again " : ""}on ${task}`);
+      if (!again) project.ledger.registerAgent({ id: s.id, role: "worker", task_id: task, stream_id: "s1", worktree_path: place, status: "queued" });
       await supervisor.startWorker({ agent: s.id, type: "orchid:implementer", prompt: "Do it." });
       me = s;
       // It is told of each yes that waits for it, and of no other.
@@ -424,13 +432,14 @@ async function sequence(root: string, seed: number, steps: number): Promise<void
         if (q?.line === line && told !== (!!q.answer && !(q.ran && q.answer === "Allow"))) fail(`A3: ${s.id} is ${told ? "" : "not "}told of #${q.id} (${q.answer ?? "open"}${q.ran ? ", used" : ""})`);
       }
     }],
-    [1, () => !me, "", () => edit()],
+    [1, () => true, "", () => (me && trace.push("unasked, as Claude Code's own settings let it:"), edit())],
     [9, () => asked.length > 0, "", () => answer(r.chance(0.75) ? "Allow" : "Deny", r.chance(0.7) ? asked.at(-1) : undefined)],
     [1, () => true, "", () => trace.push(`snapshots ${(repo.broken = !repo.broken) ? "fail" : "work again"}`)],
     [3, () => repo.broken, "snapshots work again", () => void (repo.broken = false)],
     [1, () => true, "Orchid is stopped and started", async () => {
       if (me) closing();
       if (me) me.open = false;
+      stopped = me;
       await supervisor.stop();
       supervisor = await make();
       me = undefined;

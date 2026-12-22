@@ -1,5 +1,6 @@
 import { heldWorkerPlace } from "../process/mac-worker-orphans.js";
-import { carriedDecisions, type WorkerWork } from "../authority/approval.js";
+import { carriedDecisions, type WorkerWork, takesOver } from "../authority/approval.js";
+import type { PlaceState } from "../authority/destructive.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -12,7 +13,7 @@ import { isClosedDbError } from "../db/ticks.js";
 import { workerSocketPath, type AgentServer, type BoundIdentity, type SocketPath } from "../daemon/rpc.js";
 import { copyOwnerSessionFiles, orchestratorPlace } from "../git/admin.js";
 import { preferenceBlock, type PreferenceOptions } from "../direction/preferences.js";
-import { placesIn } from "../git/daemon-git.js";
+import { agentPlaceOf, placesIn } from "../git/daemon-git.js";
 import { agentIdProblem, type Agent, type Ledger } from "../ledger/ledger.js";
 import { claimReviewerSession, isBoundReviewer, releaseReviewerSession } from "../streams/blind-review.js";
 import type { Project } from "../ledger/project.js";
@@ -188,6 +189,8 @@ export interface WorkerPoolOptions extends PreferenceOptions {
   rateLimit?: (limit: UsageLimitInfo) => void;
   /** A worker's turn stopped at the usage limit: the supervisor stops all work until the reset. */
   limited?: () => void;
+  /** What a worker's place holds, Orchid's own files for the session in it. */
+  look?: (place: string) => PlaceState | undefined;
   /** A worker session is closed, for whatever reason, and nothing has started in its place yet. */
   closed?: (life: SessionLife, place: string) => void;
   /** A worker session ended by itself. */
@@ -374,6 +377,9 @@ export class WorkerPool {
         r.info.socket = r.server.path;
       }
       stillOurs();
+      // Before anything the session does, some of which asks Orchid nothing, where a yes may depend on it: an
+      // unused one it takes over, or its own in a place the next worker finds made anew (#708).
+      if (agentPlaceOf(place)?.area === "checks" || takesOver(ledger, work)) life.found = this.o.look?.(place);
       r.session = life.session = runner.start(
         sessionStartOptions({
           config,
