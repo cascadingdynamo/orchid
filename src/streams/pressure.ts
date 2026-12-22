@@ -2,7 +2,6 @@ import type { OrchidConfig } from "../config.js";
 import type { Ledger, Stream, Task } from "../ledger/ledger.js";
 import { awaitingMerge, holdsSlot, ownsPath, planFiles, streamArea } from "./next.js";
 import { changedAgainstBase, unknownChanges } from "./pre-merge.js";
-import { reviewHold } from "./task-review.js";
 import { savedPr } from "./work-state.js";
 
 /**
@@ -356,7 +355,7 @@ export function waitLabel(ledger: Ledger, stream: Stream): string {
   if (kinds.includes("owner")) return "waiting for the owner";
   if (kinds.includes("ci-queued")) return "waiting on CI capacity";
   if (kinds.includes("ci-running")) return "CI running";
-  return reviewHold(ledger, stream.id)?.why ?? "waiting to merge";
+  return "waiting to merge";
 }
 
 /** Orchid's open PRs with a fresh record: the head the land pass saw and the files it changes (conflicts.ts). */

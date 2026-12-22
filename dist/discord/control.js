@@ -25,7 +25,7 @@ import { DISCORD_OWNER_LABEL, withOwnerInteraction } from "../authority/applied.
 import { FORUM_TAGS, streamState, streamTags, tagIdsFor, taskTags, tasksWaitingOnOwner } from "./forum-tags.js";
 import { answerBadge, answerFromReply, fromSelectValue, questionButtons, questionText, selectOptions } from "./question-view.js";
 import { SETTING_HELD_POST, SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from "./waiting.js";
-import { unbuiltText } from "../owner/waiting.js";
+import { ownerLands, unbuiltText } from "../owner/waiting.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { activeEditor, idleWork, nextWork, usageBudget, holdsSlot, awaitingMerge } from "../streams/next.js";
 import { integrationPressure, pressureLines, waitLabel } from "../streams/pressure.js";
@@ -1230,7 +1230,7 @@ export class ControlBot {
             // Where streams land through PRs, Orchid merges them itself (src/streams/land.ts): nothing to ask.
             const how = this.landing();
             // A review of its tasks is not over (#710): asked once it is. The board says what it waits for.
-            if (how === "local" && reviewHold(this.ledger, stream.id))
+            if (how === "local" && this.reviewOf(stream))
                 continue;
             let post;
             if (how === "pr")
@@ -1328,9 +1328,16 @@ export class ControlBot {
             this.options.onMergeApproved?.();
         await this.sync();
     }
+    /** The review of its tasks that holds the owner's merge of a finished stream (#710): none where streams land through PRs. */
+    reviewOf(stream) {
+        const root = this.options.project.paths.root;
+        const config = loadConfig(root);
+        return ownerLands(root, config) ? reviewHold(this.ledger, stream.id, config) : undefined;
+    }
+    inReview = (stream) => !!this.reviewOf(stream);
     /** A stream's state tag (src/discord/forum-tags.ts). */
     streamState(stream) {
-        return streamState(this.ledger, stream);
+        return streamState(this.ledger, stream, this.inReview);
     }
     /** Re-tag posts whose tags differ from their state: every sync, and so a backfill on start. */
     async updateStreamTags() {
@@ -1341,7 +1348,7 @@ export class ControlBot {
             const thread = this.ledger.getSetting(`forum:stream:${stream.id}`);
             if (!thread)
                 continue;
-            await this.retag(thread, `forum:stream:tag:${stream.id}`, streamTags(this.ledger, stream, waiting));
+            await this.retag(thread, `forum:stream:tag:${stream.id}`, streamTags(this.ledger, stream, this.inReview, waiting));
         }
     }
     async updateTaskTags() {
@@ -1425,7 +1432,7 @@ export class ControlBot {
             const mine = tasks.filter((t) => t.stream_id === x.id && t.status !== "dropped");
             const current = mine.find((t) => t.status === "running" || t.status === "verifying") ?? mine.find((t) => t.status === "blocked" || t.status === "paused");
             const state = awaitingMerge(this.ledger, x)
-                ? `built, ${waitLabel(this.ledger, x)}`
+                ? `built, ${this.reviewOf(x)?.why ?? waitLabel(this.ledger, x)}`
                 : current && taskHold(this.ledger, current.id)
                     ? `${this.taskName(current)} ${statusLabel(this.ledger, current, config.hookCommand)}`
                     : current
@@ -2268,7 +2275,7 @@ export class ControlBot {
             ]
                 .filter(Boolean)
                 .join("\n");
-            const names = streamTags(this.ledger, stream);
+            const names = streamTags(this.ledger, stream, this.inReview);
             const tags = tagIdsFor(this.forum.tags, names);
             const title = `${stream.display_name}`.slice(0, 100);
             // Posted under the stream's name through the forum's webhook (round 4: every thread read "Orchid").
@@ -2344,7 +2351,7 @@ export class ControlBot {
         const stream = this.ledger.getStream(id);
         try {
             if (stream)
-                await this.retag(thread, `forum:stream:tag:${id}`, streamTags(this.ledger, stream));
+                await this.retag(thread, `forum:stream:tag:${id}`, streamTags(this.ledger, stream, this.inReview));
             if (to.status === "merged" || to.status === "dropped")
                 await this.client.setPostArchived(thread, true);
         }
@@ -2361,7 +2368,7 @@ export class ControlBot {
         for (const x of streams) {
             const editor = activeEditor(this.ledger, x.id);
             const tasks = this.ledger.streamTasks(x.id);
-            lines.push(`**${x.display_name}** ${awaitingMerge(this.ledger, x) ? `built, ${waitLabel(this.ledger, x)}` : x.status}, ${x.lane}: ${progressLine(this.ledger, tasks)}${editor ? `, ${editor.id} on ${editor.task_id ?? "?"}` : ""} · gates ${describeStreamModes(this.ledger, config, x.id)}`);
+            lines.push(`**${x.display_name}** ${awaitingMerge(this.ledger, x) ? `built, ${this.reviewOf(x)?.why ?? waitLabel(this.ledger, x)}` : x.status}, ${x.lane}: ${progressLine(this.ledger, tasks)}${editor ? `, ${editor.id} on ${editor.task_id ?? "?"}` : ""} · gates ${describeStreamModes(this.ledger, config, x.id)}`);
             const tight = tasks.filter((t) => t.status !== "done" && t.status !== "dropped").map((t) => [t.id, effectiveMode(this.ledger, config, undefined, t)]).filter(([, m]) => m === "strict" || m === "block");
             if (tight.length)
                 lines.push(`  ${tight.map(([id, m]) => `${id} ${m}`).join(", ")}`);

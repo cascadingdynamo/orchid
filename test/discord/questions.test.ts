@@ -123,7 +123,7 @@ describe("reaction shortcuts and forum tags", () => {
     t.ledger.addTask({ id: "M1", title: "Add sum.js", status: "running", stream_id: "math" });
     t.ledger.addTask({ id: "M2", title: "Add product.js", status: "running" });
     await t.bot.sync();
-    noteBuilt(t.ledger, "math", "abc1234def");
+    noteBuilt(t.ledger, "math", "abc1234def", "M1");
     t.ledger.updateTask("M1", { status: "done" });
     t.ledger.updateTask("M2", { status: "blocked" });
     await t.bot.sync();

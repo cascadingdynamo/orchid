@@ -1,7 +1,10 @@
+import { HOURS, idleLiftText, idleState, ROADMAP_DONE, workerStartHeld } from "../actors/index.js";
 import { sessionOpen } from "../authority/session-record.js";
+import { DEFAULT_CONFIG, type OrchidConfig } from "../config.js";
 import type { Agent, Ledger, LedgerEvent, Task } from "../ledger/ledger.js";
 import { AGENT_STATUS_HOLDS_SESSION, TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
-import { isBoundReviewer } from "./blind-review.js";
+import { checking, isBoundReviewer } from "./blind-review.js";
+import { landsLocally } from "./merge.js";
 import { awaitingMerge } from "./next.js";
 import { isCheckerFor } from "./verify.js";
 
@@ -13,23 +16,33 @@ import { isCheckerFor } from "./verify.js";
  * Orchid has no rule for which task needs a review: the orchestrator decides (depth by risk), and a
  * strict task's done gate requires one. So a review holds the offer once it was started or recorded,
  * and until the orchestrator, which starts it, has read that the task is finished.
+ *
+ * Only where the owner lands the work (landsLocally): a PR has its own checks, and each caller says so.
  */
 export interface ReviewHold {
   task: string;
-  /** What it waits for, in Orchid's own words with no closing mark: "w-4 is reviewing T1 at commit 1a2b3c4d5e". */
+  /** What happened, in Orchid's own words with no closing mark: "w-4 ended without a verdict on T1". */
+  reason: string;
+  /** The reason, with the way out where a new review is not it or Idle refuses one: what every surface shows. */
   why: string;
-  /** Someone is at it; otherwise the orchestrator must act (freshAgentWork in src/cli/honesty.ts says how). */
-  busy: boolean;
+  /**
+   * What the orchestrator has to start (freshAgentWork in src/cli/honesty.ts says how): a review, or the
+   * task again where it was reviewed. None while someone is at it, or while Idle starts nobody.
+   */
+  next?: "review" | "redo";
 }
 
 /** Where noteBuilt (local-land.ts) keeps the commit a stream, and each task of it, was last called done at. */
 export const builtKey = (stream: string) => `stream.built:${stream}`;
 export const taskBuiltKey = (task: string) => `task.built:${task}`;
-const unreadKey = (stream: string) => `task.unread:${stream}`;
+const unreadKey = (task: string) => `task.unread:${task}`;
 
-/** An agent of a running Orchid called `task` done: the orchestrator has yet to read that and start a review or not. */
-export function noteUnread(ledger: Ledger, stream: string, task: string): void {
-  ledger.setSetting(unreadKey(stream), task);
+/**
+ * An agent of a running Orchid called `task` done: the orchestrator has yet to read that and start a
+ * review or not. `worker` is the session of the worker that did, whose last message is still to come.
+ */
+export function noteUnread(ledger: Ledger, task: string, worker?: string): void {
+  ledger.setSetting(unreadKey(task), worker ?? "orchestrator");
 }
 
 /**
@@ -37,60 +50,106 @@ export function noteUnread(ledger: Ledger, stream: string, task: string): void {
  * a worker whose session is still open (it calls its task done, and itself, before its last message).
  */
 export function clearUnread(ledger: Ledger): void {
-  for (const { key, value } of ledger.settingsWithPrefix(unreadKey(""))) {
-    const working = ledger.streamAgents(key.slice(unreadKey("").length)).some((a) => a.kind === "implementer" && a.task_id === value && !!a.session_id && sessionOpen(ledger, a.session_id));
-    if (!working) ledger.setSetting(key, undefined);
-  }
+  for (const { key, value } of ledger.settingsWithPrefix(unreadKey(""))) if (!sessionOpen(ledger, value)) ledger.setSetting(key, undefined);
 }
 
-export function reviewHold(ledger: Ledger, stream: string): ReviewHold | undefined {
+export function reviewHold(ledger: Ledger, stream: string, config: Pick<OrchidConfig, "stallMinutes"> = DEFAULT_CONFIG): ReviewHold | undefined {
   const tasks = ledger.streamTasks(stream).filter((t) => t.status === "done");
-  const reviews = new Map(tasks.map((t) => [t.id, ledger.listEvents({ kind: "task.reviewed", task: t.id, limit: 100_000 })]));
-  const at = (t: Task) => ledger.getSetting(taskBuiltKey(t.id)) ?? ledger.getSetting(builtKey(stream));
-  const on = (t: Task) => (at(t) ? ` at commit ${at(t)!.slice(0, 10)}` : "");
-  const reviewers = ledger.streamAgents(stream).filter((a) => a.kind === "reviewer" && (!a.task_id || reviews.has(a.task_id)) && !isCheckerFor(ledger, a.id, a.task_id) && !isBoundReviewer(ledger, a.id));
-  const by = (a: Agent) => tasks.flatMap((t) => reviews.get(t.id)!.filter((r) => r.actor === a.id).map((r) => ({ t, r })));
+  if (!tasks.length) return undefined;
+  const reviews = new Map(tasks.map((t) => [t.id, ledger.listEvents({ kind: "task.reviewed", task: t.id, limit: 1 })[0]]));
+  const built = (task: string | null) => (task ? ledger.getSetting(taskBuiltKey(task)) : undefined) ?? ledger.getSetting(builtKey(stream));
+  const short = (commit: unknown) => String(commit).slice(0, 10);
+  const on = (task: string | null) => (built(task) ? ` at commit ${short(built(task))}` : "");
+  const reviewers = ledger.streamAgents(stream).filter((a) => a.kind === "reviewer" && !isCheckerFor(ledger, a.id, a.task_id) && !isBoundReviewer(ledger, a.id));
 
+  // A verdict on `t` since `a` started, its own or another's, takes its place.
+  const spoken = (a: Agent, t: Task) => (reviews.get(t.id)?.ts ?? "") > a.started_at;
+  const owes = (a: Agent, t: Task) =>
+    (!a.task_id || a.task_id === t.id) &&
+    !spoken(a, t) &&
+    // One for the whole stream need not repeat a verdict given before it started.
+    (!!a.task_id || !reviews.get(t.id) || !tasks.some((x) => spoken(a, x))) &&
+    a.started_at >= ledger.taskRunningSince(t) &&
+    !stoppedBefore(ledger, a, t);
+  // No sign of life for as long as Orchid takes for a stall: its row may be one nobody ends.
+  const quiet = (a: Agent) => {
+    const last = [ledger.getSetting(`heartbeat:${a.id}`) ?? "", a.updated_at, ...tasks.filter((t) => spoken(a, t)).map((t) => reviews.get(t.id)!.ts)].sort().at(-1)!;
+    return config.stallMinutes > 0 && Date.now() - Date.parse(last) >= config.stallMinutes * 60_000;
+  };
+
+  // An open session holds whatever it recorded: one reviewer may go on to another task (a grouped review).
   for (const a of reviewers) {
-    // Its verdict on this commit settles it: its session closes a moment later.
-    if (TERMINAL_AGENT_STATUSES.includes(a.status) || by(a).some(({ t, r }) => coversBuilt(ledger, stream, t, r))) continue;
-    const t = tasks.find((x) => x.id === a.task_id) ?? tasks.at(-1);
-    if (!t) continue;
-    const busy = AGENT_STATUS_HOLDS_SESSION[a.status];
-    // Not running (never started, stalled): another's later verdict, or the task's own later run, takes its place.
-    const last = reviews.get(t.id)!.at(-1);
-    if (!busy && ((last && last.ts > a.started_at) || a.started_at < ledger.taskRunningSince(t))) continue;
-    return { task: t.id, busy, why: busy ? `${a.id} is reviewing ${t.id}${on(t)}` : `${a.id} (${a.status}) has yet to review ${t.id}${on(t)}` };
+    if (!AGENT_STATUS_HOLDS_SESSION[a.status] && !(a.session_id && sessionOpen(ledger, a.session_id))) continue;
+    if (quiet(a) && !tasks.some((t) => owes(a, t))) continue;
+    const reason = `${a.id} is reviewing ${a.task_id ?? "it"}${on(a.task_id)}`;
+    return { task: a.task_id ?? tasks.at(-1)!.id, reason, why: reason };
   }
+
+  // Nobody is at it: what is left to do, and in Idle, where no worker starts, what the owner can do.
+  const stuck = (t: Task, reason: string, redo?: { at: string }): ReviewHold => {
+    let why = reason;
+    if (redo) why += `. No new review is needed: ${t.id} has to go back to ready (\`orchid task update ${t.id} --status ready\`) and be called done again at ${redo.at}`;
+    const idle = workerStartHeld(ledger, t.id, checking(ledger, undefined, t.id));
+    if (idle) {
+      const by = idleState(ledger)?.by;
+      const until = by === HOURS ? "working hours start or " : by === ROADMAP_DONE ? "a new ROADMAP task is merged or " : "";
+      why += `. Orchid is ${by === ROADMAP_DONE ? "in Maintenance" : "idle"}, so starting a ${redo ? "worker" : "reviewer"} waits until ${until}${idleLiftText(undefined)}`;
+      // A review recorded now would be of that same later commit again.
+      if (!redo) why += `. The owner can also record the review: \`orchid task review ${t.id} --verdict clean\``;
+    }
+    return { task: t.id, reason, why, ...(idle ? {} : { next: redo ? "redo" : "review" }) };
+  };
   for (const t of tasks) {
-    const last = reviews.get(t.id)!.at(-1);
-    const seen = last?.payload.commit ? `commit ${String(last.payload.commit).slice(0, 10)}` : "an unknown commit";
-    if (last && last.payload.verdict !== "clean") return { task: t.id, busy: false, why: `the last review of ${t.id} (${seen}) asked for changes, and none has passed it since` };
-    if (last && !coversBuilt(ledger, stream, t, last)) return { task: t.id, busy: false, why: `${t.id} was last reviewed at ${seen}, not${on(t).replace(" commit", "")}` };
-    // One that ran for this work and said nothing: a diagnoser of an earlier attempt, or one never started, does not count.
-    const silent = reviewers.find((a) => (a.task_id ?? t.id) === t.id && !!a.session_id && TERMINAL_AGENT_STATUSES.includes(a.status) && !by(a).length && (!last || a.started_at > last.ts) && a.started_at >= ledger.taskRunningSince(t));
-    if (silent) return { task: t.id, busy: false, why: `${silent.id} ended without a verdict on ${t.id}` };
-    if (!last && ledger.getSetting(unreadKey(stream)) === t.id) return { task: t.id, busy: true, why: `the orchestrator has not read the result of ${t.id} yet, and may start a review of it` };
+    const last = reviews.get(t.id);
+    const seen = last?.payload.commit ? `commit ${short(last.payload.commit)}` : "an unknown commit";
+    if (last && last.payload.verdict !== "clean") return stuck(t, `the last review of ${t.id} (${seen}) asked for changes, and none has passed it since`);
+    const of = last && reviewed(ledger, stream, t, last);
+    if (of === "before") return stuck(t, `${t.id} was last reviewed at ${seen}, not at ${short(built(t.id))}`);
+    if (of === "after") return stuck(t, `the last clean review of ${t.id} was of ${seen}, but ${t.id} was called done at ${short(built(t.id))}`, { at: short(last!.payload.commit) });
+    // One never started (no session) and given up holds nothing; one still to start does.
+    const missing = reviewers.find((a) => (!!a.session_id || !TERMINAL_AGENT_STATUSES.includes(a.status)) && owes(a, t));
+    if (missing) return stuck(t, TERMINAL_AGENT_STATUSES.includes(missing.status) ? `${missing.id} ended without a verdict on ${t.id}` : `${missing.id} (${missing.status}) has yet to review ${t.id}${on(t.id)}`);
+    if (!last && ledger.getSetting(unreadKey(t.id)) !== undefined) {
+      const reason = `the orchestrator has not read the result of ${t.id} yet, and may start a review of it`;
+      return { task: t.id, reason, why: reason };
+    }
   }
   return undefined;
 }
 
 /**
- * Whether review `r` of `t` speaks for the commit that would land: it was of the commit `t` was called
- * done at, or of the stream's built one, or of one between them, made while a later task was under way.
+ * Which commit the clean review `r` of `t` was of. "lands": the commit `t` was called done at, the stream's
+ * built one, or one between them, made while a later task was under way. "before": made before `t` was
+ * last called done. "after": the branch had moved on since, so a review now would be of that later commit too.
  */
-function coversBuilt(ledger: Ledger, stream: string, t: Task, r: LedgerEvent): boolean {
+function reviewed(ledger: Ledger, stream: string, t: Task, r: LedgerEvent): "lands" | "before" | "after" {
   const own = ledger.getSetting(taskBuiltKey(t.id));
   // Finished before Orchid kept each task's commit: its verdict stands, as it did then.
-  if (!own || r.payload.commit === own || r.payload.commit === ledger.getSetting(builtKey(stream))) return true;
+  if (!own || r.payload.commit === own || r.payload.commit === ledger.getSetting(builtKey(stream))) return "lands";
   const since = new Set(ledger.eventsSince(r.id, "task.updated").filter((e) => (e.payload.to as { status?: string } | undefined)?.status === "done").map((e) => String(e.payload.id)));
-  return !since.has(t.id) && ledger.streamTasks(stream).some((x) => since.has(x.id));
+  if (since.has(t.id)) return "before";
+  if (ledger.streamTasks(stream).some((x) => since.has(x.id))) return "lands";
+  return r.payload.commit ? "after" : "before";
 }
 
-/** Every finished stream whose merge waits for a review of its tasks. */
-export function reviewHolds(ledger: Ledger): { stream: string; hold: ReviewHold }[] {
-  return ledger.listStreams().flatMap((s) => {
-    const hold = awaitingMerge(ledger, s) ? reviewHold(ledger, s.id) : undefined;
+/** Whether `a` stopped before `t` was finished: a diagnoser that came and went while it still ran, say, reviewed no finished work. */
+function stoppedBefore(ledger: Ledger, a: Agent, t: Task): boolean {
+  const first = (sql: string, ...ids: string[]) => (ledger.db.prepare(sql).get(...ids) as { id: number | null }).id;
+  const of = (kind: string) => `FROM events WHERE kind = '${kind}' AND json_valid(payload) AND json_extract(payload, '$.id') = ?`;
+  const stopped = first(`SELECT MAX(id) AS id ${of("agent.updated")} AND json_extract(payload, '$.from.status') IN ('running', 'blocked')`, a.id);
+  const finished = first(
+    `SELECT MIN(id) AS id ${of("task.updated")} AND json_extract(payload, '$.to.status') IN ('verifying', 'done') AND id > COALESCE((SELECT MAX(id) ${of("task.updated")} AND json_extract(payload, '$.to.status') = 'running'), 0)`,
+    t.id,
+    t.id,
+  );
+  return stopped !== null && finished !== null && stopped < finished;
+}
+
+/** Every finished stream whose merge into local main waits for a review of its tasks; none where streams land through PRs. */
+export function reviewHolds(ledger: Ledger, root: string, config: OrchidConfig): { stream: string; hold: ReviewHold }[] {
+  const held = ledger.listStreams().flatMap((s) => {
+    const hold = awaitingMerge(ledger, s) ? reviewHold(ledger, s.id, config) : undefined;
     return hold ? [{ stream: s.id, hold }] : [];
   });
+  return held.length && landsLocally(root, config) ? held : [];
 }

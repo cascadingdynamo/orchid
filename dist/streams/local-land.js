@@ -16,8 +16,7 @@ import { GIT_OUTPUT, readText } from "../text/lines.js";
 /** Keep the commit a task of the stream was called done at: what its checks judged, and what may land. */
 export function noteBuilt(ledger, stream, commit, task) {
     ledger.setSetting(builtKey(stream), commit);
-    if (task)
-        ledger.setSetting(taskBuiltKey(task), commit);
+    ledger.setSetting(taskBuiltKey(task), commit);
 }
 /**
  * The commit a finished stream may land: where its last task was called done. A stream finished
@@ -78,9 +77,9 @@ export function landApproved(env) {
         // Someone is at work in it again: what they make decides whether the yes still stands.
         if (!awaitingMerge(ledger, s))
             continue;
-        // A review started since the yes: the merge would take its worktree away (#710).
-        const review = reviewHold(ledger, stream);
-        const landing = review ? held("orchid", `Its task review is not over: ${review.why}. Orchid merges it once a review passes that work.`) : landLocally(env, stream, sha);
+        // A review started since the yes, or one the orchestrator may still start: what it finds comes before the merge (#710).
+        const review = reviewHold(ledger, stream, env.config);
+        const landing = review ? held("orchid", `It waits: ${review.why}.`) : landLocally(env, stream, sha);
         if (landing.merged) {
             ledger.setSetting(key, undefined);
             ledger.setSetting(heldKey(stream), undefined);
