@@ -347,8 +347,8 @@ export interface MixedBug {
   runs: string;
 }
 
-/** The weekly report: top recurring classes, which areas produce bugs, fixes that did not hold, and failures whose command also passed on that commit. `logs`: with the paths of those runs' logs (besidePass). */
-export function bugReport(ledger: Ledger, days: number, now = new Date(), logs = true): BugReport {
+/** The weekly report: top recurring classes, which areas produce bugs, fixes that did not hold, and failures whose command also passed on that commit. `paths`: with those runs' logs (besidePass) and commands, both of which can name folders of this computer. */
+export function bugReport(ledger: Ledger, days: number, now = new Date(), paths = true): BugReport {
   const since = new Date(now.getTime() - days * 86_400_000).toISOString();
   const hits = ledger.db.prepare("SELECT * FROM bug_hits WHERE at >= ?").all(since) as BugHit[];
   const byBug = new Map<number, BugHit[]>();
@@ -372,11 +372,10 @@ export function bugReport(ledger: Ledger, days: number, now = new Date(), logs =
     .prepare(
       `SELECT DISTINCT f.* FROM events e JOIN runs m ON m.id = json_extract(e.payload, '$.run')
        JOIN runs f ON f.kind = m.kind AND f.command = m.command AND f.commit_sha = m.commit_sha AND f.clean = 1 AND f.exit_code != 0
-       WHERE e.kind = 'run.mixed' AND (e.ts >= ? OR f.ended_at >= ?) ORDER BY f.id`,
+       WHERE e.kind = 'run.mixed' AND (e.ts >= ? OR f.ended_at >= ?) AND NOT EXISTS (SELECT 1 FROM bug_hits h WHERE h.run_id = f.id) ORDER BY f.id`,
     )
     .all(since, since) as Run[];
-  const listed = new Set(hits.map((h) => h.run_id));
-  for (const run of said) if (!listed.has(run.id)) add(shownTitle(run.command.replaceAll(homedir() + path.sep, "~/")), run);
+  for (const run of said) add(shownTitle(run.command.replaceAll(homedir() + path.sep, "~/")), run);
   const flaky: MixedBug[] = [];
   const setup: MixedBug[] = [];
   for (const [key, failures] of seen) {
@@ -387,9 +386,9 @@ export function bugReport(ledger: Ledger, days: number, now = new Date(), logs =
     const unclean = failures.filter((f) => f.run && f.run.clean !== 1);
     const mark = unclean.length ? `${unclean.length} with uncommitted changes${unclean.some((f) => f.run!.clean === null) ? " or a tree Orchid couldn't read" : ""}, so the code may have differed` : "";
     (unexplained || !clean.length ? flaky : setup).push({
-      ...(typeof key === "number" ? { bug: getBug(ledger, key)! } : { command: key }),
+      ...(typeof key === "number" ? { bug: getBug(ledger, key)! } : { command: paths ? key : `orchid run ${run!.kind}` }),
       hits: failures.length,
-      runs: [mark, mixed ? besidePass(mixed, run, logs) : ""].filter(Boolean).join("; "),
+      runs: [mark, mixed ? besidePass(mixed, run, paths) : ""].filter(Boolean).join("; "),
     });
   }
   for (const list of [flaky, setup]) list.sort((a, b) => b.hits - a.hits);

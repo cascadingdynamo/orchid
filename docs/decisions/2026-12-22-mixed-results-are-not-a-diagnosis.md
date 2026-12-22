@@ -46,8 +46,8 @@ Orchid called the test flaky four times. A clean checkout does not show that its
   checkout is gone does, because Orchid can't tell its folder. Elsewhere the message names both folders.
 - Only Node's and Python's own messages are read. Any other form reads as unknown. Orchid installs
   nothing and keeps no list of environments.
-- The weekly Discord post and event give run numbers without log paths, which hold the home folder's
-  name; `orchid bug report` has the paths. The event puts the bug list last, so its length limit cuts
+- The weekly Discord post and event give run numbers without commands or log paths, which can hold the
+  home folder's name; `orchid bug report` has both. The event puts the bug list last, so its length limit cuts
   that and not the usage and gate lines.
 
 ## What counts
