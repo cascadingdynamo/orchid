@@ -21,7 +21,7 @@ import { dashboardSettingsFile, listenAddress, readDashboardSettings, whoCanSee 
 import { lockfileConflict, lockfileIn, lockfileList } from "./lockfile.js";
 import { Ledger } from "../ledger/ledger.js";
 import { emptyDir } from "./empty-dir.js";
-import { envDir, holds, orchidUserDir, ownerUserDir, readRunningRecord, readRunningRecords, runningUserDirRecord, secretsFolderProblem } from "./user-paths.js";
+import { claudeConfigDir, envDir, holds, orchidUserDir, ownerUserDir, readRunningRecord, readRunningRecords, runningUserDirRecord, secretsFolderProblem } from "./user-paths.js";
 import { agentReach, agentWriteAreas, defaultDomains, installHelp, projectWritable, sandboxSupport, UNSANDBOXED_BADGE } from "../authority/sandbox.js";
 import { detectForge, forgeNamingProblem } from "../forge/forge.js";
 import { githubToken, GITHUB_TOKEN_VAR, runForgeSync } from "../forge/cli.js";
@@ -355,7 +355,7 @@ export const SNAPSHOT_CAP = 4 * 1024 * 1024;
  * its place never hangs doctor. Undefined when there is none.
  */
 function newestSnapshot(env: NodeJS.ProcessEnv, home: string): string | undefined {
-  const dir = path.join(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "shell-snapshots");
+  const dir = path.join(claudeConfigDir(env, home), "shell-snapshots");
   let entries: { file: string; at: number }[] = [];
   try {
     for (const f of readdirSync(dir)) {
@@ -642,7 +642,7 @@ export function projectSteps(o: DoctorOptions & { root: string }): DoctorStep[] 
     withConfig("Stream branches", () => sharedBranchCheck(root)),
     withConfig("Network", (config) => networkCheck(o, root, config)),
     withConfig("Plugins", (config) => {
-      const report = listSkills({ root, home: o.home, orchidPlugin: o.orchidPlugin, required: [...config.requiredPlugins, ...(settings().includes(ORCHID_PLUGIN) ? [ORCHID_PLUGIN] : [])] });
+      const report = listSkills({ root, env: o.env, home: o.home, orchidPlugin: o.orchidPlugin, required: [...config.requiredPlugins, ...(settings().includes(ORCHID_PLUGIN) ? [ORCHID_PLUGIN] : [])] });
       return report.missing.length
         ? { name: "Plugins", level: "warn", detail: `not installed or not enabled: ${report.missing.map(visibleText).join(", ")}`, fix: ["run these, in order:", ...pluginInstallCommands(report.missing, report.orchidMarketplace)].join("\n    ") }
         : { name: "Plugins", level: "ok", detail: `${report.plugins.length} plugin(s), ${report.skills.length} skill(s)` };

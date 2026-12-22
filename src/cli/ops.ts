@@ -198,7 +198,7 @@ export function registerOpsCommands(program: Command, ctx: Ctx): void {
 
   // ---- skills -------------------------------------------------------------------
   const skill = program.command("skill").description("Manage the project's skills: propose, retire (to the archive), turn off or on.");
-  const report = (root: string) => listSkills({ root, home: deps.env.HOME, required: loadConfig(root).requiredPlugins });
+  const report = (root: string) => listSkills({ root, env: deps.env, required: loadConfig(root).requiredPlugins });
   skill
     .command("propose <name>")
     .description(`Ask the owner to add the draft at .orchid/skills/drafts/<name>/SKILL.md. Names start orchid-; extend a skill when one fits.`)

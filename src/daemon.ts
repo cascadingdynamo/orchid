@@ -614,6 +614,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // the environment the owner started Orchid with (an agent cannot, without the token).
         bot = new ControlBot(options.chat.client, {
           ownerId: options.chat.ownerId,
+          env: options.env,
           project,
           supervisor,
           notifier: options.notifier,
@@ -1121,7 +1122,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           const last = r.project.ledger.getSetting("skills.retire.checked");
           if (actorRuns(ledger, cfg, "skillRetire") && (!last || now.getTime() - Date.parse(last) >= 86_400_000)) {
             r.project.ledger.setSetting("skills.retire.checked", now.toISOString());
-            const report = listSkills({ root, home: env.HOME, required: cfg.requiredPlugins });
+            const report = listSkills({ root, env, required: cfg.requiredPlugins });
             // Only skills Orchid made with the owner's approval (#269), with what is recalled about each.
             const recalled = (name: string) => recall(r.project.ledger, cfg, root, r.project.paths.dir, name, { max: 3 }).map((e) => `[${e.source}] ${e.ref}: ${e.text.slice(0, 160)}`);
             for (const n of suggestRetirements(r.project.ledger, root, report, cfg.skills.retireAfterDays, now, { recalled })) act(r, "skillRetire", `Asked whether to keep the skill ${n}: Orchid saw no sign of agents using it in ${cfg.skills.retireAfterDays} days.`);

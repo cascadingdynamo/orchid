@@ -9,7 +9,7 @@ import { orchestratorPlace, OWNER_SESSION_FILES, SESSION_FILES, worktreesRoot } 
 import { placesIn } from "../git/daemon-git.js";
 import { enabledPluginDirs } from "../skills/skills.js";
 import { allowEntryProblem } from "../supervisor/restricted.js";
-import { appMenuDirs, envFileDenies, holds, orchidPrivateDirs, orchidStateDirs, orchidStateFiles, runningUserDir } from "../setup/user-paths.js";
+import { appMenuDirs, claudeConfigDir, envFileDenies, holds, orchidPrivateDirs, orchidStateDirs, orchidStateFiles, runningUserDir } from "../setup/user-paths.js";
 import { registriesIn } from "../setup/lockfile.js";
 import { globStart, pathKey, streamless, tryReal, within } from "./real-path.js";
 import { braceWords, componentRegex, globEscape, globUnescape, hasGlob, toolPattern } from "../shell/glob.js";
@@ -128,7 +128,8 @@ export function expandHome(p: string, home = os.homedir()): string {
  * same helpers that open them, so the hidden file is the opened one.
  */
 export function credentialPaths(env: NodeJS.ProcessEnv = process.env, home = os.homedir(), places: string[] = []): string[] {
-  return [...new Set([...CREDENTIAL_PATHS.map((p) => expandHome(p, home)), ...orchidPrivateDirs(env, home), ...envFileDenies(env, home, places), ...orchidStateDirs(env, home), ...orchidStateFiles(env, home)])];
+  const claude = claudeConfigDir(env, home);
+  return [...new Set([...CREDENTIAL_PATHS.map((p) => expandHome(p, home)), path.join(claude, ".credentials.json"), path.join(claude, ".claude.json"), ...orchidPrivateDirs(env, home), ...envFileDenies(env, home, places), ...orchidStateDirs(env, home), ...orchidStateFiles(env, home)])];
 }
 
 /**
@@ -154,7 +155,7 @@ function withTargets(list: string[]): string[] {
  */
 export function writeDeniedPaths(env: NodeJS.ProcessEnv = process.env, home = os.homedir(), places: string[] = [], host: SocketHost = thisHost()): string[] {
   const running = runningUserDir(env, process.platform, home);
-  return [...new Set([...appMenuDirs(env, home), ...orchidStateDirs(env, home), ...orchidPrivateDirs(env, home), ...(running ? [running] : []), ...envFileDenies(env, home, places), ...socketRoots(host)])];
+  return [...new Set([...appMenuDirs(env, home), ...withTargets([claudeConfigDir(env, home)]), ...orchidStateDirs(env, home), ...orchidPrivateDirs(env, home), ...(running ? [running] : []), ...envFileDenies(env, home, places), ...socketRoots(host)])];
 }
 
 /** Orchid's private files among writeDeniedPaths, for the refusal's wording. */
@@ -756,8 +757,7 @@ const PLUGIN_CODE = ["cache", "marketplaces", "synced"];
  * counts only strictly inside one of PLUGIN_CODE, judged where it really leads (the sandbox binds a
  * link's target), so no entry can show transcripts, credentials, plugin data or anything outside.
  */
-export function skillReadPaths(root: string, home: string, plugins: string[] = []): string[] {
-  const claude = path.join(home, ".claude");
+export function skillReadPaths(root: string, home: string, plugins: string[] = [], claude = claudeConfigDir(process.env, home)): string[] {
   const real = tryReal;
   const claudeReal = real(claude);
   if (!claudeReal) return [];
@@ -766,7 +766,7 @@ export function skillReadPaths(root: string, home: string, plugins: string[] = [
   const skills = path.join(claude, "skills");
   if (real(skills) === path.join(claudeReal, "skills")) out.push(skills);
   const areas = PLUGIN_CODE.map((a) => path.join(claudeReal, "plugins", a));
-  for (const dir of [...enabledPluginDirs(root, home), ...plugins]) {
+  for (const dir of [...enabledPluginDirs(root, home, claude), ...plugins]) {
     const at = real(path.resolve(dir));
     if (at && areas.some((a) => inside(at, a))) out.push(at);
   }
@@ -980,7 +980,8 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   // Claude Code's own folder (transcripts of every session, settings) and the daemon's mirrors of
   // agents' clones. Orchid's machine state (the job queue, account readings, update requests) is in
   // credentialPaths, so the Read tool and the shell's name check refuse it too.
-  const private_ = [path.join(home, ".claude"), path.join(root, ".orchid", "mirrors"), path.join(root, ".orchid", "backup.git"), path.join(root, ".orchid", "staging")];
+  const claude = claudeConfigDir(planEnv, home);
+  const private_ = [...withTargets([...new Set([claudeConfigDir({}, home), claude])]), path.join(root, ".orchid", "mirrors"), path.join(root, ".orchid", "backup.git"), path.join(root, ".orchid", "staging")];
   // Every session, the orchestrator's included, reaches the daemon only through its own socket: every
   // folder a socket of this project may go in is hidden (socketFolders: .orchid/run/ and the per-user
   // socket folders, other projects' sockets too), the own socket aside (#304, #393). They come from the
@@ -1024,7 +1025,7 @@ export function sandboxPlan(input: PlanInput): SandboxPlan {
   const writtenInside = allowWrite.filter((w) => areas.some((d) => holds(d, w) && !holds(w, d)) && ![...credentials, ...ownerDenies].some((d) => holds(d, w)));
   // Claude Code sources its shell snapshot from ~/.claude before each command.
   // Skills' and plugins' own folders, read-only, so a skill's bundled scripts run (#264).
-  const readBack = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : []), path.join(home, ".claude", "shell-snapshots"), ...skillReadPaths(root, home, input.plugins)];
+  const readBack = [...(siblings.length ? [root, wt, checksRoot(root)] : []), ...(input.orchidRoot ? [input.orchidRoot] : []), path.join(claude, "shell-snapshots"), ...skillReadPaths(root, home, input.plugins, claude)];
   // The own socket is given back as itself, the one file, never its folder, and without looking at it:
   // not through readableAround, whose holds() resolves links (realpath), and not through `exists`.
   // On Windows it is a named pipe, and a file-system probe of a pipe (existsSync: an access and a stat;
