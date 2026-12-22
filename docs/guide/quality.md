@@ -28,6 +28,11 @@ default; past them only the owner's yes to a question counts, never an agent's r
 gate runs before any mode applies, so a reason given for a warning never carries the move past a
 blocking `selfcheck` (the refusal names the warnings too).
 
+The `deps` gate checks task prerequisites again when a worker starts. In warn mode an
+orchestrator starting early must give a reason with `orchid agent start … --reason "…"`
+or acknowledge the warning with `orchid warn ack <id> "<reason>"`. The Agent tool also
+checks that acknowledgement. A blocking gate still waits for the prerequisite to finish.
+
 The `dependency` gate (#641) makes adding a library your call, asked once per package per project
 with `orchid question ask --about dependency:<package>`. A task whose plan lists a package under
 `## Dependencies` isn't ready until you approve it, so no worker builds around a package still

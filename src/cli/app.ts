@@ -671,7 +671,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     .description("Start a registered worker in a Claude Code session of its own, with its own sandbox (the orchestrator; needs orchid supervise). Its result comes back to you as a message.")
     .requiredOption("--type <type>", "its role from Orchid's plugin: orchid:implementer, orchid:reviewer, orchid:verifier, orchid:blind-reviewer or orchid:diagnoser")
     .requiredOption("--prompt <text>", "its brief; - reads it from stdin")
-    .action(async (id: string, opts: { type: string; prompt: string }) => {
+    .option("--reason <text>", "why starting before a prerequisite is done is safe (warn mode)")
+    .action(async (id: string, opts: { type: string; prompt: string; reason?: string }) => {
       const caller = who();
       if (caller.kind !== "orchestrator" && caller.kind !== "owner") throw new Error(caller.kind === "worker" ? "Workers do not start workers. Note what needs doing with orchid stream note; the orchestrator starts the next one." : "Only the orchestrator starts workers.");
       if (!deps.workers) throw new Error("Workers start only while Orchid supervises this project (orchid supervise), in sessions the daemon runs.");
@@ -681,7 +682,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const config = loadConfig(p.paths.root);
       const row = p.ledger.getAgent(id);
       const taskBefore = row?.task_id ? p.ledger.getTask(row.task_id) : undefined;
-      const problem = spawnProblem({ project: p, config }, id, caller.kind === "owner" ? "cli" : "agent", "agent start", opts.type);
+      const problem = spawnProblem({ project: p, config }, id, caller.kind === "owner" ? "cli" : "agent", "agent start", opts.type, opts.reason);
       if (problem) {
         refuseWorker(p.ledger, { agent: id, type: opts.type }, problem);
         deps.err(refusalText(problem));
@@ -828,19 +829,19 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     if (outcome.warning) deps.err(outcome.warning);
     // Before the move shows it finished. Not for a task already done: no gate judged it again.
     const place = to === "done" && task.status !== "done" && task.stream_id ? p.ledger.getStream(task.stream_id)?.worktree : undefined;
-    // One transaction: the built commit, Orchid's self-check and the move land together or not at all.
-    p.ledger.transaction(() => {
+    // Record the criteria with the ready move, just as the built commit belongs to the done move.
+    const unread = p.ledger.transaction(() => {
       if (place && judged?.commit && samePlace(judged.cwd, place)) noteBuilt(p.ledger, task.stream_id!, judged.commit);
       // Orchid's own self-check for its merge-main task, made only now the move happens (#638).
       result.record?.();
       // The gate's patch field by field, never spread: every updateTask patch names its fields (#332 item 5).
       p.ledger.updateTask(id, { status: to, plan_path: result.patch?.plan_path, risk: result.patch?.risk });
+      if (to === "ready") {
+        const replanned = (task.status === "planned" || task.status === "inbox") && ["owner", "orchestrator"].includes(who().kind);
+        return fixDoneWhen(p.ledger, p.ledger.getTask(id)!, replanned);
+      }
     });
-    // Only a re-plan by the owner or the orchestrator replaces the fixed lines; a worker, or a caller that dropped its agent variables, keeps them.
-    if (to === "ready") {
-      const unread = fixDoneWhen(p.ledger, p.ledger.getTask(id)!, ["owner", "orchestrator"].includes(who().kind));
-      if (unread) deps.err(unread);
-    }
+    if (unread) deps.err(unread);
     // Going ready from planning (not back from running or blocked): a change to a shared foundation tells the work it reaches (#339 P7).
     if (to === "ready" && (task.status === "planned" || task.status === "inbox")) noteFoundation(ctx, p.ledger.getTask(id)!);
     if (to === "done") {

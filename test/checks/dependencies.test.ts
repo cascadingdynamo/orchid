@@ -91,7 +91,7 @@ describe("the done gate and a branch's dependencies (#641)", () => {
   });
 });
 
-const PLAN = (deps: string) => `# T1\n\n## Scope\nParse Markdown.\n\n## Risk\nlow, small file.\n\n## Test plan\nnode --test\n\n## Files\nmd.js\n\n## Dependencies\n${deps}\n`;
+const PLAN = (deps: string) => `# T1\n\n## Scope\nParse Markdown.\n\n## Done when\n- Markdown parses\n\n## Risk\nlow, small file.\n\n## Test plan\nnode --test\n\n## Files\nmd.js\n\n## Dependencies\n${deps}\n`;
 
 describe("the ready gate asks about a plan's dependencies before a worker starts (#641)", () => {
   async function planned(deps: string) {
@@ -224,6 +224,14 @@ describe("the ready gate asks about a plan's dependencies before a worker starts
     expect(p.ready()).toMatchObject({ ok: false, gate: "dependency", reason: expect.stringContaining(`question #${q.id} is waiting`) });
     p.ledger.answerQuestion(q.id, "Approve", OWNER);
     expect(p.ready()).toMatchObject({ ok: true });
+  });
+
+  it("a warning about absent completion criteria still holds the plan for package approval", async () => {
+    const p = await planned("- markdown-it ^14");
+    writeFileSync(path.join(p.repo, ".orchid", "plans", "T1.md"), PLAN("- markdown-it ^14").replace("- Markdown parses", ""));
+    expect(p.ready()).toMatchObject({ ok: false, gate: "dependency" });
+    p.ledger.answerQuestion(askAbout(p.ledger, "markdown-it").id, "Approve", OWNER);
+    expect(p.ready()).toMatchObject({ ok: false, gate: "plan" });
   });
 
   it("readies one whose plan adds no dependency, or one the owner already approved", async () => {

@@ -51,12 +51,13 @@ logged as `claim.checked`.
 
 The last check at done (gate `selfcheck`) wants the worker's self-check,
 recorded with `orchid task selfcheck <id> --file <file>`, or `--file -` to read it from stdin (an agent's file lies in its worktree:
-Orchid reads agents' files only inside the project and its worktrees). `--template` prints one with the task's
-"Done when" lines (the bullets under its plan's `## Done when` heading or a `Done when` line ending in `:`, and its issue's) and changed docs filled in:
+Orchid reads agents' files only inside the project and its worktrees). `--template` fills in the
+task's completion criteria and changed docs. Map each criterion to proof in the same section.
 
 ```
 ## Done when
-- <each Done when line> => <the test or command that proves it>
+- rows export as CSV => test/export.ts "exports rows"
+- AC1: commas are quoted => test/export.ts "quotes commas"
 ## Failure modes
 - <the likely ways the change fails, in proportion to it> => <the test that catches each>
 - (or, for a trivial change: none credible: <why>)
@@ -65,18 +66,27 @@ Orchid reads agents' files only inside the project and its worktrees). `--templa
 - (or: docs/guide/y.md: no promise changed: <why>)
 ```
 
-The plan's Done when lines are fixed when the task moves to ready (#103 rule 7): a worker
-attaches proof to each but can't reword, drop or weaken one by editing the plan, since the lines
-fixed at ready still count. A change is a request to the orchestrator, whose re-plan (back to
-planned, then ready) fixes the new lines. An unmapped Done when line always is a finding. So is a self-check with no failure mode at all
-(at least one with a test, or `none credible: <why>`), and a changed guide with neither a pinned
-promise nor `no promise changed: <why>` (#140) (decision records, plugin prompts and the changelog are not
-promise docs). When the plan has a Done when section Orchid reads no bullet in (a paragraph, a table, or a
-comment never closed), `orchid task ready` refuses, even if other Done when lines were read, and names the plan file: write each item as a bullet under `## Done when` there.
-The worker can't edit the plan or the issue, so at done and in `orchid task selfcheck` an unread section in either
-is only a note, and the self-check maps the Done when lines that were read, or the plan's Scope if none, as for a plan and issue with no Done when section. When git can't list the files the branch changes, the gate and `orchid task selfcheck`
+Write at least one testable bullet under `## Done when` in each implementation plan. At ready,
+Orchid saves those bullets and the bullets under `## Acceptance criteria`. It puts the plan
+path and the saved lines in the implementer's system prompt so they remain available after
+compaction. Editing the plan or repeating `task ready` leaves those lines in force. To change
+them, you or the orchestrator move the task back to planned, revise the plan and mark it ready.
+
+The self-check covers the saved lines and any additional completion lines in the plan or
+linked issue. Keep each acceptance id in its claim. A paragraph, a table or an unclosed
+comment in place of bullets raises a finding at ready. At done Orchid names unread sections
+and requires proof for all the criteria it could read. With **no criteria**, the self-check
+fails even if the worker wrote its own list. Re-plan the task or use the owner override.
+
+Name at least one likely failure with a test, or write `none credible: <why>`. Pin each
+promise in a changed guide or say `no promise changed: <why>`. Decision records, plugin
+prompts and the changelog are exempt. When git can't list the files the branch changes, the gate and `orchid task selfcheck`
 both say Orchid can't tell which docs changed, never that the self-check is complete.
 `orchid task show` prints the self-check for the reviewer.
+
+Orchid creates some work directly from an approved stream. A pre-merge correction has to
+show that the recorded failure no longer reproduces. A task to finish a PR must address
+the open findings Orchid admitted it to fix. Each of these tasks needs a self-check too.
 
 A task Orchid makes to merge main into a stream (`<stream>-sync-…`; Orchid notes each one it makes,
 and a task with such an id that Orchid did not make gets none of this) has no plan, so its Done when line is built in: "Main
@@ -125,8 +135,8 @@ twice. `orchid next` says when.
   comment, and is not worked; an issue the owner filed is never dropped, it becomes a question.
   An issue whose author Orchid cannot tell, or one Orchid filed itself, is not taken as the
   owner's: it is labelled the same way and its comment says the author is unknown.
-- **Before closing.** The issue body is split into a checklist (bullets, numbered points, "Done
-  when" lines, and the plan's Done when lines). Work that serves your Discord message, with no
+- **Before closing.** The checklist covers the issue's bullets, numbered points and completion
+  lines, plus the plan's Done when and Acceptance criteria lines. Work that serves your Discord message, with no
   issue, is checked at two levels (#620): each task checks its own plan and that it adds nothing
   the message excludes; the first task filed for it checks every line of the message on main, once
   all its tasks have landed. Lines about how to work ("work independently") are shown as context,
@@ -139,8 +149,8 @@ twice. `orchid next` says when.
   agents registered for it other than its checkers, its stream's implementers, by agent or
   session) may reproduce or verify it,
   and a checked line must name its point: an empty claim, or one of a few letters, covers
-  nothing. A task with no issue is checked the same way against its title and its plan's Done when
-  lines, once its stream lands (#609). Until every point is checked, the issue stays open
+  nothing. A task with no issue is checked the same way against its title and its plan's completion
+  criteria, once its stream lands (#609). Until every point is checked, the issue stays open
   with one comment listing what is left (gate `close_verify`). When the verifier's report says
   a point does not hold, the owner is asked whether to close anyway (recommended: no), in one
   question per issue that is updated in place when the points left change; their yes

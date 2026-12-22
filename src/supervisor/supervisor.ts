@@ -1,5 +1,6 @@
 import { claudeConfigDir } from "../setup/user-paths.js";
 import { redactSecrets } from "../ledger/redact.js";
+import { issueHandoff } from "../github/running.js";
 import { own, questionTaskId, reminderPings, type QuestionPart } from "../ledger/questions.js";
 import { checking } from "../streams/blind-review.js";
 import { treeFiles } from "../git/gate-read.js";
@@ -2355,6 +2356,10 @@ export class Supervisor {
           // Any other answer leaves the work held: envTick asks again, so the hold always has an open question.
         }
       } else if (e.kind === "handoff.requested") {
+        if (e.payload.issue) {
+          messages.push(issueHandoff(ledger, e.payload, config.hookCommand));
+          continue;
+        }
         messages.push(
           `Orchid: worker ${String(e.payload.agent)} in stream ${String(e.payload.stream ?? "?")} has compacted ${String(e.payload.compactions)} times, past its allowance. ` +
             "When it returns, do not send it more work: start a fresh agent for the stream's next step, pointed at HANDOFF.md.",

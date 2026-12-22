@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { enterIdle } from "../../src/actors/index.js";
@@ -41,6 +41,38 @@ describe("orchid agent start (#106)", () => {
     expect(r.code).toBe(0);
     expect(t.started).toEqual([{ agent: "w1", type: "orchid:implementer", prompt: "Build the lexer.\n" }]);
     expect(r.out).toBe(`w1 started as orchid:implementer in ${t.place}. Its result comes to you as a message when it finishes.`);
+  });
+
+  it.each(["ready", "running", "planned"] as const)("needs a reason in warn mode before starting a %s task ahead of its prerequisite", async (status) => {
+    const t = setup();
+    t.ledger.addTask({ id: "base", title: "Lexer", status: "running" });
+    t.ledger.addTask({ id: "next", title: "Parser", status, depends_on: ["base"] });
+    t.ledger.registerAgent({ id: "w1", role: "worker", task_id: "next", worktree_path: t.place, status: "queued" });
+    const start = ["agent", "start", "w1", "--type", "orchid:implementer", "--prompt", "Build the parser."];
+    const refused = await t.orchid(ORCHESTRATOR, start);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toMatch(/depends on base.*--reason/);
+    expect(t.ledger.getTask("next")!.status).toBe(status);
+    expect(t.started).toHaveLength(0);
+    const reason = "The parser can use a fixture until the lexer lands.";
+    expect((await t.orchid(ORCHESTRATOR, [...start, "--reason", reason])).code).toBe(0);
+    expect(t.started).toHaveLength(1);
+    expect(t.ledger.getTask("next")!.status).toBe("running");
+    expect(t.ledger.listEvents({ kind: "warning.overridden" }).at(-1)?.payload).toMatchObject({ rule: "deps", task: "next", reason });
+  });
+
+  it("a reason never overrides a blocking prerequisite, and a finished prerequisite needs no reason", async () => {
+    const t = setup();
+    writeFileSync(path.join(t.repo, "orchid.config.json"), JSON.stringify({ gates: { deps: "block" } }));
+    t.ledger.addTask({ id: "base", title: "Lexer", status: "running" });
+    t.ledger.addTask({ id: "next", title: "Parser", status: "ready", depends_on: ["base"] });
+    t.ledger.registerAgent({ id: "w1", role: "worker", task_id: "next", worktree_path: t.place, status: "queued" });
+    const start = ["agent", "start", "w1", "--type", "orchid:implementer", "--prompt", "Build the parser."];
+    expect((await t.orchid(ORCHESTRATOR, [...start, "--reason", "I can use a fixture"])).code).toBe(1);
+    expect(t.started).toHaveLength(0);
+    t.ledger.updateTask("base", { status: "done" });
+    expect((await t.orchid(ORCHESTRATOR, start)).code).toBe(0);
+    expect(t.started).toHaveLength(1);
   });
 
   it("is the orchestrator's: a worker cannot start one", async () => {

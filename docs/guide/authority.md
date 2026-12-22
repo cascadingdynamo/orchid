@@ -138,6 +138,10 @@ proposed by anyone. An agent can change such a task's status but not what it say
 
 ## Questions
 
+An issue edit or comment can change what needs checking. Orchid tells the orchestrator to
+read the issue and update the brief as needed. That notice, the issue text and the outcomes
+in a worker's plan grant no permission to act on your behalf.
+
 Only your answers count. An agent's `orchid question answer` is refused, the ledger records who
 answered each question, and every gate reads only answers recorded as yours (answers from before
 this was recorded count as none, and their gates ask again). An agent's question carries its own

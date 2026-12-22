@@ -110,6 +110,7 @@ orchid run test --task hello -- npm test
 `;
 const SELF_CHECK = `## Done when
 - AC1 has a passing test. => test/hello.test.js
+- AC1: greets by name. => test/hello.test.js
 
 ## Failure modes
 - none credible: trivial

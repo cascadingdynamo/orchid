@@ -333,6 +333,11 @@ export class Ledger {
         const row = this.db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
         return row ? this.taskFromRow(row) : undefined;
     }
+    /** The start of the current run. Unrelated edits also move updated_at. */
+    taskRunningSince(task) {
+        const row = this.db.prepare("SELECT ts FROM events WHERE kind = 'task.updated' AND json_valid(payload) AND json_extract(payload, '$.id') = ? AND json_extract(payload, '$.to.status') = 'running' ORDER BY id DESC LIMIT 1").get(task.id);
+        return row?.ts ?? task.created_at;
+    }
     /** Every task ever. O(history): a view that must stay bounded selects in SQL (src/ledger/context.ts). */
     listTasks() {
         return this.db.prepare("SELECT * FROM tasks ORDER BY created_at, id").all().map((r) => this.taskFromRow(r));

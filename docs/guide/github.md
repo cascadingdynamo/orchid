@@ -19,6 +19,12 @@ goes through the same forge layer, so agents never run gh, glab or tea themselve
   back ([Bug reports go to the fix lane](../decisions/2026-12-08-bug-reports-go-to-the-fix-lane.md)). Closing an issue finishes (completed) or drops (not planned) its task. Issues
   labelled `adr`, `epic` or `orchid:epic` are records, not work: they never become tasks
   (one imported before this rule is dropped, and its issue left open).
+- **While a task runs.** Each sync checks its linked issue for changed completion criteria,
+  checklist points and material comments, even without the intake label. Orchid compares
+  the latest 20 comments, ignoring its own status notes and simple acknowledgements.
+  It tells the orchestrator once per change, with a command to read the thread. If the
+  brief changed, the orchestrator stops the worker, updates the plan and starts a fresh
+  worker. A comment never grants approval.
 - **Out.** Every roadmap task and inbox item gets an issue, labelled `lane:<lane>`,
   `severity:<s>`, `bug` for root-cause bugs, and its release goal as the milestone. Inbox items
   are filed without `orchid:queued`, so promoting stays your call (`fileInbox: false`

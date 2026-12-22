@@ -4,6 +4,7 @@ import type { Ledger, Task, TaskPatch } from "../ledger/ledger.js";
 import { foundBy } from "../direction/record.js";
 import type { Severity } from "../ledger/schema.js";
 import { LINE_BREAK } from "../text/lines.js";
+import { rememberBody, statusComments, watchRunningIssues } from "./running.js";
 
 /**
  * GitHub issues as the intake inbox's front door (design doc, "GitHub issues"). The
@@ -434,6 +435,7 @@ function laneAndSeverity(labels: string[], lanes: Record<string, unknown>): { la
 export async function syncIssues(ledger: Ledger, source: IssueSource, label: string, lanes: Record<string, unknown> = {}): Promise<SyncResult> {
   const result: SyncResult = { added: [], dropped: [], promoted: [], closed: [], wroteBack: [] };
   const issues = await source.list(label);
+  await watchRunningIssues(ledger, source, issues);
   for (const issue of issues) {
     const id = issueTaskId(issue.number);
     let task = ledger.getTask(id) ?? ledger.listTasks().find((t) => t.issue === issue.number);
@@ -455,7 +457,7 @@ export async function syncIssues(ledger: Ledger, source: IssueSource, label: str
       ledger.logEvent("task.lane_label_unknown", { issue: issue.number, label: `lane:${unknownLane}`.slice(0, 100) }, "github");
     }
     // The body and author, for the task's "Done when" lines, the close checklist and the verify step.
-    if (issue.body !== undefined && ledger.getSetting(`github.body:${issue.number}`) !== issue.body) ledger.setSetting(`github.body:${issue.number}`, issue.body);
+    rememberBody(ledger, issue);
     if (issue.author && ledger.getSetting(`github.author:${issue.number}`) !== issue.author) ledger.setSetting(`github.author:${issue.number}`, issue.author);
     // The labels, for what kind of task it is (a bug is reproduced before it is planned).
     const labels = JSON.stringify(issue.labels);
@@ -501,13 +503,7 @@ export async function syncIssues(ledger: Ledger, source: IssueSource, label: str
       const want = STATUS_LABELS[task.status];
       for (const l of Object.values(STATUS_LABELS)) if (l !== want && issue.labels.includes(l)) await source.removeLabel(issue.number, l);
       if (want && !issue.labels.includes(want)) await source.addLabels(issue.number, [want]);
-      const stream = task.stream_id ? ` in stream ${task.stream_id}` : "";
-      const text: Record<string, string> = {
-        running: `Orchid started work on this${stream}.`,
-        verifying: `The work${stream} is built and in review.`,
-        blocked: `Orchid paused this${stream}: it is waiting on a question.`,
-      };
-      await source.comment(issue.number, text[task.status]!);
+      await source.comment(issue.number, statusComments(task)[task.status]!);
       ledger.setSetting(`github.status:${task.id}`, task.status);
       result.wroteBack.push(task.id);
     }

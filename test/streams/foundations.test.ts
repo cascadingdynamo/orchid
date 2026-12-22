@@ -48,7 +48,7 @@ function streamWithChanges(r: string, ledger: Ledger, id: string, changed: strin
 function taskWithPlan(r: string, ledger: Ledger, id: string, files: string[], stream?: string): void {
   const plan = path.join(r, ".orchid", "plans", `${id}.md`);
   mkdirSync(path.dirname(plan), { recursive: true });
-  writeFileSync(plan, `# ${id}\n\n## Scope\nWork.\n\n## Risk\nlow.\n\n## Test plan\ntrue\n\n## Files\n${files.map((f) => `- ${f}`).join("\n")}\n`);
+  writeFileSync(plan, `# ${id}\n\n## Scope\nWork.\n\n## Done when\n- the shared module works for both callers\n\n## Risk\nlow.\n\n## Test plan\ntrue\n\n## Files\n${files.map((f) => `- ${f}`).join("\n")}\n`);
   ledger.addTask({ id, title: `Change ${files.join(", ")}`, status: "planned", plan_path: plan, ...(stream ? { stream_id: stream } : {}) });
 }
 
@@ -138,7 +138,7 @@ describe("a change to a shared foundation is announced to the work it reaches wh
     ledger.close();
     const plan = path.join(r, ".orchid", "plans", "F2.md");
     mkdirSync(path.dirname(plan), { recursive: true });
-    writeFileSync(plan, "# F2\n\n## Scope\nWork.\n\n## Risk\nlow.\n\n## Test plan\ntrue\n\n## Files\n- src/text/lines.ts\n");
+    writeFileSync(plan, "# F2\n\n## Scope\nWork.\n\n## Done when\n- the shared module works for both callers\n\n## Risk\nlow.\n\n## Test plan\ntrue\n\n## Files\n- src/text/lines.ts\n");
     expect(await cli(r, ["task", "add", "F2", "Split lines", "--status", "ready"])).toMatchObject({ code: 0 });
     expect(notes(r, "app")).toContain("F2 (Split lines) is ready and changes the shared foundation");
   });
@@ -159,7 +159,7 @@ describe("a change to a shared foundation is announced to the work it reaches wh
     ledger.close();
     const plan = path.join(r, ".orchid", "plans", "F2.md");
     mkdirSync(path.dirname(plan), { recursive: true });
-    writeFileSync(plan, "# F2\n\n## Scope\nWork.\n\n## Risk\nlow.\n\n## Test plan\ntrue\n\n## Files\n- src/text/lines.ts\n");
+    writeFileSync(plan, "# F2\n\n## Scope\nWork.\n\n## Done when\n- the shared module works for both callers\n\n## Risk\nlow.\n\n## Test plan\ntrue\n\n## Files\n- src/text/lines.ts\n");
     expect(await cli(r, ["task", "add", "F2", "Split lines", "--status", "ready"])).toMatchObject({ code: 0 });
   });
 
