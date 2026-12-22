@@ -695,14 +695,16 @@ function gitVerdicts(all: string[], dir0: string, scope: DestructiveScope, sourc
       const elsewhere = head.options.find((o) => o.name === "--work-tree" || o.name === "--git-dir");
       if (elsewhere) return [refuse(`With \`${elsewhere.name}\` Orchid can't tell which files \`git clean\` deletes. Leave it out: run git clean in the folder itself.`)];
       const top = place(scope.worktree ?? scope.root) ?? "";
-      const at = (paths.length && !paths.some((p) => /[*?[\\]|^:/.test(p)) ? paths.map(rel) : ["."]).map((p) => path.join(top, p));
+      const pattern = paths.some((p) => /[*?[\\]|^:/.test(p));
+      const at = (paths.length && !pattern ? paths.map(rel) : ["."]).map((p) => path.join(top, p));
       // A folder Orchid can't list git can't either, and leaves alone, unless the line opens it first.
       const shut = scope.opens ? at.map((p) => closedVerdict(p, scope, `git clean ${args.join(" ")}`)).find((v) => v) : undefined;
       if (shut) return [shut];
       // Files `-e` names stay, but with -X they go too. Only a plain name is worked out; for any other pattern each file is asked about.
       const plain = patterns.every((p) => /^[\w.-]+$/.test(p));
       const named = (file: string) => file.split("/").some((part) => patterns.some((p) => (ignored === "only" ? p.toLowerCase() === part.toLowerCase() : p === part)));
-      const inPaths = (file: string) => !paths.length || paths.some((p) => takes(p, file));
+      // With -x or -X git may take a whole ignored folder for a pattern its name doesn't match.
+      const inPaths = (file: string) => !paths.length || paths.some((p) => takes(p, file)) || (!!ignored && pattern && file.includes("/"));
       const goes = (file: string) => (ignored === "only" ? scope.reignores || (patterns.length > 0 && (!plain || named(file))) : !plain || !named(file));
       // A worker's place gets the owner's own files anew as its next session starts.
       const lost = changedIn(st, (c) => c.status === "A" && goes(c.path) && inPaths(c.path) && !(scope.worktree && OWNER_FILES.has(c.path))).map(lossOf);
