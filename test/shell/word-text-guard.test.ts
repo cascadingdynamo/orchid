@@ -344,6 +344,7 @@ const ALLOWED: { file: string; holds: string; why: string }[] = [
     ["authority/destructive.ts", "if (o.name !== \"-C\") continue;"],
     ["authority/destructive.ts", 'const elsewhere = head.options.find('],
     ["authority/destructive.ts", "const reignores = scope.reignores || head.options.some("],
+    ["authority/destructive.ts", "const rest = args.slice(at + 1).filter("],
     ["authority/destructive.ts", 'if (KEEPS_CLEAN.has(sub)) return rest.some('],
     ["authority/destructive.ts", '(sub === "reset" && rest.every('],
     ["authority/destructive.ts", '(sub === "checkout" && (rest[0] === "--" ||'],
