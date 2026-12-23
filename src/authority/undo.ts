@@ -1,7 +1,10 @@
 import { redactSecrets } from "../ledger/redact.js";
 import { isAncestor as gateIsAncestor } from "../git/gate-read.js";
-import { backupDir, backupNow, currentTips, saveTips, latestSnapshot, restoreFiles, restoreRef, savedTips, withBackupLease, worktreeKey } from "../backup/index.js";
+import { backupDir, backupNow, currentTips, failureText, saveTips, latestSnapshot, restoreFiles, restoreRef, savedTips, withBackupLease, worktreeKey } from "../backup/index.js";
+import { consumeAnswer } from "../ledger/answers.js";
 import type { Ledger } from "../ledger/ledger.js";
+import { ALLOW, ENDED, sessionGone, usedYeses } from "./approval.js";
+import { ownerAnswered } from "./tags.js";
 
 /**
  * Undo points: before an approved destructive command runs, Orchid takes a snapshot of the place
@@ -23,12 +26,45 @@ export interface UndoPoint {
 
 const key = (id: number) => `undo:${id}`;
 
-export function saveUndoPoint(ledger: Ledger, root: string, input: { id: number; command: string; cwd: string; agent: string; place: string }, now = new Date()): UndoPoint {
+type UndoInput = Pick<UndoPoint, "id" | "command" | "cwd" | "agent" | "place">;
+
+/** The git half of an undo point, which never runs in a ledger transaction. */
+function takeUndoPoint(ledger: Ledger, root: string, input: UndoInput, now = new Date()): UndoPoint {
   const snap = backupNow(ledger, root, input.place, { now, force: true, label: `undo ${input.id}` });
-  const point: UndoPoint = { ...input, command: redactSecrets(input.command), at: now.toISOString(), snapshot: snap?.commit ?? "", tips: currentTips(root) };
-  ledger.setSetting(key(input.id), JSON.stringify(point));
-  ledger.logEvent("undo.saved", { id: input.id, place: input.place, snapshot: point.snapshot, command: redactSecrets(input.command).slice(0, 300) }, "supervisor");
+  const { id, command, cwd, agent, place } = input;
+  return { id, cwd, agent, place, command: redactSecrets(command), at: now.toISOString(), snapshot: snap?.commit ?? "", tips: currentTips(root) };
+}
+
+function recordUndoPoint(ledger: Ledger, point: UndoPoint): UndoPoint {
+  ledger.setSetting(key(point.id), JSON.stringify(point));
+  ledger.logEvent("undo.saved", { id: point.id, place: point.place, snapshot: point.snapshot, command: redactSecrets(point.command).slice(0, 300) }, "supervisor");
   return point;
+}
+
+export const saveUndoPoint = (ledger: Ledger, root: string, input: UndoInput, now = new Date()): UndoPoint => recordUndoPoint(ledger, takeUndoPoint(ledger, root, input, now));
+
+/**
+ * Use the owner's yes for the run that follows: a delete's undo point first, then, in one ledger
+ * transaction, a last look that its session is still open and the answer still an Allow no run has
+ * used, and the record that it is used now. So no ended session, changed answer or other process gets
+ * a run out of it, and until that record the yes is unused, whatever stops Orchid (#708). Returns why not.
+ */
+export function useApproval(ledger: Ledger, root: string, question: number, ask: { kind: string; command: string; cwd: string; agent: string; place: string; session?: string }, by: "supervisor" | "hook"): string | undefined {
+  try {
+    const point = ask.kind === "destructive" ? takeUndoPoint(ledger, root, { ...ask, id: question }) : undefined;
+    return ledger.transaction(() => {
+      if (sessionGone(ledger, ask)) return ENDED;
+      if (usedYeses(ledger).has(question)) return `The owner's yes to this command (question #${question}) covered one run, and another run used it first, so this one did not run. Run it again if you still need it; that asks anew.`;
+      const q = ledger.getQuestion(question);
+      if (!ownerAnswered(q) || q!.answer !== ALLOW) return `The owner changed their answer (question #${question}) before this command ran, so it did not run. Do not run it again unless they allow it.`;
+      if (point) recordUndoPoint(ledger, point);
+      consumeAnswer(ledger, q);
+      ledger.logEvent("approval.used", { question, ...(point ? { undo: question } : {}) }, by);
+      return undefined;
+    });
+  } catch (err) {
+    return `The owner allowed this command (question #${question}), but Orchid could not save an undo point (${failureText(err)}), so it did not run and the yes is still unused. Fix that, then run exactly the same command again.`;
+  }
 }
 
 export function getUndoPoint(ledger: Ledger, id: number): UndoPoint | undefined {

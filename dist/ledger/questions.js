@@ -322,6 +322,8 @@ export function own(strings, ...values) {
 export function quotedCommand(command, inline = false) {
     return Object.freeze({ [QUOTED]: redactSecrets(command), inline });
 }
+/** A command's hidden characters, written out: two words with a zero-width or odd space between them never read as one, or as other words (#707). */
+export const visible = (command) => command.replace(/\t/g, "    ").replace(/(?![\n ])[\p{Cc}\p{Cf}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu, (c) => `<U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}>`);
 const isOwnText = (p) => typeof p === "object" && p !== null && typeof p[OWN] === "string";
 const isQuotedCommand = (p) => typeof p === "object" && p !== null && typeof p[QUOTED] === "string";
 /** An untrusted part as the owner may see it: without control characters (a plain newline stays), and never asking them to run a command. */
@@ -347,7 +349,7 @@ export function renderQuestionText(parts, inline = false) {
         else if (isOwnText(p))
             (flush(), (out += p[OWN]));
         else if (isQuotedCommand(p))
-            (flush(), (out += inline || p.inline ? "`" + p[QUOTED].replace(/`/g, "'").replace(/\s+/g, " ") + "`" : "```\n" + p[QUOTED].replace(/`{3,}/g, (m) => m.split("").join(" ")) + "\n```"));
+            (flush(), (out += inline || p.inline ? "`" + visible(p[QUOTED].replace(/`/g, "'").replace(/\s+/g, " ")) + "`" : "```\n" + visible(p[QUOTED]).replace(/`{3,}/g, (m) => m.split("").join(" ")) + "\n```"));
         else
             throw new Error("A question part is Orchid's own text, a quoted command or a plain string.");
     }

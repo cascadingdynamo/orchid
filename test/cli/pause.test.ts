@@ -213,4 +213,17 @@ describe("orchid resume speaks for Idle too (#538)", () => {
     writeFileSync(path.join(repo, "orchid.config.json"), "{}");
     expect(await orchid(repo, ["idle", "status"])).toEqual({ code: 0, out: "Not idle.", err: "" });
   });
+
+  it("`orchid status` shows the state with a config that does not load, and names it (#432)", async () => {
+    const repo = tempRepo();
+    expect((await orchid(repo, ["task", "add", "T1", "Page"])).code).toBe(0);
+    writeFileSync(path.join(repo, "orchid.config.json"), JSON.stringify({ contextThreshold: 5 }));
+    for (const extra of [[], ["--no-reconcile"], ["--json"]]) {
+      const status = await orchid(repo, ["status", ...extra]);
+      expect(status, extra.join()).toMatchObject({ code: 0, out: expect.stringContaining("T1") });
+      expect(status.err).toContain("orchid.config.json: contextThreshold must be between 0 and 1, got 5.");
+    }
+    writeFileSync(path.join(repo, "orchid.config.json"), "{}");
+    expect((await orchid(repo, ["status"])).err).toBe("");
+  });
 });

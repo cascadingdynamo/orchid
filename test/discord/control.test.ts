@@ -10,7 +10,7 @@ import { MemoryNotifier, NtfyNotifier } from "../../src/discord/notify.js";
 import { splitMessage } from "../../src/discord/chat.js";
 import { FakeSessionRunner } from "../../src/supervisor/fake.js";
 
-import { tempRepo, testProject } from "../helpers.js";
+import { git, tempRepo, testProject } from "../helpers.js";
 import { recordLanding } from "../../src/streams/work-state.js";
 import { testSupervisor } from "../test-supervisor.js";
 
@@ -195,6 +195,47 @@ describe("ControlBot", () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it("a config that stops loading keeps the owner's questions and the board coming, and the board says so (#432)", async () => {
+    const t = await setup();
+    const file = path.join(t.repo, "orchid.config.json");
+    writeFileSync(file, JSON.stringify({ contextThreshold: 5 }));
+    t.ledger.addStream({ id: "web", display_name: "Web", lane: "feature" });
+    const q = t.ledger.askQuestion({ text: "Which port?", options: ["80", "8080"], recommend: "80", why: "x" });
+    await t.bot.sync();
+    expect(t.client.inChannel("inbox").at(-1)!.content).toContain("Which port?");
+    expect(t.bot.boardText()).toContain("orchid.config.json: contextThreshold must be between 0 and 1, got 5.");
+    expect(t.bot.streamsText()).toContain("orchid.config.json: contextThreshold must be between 0 and 1, got 5.");
+    // The answer lands too.
+    await t.client.command("answer", OWNER, { id: q.id, text: "80" });
+    expect(t.ledger.getQuestion(q.id)).toMatchObject({ status: "answered", answer: "80" });
+    writeFileSync(file, "{}");
+    expect(t.bot.boardText()).not.toContain("orchid.config.json");
+  });
+
+  it("offers a merge only once the config that says how streams land loads, and until then keeps the settings it last read (#432)", async () => {
+    const t = await setup();
+    const file = path.join(t.repo, "orchid.config.json");
+    const offers = () => t.client.inChannel("orchestrator").filter((m) => m.content.includes("waits to be merged"));
+    writeFileSync(file, JSON.stringify({ actors: { discordSync: false } }));
+    await t.bot.sync();
+    writeFileSync(file, JSON.stringify({ actors: { discordSync: false }, contextThreshold: 5 }));
+    t.ledger.askQuestion({ text: "Which port?", options: ["80", "8080"], recommend: "80", why: "x" });
+    await t.bot.sync();
+    expect(t.client.inChannel("inbox").filter((m) => m.content.includes("Which port?"))).toEqual([]);
+    writeFileSync(file, JSON.stringify({ merge: { requirePr: false } }));
+    await t.bot.sync();
+    git(t.repo, "branch", "feat/web");
+    t.ledger.addStream({ id: "web", display_name: "Web", lane: "feature", branch: "feat/web" });
+    t.ledger.addTask({ id: "T1", title: "Page", status: "done", stream_id: "web" });
+    writeFileSync(file, JSON.stringify({ merge: { requirePr: false }, contextThreshold: 5 }));
+    await t.bot.sync();
+    expect(offers()).toEqual([]);
+    writeFileSync(file, JSON.stringify({ merge: { requirePr: false } }));
+    await t.bot.sync();
+    expect(offers()).toHaveLength(1);
+    expect(offers()[0]!.content).not.toContain("found no CI");
   });
 
   it("shows API spend in /status for API billing only, and a budget stop in its own words (#142)", async () => {
@@ -616,6 +657,21 @@ describe("ControlBot", () => {
     await t.bot.sync();
     const added = t.client.posts[0]!.messages.slice(before);
     expect(added).toEqual(["Now on Sonnet 4.8, was Sonnet 5: Sonnet 5 declined this work as security-sensitive."]);
+  });
+
+  it("a board too long for one Discord message ends with how much it leaves out; one that fits is whole (#710)", async () => {
+    const t = await setup();
+    const board = () => t.client.inChannel("orchestrator").filter((m) => m.content.startsWith("**Orchid board**")).at(-1)!.content;
+    t.ledger.addStream({ id: "s0", display_name: "Checkout page 0" });
+    await t.bot.sync();
+    expect(board()).toMatch(/Checkout page 0\*\*: idle[^]*\n-# Updated <t:\d+:R>$/);
+    expect(board()).not.toContain("more line");
+    for (let n = 1; n < 60; n++) t.ledger.addStream({ id: `s${n}`, display_name: `Checkout page ${n}, with its forms` });
+    await t.bot.sync();
+    expect(board().length).toBeLessThanOrEqual(2000);
+    const shown = board().match(/^- \*\*Checkout/gm)!.length;
+    expect(board()).toMatch(/\n…and \d+ more lines: \/orchid streams lists every stream\.\n-# Updated <t:\d+:R>$/);
+    expect(shown).toBeGreaterThan(20);
   });
 
   it("says how long a top-tier decline that went on with another model holds (#256 review)", async () => {

@@ -23,15 +23,16 @@ import { proveClaims } from "../streams/claims.js";
 import { discordActor, EDIT_RESTORED, OWNER, ownerOnlyProblem } from "../authority/index.js";
 import { DISCORD_OWNER_LABEL, withOwnerInteraction } from "../authority/applied.js";
 import { FORUM_TAGS, streamState, streamTags, tagIdsFor, taskTags, tasksWaitingOnOwner } from "./forum-tags.js";
-import { answerBadge, answerFromReply, fromSelectValue, questionButtons, questionText, selectOptions } from "./question-view.js";
+import { answerBadge, answerFromReply, cardLead, fromSelectValue, questionButtons, questionText, selectOptions } from "./question-view.js";
 import { SETTING_HELD_POST, SETTING_MERGE_POST, SETTING_REMINDED, waitingItems, waitingText } from "./waiting.js";
-import { unbuiltText } from "../owner/waiting.js";
+import { ownerLands, unbuiltText } from "../owner/waiting.js";
 import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { activeEditor, idleWork, nextWork, usageBudget, holdsSlot, awaitingMerge } from "../streams/next.js";
 import { integrationPressure, pressureLines, waitLabel } from "../streams/pressure.js";
+import { reviewHold } from "../streams/task-review.js";
 import { holdLines, holdReason, modeLine, usageLines } from "../streams/usage-hold.js";
 import { warningLine } from "../ledger/warnings.js";
-import { cantEdit, DISCORD_ERRORS, discordError, splitMessage } from "./chat.js";
+import { cantEdit, DISCORD_ERRORS, discordError, MAX_MESSAGE, splitFenced, splitMessage } from "./chat.js";
 import path from "node:path";
 import { listSkills, readLoaded, skillsEmbeds } from "../skills/skills.js";
 import { describeStreamModes, effectiveMode } from "../ledger/modes.js";
@@ -354,8 +355,12 @@ export class ControlBot {
             return false;
         return tasksWithOpenQuestion(this.ledger.listQuestions("open"), (a) => this.ledger.getAgent(a)?.task_id).has(taskId);
     }
-    /** Whether finished streams land through PRs that Orchid opens and merges itself. */
-    /** How a finished stream reaches main: its PR, which Orchid merges; the owner's ✅; or a PR the orchestrator merges (a forge without CI). */
+    lastConfig;
+    /** The project's config, or the one last read here while it does not load (#432). */
+    config(problem) {
+        return (this.lastConfig = configOrDefaults(this.options.project.paths.root, problem, this.lastConfig));
+    }
+    /** How a finished stream reaches main: its PR, which Orchid merges; the owner's ✅; or a PR the orchestrator merges (a forge without CI). Undefined while the config does not load. */
     landing() {
         try {
             const root = this.options.project.paths.root;
@@ -363,7 +368,7 @@ export class ControlBot {
             return prRequired(root, config).on ? "pr" : landsLocally(root, config) ? "local" : "hand";
         }
         catch {
-            return "hand";
+            return undefined;
         }
     }
     get ledger() {
@@ -836,7 +841,7 @@ export class ControlBot {
         }
     }
     async syncOnce() {
-        if (!actorRuns(this.ledger, loadConfig(this.options.project.paths.root), "discordSync"))
+        if (!actorRuns(this.ledger, this.config(), "discordSync"))
             return;
         const last = Number(this.ledger.getSetting("discord.lastEvent") ?? "0");
         for (const event of this.ledger.eventsSince(last)) {
@@ -1228,6 +1233,12 @@ export class ControlBot {
             const head = `Stream ${thread ? this.links.thread(stream.display_name, thread) : stream.display_name} has finished all its tasks and waits to be merged (branch ${stream.branch ?? "?"}${pr ? `, ${this.links.pr(pr.number)}` : ""}). Its slot is free.`;
             // Where streams land through PRs, Orchid merges them itself (src/streams/land.ts): nothing to ask.
             const how = this.landing();
+            // Said once per commit, so not before the config says how (#432).
+            if (!how)
+                return;
+            // A review of its tasks is not over (#710): asked once it is. The board says what it waits for.
+            if (how === "local" && this.reviewOf(stream))
+                continue;
             let post;
             if (how === "pr")
                 post = await this.sendOrchestrator(`${head} Orchid merges its PR once the checks are green.`);
@@ -1324,9 +1335,16 @@ export class ControlBot {
             this.options.onMergeApproved?.();
         await this.sync();
     }
+    /** The review of its tasks that holds the owner's merge of a finished stream (#710): none where streams land through PRs. */
+    reviewOf(stream) {
+        const root = this.options.project.paths.root;
+        const config = this.config();
+        return ownerLands(root, config) ? reviewHold(this.ledger, stream.id, config) : undefined;
+    }
+    inReview = (stream) => !!this.reviewOf(stream);
     /** A stream's state tag (src/discord/forum-tags.ts). */
     streamState(stream) {
-        return streamState(this.ledger, stream);
+        return streamState(this.ledger, stream, this.inReview);
     }
     /** Re-tag posts whose tags differ from their state: every sync, and so a backfill on start. */
     async updateStreamTags() {
@@ -1337,7 +1355,7 @@ export class ControlBot {
             const thread = this.ledger.getSetting(`forum:stream:${stream.id}`);
             if (!thread)
                 continue;
-            await this.retag(thread, `forum:stream:tag:${stream.id}`, streamTags(this.ledger, stream, waiting));
+            await this.retag(thread, `forum:stream:tag:${stream.id}`, streamTags(this.ledger, stream, this.inReview, waiting));
         }
     }
     async updateTaskTags() {
@@ -1401,14 +1419,19 @@ export class ControlBot {
     boardLink(label) {
         return this.links.message(label, this.ids.orchestrator, this.ledger.getSetting("discord.boardMessage"));
     }
+    /** The config behind a list of the project's state; one that does not load is named in `problem` (#432). */
+    shownConfig(problem) {
+        return this.config((text) => problem.push(`⚠️ ${text} Until it loads, Orchid goes by the settings it last read here, or its defaults.`));
+    }
     boardText(live = true) {
-        const config = loadConfig(this.options.project.paths.root);
+        const problem = [];
+        const config = this.shownConfig(problem);
         const tasks = this.ledger.listTasks();
         const streams = this.ledger.listStreams().filter((x) => x.status !== "merged" && x.status !== "dropped");
         const budget = usageBudget(this.ledger, config);
         const holding = streams.filter((x) => holdsSlot(this.ledger, x)).length;
         // What holds work back, and the spend-freely switch while it is on, in the shared words (usage-hold.ts, #232).
-        const lines = [`**Orchid board**${this.label}`, `Stream slots: ${holding} of ${budget.cap} in use${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`, ...holdLines(budget, config.usage, config.hookCommand), ...pressureLines(integrationPressure(this.ledger, config))];
+        const lines = [`**Orchid board**${this.label}`, ...problem, `Stream slots: ${holding} of ${budget.cap} in use${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`, ...holdLines(budget, config.usage, config.hookCommand), ...pressureLines(integrationPressure(this.ledger, config))];
         const idle = this.idleLine(config);
         if (idle)
             lines.push(idle);
@@ -1421,7 +1444,7 @@ export class ControlBot {
             const mine = tasks.filter((t) => t.stream_id === x.id && t.status !== "dropped");
             const current = mine.find((t) => t.status === "running" || t.status === "verifying") ?? mine.find((t) => t.status === "blocked" || t.status === "paused");
             const state = awaitingMerge(this.ledger, x)
-                ? `built, ${waitLabel(this.ledger, x)}`
+                ? `built, ${this.reviewOf(x)?.why ?? waitLabel(this.ledger, x)}`
                 : current && taskHold(this.ledger, current.id)
                     ? `${this.taskName(current)} ${statusLabel(this.ledger, current, config.hookCommand)}`
                     : current
@@ -1486,7 +1509,10 @@ export class ControlBot {
         const settled = this.boardText(false);
         if (id && this.boardSettled?.text === settled && Date.now() - this.boardSettled.at < BOARD_EDIT_MS)
             return;
-        const stamped = `${text}\n-# Updated <t:${Math.floor(Date.now() / 1000)}:R>`;
+        // Discord refuses a longer message, and with it every later edit: room is left for the two lines below.
+        const [shown, ...rest] = splitMessage(text, MAX_MESSAGE - 100);
+        const more = rest.join("\n").split(LINE_BREAK).length;
+        const stamped = `${shown}${rest.length ? `\n…and ${more} more line${more === 1 ? "" : "s"}: /orchid streams lists every stream.` : ""}\n-# Updated <t:${Math.floor(Date.now() / 1000)}:R>`;
         try {
             if (id) {
                 await this.client.editMessage(this.ids.orchestrator, id, stamped);
@@ -1528,10 +1554,10 @@ export class ControlBot {
         return JSON.parse(this.ledger.getSetting(`poll:${id}`) ?? "null");
     }
     changeWindowMs() {
-        return loadConfig(this.options.project.paths.root).questions.changeWindowMinutes * 60_000;
+        return this.config().questions.changeWindowMinutes * 60_000;
     }
     noteWindowMs() {
-        return loadConfig(this.options.project.paths.root).questions.noteWindowMinutes * 60_000;
+        return this.config().questions.noteWindowMinutes * 60_000;
     }
     canNote(q) {
         return noteable(q, this.noteWindowMs(), Date.now());
@@ -1557,7 +1583,22 @@ export class ControlBot {
             await this.redraw(q);
         }
     }
+    /** Where a question's whole text was posted when it is too long for its card (sendQuestion): how many messages above the card. */
+    partsKey = (id) => `qparts:${id}`;
+    /** The card, and whether it had to leave the question's text out to fit one message. */
+    card(q) {
+        const whole = this.wholeCard(q);
+        if (whole.length <= MAX_MESSAGE)
+            return { text: whole, cut: false };
+        const parts = Number(this.ledger.getSetting(this.partsKey(q.id)) ?? 0);
+        const where = parts ? `is in the ${parts === 1 ? "message" : `${parts} messages`} just above. Read ${parts === 1 ? "it" : "them"} before you answer.` : `is shown by \`orchid question show ${q.id}\`.`;
+        const short = `${cardLead(q.text)}\n\n**The whole request is too long for this card:** it ${where}`;
+        return { text: this.wholeCard({ ...q, text: short }), cut: true };
+    }
     cardText(q) {
+        return this.card(q).text;
+    }
+    wholeCard(q) {
         const note = [
             this.pollState(q.id)?.closed && q.status === "open" ? "The poll closed with no votes, so nothing was picked. Pick below, or answer later." : "",
             this.ledger.getSetting(`qnote:${q.id}`) ?? "",
@@ -1590,6 +1631,13 @@ export class ControlBot {
     /** Post a question with the one control its type maps to (src/ledger/questions.ts). */
     async sendQuestion(q) {
         const widget = widgetFor(q);
+        this.ledger.setSetting(this.partsKey(q.id), undefined);
+        if (this.card(q).cut) {
+            const parts = splitFenced(q.text, MAX_MESSAGE - 60);
+            for (const [i, part] of parts.entries())
+                await this.client.send(this.ids.inbox, `**Question #${q.id}**, whole request, ${i + 1} of ${parts.length}:\n${part}`);
+            this.ledger.setSetting(this.partsKey(q.id), String(parts.length));
+        }
         if (widget === "select" && this.client.sendWithSelect) {
             return this.client.sendWithSelect(this.ids.inbox, this.cardText(q), { id: `q:${q.id}:select`, placeholder: "Choose…", options: selectOptions(q) });
         }
@@ -1630,7 +1678,9 @@ export class ControlBot {
         const q = this.ledger.getQuestion(id);
         if (!q || q.status !== "open" || !q.discord_message_id || q.discord_message_id === "push-fallback")
             return;
-        const editable = widgetFor(q) === "buttons" || widgetFor(q) === "form";
+        // Text too long for its card stands in messages above it, so a changed one is posted again below, whole.
+        const long = this.ledger.getSetting(this.partsKey(q.id)) !== undefined || this.card(q).cut;
+        const editable = !long && (widgetFor(q) === "buttons" || widgetFor(q) === "form");
         try {
             if (editable && !this.ledger.getSetting(`poll:${q.id}`)) {
                 await this.client.editMessage(this.ids.inbox, q.discord_message_id, this.cardText(q), this.cardButtons(q));
@@ -1870,7 +1920,7 @@ export class ControlBot {
             return reply("Orchid only takes answers from its owner.");
         if (customId === IDLE_RESUME) {
             // The notice's edit is the confirmation.
-            if (ownerLeaveIdle(this.ledger, "owner (Discord)", configOrDefaults(this.options.project.paths.root)))
+            if (ownerLeaveIdle(this.ledger, "owner (Discord)", this.config()))
                 this.options.supervisor?.noticeIdle?.();
             return this.sync();
         }
@@ -1963,7 +2013,7 @@ export class ControlBot {
         }
         if (due.length) {
             const list = due.map((q) => this.links.message(`#${q}`, this.ids.inbox, this.ledger.getQuestion(q)?.discord_message_id)).join(", ");
-            const minutes = loadConfig(this.options.project.paths.root).questionReminderMinutes;
+            const minutes = this.config().questionReminderMinutes;
             const waiting = this.links.message("Waiting on you", this.ids.inbox, this.ledger.getSetting("discord.waitingMessage"));
             await this.post("inbox", `<@${this.options.ownerId}> ${list} ${due.length === 1 ? "has" : "have"} waited ${minutes}+ minutes and the orchestrator is idle. See ${waiting}.`, undefined, [this.options.ownerId]);
         }
@@ -1983,7 +2033,7 @@ export class ControlBot {
         // Read again once a minute: loading it runs git (the base branch).
         let config = this.owner && now - this.owner.configAt < 60_000 ? this.owner.config : undefined;
         const configAt = config ? this.owner.configAt : now;
-        config ??= configOrDefaults(root);
+        config ??= this.config();
         const value = ownerState({ ledger: this.ledger, root, config, supervisor: this.options.supervisor }, now);
         this.owner = { key, value, config, configAt };
         return value;
@@ -1993,7 +2043,7 @@ export class ControlBot {
         const owner = this.ownerNow();
         // Idle is a lasting state, so it stays in the status line beside the waiting count, with
         // when work starts again for the working-hours Idle; Maintenance is the roadmap-done Idle (#415).
-        const st = idleStatus(this.ledger, configOrDefaults(this.options.project.paths.root));
+        const st = idleStatus(this.ledger, this.config());
         const idle = st.state === "maintenance" ? "Maintenance" : st.state !== "idle" ? undefined : st.idle?.by === HOURS && st.untilText ? `Idle until ${st.untilText}` : "Idle";
         // Unsandboxed agents are a lasting state too: the badge leads the line (src/authority/sandbox.ts).
         const badge = modeBadge(this.ledger);
@@ -2114,7 +2164,7 @@ export class ControlBot {
                 return reply(entered ? "✅ Idle" : "Already idle.", { ephemeral: true });
             }
             case "resume":
-                switch (await ownerResume(this.ledger, sup, "owner (Discord)", configOrDefaults(this.options.project.paths.root))) {
+                switch (await ownerResume(this.ledger, sup, "owner (Discord)", this.config())) {
                     case "left-idle":
                         return reply("✅ Resumed", { ephemeral: true });
                     case "no-supervisor":
@@ -2243,7 +2293,7 @@ export class ControlBot {
             ]
                 .filter(Boolean)
                 .join("\n");
-            const names = streamTags(this.ledger, stream);
+            const names = streamTags(this.ledger, stream, this.inReview);
             const tags = tagIdsFor(this.forum.tags, names);
             const title = `${stream.display_name}`.slice(0, 100);
             // Posted under the stream's name through the forum's webhook (round 4: every thread read "Orchid").
@@ -2319,7 +2369,7 @@ export class ControlBot {
         const stream = this.ledger.getStream(id);
         try {
             if (stream)
-                await this.retag(thread, `forum:stream:tag:${id}`, streamTags(this.ledger, stream));
+                await this.retag(thread, `forum:stream:tag:${id}`, streamTags(this.ledger, stream, this.inReview));
             if (to.status === "merged" || to.status === "dropped")
                 await this.client.setPostArchived(thread, true);
         }
@@ -2328,15 +2378,16 @@ export class ControlBot {
         }
     }
     streamsText() {
-        const config = loadConfig(this.options.project.paths.root);
+        const problem = [];
+        const config = this.shownConfig(problem);
         const streams = this.ledger.listStreams().filter((x) => x.status !== "merged" && x.status !== "dropped");
         const budget = usageBudget(this.ledger, config);
         const holding = streams.filter((x) => holdsSlot(this.ledger, x)).length;
-        const lines = [`Stream slots: ${holding} of ${budget.cap}${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`, ...usageLines(budget, config.usage, config.hookCommand)];
+        const lines = [...problem, `Stream slots: ${holding} of ${budget.cap}${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`, ...usageLines(budget, config.usage, config.hookCommand)];
         for (const x of streams) {
             const editor = activeEditor(this.ledger, x.id);
             const tasks = this.ledger.streamTasks(x.id);
-            lines.push(`**${x.display_name}** ${awaitingMerge(this.ledger, x) ? `built, ${waitLabel(this.ledger, x)}` : x.status}, ${x.lane}: ${progressLine(this.ledger, tasks)}${editor ? `, ${editor.id} on ${editor.task_id ?? "?"}` : ""} · gates ${describeStreamModes(this.ledger, config, x.id)}`);
+            lines.push(`**${x.display_name}** ${awaitingMerge(this.ledger, x) ? `built, ${this.reviewOf(x)?.why ?? waitLabel(this.ledger, x)}` : x.status}, ${x.lane}: ${progressLine(this.ledger, tasks)}${editor ? `, ${editor.id} on ${editor.task_id ?? "?"}` : ""} · gates ${describeStreamModes(this.ledger, config, x.id)}`);
             const tight = tasks.filter((t) => t.status !== "done" && t.status !== "dropped").map((t) => [t.id, effectiveMode(this.ledger, config, undefined, t)]).filter(([, m]) => m === "strict" || m === "block");
             if (tight.length)
                 lines.push(`  ${tight.map(([id, m]) => `${id} ${m}`).join(", ")}`);
@@ -2487,7 +2538,7 @@ export class ControlBot {
     /** In warn mode, once a day: how many moves block mode would have refused. */
     /** Once every `bugs.reportDays` days, the bug report goes to #activity. */
     async postWeeklyBugReport() {
-        const days = loadConfig(this.options.project.paths.root).bugs.reportDays;
+        const days = this.config().bugs.reportDays;
         const last = this.ledger.getSetting("discord.bugReportAt");
         const now = Date.now();
         if (last && now - Date.parse(last) < days * 86_400_000)
@@ -2495,7 +2546,7 @@ export class ControlBot {
         this.ledger.setSetting("discord.bugReportAt", new Date(now).toISOString());
         if (!last)
             return; // start the clock the first time
-        const config = loadConfig(this.options.project.paths.root);
+        const config = this.config();
         // Run numbers without their commands and logs, which can name the home folder; `orchid bug report` has those.
         const bugs = formatBugReport(bugReport(this.ledger, days, new Date(now), false));
         await this.post("activity", bugs);
@@ -2528,7 +2579,7 @@ export class ControlBot {
         }
     }
     async postDailyTally() {
-        const config = loadConfig(this.options.project.paths.root);
+        const config = this.config();
         if (config.enforcement !== "warn")
             return;
         const today = new Date().toISOString().slice(0, 10);
@@ -2553,7 +2604,7 @@ export class ControlBot {
     }
     statusText() {
         const lines = [`State: ${this.ownerNow().line}`];
-        const config = configOrDefaults(this.options.project.paths.root, (problem) => lines.push(`⚠️ ${problem} Until it loads, Orchid can't tell your working hours here or which merges are yours, and says neither.`));
+        const config = this.config((problem) => lines.push(`⚠️ ${problem} Until it loads, Orchid goes by the settings it last read here, or its defaults, and can't tell which merges are yours.`));
         const sup = this.options.supervisor?.status();
         if (sup) {
             const ctx = sup.context ? `${Math.round(sup.context.fraction * 100)}% context` : "context unknown";

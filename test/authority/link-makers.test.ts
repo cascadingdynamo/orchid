@@ -30,7 +30,8 @@ const COMPARES = new RegExp(`[=!]==\\s*"(${LINK_MAKERS})"|"(${LINK_MAKERS})"\\s*
  */
 const OTHER_QUESTIONS: [file: string, line: RegExp][] = [
   ["src/authority/destructive.ts", /name === "rsync" && \(?(unlisted \|\| )?args\.some\(\(a\) => a\.startsWith\("--delete"\)/],
-  ["src/authority/destructive.ts", /\(name === "mv" \|\| name === "cp"\) && !args\.includes\("-n"\)/],
+  ["src/authority/destructive.ts", /\(name === "mv" \|\| name === "cp"\) && !noClobber\(/],
+  ["src/authority/destructive.ts", /^const isCp = name === "cp";$/],
   ["src/authority/destructive.ts", /^const moves = \(name/],
   ["src/authority/destructive.ts", /^if \(unlisted && \(\(BLIND\.has\(name\)/],
   ["src/authority/destructive.ts", /^const copies = hidden >= 0 && name === "cp"/],

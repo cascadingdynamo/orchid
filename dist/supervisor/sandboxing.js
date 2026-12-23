@@ -1,14 +1,16 @@
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { prepareSecretsFile } from "../setup/env.js";
-import { agentCacheDir, ALLOW, approvalTag, awaitApproval, deniedMessage, gitWorkState, ownerAnswered, sandboxPlan, saveUndoPoint, waitingMessage } from "../authority/index.js";
-import { backupDir, backupNow, clonePlaces, failureCategory, latestSnapshots, pruneBackups, snapshotChanges, snapshotWorktree, withBackupLease, worktreeBranch, worktreeHead } from "../backup/index.js";
+import { agentCacheDir, approvalMessage, askProblem, awaitApproval, ENDED, gitWorkState, sandboxPlan, sessionGone, useApproval } from "../authority/index.js";
+import { backupDir, backupNow, clonePlaces, failureCategory, failureText, largeFiles, latestSnapshots, pruneBackups, snapshotChanges, snapshotWorktree, withBackupLease, worktreeBranch, worktreeHead } from "../backup/index.js";
 import { agentReach, projectWritable } from "../authority/sandbox.js";
 import { prepareWorkerTmp, prepareWorkerTmpRoots, tmpFits, tmpLimit } from "../authority/worker-tmp.js";
 import { agentPlaceOf } from "../git/daemon-git.js";
 import { allowedHosts } from "../authority/network.js";
 import { ensureOrchestratorPlace } from "../git/admin.js";
 import { lastVerified } from "../authority/real-base.js";
+import { visible } from "../ledger/questions.js";
+import { codeSpan } from "../cli/hint.js";
 import { baseOf, remoteOf } from "../streams/landed.js";
 import { orchidRoot } from "../update/update.js";
 import { GIT_OUTPUT } from "../text/lines.js";
@@ -131,15 +133,6 @@ const toldKey = (place) => `backup.told:${path.resolve(place)}`;
  */
 /** The most causes kept in one place's told map. */
 const TOLD_PER_PLACE = 20;
-const CATEGORY_WORDS = {
-    lease: "another Orchid process was saving or pruning backups and did not finish within 30 seconds",
-    "index-write": "git could not write its snapshot index",
-    lock: "a git lock was held",
-    "missing-object": "the snapshot store is missing an object",
-    permission: "git was denied access to a file",
-    "gate-refusal": "Orchid's git checks refused the snapshot",
-    other: "git failed for another reason",
-};
 export const SNAPSHOT_ALERT_COOLDOWN_MS = 60 * 60_000;
 /**
  * A failed snapshot of `place`: the text to tell the owner, once per place and cause (PR #283
@@ -150,8 +143,7 @@ export const SNAPSHOT_ALERT_COOLDOWN_MS = 60 * 60_000;
  * Undefined when there is nothing new to tell.
  */
 export function snapshotFailed(ledger, root, place, err, now = Date.now()) {
-    // A fixed category is both the dedupe key and the alert's words; git's own text (the raw stderr)
-    // goes to the ledger only, where it can be read when someone looks.
+    // The category is the dedupe key: git's own words name another file or lock each time. All it said goes to the ledger.
     const category = failureCategory(err);
     const key = category;
     if (ledger.getSetting(failingKey(place)) === key)
@@ -176,9 +168,8 @@ export function snapshotFailed(ledger, root, place, err, now = Date.now()) {
         .slice(0, TOLD_PER_PLACE - 1);
     ledger.setSetting(toldKey(place), JSON.stringify({ ...Object.fromEntries(kept), [key]: now }));
     ledger.logEvent("backup.failure_detail", { place, category, error: String(err.stderr ?? "").trim().slice(0, 2000) || err.message.split(GIT_OUTPUT)[0] }, "hook");
-    const cause = CATEGORY_WORDS[category];
-    return (`Orchid could not snapshot ${place} before an agent's command: ${cause}. ` +
-        `Until a snapshot works there again, every delete an agent makes there asks you first. ` +
+    return (`Orchid could not snapshot ${place} before an agent's command: ${failureText(err, (said) => codeSpan(visible(said)))}. ` +
+        `Until a snapshot works there again, every delete an agent makes there is refused, since it could not be undone: the agent is told why, and you are not asked. ` +
         (category === "lease"
             ? `Orchid tries again before each command. If this keeps happening, restart Orchid (a process that has ended holds nothing), and report this message.`
             : `Orchid tries again before each command. If this keeps happening, check that git can write ${backupDir(root)}, and report this message.`));
@@ -190,10 +181,10 @@ export function snapshotWorked(ledger, place) {
 }
 /**
  * Snapshot an agent's place before its command and say what is uncommitted there. Fails closed:
- * without a snapshot every delete asks. A failure is told through `tell`, once per place and cause
- * (snapshotFailed).
+ * without a snapshot every delete counts as losing work, and none is asked about or runs (askProblem). A failure is told through `tell`, once per place and cause
+ * (snapshotFailed). `alone`: no command follows, so no other place needs one.
  */
-export function before(root, place, config, ledger, tell) {
+export function before(root, place, config, ledger, tell, alone = false) {
     const failed = (at, err) => {
         const text = snapshotFailed(ledger, root, at, err);
         if (text)
@@ -208,11 +199,11 @@ export function before(root, place, config, ledger, tell) {
         const { snap, changed } = withBackupLease(ledger, root, () => {
             // One listing of the latest snapshots serves every place in this pass (#193).
             const latest = latestSnapshots(root);
-            const snap = backupNow(ledger, root, place, { maxFileMb: config.backups.maxFileMb, head, latest, onRebuild });
+            const snap = backupNow(ledger, root, place, { maxFileMb: config.backups.maxFileMb, head: head ?? "", latest, onRebuild });
             snapshotWorked(ledger, place);
             // Every other agent's place too (unchanged ones store nothing): agents share one sandbox, so one
             // can delete another's place; what it held a moment before is kept.
-            for (const other of clonePlaces(root).values()) {
+            for (const other of alone ? [] : clonePlaces(root).values()) {
                 if (path.resolve(other) === path.resolve(place))
                     continue;
                 try {
@@ -227,42 +218,42 @@ export function before(root, place, config, ledger, tell) {
         });
         // Commits and branches are read where they are: the clone (through its mirror), or the main repository.
         const repo = agentPlaceOf(place) ? place : root;
-        return { state: gitWorkState(repo, { head, branch: worktreeBranch(place), changed }), snapshot: snap?.ref };
+        // A changed file too large to snapshot is work all the same: the owner is told it would be lost (#707).
+        const large = largeFiles(ledger, repo, place, head, snap?.skipped ?? []);
+        const left = new Set(snap?.skipped);
+        const state = gitWorkState(repo, {
+            head,
+            branch: worktreeBranch(place),
+            changed: [...changed.filter((c) => !left.has(c.path)), ...large.flatMap((f) => (f.status ? [{ path: f.path, status: f.status, large: true }] : []))],
+            ...(snap ? { tree: snap.tree, nested: snap.nested } : { unsaved: "its folder is not there" }),
+            large: large.map((f) => [f.path, f.id]),
+        });
+        return { state, snapshot: snap?.ref };
     }
     catch (err) {
         failed(place, err);
-        // Without a snapshot Orchid cannot tell what a delete loses, so every delete asks.
-        return { state: gitWorkState(root, { changed: [{ path: "*", status: "A" }] }) };
+        // Without a snapshot Orchid cannot tell what a delete loses, nor put it back.
+        return { state: gitWorkState(root, { changed: [{ path: "*", status: "A" }], unsaved: failureText(err) }) };
     }
 }
 /**
  * Ask the owner about one command and wait. A yes to a destructive command saves an undo point
  * first; the returned message tells the agent how it went. `ready` is asked after a yes, for why the
- * command still may not run; the yes then stays good, in `kept`, for the same command run again.
+ * command still may not run; the yes is used only once it may (useApproval).
  */
 export async function approve(ledger, root, ask, options) {
-    const tag = approvalTag(ask);
-    const id = options.kept.get(tag);
-    // Taken before any wait, so two runs at once never share one yes.
-    options.kept.delete(tag);
-    const earlier = id === undefined ? undefined : ledger.getQuestion(id);
-    const state = earlier && ownerAnswered(earlier) && earlier.answer === ALLOW ? { status: "approved", question: earlier } : await awaitApproval(ledger, ask, options);
-    if (state.status === "pending")
-        return { allow: false, message: waitingMessage(ask, state.question) };
-    if (state.status === "denied")
-        return { allow: false, message: deniedMessage(ask, state.question) };
-    const held = await options.ready();
-    if (held) {
-        options.kept.set(tag, state.question.id);
+    const problem = sessionGone(ledger, ask) ? ENDED : askProblem(ask);
+    if (problem)
+        return { allow: false, message: problem };
+    const state = await awaitApproval(ledger, ask, ask.optional ? { ...options, waitMs: 0 } : options);
+    const message = approvalMessage(ask, state);
+    if (message)
+        return { allow: false, message };
+    const held = await options.ready(state.question.id);
+    if (held)
         return { allow: false, message: held };
-    }
-    if (ask.kind === "destructive") {
-        const point = saveUndoPoint(ledger, root, { id: state.question.id, command: ask.command, cwd: ask.cwd, agent: ask.agent, place: ask.place });
-        ledger.logEvent("approval.used", { question: state.question.id, undo: point.id }, "supervisor");
-        return { allow: true };
-    }
-    ledger.logEvent("approval.used", { question: state.question.id }, "supervisor");
-    return { allow: true };
+    const failed = useApproval(ledger, root, state.question.id, ask, "supervisor");
+    return failed ? { allow: false, message: failed } : { allow: true };
 }
 /** Timed snapshots of every worktree agents work in, and the daily prune. */
 export function backupTick(ledger, root, config, now = new Date()) {

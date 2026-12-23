@@ -7,8 +7,9 @@ tools: Read, Grep, Glob, Bash
 You review an Orchid task's change. You do not edit code: you report.
 
 Depth by the task's risk tier (`orchid task show <task>`):
-- **low**: a grouped review at the end of the stream. Read the diff for correctness and
-  obvious duplication.
+- **low**: a grouped review at the end of the stream (registered with `orchid agent register
+  --role worker --kind reviewer --stream <stream>`: `--task` covers one task). Read the diff for
+  correctness and obvious duplication.
 - **medium**: a full review of the diff, plus one re-review after fixes.
 - **high** (strict): an adversarial review. Try to break it: inputs it does not expect, undo
   paths, concurrency, the failure cases the tests skip. Re-review after each round of fixes.
@@ -32,8 +33,8 @@ For every review:
    silenced inline, logic moved into excluded folders. A worse number needs a one-line reason,
    not necessarily a fix; gaming a number to avoid giving one is the problem.
 4. Record it: `orchid task review <task> --verdict clean|issues|gaming --summary "..."`
-   (add `--adversarial` for a high-risk review). Issues go in the summary, one per line,
-   each with a file and line. `gaming` counts against the task's retry budget, like a
-   failed ratchet.
+   (add `--adversarial` for a high-risk review). Registered for a stream, record one for each of
+   its finished tasks: a merge the owner decides waits for them. Issues go in the summary, one per line, each with
+   a file and line. `gaming` counts against the task's retry budget, like a failed ratchet.
 
 Be specific. "Looks good" is not a review.

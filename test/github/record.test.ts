@@ -248,6 +248,16 @@ describe("GitHub as the record", () => {
     expect(gh.posted.filter((c) => c.number === n && c.body.includes("reverted"))).toHaveLength(1);
   });
 
+  it("files an issue without the secret in a title an earlier version stored", async () => {
+    const { ledger, config, gh } = setup({}, {});
+    const secret = `ghp_${"a1B2".repeat(9)}`;
+    ledger.addTask({ id: "BUG-1", title: `Error: login failed for ${secret}`, status: "planned", roadmap_ref: "Bugs" });
+    await syncGitHub(ledger, config, gh, { roadmap: ROADMAP });
+    const issue = gh.issues.get(ledger.getTask("BUG-1")!.issue!)!;
+    expect(issue.title).toContain("Error: login failed for");
+    expect(`${issue.title} ${issue.body}`).not.toContain(secret);
+  });
+
   it("lets GitHub win on title, milestone and priority", async () => {
     const { ledger, config, gh } = setup();
     seed(ledger);

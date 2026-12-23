@@ -1,7 +1,9 @@
 import { commandPreview } from "../ledger/redact.js";
-import { sessionRecord } from "../authority/session-record.js";
+import { sameWork } from "../authority/approval.js";
+import { sessionOpen, sessionRecord } from "../authority/session-record.js";
 import { quotedCommand, renderQuestionText } from "../ledger/questions.js";
 import { commandName } from "../shell/command-name.js";
+import { isBoundReviewer, reviewOf } from "./blind-review.js";
 /**
  * What each worker is doing, for every surface that shows it (#600): the Discord board and
  * `orchid status`. And which of the owner's answers a worker or its task waits for (#615).
@@ -33,6 +35,93 @@ export function taskWaitsFor(ledger, task, open = ledger.listQuestions("open")) 
         const a = questionAgent(ledger, q);
         return a?.task_id === task.id && (a.status === "done" || a.status === "abandoned");
     });
+}
+/** The questions that ask only to delete something, whatever kind of approval that needs. A reviewer never waits for one: its files may stay where they are (#709). */
+const deletesAsked = (ledger) => new Set(ledger.eventsSince(0, "approval.asked").filter((e) => e.payload.optional === true || e.payload.kind === "destructive").map((e) => e.payload.question));
+/** The open questions of the reviewers `of` picks. Starting reviewer after reviewer would only ask them again (#708). */
+export function reviewersWaitFor(ledger, of, open = ledger.listQuestions("open")) {
+    if (!open.length)
+        return [];
+    const optional = deletesAsked(ledger);
+    return open.filter((q) => {
+        if (optional.has(q.id))
+            return false;
+        const a = questionAgent(ledger, q);
+        return !!a && of(a);
+    });
+}
+/** Those a pending blind review waits for: its reviewer ended to wait for them. */
+export function reviewWaitsFor(ledger, r, open) {
+    return reviewersWaitFor(ledger, (a) => {
+        if (a.status === "running" || a.status === "queued")
+            return false;
+        const of = reviewOf(ledger, a.id);
+        return of?.stream === r.stream && of.when === r.when;
+    }, open);
+}
+/** Why no worker can come for an answer to what `w` asked, or undefined while one may. `since`: the event that started it. */
+function workOver(ledger, w, since) {
+    if (isBoundReviewer(ledger, w.agent))
+        return reviewOf(ledger, w.agent) ? undefined : "the review it was asked for is over";
+    const t = w.task ? ledger.getTask(w.task) : undefined;
+    const s = ledger.getStream((t ? t.stream_id : ledger.getAgent(w.agent)?.stream_id) ?? "");
+    if (t?.status === "dropped")
+        return `${t.id} was dropped`;
+    if (w.type === "orchid:reviewer" || !t) {
+        if (s && (s.status === "dropped" || s.status === "merged"))
+            return `stream ${s.id} was ${s.status}`;
+        return w.type === "orchid:reviewer" ? taskReviewOver(ledger, w, since, s ? ledger.streamTasks(s.id) : t ? [t] : []) : undefined;
+    }
+    const recorded = (kind, by) => ledger.eventsSince(since, kind).some((e) => e.payload.task === t.id && (!by || e.actor === by));
+    // A verifier's check comes after its task is done, so only its record ends it.
+    if (w.type === "orchid:verifier")
+        return ["task.verified", "task.reproduced", "task.cant_reproduce"].some((k) => recorded(k)) ? `the check of ${t.id} is recorded` : undefined;
+    if (recorded("task.reviewed", w.agent))
+        return `the review of ${t.id} is recorded`;
+    return t.status === "done" ? `${t.id} is done` : undefined;
+}
+/**
+ * Why the review of finished tasks `w` was started for is over: each has its verdict, or work began again in
+ * their stream, so the next review is of another commit. That they are done is where it starts, not its end.
+ */
+function taskReviewOver(ledger, w, since, tasks) {
+    if (tasks.length && tasks.every((t) => t.status === "dropped"))
+        return `${tasks.map((t) => t.id).join(", ")} ${tasks.length === 1 ? "was" : "were"} dropped`;
+    const moves = ["task.added", "task.updated"]
+        .flatMap((kind) => ledger.eventsSince(0, kind))
+        .sort((a, b) => a.id - b.id)
+        .map((e) => ({ at: e.id, ...(e.kind === "task.added" ? e.payload.task : { id: e.payload.id, status: e.payload.to?.status }) }))
+        .filter((m) => m.status);
+    const was = (id, at) => moves.filter((m) => m.id === id && m.at < at).at(-1)?.status;
+    // Work goes on where it was already going on, and one not finished yet that is made ready changes nothing until it runs.
+    const again = moves.find((m) => m.at > since && tasks.some((t) => t.id === m.id) && ((m.status === "running" && was(m.id, since) !== "running") || (m.status === "ready" && (w.task ? m.id === w.task : was(m.id, m.at) === "done"))));
+    if (again)
+        return `${again.id} was taken up again after the review began`;
+    const asked = tasks.filter((t) => (w.task ? t.id === w.task : t.status === "done" || t.status === "verifying"));
+    const reviews = ledger.eventsSince(0, "task.reviewed");
+    // One of the whole stream that spoke need not repeat a verdict that was there when it began.
+    const spoke = !w.task && reviews.some((e) => e.id > since && e.actor === w.agent);
+    return asked.length && asked.every((t) => reviews.some((e) => e.payload.task === t.id && (spoke || e.id > since))) ? `the review of ${asked.map((t) => t.id).join(", ")} is recorded` : undefined;
+}
+/**
+ * Withdraw each command approval nothing can use any more (#709): the session that asked has ended
+ * and its work is over, so no worker takes it over, and none that already did is still running. A
+ * replacement alone proves neither, and any other question is the owner's to settle. The question
+ * and why it went stay in the ledger.
+ */
+export function withdrawUnusable(ledger) {
+    const running = (w) => ledger.eventsSince(0, "worker.started").some((e) => sessionOpen(ledger, String(e.payload.session)) && sameWork(e.payload, w));
+    for (const q of ledger.listQuestions("open")) {
+        if (!q.agent_id?.startsWith("approval:"))
+            continue;
+        const agent = ledger.eventsSince(0, "approval.asked").find((e) => e.payload.question === q.id)?.payload.agent;
+        const started = ledger.eventsSince(0, "worker.started").filter((e) => e.payload.agent === agent).at(-1);
+        if (!started || sessionOpen(ledger, String(started.payload.session)) || running(started.payload))
+            continue;
+        const why = workOver(ledger, started.payload, started.id);
+        if (why)
+            ledger.cancelQuestion(q.id, `${why} and the worker that asked has ended, so nothing would use an answer`);
+    }
 }
 /** Why a blocked task's worker stopped, in its own words, inert: a code span on one line. */
 export function blockedReason(agent) {
@@ -95,12 +184,13 @@ export function workerStatuses(ledger, supervised = true) {
             rows.push(last);
     }
     const open = ledger.listQuestions("open");
+    const optional = open.length ? deletesAsked(ledger) : new Set();
     return rows.map((agent) => {
         const beat = ledger.getSetting(`heartbeat:${agent.id}`);
         const last = beat ?? agent.updated_at;
         const runs = agent.status === "running" && (supervised || !runByOrchid(ledger, agent));
         // A running worker that went on after it asked is working; one that failed or stalled does not wait, as in taskWaitsFor.
-        const waits = (q) => (runs ? !beat || q.created_at >= beat : agent.status === "done" || agent.status === "abandoned");
+        const waits = (q) => !(agent.kind === "reviewer" && optional.has(q.id)) && (runs ? !beat || q.created_at >= beat : agent.status === "done" || agent.status === "abandoned");
         const questions = [...openFrom(ledger, agent, open).filter(waits), ...(runs ? [] : open.filter((q) => askedAbout(ledger, q) === agent.task_id))].map((q) => q.id);
         if (questions.length)
             return { agent, state: "waiting", questions, last };

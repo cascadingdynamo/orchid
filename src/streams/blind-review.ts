@@ -256,6 +256,12 @@ export function pendingBlindReviews(ledger: Ledger): BlindReview[] {
   return [...pre, ...post];
 }
 
+/** The pending review `agent` was registered for, if it is still of the commit it was registered for. */
+export function reviewOf(ledger: Ledger, agent: string): BlindReview | undefined {
+  const b = binding(ledger, agent);
+  return b && pendingBlindReviews(ledger).find((r) => r.stream === b.stream && (r.head ?? null) === b.head);
+}
+
 /** The files the diff under review changes, gitlinks included: from where the stream began to its pinned head (or its branch). */
 export function reviewedFiles(ledger: Ledger, stream: string, root: string): Checked<string[]> {
   const r = activeReview(ledger, stream);
@@ -301,6 +307,7 @@ export function blindBrief(ledger: Ledger, stream: string, cmd = "orchid", dir?:
     "Is the rule this diff changes made in one place? Search for every other place that makes the same judgment: two that disagree, shown by a command, are a finding; two that agree for now are a --flagged note.",
     // No --task: a reviewer's failing run is a finding, not the task's failed run (#636).
     `Run tests, builds and checks through the queue, \`${wrappedRun(cmd, "test", null)}\` (another kind in place of test as needed), started in the background: a bare test command leaves no record and is flagged.`,
+    "Record each finding once you have reproduced it, and the verdict as soon as your checks finish: the review is what you recorded, and nothing optional comes before it. Leave the files you made where they are: Orchid saves and remakes this worktree itself, so a delete that needs the owner's yes only leaves them a question.",
     "Report only what you reproduced, each with the failure scenario and the exact command and output that shows it. Run these from your worktree: Orchid takes them as yours only there.",
     `  ${cmd} review finding ${stream} --title "<short>" --scenario "<what a user does and what goes wrong>" --evidence "<command and its output>" --relevance <kind> --impact "<one line>" --cause "<one line>"`,
     `--relevance: request (${request ? "the owner's request above" : "what was asked"} is not met), plan (the goal above is broken), security (a security defect): these are fixed. improvement (not asked for) or outside (functionality the request excludes or never asked for): the owner decides; they never hold the work. --cause names the root cause: findings naming the same one become one task.`,
@@ -500,9 +507,12 @@ export const isPreMergeFix = (ledger: Ledger, taskId: string): boolean => findin
  * finding; flagged with no findings is recorded as approved anyway (#107).
  */
 export function finishBlindReview(ledger: Ledger, stream: string, actor: string, flagged: string[] = [], by?: ReviewBy): BlindReview {
-  const r = activeReview(ledger, stream);
+  const past = preMergeReview(ledger, stream);
+  const r = activeReview(ledger, stream) ?? (past?.status === "done" ? past : undefined);
   if (!r) throw new Error(`Stream ${stream} has no blind review to finish.`);
   checkHead(r, by);
+  // One record per review: ending it again would count it twice and lose its notes (#709).
+  if (r.status === "done") throw new Error(`The blind review of ${stream}${r.head ? ` at ${r.head.slice(0, 10)}` : ""} is already recorded (${r.verdict ?? "done"}, ${r.findings.length} finding(s)); nothing changed, and there is nothing left to do for it.`);
   const notes = flagged.map((x) => x.trim()).filter(Boolean);
   // Only a correction makes the verdict issues: an improvement waits in the inbox and holds nothing (#623).
   const verdict = r.findings.some((id) => isCorrection(ledger, id)) ? "issues" : "clean";

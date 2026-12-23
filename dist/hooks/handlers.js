@@ -14,9 +14,9 @@ import { getPurpose, purposeSection } from "../direction/purpose.js";
 import { commentsInText } from "../maintenance/comments.js";
 import { deletedByCommand } from "../archive/archive.js";
 import { readToolProcessProblem } from "../authority/sandbox.js";
-import { destructiveCommand, destructiveRisk, requestApproval, saveUndoPoint, waitingMessage, deniedMessage, ALLOW, DENY } from "../authority/index.js";
+import { approvalMessage, contentOf, destructiveCommand, destructiveRisk, requestApproval, useApproval, askProblem, placeOf, unnamedLoss, ALLOW, DENY } from "../authority/index.js";
 import { before, WRITING_TOOLS } from "../supervisor/sandboxing.js";
-import { BACKUP_FAILED } from "../backup/index.js";
+import { BACKUP_FAILED, treeChanges } from "../backup/index.js";
 import { staysLocal, streamSandbox, wrapCommand } from "../sandbox/sandbox.js";
 import { DRAFTS, recordSkillUse, recordSkillWrite } from "../skills/manage.js";
 import { skillNameOf } from "../skills/skills.js";
@@ -561,6 +561,8 @@ export function preToolUse(payload, ctx) {
         // A file tool can empty or overwrite work too: the places are snapshotted first.
         before(ctx.project.paths.root, linkedWorktree(payload.cwd, ctx.project.paths.root) ?? ctx.project.paths.root, ctx.config, ctx.project.ledger, snapshotAlert(ctx));
     }
+    // Asked last, below: a line any other check refuses neither asks the owner nor spends their yes (#708).
+    let ownersYes;
     if (tool === "Bash" && (isAgentEnv(ctx.env) || payload.agent_id) && ctx.env.ORCHID_SUPERVISED !== "1") {
         const root = ctx.project.paths.root;
         const role = hookRole(payload, ctx);
@@ -584,16 +586,24 @@ export function preToolUse(payload, ctx) {
                 what: d.what,
                 risk: destructiveRisk(d.kind),
                 lost: d.lost,
+                content: contentOf(watched.state, d.lost, place),
+                ...(unnamedLoss(d.lost) ? { code: { now: placeOf(watched.state, place) } } : {}),
+                between: (then, now) => treeChanges(root, then, now),
+                place,
                 recommend: d.ownWork ? ALLOW : DENY,
                 why: d.ownWork ? "It only loses this agent's own unpushed work, and Orchid saves an undo point first." : "It can lose work that is not only this agent's own unpushed work.",
                 snapshot: watched.snapshot,
+                unsaved: watched.state.unsaved,
+                optional: agent?.kind === "reviewer",
             };
-            const state = requestApproval(ctx.project.ledger, ask);
-            if (state.status === "pending")
-                return deny(`Orchid: ${waitingMessage(ask, state.question)}`);
-            if (state.status === "denied")
-                return deny(`Orchid: ${deniedMessage(ask, state.question)}`);
-            saveUndoPoint(ctx.project.ledger, root, { id: state.question.id, command, cwd: ask.cwd, agent: ask.agent, place });
+            ownersYes = () => {
+                const problem = askProblem(ask);
+                if (problem)
+                    return deny(`Orchid: ${problem}`);
+                const state = requestApproval(ctx.project.ledger, ask);
+                const failed = approvalMessage(ask, state) ?? useApproval(ctx.project.ledger, root, state.question.id, ask, "hook");
+                return failed ? deny(`Orchid: ${failed}`) : undefined;
+            };
         }
     }
     // Every agent: other processes' environments (session keys) and memory are no read tool's (src/authority/sandbox.ts).
@@ -669,9 +679,14 @@ export function preToolUse(payload, ctx) {
         stdout: json({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { ...input, command: w.command }, additionalContext: [note, `Orchid: this command ran in the ${w.name} sandbox.`].filter(Boolean).join("\n") } }),
     });
     // Every role: tests and builds go through `orchid run`, so their results are evidence.
-    if (tool === "Bash" && gateMode(ctx.config, "unwrapped_run") !== "off") {
+    if (tool === "Bash") {
         const command = String(input.command ?? "");
-        const kind = unwrappedKind(command, ctx.config);
+        const kind = gateMode(ctx.config, "unwrapped_run") === "off" ? undefined : unwrappedKind(command, ctx.config);
+        if (!kind || gateMode(ctx.config, "unwrapped_run") !== "block") {
+            const held = ownersYes?.();
+            if (held)
+                return held;
+        }
         if (kind) {
             const agent = hookAgent(payload, ctx);
             const event = { gate: "unwrapped_run", rule: "unwrapped_run", command: redactSecrets(command).slice(0, 300), kind, agent: agent?.id ?? null };

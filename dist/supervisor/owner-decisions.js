@@ -4,7 +4,9 @@ import { listPieces } from "../direction/plan-pieces.js";
 import { DISCORD_OWNER_LABEL } from "../authority/applied.js";
 import { ORCHID_SUPERVISOR_ASKER } from "../authority/index.js";
 import { TERMINAL_ASKER } from "../ledger/answer-how.js";
+import { AGENT_STATUS_HOLDS_SESSION } from "../ledger/schema.js";
 import { draftCommands, firstPlanWaiting } from "../orchestrator/prompt.js";
+import { reviewOf } from "../streams/blind-review.js";
 import { askedAbout, questionAgent, taskWaitsFor } from "../streams/worker-status.js";
 import { ENV_CAUSES, envTag } from "../streams/env-hold.js";
 /**
@@ -80,7 +82,13 @@ export function ownerDecisions(ledger, cmd, since, now) {
                 // The worker that asked has ended, and its task can go on now (#615).
                 const waited = ledger.getTask(askedAbout(ledger, q) ?? questionAgent(ledger, q)?.task_id ?? "");
                 const goesOn = waited?.status === "paused" && !taskWaitsFor(ledger, waited).length ? ` ${waited.id} waited for this and its worker has ended: start a new one with \`${cmd} next\`.` : "";
-                lines.push(`The human answered question #${q.id} ("${q.text}"): "${q.answer ?? ""}".${notes}${applies}${goesOn}`);
+                const asker = questionAgent(ledger, q);
+                const review = waited ? undefined : reviewOf(ledger, asker?.id ?? "");
+                const reviewed = !asker || AGENT_STATUS_HOLDS_SESSION[asker.status] ? ""
+                    : review ? ` The blind review of ${review.stream} waited for this and its reviewer has ended: start a new one with \`${cmd} next\`.`
+                        : asker.kind === "reviewer" && !goesOn && waited?.status !== "dropped" && ledger.getStream(asker.stream_id ?? "")?.status !== "dropped" ? ` Its reviewer ${asker.id} has ended: if neither it nor a later one gave ${asker.task_id ?? asker.stream_id ?? "its work"} a verdict, start a new one.`
+                            : "";
+                lines.push(`The human answered question #${q.id} ("${q.text}"): "${q.answer ?? ""}".${notes}${applies}${goesOn}${reviewed}`);
                 answered.push(q);
                 break;
             }

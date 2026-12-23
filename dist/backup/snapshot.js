@@ -5,11 +5,14 @@ import { readlinkSync, renameSync, symlinkSync } from "node:fs";
 import { copyIndex } from "../git/index-copy.js";
 import { canWriteTreeAt, removeName, replaceFile, safeFolder, writeTreeAt } from "../fs/daemon-write.js";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { GIT_OUTPUT } from "../text/lines.js";
 import { IGNORE_ORCHID, inOrchidDir } from "../git/own-state.js";
+import { SANDBOX_PLACEHOLDERS } from "../git/owner-files.js";
 import { forgetStampCaches, resolveGitDirs, StampCache, stampIndexFile, stampRefs } from "../fs/stamp-cache.js";
 import { LEASE_WAIT, withLease } from "../ledger/lease.js";
+import { redactSecrets } from "../ledger/redact.js";
 export const DEFAULT_BACKUPS = { retentionDays: 14, intervalMinutes: 5, maxFileMb: 20 };
 export function backupsConfig(raw, file) {
     if (raw === undefined)
@@ -58,7 +61,8 @@ function bgit(root, args, extra = {}, input, run = execGit) {
             env[k] = v;
     // Every snapshot index gets git's checksum (its cache key, stampIndexFile) and stays one file (the
     // scratch copy takes only it), whatever the owner's global config says (feature.manyFiles, index.skipHash, core.splitIndex).
-    return run(["-c", "index.skipHash=false", "-c", "core.splitIndex=false", ...args], {
+    // No maintenance behind a fetch (gc.auto=0 does not stop it): it repacks outside the lease, and takes away the folder a snapshot writes to.
+    return run(["-c", "index.skipHash=false", "-c", "core.splitIndex=false", "-c", "maintenance.auto=false", ...args], {
         cwd: root,
         encoding: "utf8",
         stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
@@ -217,9 +221,9 @@ export function latestSnapshots(root, before = Infinity, key) {
     const out = new Map();
     if (!existsSync(backupDir(root)))
         return out;
-    const lines = bgit(root, ["for-each-ref", "--format=%(objectname) %(tree) %(refname)", key ? `refs/snapshots/${key}/` : "refs/snapshots/"]);
+    const lines = bgit(root, ["for-each-ref", "--format=%(objectname) %(tree) %(refname) %(parent)", key ? `refs/snapshots/${key}/` : "refs/snapshots/"]);
     for (const l of lines ? lines.split(GIT_OUTPUT) : []) {
-        const [commit, tree, ref] = l.split(" ");
+        const [commit, tree, ref, parent = ""] = l.split(" ");
         const parts = ref.split("/");
         const at = fromStamp(parts.at(-1).replace(/-\d+$/, ""));
         if (!(at <= before) || parts.length !== 4)
@@ -228,7 +232,7 @@ export function latestSnapshots(root, before = Infinity, key) {
         const seen = out.get(k);
         // Same second: the later -n suffix wins, as the sort by name did.
         if (!seen || at > seen.at || (at === seen.at && suffix(ref) > suffix(seen.ref)))
-            out.set(k, { ref: ref, commit: commit, tree: tree, at });
+            out.set(k, { ref: ref, commit: commit, tree: tree, parent, at });
     }
     return out;
 }
@@ -253,7 +257,7 @@ const readIfExists = (file) => {
 /**
  * An empty tree is a snapshot of nothing. When files that `add -A` should have taken are there (it
  * leaves none of them behind), the tree is wrong and must never become the latest snapshot: the
- * failure is told and every delete asks until a snapshot works.
+ * failure is told and no delete runs until a snapshot works.
  */
 export function refuseEmptySnapshot(root, worktree, work, skipped, nested) {
     const left = new Set([...skipped, ...nested]);
@@ -335,7 +339,7 @@ function snapshotLocked(root, worktree, options) {
             }
             if (isEmptyTree(tree))
                 refuseEmptySnapshot(root, worktree, work, skipped, nested);
-            return { tree, skipped };
+            return { tree, skipped, nested };
         }
         finally {
             dropJailScratch(scratch.dir);
@@ -353,15 +357,14 @@ function snapshotLocked(root, worktree, options) {
         rmSync(failsFile, { force: true });
         return capture(true);
     };
-    let tree;
-    let skipped;
+    let took;
     try {
-        ({ tree, skipped } = capture(false));
+        took = capture(false);
         rmSync(failsFile, { force: true });
     }
     catch (err) {
         if (missingObject(err) || unreadableIndex(err)) {
-            ({ tree, skipped } = remake());
+            took = remake();
         }
         else if (err?.[AT_WRITE_TREE]) {
             const n = (Number(readIfExists(failsFile)) || 0) + 1;
@@ -370,26 +373,37 @@ function snapshotLocked(root, worktree, options) {
                 throw err;
             }
             options.onRebuild?.(`write-tree failed ${n} times running in ${worktree}; the snapshot index was made again from the files. Last error: ${String(err.message).split(GIT_OUTPUT)[0]}`);
-            ({ tree, skipped } = remake());
+            took = remake();
         }
         else {
             throw err;
         }
     }
+    const { tree, skipped } = took;
     const last = options.latest ? options.latest.get(key) : latestSnapshot(root, key);
-    if (last && !options.force && last.tree === tree) {
-        return { ref: last.ref, commit: last.commit, tree, skipped, stored: false };
-    }
-    // saveTips copies every branch tip in first; a detached HEAD on a commit no branch holds has no parent here.
+    const same = last && !options.force && last.tree === tree ? { ref: last.ref, commit: last.commit, ...took, stored: false } : undefined;
+    if (same && (options.head ?? last.parent) === last.parent)
+        return same;
+    // saveTips copies every branch tip in first; a commit no branch holds (a stopped rebase, a detached HEAD) is fetched here.
     let head = options.head ?? worktreeHead(root, worktree);
     if (head) {
         try {
             bgit(root, ["cat-file", "-e", `${head}^{commit}`]);
         }
         catch {
-            head = undefined;
+            try {
+                bgit(root, ["fetch", "-q", "--no-tags", "--no-write-fetch-head", commitSource(root, worktree), head]);
+                bgit(root, ["cat-file", "-e", `${head}^{commit}`]);
+            }
+            catch {
+                // Taken without its commit, every file counts as never committed: more is asked about, not less.
+                head = undefined;
+            }
         }
     }
+    // The same files on another commit are another snapshot: what is uncommitted is read against its parent (snapshotChanges).
+    if (same && (head ?? "") === last.parent)
+        return same;
     const message = [`snapshot ${worktree} ${now.toISOString()}${options.label ? ` (${options.label})` : ""}`, ...(skipped.length ? ["", `Left out (over ${options.maxFileMb ?? DEFAULT_BACKUPS.maxFileMb} MB): ${skipped.join(", ")}`] : [])].join("\n");
     const commit = bgit(root, ["commit-tree", tree, ...(head ? ["-p", head] : []), "-m", message], { GIT_AUTHOR_NAME: "Orchid", GIT_AUTHOR_EMAIL: "orchid@localhost", GIT_COMMITTER_NAME: "Orchid", GIT_COMMITTER_EMAIL: "orchid@localhost" });
     const at = stamp(now);
@@ -398,13 +412,19 @@ function snapshotLocked(root, worktree, options) {
         const ref = n === 1 ? `refs/snapshots/${key}/${at}` : `refs/snapshots/${key}/${at}-${n}`;
         try {
             bgit(root, ["update-ref", ref, commit, ""]);
-            return { ref, commit, tree, skipped, stored: true };
+            return { ref, commit, ...took, stored: true };
         }
         catch (err) {
             if (n >= 50 || !refExists(root, ref))
                 throw err;
         }
     }
+}
+/** Where Orchid reads the commits of `worktree`: an agent's clone through its mirror, never the clone itself; else the main repository. */
+function commitSource(root, worktree) {
+    const clone = [...clonePlaces(root).values()].find((p) => path.resolve(p) === path.resolve(worktree));
+    const place = clone ? agentPlaceOf(clone) : undefined;
+    return place ? syncMirror(place) : path.join(root, ".git");
 }
 /** Why a snapshot failed, as a fixed category: the alert's text and its dedupe key. The raw stderr goes to the ledger only. */
 export const FAILURE_CATEGORIES = ["lease", "index-write", "lock", "missing-object", "permission", "gate-refusal", "other"];
@@ -425,6 +445,28 @@ export function failureCategory(err) {
     if (/unable to write (?:new )?index|index file|could not write (?:the )?index|\bindex\b.*\b(?:corrupt|signature|checksum)/i.test(text))
         return "index-write";
     return "other";
+}
+const CATEGORY_WORDS = {
+    lease: "another Orchid process was saving or pruning backups and did not finish within 30 seconds",
+    "index-write": "git could not write its snapshot index",
+    lock: "a git lock was held",
+    "missing-object": "the snapshot store is missing an object",
+    permission: "git was denied access to a file",
+    "gate-refusal": "Orchid's git checks refused the snapshot",
+    other: "git failed and did not say why",
+};
+/**
+ * Why a snapshot failed, for the owner and the agent: in Orchid's words and git's own first error, on one
+ * line, with no secret or home folder in it. `quoted`: how git's words are shown, since an agent picks
+ * the file names in them.
+ */
+export function failureText(err, quoted = (said) => said) {
+    const e = err;
+    const category = failureCategory(err);
+    // Another failure than git's (a full disk) says so itself; "Command failed" only repeats the command.
+    const said = /^(?:error|fatal): .+/m.exec(`${e?.stderr ?? ""}\n${e?.message ?? ""}`)?.[0] ?? (category === "other" && !/^Command failed/.test(e?.message ?? "") ? e?.message?.split(GIT_OUTPUT)[0] : undefined);
+    const plain = said && redactSecrets(said).replaceAll(homedir(), "~").replace(/(\/Users|\/home|[A-Z]:[\\/]Users)[\\/][^\\/\s'"]+/g, "~").replace(/[\s.]+$/, "");
+    return !plain ? CATEGORY_WORDS[category] : category === "other" ? quoted(plain) : `${CATEGORY_WORDS[category]}: ${quoted(plain)}`;
 }
 /**
  * Whether a git failure says the snapshot index itself cannot be read (corrupt, a format this git
@@ -759,19 +801,37 @@ export function snapshotChanges(root, commit) {
     // One git: against its parent, or (--root) every file added when it has none. A recent git leaves a
     // file whose lines differ only by a CR at their end out of the list itself; an older one lists it
     // with 0 lines added and 0 removed in --numstat, and it is left out here.
-    const out = bgit(root, ["diff-tree", "-r", "--no-renames", "--no-commit-id", "--raw", "--numstat", "--ignore-cr-at-eol", "--root", commit]);
-    const lines = out ? out.split(GIT_OUTPUT) : [];
-    const unchangedLines = new Set(lines.filter((l) => /^0\t0\t/.test(l)).map((l) => l.slice(4)));
-    return lines.flatMap((l) => {
-        // ":<old mode> <new mode> <old blob> <new blob> <status>\t<path>"
-        const m = /^:(\d+) (\d+) ([0-9a-f]+) ([0-9a-f]+) (\S+)\t(.*)$/.exec(l);
-        if (!m)
-            return [];
-        const [, oldMode, newMode, oldBlob, newBlob, s, p] = m;
+    // -z: any name as it is, where git otherwise quotes one with an accent, a quote or a line break in it.
+    const out = bgit(root, ["diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", "--raw", "--numstat", "--ignore-cr-at-eol", "--root", commit]).split("\0");
+    // ":<old mode> <new mode> <old blob> <new blob> <status>", then its path; after those, "<added>\t<removed>\t<path>".
+    const raw = [];
+    let i = 0;
+    for (; out[i]?.startsWith(":"); i += 2)
+        raw.push([out[i], out[i + 1]]);
+    const unchangedLines = new Set(out.slice(i).filter((l) => l.startsWith("0\t0\t")).map((l) => l.slice(4)));
+    return raw.flatMap(([entry, p]) => {
+        const [oldMode, newMode, oldBlob, newBlob, s] = entry.slice(1).split(" ");
         if (s === "M" && oldMode === newMode && oldBlob !== newBlob && unchangedLines.has(p))
             return [];
-        return [{ path: p, status: (s === "D" ? "D" : s === "A" ? "A" : "M") }];
+        return [{ path: p, status: s === "D" ? "D" : s === "A" ? "A" : "M", blob: newBlob }];
     });
+}
+/** The empty file, as git names it. */
+const EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+/**
+ * The files that differ between two snapshots' trees, without what the sandbox puts there while a command
+ * runs: an empty file of a name it keeps (#601), come or gone. Undefined when backup.git no longer holds them.
+ */
+export function treeChanges(root, then, now) {
+    try {
+        // Each file is two fields: `:<mode> <mode> <id> <id> <status>`, then its name.
+        const f = bgit(root, ["diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", then, now]).split("\0");
+        const left = (how, name) => /[AD]$/.test(how) && how.includes(EMPTY_BLOB) && SANDBOX_PLACEHOLDERS.includes(name);
+        return f.flatMap((name, i) => (i % 2 && !left(f[i - 1], name) ? [name] : []));
+    }
+    catch {
+        return undefined;
+    }
 }
 /** The branch a worktree has checked out, read from its HEAD file. */
 export function worktreeBranch(worktree) {

@@ -4,7 +4,7 @@ import { changes, mergeBase } from "../git/gate-read.js";
 import { addFoundTask } from "../direction/record.js";
 import { createHash } from "node:crypto";
 import { oneLine } from "../ledger/answer-how.js";
-import { commandPreview } from "../ledger/redact.js";
+import { commandPreview, redactSecrets } from "../ledger/redact.js";
 import { noteStream } from "../streams/heal.js";
 import { LINE_BREAK, readText } from "../text/lines.js";
 import { findingEvidence } from "../streams/blind-review.js";
@@ -90,24 +90,31 @@ export function reportFingerprint(text) {
     const fingerprint = createHash("sha256").update(lines.map(normalizeLine).join("\n")).digest("hex").slice(0, 16);
     return { fingerprint, title: shownTitle(lines[0]) };
 }
-/** The oldest failure of the task's last 20 runs, if the same command on that commit also passed. A later failure can have another cause. */
-export function mixedFailure(ledger, taskId) {
-    const failed = ledger.listRuns({ task_id: taskId, limit: 20 }).find((r) => r.exit_code !== null && r.exit_code !== 0);
-    return failed && mixedResults(ledger, failed) ? failed : undefined;
+/**
+ * The latest failed run of the agent's task since the agent started, if each of those failures was on a clean tree
+ * whose commit also passed the same command. The agent may still have failed on something no run shows.
+ */
+export function mixedFailure(ledger, agent) {
+    const failed = ledger.listRuns({ task_id: agent.task_id, limit: 1000 }).filter((r) => r.started_at >= agent.started_at && r.exit_code !== null && r.exit_code !== 0);
+    return failed.every((r) => r.clean === 1 && mixedResults(ledger, r)) ? failed.at(-1) : undefined;
 }
+/** A stored bug as Orchid shows it: v0.7.0 and earlier stored titles and samples with their secrets. */
+const redacted = (bug) => ({ ...bug, title: redactSecrets(bug.title), sample: bug.sample && redactSecrets(bug.sample) });
 export function getBug(ledger, id) {
-    return ledger.db.prepare("SELECT * FROM bugs WHERE id = ?").get(id);
+    const bug = ledger.db.prepare("SELECT * FROM bugs WHERE id = ?").get(id);
+    return bug && redacted(bug);
 }
 export function listBugs(ledger, status) {
     return (status
         ? ledger.db.prepare("SELECT * FROM bugs WHERE status = ? ORDER BY last_seen DESC").all(status)
-        : ledger.db.prepare("SELECT * FROM bugs ORDER BY last_seen DESC").all());
+        : ledger.db.prepare("SELECT * FROM bugs ORDER BY last_seen DESC").all()).map(redacted);
 }
 export function bugHits(ledger, bugId) {
     return ledger.db.prepare("SELECT * FROM bug_hits WHERE bug_id = ? ORDER BY id").all(bugId);
 }
 export function bugForTask(ledger, taskId) {
-    return ledger.db.prepare("SELECT * FROM bugs WHERE task_id = ?").get(taskId);
+    const bug = ledger.db.prepare("SELECT * FROM bugs WHERE task_id = ?").get(taskId);
+    return bug && redacted(bug);
 }
 /** The distinct places a bug was seen, hits whose command also passed on that commit (`flaky`) left out: tasks, or streams for hits with no task. */
 function cases(hits) {
@@ -129,8 +136,9 @@ export function recordBug(ledger, config, input, now = new Date()) {
     const task = input.task_id ? ledger.getTask(input.task_id) : undefined;
     const stream = input.stream_id ?? task?.stream_id ?? null;
     return ledger.transaction(() => {
-        let bug = ledger.db.prepare("SELECT * FROM bugs WHERE fingerprint = ?").get(fp.fingerprint);
-        const sample = input.text.split(LINE_BREAK).filter(Boolean).slice(-40).join("\n").slice(0, 4000);
+        const known = ledger.db.prepare("SELECT * FROM bugs WHERE fingerprint = ?").get(fp.fingerprint);
+        let bug = known && redacted(known);
+        const sample = redactSecrets(input.text).split(LINE_BREAK).filter(Boolean).slice(-40).join("\n").slice(0, 4000);
         let fresh = false;
         if (!bug) {
             const id = ledger.db
@@ -289,7 +297,7 @@ export function bugReport(ledger, days, now = new Date(), paths = true) {
     const areas = [...areaCount.entries()].map(([stream, n]) => ({ stream, hits: n })).sort((a, b) => b.hits - a.hits);
     const regressed = ledger.db
         .prepare("SELECT b.* FROM bugs b WHERE b.reopened > 0 AND EXISTS (SELECT 1 FROM events e WHERE e.kind = 'bug.reopened' AND e.ts >= ? AND json_extract(e.payload, '$.bug') = b.id)")
-        .all(since);
+        .all(since).map(redacted);
     const seen = new Map();
     const add = (key, run) => seen.set(key, [...(seen.get(key) ?? []), { run, mixed: run && mixedResults(ledger, run) }]);
     for (const h of hits)

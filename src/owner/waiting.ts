@@ -9,6 +9,7 @@ import { CI_PATHS, prRequired } from "../streams/merge.js";
 import { awaitingMerge } from "../streams/next.js";
 import { builtCommit, LAND_APPROVED_PREFIX, landHold } from "../streams/local-land.js";
 import { isSpikeStream } from "../streams/spike.js";
+import { reviewHold } from "../streams/task-review.js";
 import { LINE_BREAK } from "../text/lines.js";
 
 /**
@@ -81,7 +82,7 @@ function isApproval(q: Question): boolean {
  * files too if a project ever defines its remote there.
  */
 const landing = new StampCache<boolean>("whether the owner lands finished streams");
-function ownerLands(root: string, config: OrchidConfig): boolean {
+export function ownerLands(root: string, config: OrchidConfig): boolean {
   const key = JSON.stringify([root, config.merge?.requirePr, remoteOf(config), config.github?.repo, config.forge]);
   const dirs = resolveGitDirs(root);
   const stamp = () => (dirs ? joinStamps(stampPaths([path.join(dirs.common, "config"), ...CI_PATHS.map((p) => path.join(root, p))])) : undefined);
@@ -147,6 +148,8 @@ export function waitingOnOwner(src: WaitingSource, now: number = Date.now()): Wa
   const finished = ledger.listStreams().filter((s) => awaitingMerge(ledger, s) && !isSpikeStream(ledger, s) && ledger.streamTasks(s.id).some((t) => t.status === "done"));
   const ownersToLand = finished.length > 0 && (src.root === undefined || src.config === undefined || ownerLands(src.root, src.config));
   for (const s of ownersToLand ? finished : []) {
+    // A review of its tasks is not over (#710): the orchestrator's move, not the owner's.
+    if (reviewHold(ledger, s.id, src.config)) continue;
     let held: string | undefined;
     if (ledger.getSetting(`${LAND_APPROVED_PREFIX}${s.id}`)) {
       // ✅'d: it is landing, or held; listed only while the hold is the owner's to clear (landApproved).

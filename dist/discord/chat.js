@@ -16,6 +16,30 @@ export function cantEdit(err) {
     const { code, status } = discordError(err);
     return code === DISCORD_ERRORS.unknownMessage || (status !== undefined && status >= 400 && status < 500 && status !== 429);
 }
+/**
+ * splitMessage, for text with ``` blocks: a block cut in two is closed in one message and opened again in
+ * the next, and a line cut in two says so, so no half of it reads as a line of its own (#707).
+ */
+export function splitFenced(text, max = MAX_MESSAGE) {
+    const goesOn = "\n-# This line goes on in the next message.";
+    let open = false;
+    let at = 0;
+    return splitMessage(text, max - goesOn.length - 8).map((part) => {
+        at += part.length;
+        // The message before closed the block already, so its own closing line is not needed again.
+        const closed = open && part.startsWith("```");
+        const chunk = closed ? part.replace(/^```\n?/, "") : part;
+        if (closed)
+            open = false;
+        const start = open ? "```\n" : "";
+        if ((chunk.match(/^```/gm) ?? []).length % 2)
+            open = !open;
+        const midLine = at < text.length && text[at] !== "\n";
+        if (!midLine)
+            at++;
+        return `${start}${chunk}${open ? "\n```" : ""}${midLine ? goesOn : ""}`;
+    });
+}
 /** Split long text into chunks Discord accepts, preferring line breaks. */
 export function splitMessage(text, max = MAX_MESSAGE) {
     const chunks = [];

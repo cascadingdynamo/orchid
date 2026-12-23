@@ -1,7 +1,8 @@
 import { mkdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { enterIdle } from "../../src/actors/index.js";
 import { worktreesRoot } from "../../src/authority/index.js";
 import { DEFAULT_CONFIG, type OrchidConfig } from "../../src/config.js";
 import { saveLoaded } from "../../src/skills/skills.js";
@@ -14,15 +15,16 @@ import { AGENT_STATUS_HOLDS_SESSION, AGENT_STATUSES } from "../../src/ledger/sch
 import { LOST_REASON } from "../../src/supervisor/supervisor.js";
 import { WORKER_STARTING } from "../../src/supervisor/workers.js";
 import { HANDLERS } from "../../src/hooks/handlers.js";
+import { noteUnread, reviewHold } from "../../src/streams/task-review.js";
 
 const isWorker = (s: FakeSession) => s.options.env.ORCHID_ROLE === "worker";
 const settle = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 
-async function setup(workerScript: (message: string, s: FakeSession) => void | Promise<void> = () => {}, config: OrchidConfig = DEFAULT_CONFIG) {
+async function setup(workerScript: (message: string, s: FakeSession) => void | Promise<void> = () => {}, config: OrchidConfig = DEFAULT_CONFIG, idleCheckMs = 60_000) {
   const repo = tempRepo();
   const project = testProject(repo);
   const runner = new FakeSessionRunner((m, s) => (isWorker(s) ? workerScript(m, s) : undefined));
-  const supervisor = testSupervisor({ project, config, runner, idleCheckMs: 60_000, pluginDir: path.resolve("plugin"), approvalWaitMs: 50, approvalPollMs: 10 });
+  const supervisor = testSupervisor({ project, config, runner, idleCheckMs, pluginDir: path.resolve("plugin"), approvalWaitMs: 50, approvalPollMs: 10 });
   const place = path.join(worktreesRoot(repo), "s1");
   mkdirSync(place, { recursive: true });
   project.ledger.registerAgent({ id: "w1", role: "worker", worktree_path: place, status: "queued" });
@@ -87,6 +89,132 @@ describe("workers in sessions of their own, under the supervisor (#106)", () => 
     expect(t.ledger.getAgent("w1")!.status).toBe("done");
     expect(t.orchestrator.received.at(-1)).toBe("Orchid: worker w1 (orchid:implementer) finished. Its last message:\n\nLexer built; tests pass on the branch.");
     expect(t.ledger.spent(monthOf(Date.now()), "subscription")).toBeCloseTo(0.25);
+  });
+
+  it("keeps a finished stream's merge back until a turn that worked has read the worker's result (#710)", async () => {
+    let end!: () => void;
+    const t = await setup(() => new Promise<void>((r) => (end = r)));
+    t.ledger.addStream({ id: "web", display_name: "web", lane: "feature" });
+    t.ledger.addTask({ id: "T1", title: "Page", status: "done", stream_id: "web" });
+    t.ledger.registerAgent({ id: "w2", role: "worker", task_id: "T1", stream_id: "web", worktree_path: t.place });
+    const said = "the orchestrator has not read the result of T1 yet, and may start a review of it";
+    const held = { task: "T1", reason: said, why: said };
+    await t.supervisor.startWorker({ agent: "w2", type: "orchid:implementer", prompt: "Do it." });
+    // As `orchid task done` and `orchid agent update --status done` leave it, the session's last message still to come.
+    noteUnread(t.ledger, "T1", t.workers()[0]!.options.sessionId);
+    t.ledger.updateAgent("w2", { status: "done" });
+    t.supervisor.sendFromHuman("How is it going?", true);
+    await settle();
+    expect(reviewHold(t.ledger, "web")).toEqual(held);
+    // The turn that carries the result fails: the orchestrator has read nothing.
+    t.runner.script = (_m, s) => s.endTurn(false, "overloaded");
+    end();
+    await settle();
+    expect(t.orchestrator.received.at(-1)).toContain("worker w2");
+    expect(reviewHold(t.ledger, "web")).toEqual(held);
+    // The owner's next turn works, but the result is only now sent again, in a turn still under way.
+    t.runner.script = (m) => (m.includes("Go on.") ? undefined : new Promise<void>((r) => (end = r)));
+    t.supervisor.sendFromHuman("Go on.", true);
+    await settle();
+    expect(t.orchestrator.received.at(-1)).toContain("worker w2");
+    expect(reviewHold(t.ledger, "web")).toEqual(held);
+    end();
+    await settle();
+    expect(reviewHold(t.ledger, "web")).toBeUndefined();
+  });
+
+  it("clears no unread result when the orchestrator's turn fails, nor while a message still waits for its turn (#710)", async () => {
+    const t = await setup(() => new Promise(() => {}));
+    t.ledger.addStream({ id: "web", display_name: "web", lane: "feature" });
+    t.ledger.addTask({ id: "T1", title: "Page", status: "done", stream_id: "web" });
+    // The owner's turn in which it called T1 done fails, with nothing to send again.
+    t.runner.script = (_m, s) => (noteUnread(t.ledger, "T1"), s.endTurn(false, "overloaded"));
+    t.supervisor.sendFromHuman("Close T1.", true);
+    await settle();
+    expect(reviewHold(t.ledger, "web")?.why).toContain("has not read the result of T1");
+    // A worker's result that came during a turn is read in the next one.
+    const ends: (() => void)[] = [];
+    t.runner.script = () => new Promise<void>((r) => ends.push(r));
+    t.supervisor.sendFromHuman("How is it going?", true);
+    t.supervisor.sendFromHuman("Orchid: worker w2 finished.");
+    ends[0]!();
+    await settle();
+    expect(t.orchestrator.received.at(-1)).toBe("Orchid: worker w2 finished.");
+    expect(reviewHold(t.ledger, "web")?.why).toContain("has not read the result of T1");
+    ends[1]!();
+    await settle();
+    expect(reviewHold(t.ledger, "web")).toBeUndefined();
+  });
+
+  for (const idle of [false, true]) {
+    it(`a worker that crashes between task done and its report keeps the merge back until the orchestrator has read that${idle ? ", in Idle too, where the hold names the ways out" : ""} (#710)`, async () => {
+      let crash!: () => void;
+      const t = await setup((_m, s) => new Promise<void>(() => (crash = () => s.crash("API error"))), DEFAULT_CONFIG, 300);
+      t.ledger.addStream({ id: "web", display_name: "web", lane: "feature" });
+      t.ledger.addTask({ id: "T1", title: "Page", status: "done", stream_id: "web" });
+      t.ledger.registerAgent({ id: "w2", role: "worker", task_id: "T1", stream_id: "web", worktree_path: t.place });
+      await t.supervisor.startWorker({ agent: "w2", type: "orchid:implementer", prompt: "Do it." });
+      noteUnread(t.ledger, "T1", t.workers()[0]!.options.sessionId);
+      if (idle) enterIdle(t.ledger, "owner");
+      // The owner's turn on something else is under way as it crashes: that turn reads no failure.
+      const [others, reads]: (() => void)[][] = [[], []];
+      t.runner.script = (m) => {
+        const wait = m.includes("worker w2 failed") ? reads! : m.includes("How is it going?") ? others! : undefined;
+        return wait && new Promise<void>((r) => wait.push(r));
+      };
+      const heard = (text: string) => vi.waitFor(() => expect(t.orchestrator.received.join("\n")).toContain(text), { timeout: 8_000 });
+      const turn = t.supervisor.sendFromHuman("How is it going?", true).done;
+      await heard("How is it going?");
+      crash();
+      await vi.waitFor(() => expect(t.ledger.getAgent("w2")!.status).toBe("failed"));
+      others!.forEach((r) => r());
+      await turn;
+      const why = reviewHold(t.ledger, "web")?.why;
+      expect(why).toContain("the orchestrator has not read the result of T1 yet");
+      if (idle) expect(why).toMatch(/`orchid idle off`.*`orchid task review T1 --verdict clean`$/);
+      await heard("worker w2 failed on T1");
+      expect(reviewHold(t.ledger, "web")).toBeDefined();
+      reads!.forEach((r) => r());
+      await vi.waitFor(() => expect(reviewHold(t.ledger, "web")).toBeUndefined());
+    });
+  }
+
+  it("in Idle a worker that crashes on a finished task is told of only where streams land without a PR (#710)", async () => {
+    let crash!: () => void;
+    const t = await setup((_m, s) => new Promise<void>(() => (crash = () => s.crash("API error"))), { ...DEFAULT_CONFIG, merge: { ...DEFAULT_CONFIG.merge, requirePr: true } }, 50);
+    t.ledger.addTask({ id: "T1", title: "Page", status: "done" });
+    t.ledger.registerAgent({ id: "w2", role: "worker", task_id: "T1", worktree_path: t.place });
+    await t.supervisor.startWorker({ agent: "w2", type: "orchid:implementer", prompt: "Do it." });
+    enterIdle(t.ledger, "owner");
+    crash();
+    await vi.waitFor(() => expect(Number(t.ledger.getSetting("heal.lastEvent") ?? 0)).toBeGreaterThan(t.ledger.listEvents({ kind: "agent.updated" }).at(-1)!.id), { timeout: 8_000 });
+    expect(t.ledger.getAgent("w2")!.status).toBe("failed");
+    await settle(200);
+    expect(t.orchestrator.received.join("\n")).not.toContain("worker w2 failed");
+  });
+
+  // One registered with neither its task nor its stream called the task done all the same.
+  it.each([["its task's worker", { task_id: "T1", stream_id: "web" }], ["one registered without its task", {}]])("%s that hangs after the task is done keeps the merge back no longer than stallMinutes (#710)", async (_, of) => {
+    const t = await setup(() => new Promise(() => {}));
+    t.ledger.addStream({ id: "web", display_name: "web", lane: "feature" });
+    t.ledger.addTask({ id: "T1", title: "Page", status: "done", stream_id: "web" });
+    t.ledger.registerAgent({ id: "w2", role: "worker", ...of, worktree_path: t.place });
+    await t.supervisor.startWorker({ agent: "w2", type: "orchid:implementer", prompt: "Do it." });
+    noteUnread(t.ledger, "T1", t.workers()[0]!.options.sessionId);
+    t.ledger.updateAgent("w2", { status: "done" });
+    const start = Date.now();
+    const after = async (minutes: number) => {
+      vi.useFakeTimers({ toFake: ["Date"], now: start + minutes * 60_000 });
+      await t.supervisor.sendFromHuman("How is it going?", true).done;
+      return reviewHold(t.ledger, "web")?.why;
+    };
+    try {
+      expect(await after(DEFAULT_CONFIG.stallMinutes - 1)).toContain("has not read the result of T1");
+      expect(await after(DEFAULT_CONFIG.stallMinutes + 1)).toBeUndefined();
+      expect(await after(72 * 60)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("stops worker sessions when Orchid stops, and pauses their agents when the owner pauses", async () => {
@@ -165,7 +293,7 @@ describe("a starting daemon settles the worker rows an earlier daemon left claim
       await settle();
       return supervisor;
     };
-    return { repo, project, ledger, place, start };
+    return { repo, project, ledger, runner, place, start };
   }
 
   /** `old` left `status` in s1 on t1, as a daemon killed after its pool marked the row running leaves it. */
@@ -212,6 +340,20 @@ describe("a starting daemon settles the worker rows an earlier daemon left claim
       await expect(t.supervisor.startWorker({ agent: "w1", type: "orchid:implementer", prompt: "Do it." })).resolves.toMatchObject({ agent: "w1" });
     });
   }
+
+  it("keeps the merge of a stream back whose task was finished as the earlier daemon stopped, until the new orchestrator's first turn ends (#710)", async () => {
+    const w = world();
+    w.ledger.addStream({ id: "s1", display_name: "s1", lane: "feature" });
+    w.ledger.addTask({ id: "t2", title: "Page", status: "done", stream_id: "s1" });
+    noteUnread(w.ledger, "t2", "s-gone");
+    let read!: () => void;
+    w.runner.script = () => new Promise<void>((r) => (read = r));
+    await w.start();
+    expect(reviewHold(w.ledger, "s1")?.why).toContain("has not read the result of t2");
+    read();
+    await settle();
+    expect(reviewHold(w.ledger, "s1")).toBeUndefined();
+  });
 
   it("leaves a running row whose recorded process is alive, and its place stays taken", async () => {
     const t = await leftBehind("running", process.pid);

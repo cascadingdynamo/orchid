@@ -105,6 +105,7 @@ const SUBCOMMANDS: Record<string, string> = {
   checkout: "-b= -B= --conflict= --orphan= -U,--unified= --inter-hunk-context= !--pathspec-from-file=",
   restore: "-s,--source= --conflict= -U,--unified= --inter-hunk-context= !--pathspec-from-file=",
   rm: "!--pathspec-from-file=",
+  clean: "-e,--exclude= -f,--force -n,--dry-run -q,--quiet -i,--interactive",
   "checkout-index": "!--prefix= --temp -a,--all -f,--force --stdin --stage=",
   // A patch names the paths apply and am write: agents only report on one (bash.ts).
   apply: "--exclude= --include= -p= -C= --whitespace= --directory= !--build-fake-ancestor= -R,--reverse --check --stat --numstat --summary --apply --index --cached -3,--3way --reject -N,--intent-to-add",
@@ -299,4 +300,19 @@ export function parseGitArgs(words: readonly string[], sub?: string): GitArgs {
     }
   }
   return out;
+}
+
+/** What `git clean <words>` does: whether it deletes (without -f too, as clean.requireForce may be off), the folders it is held to, the patterns `-e` gives, and whether -f is given twice (repositories inside go too). */
+export function cleanArgs(words: readonly string[]): { deletes: boolean; paths: string[]; patterns: string[]; ignored: "too" | "only" | undefined; twice: boolean } {
+  const read = parseGitArgs(words, "clean");
+  const has = (name: string) => read.options.some((o) => o.name === name);
+  // A prefix that could also be an option of another command took no value: the word after it is no path then.
+  const unread = read.options.some((o) => o.name.startsWith("--e") && o.name !== "--exclude");
+  return {
+    deletes: !has("-h") && !has("--help") && (!has("--dry-run") || read.options.some((o) => o.name.startsWith("--no-d"))),
+    paths: unread ? [] : read.plain,
+    patterns: read.options.flatMap((o) => (o.name === "--exclude" ? [o.value ?? ""] : [])),
+    ignored: has("-x") ? "too" : has("-X") ? "only" : undefined,
+    twice: read.options.filter((o) => o.name === "--force").length > 1,
+  };
 }

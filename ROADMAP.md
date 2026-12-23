@@ -16,27 +16,27 @@ brings [terminal onboarding and usability](https://github.com/cascadingdynamo/or
 together with [planning and continuity](https://github.com/cascadingdynamo/orchid/milestone/11).
 See the [release notes](CHANGELOG.md) for setup, changes and limitations.
 
-<!-- orchid:release -->
-**Release v0.7.0**
+**Next patch.** [v0.7.1](https://github.com/cascadingdynamo/orchid/milestone/19) covers
+terminal approvals and review completion. The owner must be able to inspect an operation,
+answer once and see what still needs attention after a restart.
 
-- Done #495 — fc8ea7645d222aaa29de8bf38aa0855231e2a198
-- Done #491 — fc8ea7645d222aaa29de8bf38aa0855231e2a198
-- Done #542 — f9ada9148f26f096655115327a3108c173a4091d
-- Done #551 — 28c34ee10580a10acd2efbee7f89dd9b6baeee04
-- Done #554 — fc8ea7645d222aaa29de8bf38aa0855231e2a198
-- Done #557 — fc8ea7645d222aaa29de8bf38aa0855231e2a198
-- Done #558 — 28313322460e487668ac48be6f291654ec204009
-- Done #559 — fc8ea7645d222aaa29de8bf38aa0855231e2a198
-- Done #560 — 62876648bdc9b8d81c6953506fa011d11e8f9153
-- Done #561 — f9ada9148f26f096655115327a3108c173a4091d
-- Done #569 — 28c34ee10580a10acd2efbee7f89dd9b6baeee04
-- Done #570 — 28c34ee10580a10acd2efbee7f89dd9b6baeee04
-- Done #571 — 28313322460e487668ac48be6f291654ec204009
-- Done #665 — 1d84eefd35d2765cf6bc0cd47f5ae51c55bf4feb
-- Done #422 — 52f1c1894faec13f6e3fd9beeed6b3daf3595c9b
-- Done #423 — 06f0269d018604613a3a8be70a59cb505fb5fb48
-- Done #424 — 5a95fb77398b9f11cf79b937b94910c2561f3e9d
+<!-- orchid:release -->
+**Release v0.7.1**
+
+- Required #707 — Show the complete redacted operation before approval
+- Required #708 — Preserve an unused decision for the same pending work across a restart
+- Required #709 — Record the review independently of cleanup and retire obsolete requests
+- Required #710 — Offer a local merge when the task review for that commit is settled
+- Required #711 — Count owner decisions once and separate planned stops from crashes
+- Required #712 — Preserve evidence of missing setup when a test rerun passes
 <!-- /orchid:release -->
+
+**Patch verification.** Replay the [Markdown brief](https://github.com/cascadingdynamo/orchid/blob/v0.7.0/test/direction/owner-request.test.ts#L33-L53)
+in a local project without Discord or a remote. Stop to answer, resume with a replacement
+worker and leave optional cleanup unanswered. Confirm that the decision applies only to
+the intended operation, the reviewer can finish and the merge prompt matches the current
+review. After landing and verification, check the owner’s next action and reconcile the
+reported decisions, interruptions and test outcomes with the recorded events.
 
 **What follows.** The interactive terminal [#544](https://github.com/cascadingdynamo/orchid/issues/544)
 belongs to [v0.8.0](https://github.com/cascadingdynamo/orchid/milestone/15).
@@ -155,15 +155,6 @@ Done when tests show lockfiles, sandbox registries, release files, adoption, pre
 Use #249 and #252 to keep technologies, installation, domains and command sources for each area.
 
 Done when fixtures run the checks of the affected areas plus cross-area and integration checks and #251 is closed.
-
-### Finish before starting (#319)
-
-Favor finishing work when unresolved reviews or conflicts with Orchid's own work delay
-landing. Preserve capacity for independent work and critical fixes. Account for external
-CI delays separately. Share spare account capacity across eligible projects and restore
-it as the backlog clears. A finishing task stays within the approved scope it inherits.
-
-Done when #319's seven scenarios have tests and the issue is closed.
 
 ### Show integration pressure on the dashboard (#430)
 

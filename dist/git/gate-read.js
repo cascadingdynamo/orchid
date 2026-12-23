@@ -596,6 +596,20 @@ export function trackedFiles(root, ...pathspecs) {
         return fail(r, "git could not list the files this checkout tracks");
     return ok(r.out.split("\0").filter(Boolean));
 }
+/** The object id and size of those of `files` that are files at the commit `rev`, from one git however many there are. A name with a line break can't be asked about, so it is never among them. */
+export function blobIds(root, rev, files) {
+    const asked = files.filter((f) => !/[\r\n]/.test(f));
+    const r = run(root, ["cat-file", "--batch-check"], [], true, undefined, asked.map((f) => `${rev}:${f}\n`).join(""));
+    if (!r.ok)
+        return fail(r, `git could not list ${short(rev)}`);
+    const lines = r.out.split(GIT_OUTPUT);
+    if (asked.some((_, i) => !lines[i]))
+        return failed(`git's list of files at ${short(rev)} could not be read`, REFETCH);
+    return ok(new Map(asked.flatMap((f, i) => {
+        const m = /^([0-9a-f]{40,64}) blob (\d+)$/.exec(lines[i]);
+        return m ? [[f, { oid: m[1], size: Number(m[2]) }]] : [];
+    })));
+}
 const KINDS = { "160000": "a submodule link", "040000": "a folder", "120000": "a symlink" };
 /**
  * The entry at `file` in `rev`: absent only when git lists `rev` and confirms no such entry; a

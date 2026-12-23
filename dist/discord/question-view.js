@@ -1,5 +1,6 @@
 import { actionLabel } from "../ledger/owner-actions.js";
 import { widgetFor } from "../ledger/questions.js";
+import { LINE_BREAK } from "../text/lines.js";
 /**
  * How a question looks in #inbox: one card per decision, edited in place as it changes, and a
  * state badge once it is settled. The badge is the confirmation; nothing else is posted.
@@ -15,6 +16,8 @@ export function answerBadge(q) {
         return `❌ ${a}`;
     return `✅ ${a}`;
 }
+/** A long question's first line, for a card that says where the rest is. */
+export const cardLead = (text) => text.split(LINE_BREAK)[0].slice(0, 500);
 export function questionText(q, ctx) {
     const widget = widgetFor(q);
     const how = {

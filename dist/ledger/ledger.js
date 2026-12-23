@@ -465,7 +465,9 @@ export class Ledger {
             }
             const from = q.answer ?? "";
             const outcome = q.acted_at ? "relay" : "replaced";
-            this.db.prepare("UPDATE questions SET answer = ?, recommend_taken = ?, answered_by = 'owner' WHERE id = ?").run(answer, takenFlag(q, answer), id);
+            // Telling a worker No used up nothing: a command allowed after all is acted on once it runs (#708).
+            const toldNo = q.agent_id?.startsWith("approval:") && !this.eventsSince(0, "approval.used").some((e) => e.payload.question === id);
+            this.db.prepare(`UPDATE questions SET answer = ?, recommend_taken = ?, answered_by = 'owner'${toldNo ? ", acted_at = NULL" : ""} WHERE id = ?`).run(answer, takenFlag(q, answer), id);
             this.event("question.answer_changed", { id, from, to: answer, outcome });
             this.ownerWrote(`question:${id}`);
             return { question: this.getQuestion(id), outcome, from };
@@ -531,7 +533,8 @@ export class Ledger {
             : this.db.prepare("SELECT * FROM questions ORDER BY id").all());
         return rows.map(parseQuestion);
     }
-    cancelQuestion(id) {
+    /** Take back an open question. `why` is kept with it, and shown by `orchid question show`. */
+    cancelQuestion(id, why) {
         return this.db.transaction(() => {
             const q = this.getQuestion(id);
             if (!q)
@@ -539,7 +542,7 @@ export class Ledger {
             if (q.status !== "open")
                 return q;
             this.db.prepare("UPDATE questions SET status = 'cancelled', answered_at = ? WHERE id = ?").run(this.ts(), id);
-            this.event("question.cancelled", { id });
+            this.event("question.cancelled", { id, ...(why ? { why } : {}) });
             return this.getQuestion(id);
         })();
     }

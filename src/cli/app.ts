@@ -36,12 +36,13 @@ import { savedPr, workState } from "../streams/work-state.js";
 import { splitCommand } from "../ledger/owner-actions.js";
 import { bringBackStreams } from "../streams/bring-back.js";
 import { builtCommit, landLocally, noteBuilt } from "../streams/local-land.js";
+import { noteUnread, reviewHold, reviewHolds } from "../streams/task-review.js";
 import { runTreeNote, type AgentPatch, type Ledger, type Question, type Run, type Task } from "../ledger/ledger.js";
 import { Project, projectPaths } from "../ledger/project.js";
 import { PidSessionProbe, type ReconcileResult, type SessionProbe } from "../ledger/reconcile.js";
 import { AGENT_ROLES, AGENT_STATUSES, TASK_STATUSES, type AgentRole, type AgentStatus, type TaskStatus } from "../ledger/schema.js";
 import { renderStateMarkdown } from "../ledger/state.js";
-import { ConfigError, gateMode, loadConfig, type OrchidConfig } from "../config.js";
+import { ConfigError, configOrDefaults, gateMode, loadConfig, type OrchidConfig } from "../config.js";
 import { EXIT_CONFIG, EXIT_START, SetupProblem, StartProblem } from "../setup/setup-problem.js";
 import { isUnborn } from "../git/process.js";
 import { firstRunProblem } from "../git/first-run.js";
@@ -81,9 +82,9 @@ import { fixDoneWhen, formatSelfCheck, selfCheck, selfcheckTag, unreadDoneWhen }
 import { noteFoundationChange } from "../streams/foundations.js";
 import { askOwnerOverride } from "../ledger/override.js";
 import { workerLine, workerStatuses } from "../streams/worker-status.js";
-import { actor, agentPath, askerTag, sessionRecord, type Actor, type BoundCaller, type Where, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, requireIdentityEdit, requireOwner, requireReviewRegistrar, sessionHolder, supervision, UNCONFIRMED_VAR, withOwnerActionLog, type ProcessVerdict, type Supervision } from "../authority/index.js";
+import { actor, agentPath, askerTag, sessionRecord, type Actor, type BoundCaller, type Where, placeProblem, ConfirmInDiscord, isAgentEnv, OWNER_ACTION_EVENT, ownerAnswered, approvalRecord, requireIdentityEdit, requireOwner, requireReviewRegistrar, sessionHolder, supervision, UNCONFIRMED_VAR, withOwnerActionLog, type ProcessVerdict, type Supervision } from "../authority/index.js";
 import { confirmInDiscord } from "./owner-confirm.js";
-import { oneLine, pickChoices, questionList, shellArg, START_NO_DISCORD } from "../ledger/answer-how.js";
+import { oneLine, pickChoices, questionDetail, questionList, shellArg, START_NO_DISCORD } from "../ledger/answer-how.js";
 import { bindChecker, isCheckerFor, needsReproduction } from "../streams/verify.js";
 import { freshAgentWork, registerHonestyCommands } from "./honesty.js";
 import { registerRegenerateCommand } from "./regenerate.js";
@@ -513,7 +514,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // The owner's state leads (#539): while Orchid runs, the line its window printed last, since only
       // its process knows a turn, a halt or a limit; otherwise the same builder, from the ledger.
       const supervised = (deps.supervision ?? supervision)(p.paths.dir).running;
-      const owner = ownerStateOutside({ ledger: p.ledger, root: p.paths.root, config: loadConfig(p.paths.root), running: supervised });
+      const config = configOrDefaults(p.paths.root, (problem) => deps.err(`${problem} Until it loads, this can't tell your settings: limits shown are Orchid's defaults, and no merge is said to wait on you.`));
+      const owner = ownerStateOutside({ ledger: p.ledger, root: p.paths.root, config, running: supervised });
       if (opts.json) {
         json({ owner, ...snapshot, sandbox: p.ledger.getSetting(MODE_SETTING) ?? null, models: modelsInUse(p.ledger), reconcile: result ?? null });
         return;
@@ -534,7 +536,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const models = modelsLine(modelsInUse(p.ledger));
       // A running daemon that started without Discord because its login did not answer (#526).
       const skipped = supervised ? p.ledger.getSetting(DISCORD_SKIPPED_KEY) : undefined;
-      const notes = [...(skipped ? [`Orchid is running without Discord: ${skipped}.`] : []), ...(models ? [models] : []), ...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...workerStatuses(p.ledger, supervised).map((w) => `${workerLine(w, ago)}.`), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, loadConfig(p.paths.root)), loadConfig(p.paths.root).usage, loadConfig(p.paths.root).hookCommand), ...pressureLines(integrationPressure(p.ledger, loadConfig(p.paths.root))), ...apiStatusLines(p.ledger, loadConfig(p.paths.root).apiBudget), ...queueWaitLines(p.paths.root), ...rework];
+      const notes = [...(skipped ? [`Orchid is running without Discord: ${skipped}.`] : []), ...(models ? [models] : []), ...(badge ? [`${badge}: agents run without the OS sandbox; every command past reading asks you (docs/guide/sandbox.md).`] : []), ...workerStatuses(p.ledger, supervised).map((w) => `${workerLine(w, ago)}.`), ...reviewHolds(p.ledger, p.paths.root, config).map((h) => `Stream ${h.stream} is built, and ${h.hold.why}.`), ...(result ? describeReconcile(result) : []), ...malformed, ...usageLines(usageBudget(p.ledger, config), config.usage, config.hookCommand), ...pressureLines(integrationPressure(p.ledger, config)), ...apiStatusLines(p.ledger, config.apiBudget), ...queueWaitLines(p.paths.root), ...rework];
       deps.out(`State: ${owner.line}\n`);
       if (notes.length) deps.out(notes.join("\n") + "\n");
       deps.out(renderStateMarkdown(snapshot));
@@ -840,7 +842,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     const place = to === "done" && task.status !== "done" && task.stream_id ? p.ledger.getStream(task.stream_id)?.worktree : undefined;
     // Record the criteria with the ready move, just as the built commit belongs to the done move.
     const unread = p.ledger.transaction(() => {
-      if (place && judged?.commit && samePlace(judged.cwd, place)) noteBuilt(p.ledger, task.stream_id!, judged.commit);
+      if (place && judged?.commit && samePlace(judged.cwd, place)) noteBuilt(p.ledger, task.stream_id!, judged.commit, id);
+      // Bound: an agent of a running Orchid, whose supervisor clears this once the orchestrator has read it (#710).
+      if (to === "done" && task.stream_id && deps.bound) noteUnread(p.ledger, id, deps.bound.role === "worker" ? deps.bound.session : undefined);
       // Orchid's own self-check for its merge-main task, made only now the move happens (#638).
       result.record?.();
       // The gate's patch field by field, never spread: every updateTask patch names its fields (#332 item 5).
@@ -1361,7 +1365,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (!t) throw new Error(`No task with id ${id}`);
       if (!["clean", "issues", "gaming"].includes(opts.verdict)) throw new Error("--verdict is clean, issues or gaming.");
       const commit = gitState(taskWorktree({ ledger: p.ledger, orchidDir: p.paths.dir, root: p.paths.root }, t)).commit;
-      p.ledger.logEvent("task.reviewed", { task: id, verdict: opts.verdict, adversarial: Boolean(opts.adversarial), commit, summary: opts.summary ?? null }, who().kind === "owner" ? ownerLabel("reviewer") : who().id);
+      p.ledger.logEvent("task.reviewed", { task: id, verdict: opts.verdict, adversarial: Boolean(opts.adversarial), commit, summary: opts.summary ?? null }, who().kind === "owner" ? ownerLabel("owner") : who().id);
       if (opts.verdict === "gaming") {
         // Gaming a ratchet (meaningless assertions, artificial file splits) counts against the task's retry budget.
         p.ledger.logEvent("ratchet.gaming", { task: id, commit, summary: opts.summary ?? null }, "reviewer");
@@ -1872,8 +1876,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         // Which commit comes before the owner's yes: a yes that names none is never asked for (#613 review).
         bringBackStreams(p.ledger, p.paths.root, baseOf(config), deps.err);
         const sha = builtCommit(p.ledger, p.paths.root, name);
-        if (sha && !opts.commit) throw new Error(`${name} is ready to merge at commit ${sha.slice(0, 10)}. To merge it: orchid stream merge ${name} --commit ${sha.slice(0, 10)}`);
-        if (sha && !(opts.commit!.length >= 7 && sha.startsWith(opts.commit!))) throw new Error(`Refused: ${name} is now at commit ${sha.slice(0, 10)}, not ${opts.commit}. To merge it: orchid stream merge ${name} --commit ${sha.slice(0, 10)}`);
+        // A task review not over yet (#710): no offer, and still the owner's to overrule by naming the commit.
+        const review = reviewHold(p.ledger, name, config);
+        const how = `${review ? `It is not ready: ${review.why}. To merge it anyway, without that review` : "To merge it"}: orchid stream merge ${name} --commit ${sha?.slice(0, 10)}`;
+        if (sha && !opts.commit) throw new Error(`${name} is ${review ? "built" : "ready to merge"} at commit ${sha.slice(0, 10)}. ${how}`);
+        if (sha && !(opts.commit!.length >= 7 && sha.startsWith(opts.commit!))) throw new Error(`Refused: ${name} is now at commit ${sha.slice(0, 10)}, not ${opts.commit}. ${how}`);
         requireOwner(who(), "stream.merged");
         const r = sha ? landLocally({ ledger: p.ledger, root: p.paths.root, config }, name, sha) : undefined;
         if (!r?.merged) {
@@ -1883,6 +1890,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         }
         refresh();
         for (const l of r.lines) deps.out(l);
+        if (review) deps.out(`Merged without waiting for its task review: ${review.reason}.`);
         return deps.out(`Merged ${name} into ${r.base}.`);
       }
       const { env, ci } = mergeEnv();
@@ -1984,10 +1992,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const holding = streams.filter((x) => holdsSlot(p.ledger, x)).length;
       deps.out(`Stream slots: ${holding} of ${budget.cap}${budget.cap !== config.maxStreams ? ` (your cap is ${config.maxStreams})` : ""}.`);
       for (const line of usageLines(budget, config.usage, config.hookCommand)) deps.out(line);
+      const held = new Map(reviewHolds(p.ledger, p.paths.root, config).map((h) => [h.stream, h.hold.why]));
       for (const x of streams) {
         const editor = activeEditor(p.ledger, x.id);
         const tasks = p.ledger.streamTasks(x.id);
-        deps.out(`${x.id}  ${x.status}${awaitingMerge(p.ledger, x) ? ` (built, ${waitLabel(p.ledger, x)}; holds no slot)` : ""}  ${x.lane}  ${progressLine(p.ledger, tasks)} tasks${editor ? `  editor ${editor.id} on ${editor.task_id ?? "?"}` : ""}${x.owned_paths.length ? `  owns ${x.owned_paths.join(", ")}` : ""}`);
+        deps.out(`${x.id}  ${x.status}${awaitingMerge(p.ledger, x) ? ` (built, ${held.get(x.id) ?? waitLabel(p.ledger, x)}; holds no slot)` : ""}  ${x.lane}  ${progressLine(p.ledger, tasks)} tasks${editor ? `  editor ${editor.id} on ${editor.task_id ?? "?"}` : ""}${x.owned_paths.length ? `  owns ${x.owned_paths.join(", ")}` : ""}`);
       }
     });
 
@@ -2114,6 +2123,19 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       deps.out(questionList(waiting.map((q) => ledger.withRevision(q)), { running: sup.running && !sup.discord }));
       // With Discord, the inbox is where an answer counts while agents run; a terminal answer asks there first.
       if (waiting.length && sup.running && sup.discord) deps.out("Orchid is running with Discord: answer in #inbox. A command typed here asks you to confirm it there.");
+    });
+
+  question
+    .command("show <id>")
+    .description("One question in full, open or settled: its text, everything its command would lose, and what came of it. Read-only: agents may run it too; only the owner answers.")
+    .option("--json", "print JSON")
+    .action((id: string, opts: { json?: boolean }) => {
+      const ledger = open().ledger;
+      const q = ledger.getQuestion(parseIntStrict(id));
+      if (!q) throw new Error(`No question with id ${id}`);
+      const more = approvalRecord(ledger, q);
+      if (opts.json) return json({ ...q, ...more });
+      deps.out(questionDetail(ledger.withRevision(q), more, { running: sup.running && !sup.discord }));
     });
 
   question

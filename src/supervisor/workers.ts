@@ -1,9 +1,11 @@
 import { heldWorkerPlace } from "../process/mac-worker-orphans.js";
-import { carriedApprovals } from "../authority/approval.js";
+import { carriedDecisions, type WorkerWork, takesOver } from "../authority/approval.js";
+import type { PlaceState } from "../authority/destructive.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { forgetSession, recordSession, sessionCacheDir, type SandboxPlan } from "../authority/index.js";
+import { worktreeHead } from "../backup/index.js";
 import { networkRule } from "../authority/network.js";
 import { samePlace } from "../authority/real-path.js";
 import type { OrchidConfig } from "../config.js";
@@ -11,7 +13,7 @@ import { isClosedDbError } from "../db/ticks.js";
 import { workerSocketPath, type AgentServer, type BoundIdentity, type SocketPath } from "../daemon/rpc.js";
 import { copyOwnerSessionFiles, orchestratorPlace } from "../git/admin.js";
 import { preferenceBlock, type PreferenceOptions } from "../direction/preferences.js";
-import { placesIn } from "../git/daemon-git.js";
+import { agentPlaceOf, placesIn } from "../git/daemon-git.js";
 import { agentIdProblem, type Agent, type Ledger } from "../ledger/ledger.js";
 import { claimReviewerSession, isBoundReviewer, releaseReviewerSession } from "../streams/blind-review.js";
 import type { Project } from "../ledger/project.js";
@@ -19,7 +21,7 @@ import { TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { planPath } from "../ledger/gates.js";
 import { fixedDoneWhen, syncBrief } from "../ledger/selfcheck.js";
 import { writeHandoff } from "../streams/heal.js";
-import { askedOwner, questionAgent } from "../streams/worker-status.js";
+import { askedOwner, questionAgent, withdrawUnusable } from "../streams/worker-status.js";
 import { IMPLEMENTER_TYPE } from "./spawn.js";
 import { claimProbe, envHolds, envStartProblem, openEnvHold, probeFailed, probeUnresolved } from "../streams/env-hold.js";
 import { AGENT_TAG_PATTERN } from "../orchestrator/prompt.js";
@@ -187,6 +189,10 @@ export interface WorkerPoolOptions extends PreferenceOptions {
   rateLimit?: (limit: UsageLimitInfo) => void;
   /** A worker's turn stopped at the usage limit: the supervisor stops all work until the reset. */
   limited?: () => void;
+  /** What a worker's place holds, Orchid's own files for the session in it. */
+  look?: (place: string) => PlaceState | undefined;
+  /** A worker session is closed, for whatever reason, and nothing has started in its place yet. */
+  closed?: (life: SessionLife, place: string) => void;
   /** A worker session ended by itself. */
   ended?: (end: WorkerEnd) => void;
 }
@@ -351,6 +357,9 @@ export class WorkerPool {
     const stillOurs = () => {
       if (r.closing || this.running.get(agent.id) !== r) throw new WorkerStartStopped(agent.id);
     };
+    // A checking agent's work is one commit, so its record names it: another one's is other work (src/authority/approval.ts).
+    const head = kind === "implementer" ? undefined : worktreeHead(root, place);
+    const work: WorkerWork = { agent: agent.id, ...(agent.task_id ? { task: agent.task_id } : {}), type: type.type, place, ...(head ? { head } : {}) };
     // From the reservation on, every way out settles r.started: a restart waits on it (unwinding).
     try {
       // Marked as the pool's in the same write: a daemon killed before worker.started still leaves a row the next start knows it ran (#274).
@@ -368,6 +377,9 @@ export class WorkerPool {
         r.info.socket = r.server.path;
       }
       stillOurs();
+      // Before anything the session does, some of which asks Orchid nothing, where a yes may depend on it: an
+      // unused one it takes over, or its own in a place the next worker finds made anew (#708).
+      if (agentPlaceOf(place)?.area === "checks" || takesOver(ledger, work)) life.found = this.o.look?.(place);
       r.session = life.session = runner.start(
         sessionStartOptions({
           config,
@@ -376,7 +388,7 @@ export class WorkerPool {
           systemPromptAppend: workerPrompt(
             type, ledger.getAgent(agent.id)!, config.hookCommand,
             plan.mode === "sandboxed" ? networkRule(config.agentSandbox.allowedDomains, ledger, config.hookCommand) : undefined,
-            agent.task_id ? carriedApprovals(ledger, agent.task_id, place, agent.id) : [],
+            carriedDecisions(ledger, work),
             agent.task_id && type.type === IMPLEMENTER_TYPE ? implementationBrief(project, agent.task_id, config) : [],
             preferenceBlock(project, "worker", this.o),
           ),
@@ -404,7 +416,7 @@ export class WorkerPool {
       throw err;
     }
     started();
-    ledger.logEvent("worker.started", { agent: agent.id, ...(agent.task_id ? { task: agent.task_id } : {}), type: type.type, session, place, sandbox: r.info.sandbox }, "supervisor");
+    ledger.logEvent("worker.started", { ...work, session, sandbox: r.info.sandbox }, "supervisor");
     void this.consume(r, r.session);
     return r.info;
   }
@@ -455,7 +467,7 @@ export class WorkerPool {
       });
       this.unwrite(r);
     }
-    r.session?.close();
+    this.close(r);
     await r.server?.close();
     this.dropTmp(r);
     return true;
@@ -471,12 +483,25 @@ export class WorkerPool {
     removeWorkerTmp(r.tmp);
   }
 
+  /** Close the session and, before anything can start in its place, say so. */
+  private close(r: Running): void {
+    if (!r.session) return;
+    r.session.close();
+    if (!this.o.project.ledger.isOpen) return;
+    try {
+      this.o.closed?.(r.life, r.info.place);
+    } catch (err) {
+      if (!isClosedDbError(err)) console.error(`worker ${r.info.agent}: keeping how it left its place failed:`, err);
+    }
+  }
+
   /** Forget a closing session's record (src/authority/session-record.ts): its key names no one any more. */
   private forget(r: Running): void {
     const { ledger } = this.o.project;
     if (!ledger.isOpen) return;
     try {
       forgetSession(ledger, r.info.session);
+      withdrawUnusable(ledger);
     } catch (err) {
       // The record also stops counting once the agent's row leaves this session (sessionRecord checks it).
       if (!isClosedDbError(err)) console.error(`worker ${r.info.agent}: forgetting its session record failed:`, err);
@@ -561,7 +586,7 @@ export class WorkerPool {
     r.closing = true;
     this.forget(r);
     this.running.delete(r.info.agent);
-    r.session?.close();
+    this.close(r);
     void r.server?.close();
     this.dropTmp(r);
     const { project } = this.o;
@@ -634,7 +659,7 @@ function implementationBrief(project: Project, id: string, config: OrchidConfig)
 }
 
 /** What a worker session is told about itself, after its type's brief. */
-export function workerPrompt(type: WorkerType, agent: Agent, cmd: string, network?: string, carried: { command: string; cwd: string }[] = [], task: string[] = [], preferences: string[] = []): string {
+export function workerPrompt(type: WorkerType, agent: Agent, cmd: string, network?: string, carried: ReturnType<typeof carriedDecisions> = [], task: string[] = [], preferences: string[] = []): string {
   const what = [agent.task_id ? `task ${agent.task_id}` : undefined, agent.stream_id ? `stream ${agent.stream_id}` : undefined].filter(Boolean).join(", ");
   return [
     type.brief,
@@ -651,10 +676,12 @@ export function workerPrompt(type: WorkerType, agent: Agent, cmd: string, networ
     "background, wait for it to finish before you write that message.",
     `If you ask the owner something, the answer is not sent to you. Go on with other work in your task, and look for it with \`${cmd} question list\``,
     "or by trying again. If nothing is left to do without it, commit what you have and end: a new worker goes on here once it is answered.",
-    // An Allow the worker before this one never used (#617): only the exact line can use it.
+    // What the owner decided about the commands of the worker before this one (#617, #708): only the exact line can use an Allow.
     ...carried.flatMap((c) => [
       "",
-      `The owner allowed this command for your task before you started, and it has not run. If you still need it, run it exactly as written, as its own command, from ${c.cwd}. It runs once; any other line asks the owner again.`,
+      c.allowed
+        ? `The owner allowed this command for your ${agent.task_id ? "task" : "review"} before you started, and it has not run. If you still need it, run it exactly as written, as its own command, from ${c.cwd}. It runs once, only while the files are as they were, so run it before you change anything; any other line asks the owner again.`
+        : `The owner denied this command for your ${agent.task_id ? "task" : "review"} before you started (question #${c.question}). Do not run it from ${c.cwd}, or another line that does the same; find another way.`,
       "```",
       c.command,
       "```",

@@ -56,6 +56,12 @@ one cancelled at the old 20-minute limit with every test passing.
   This adds three runner starts to a full run. Every part must pass under the same time limits
   before the existing required check passes.
 
+- **Linux runs in two parts, and the runs near the guard are split once more (2026-12-22).** With
+  v0.7.1's tests, Linux took 878–934 s against 900 s (PR #718), Windows Node 24 part 3 took 1,539 s
+  against 1,350 s (PR #714) and Windows Node 26 part 3 1,541 s (PR #718). macOS Node 22 part 3 took
+  14 min 29 s of 15 (PR #718). So Linux runs in two parts, Windows Node 24 and 26 in four like
+  Node 22, and macOS Node 22 in four. This adds three Linux, two Windows and one macOS runner start.
+
 **Rejected.** Raising timeouts or retrying failed tests: both hide the cost instead of showing it.
 A per-file budget table: vitest's own per-test timeout already states a budget beside the test,
 and a table would drift from the files.

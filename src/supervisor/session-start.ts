@@ -1,4 +1,4 @@
-import type { SandboxPlan } from "../authority/index.js";
+import type { PlaceState, SandboxPlan } from "../authority/index.js";
 import type { SandboxSettings } from "../authority/sandbox.js";
 import type { OrchidConfig } from "../config.js";
 import type { SessionModel } from "../models/session.js";
@@ -9,7 +9,7 @@ import type { SessionLoaded } from "../skills/skills.js";
 import type { WorkerIdentity } from "./workers.js";
 
 /** Who a session is, for its permissions: the orchestrator, or a worker in a session of its own (#106). */
-export type SessionIdentity = { role: "orchestrator" } | WorkerIdentity;
+export type SessionIdentity = { role: "orchestrator"; session: string } | WorkerIdentity;
 
 /**
  * The options every Claude session Orchid starts is given, the orchestrator's and each worker's
@@ -38,11 +38,12 @@ export class SessionLife {
   session?: OrchestratorSession;
   /** What the session's own init said it loaded. */
   loaded?: SessionLoaded;
+  /** What a worker's place held at its first look at it, before anything it did (src/authority/approval.ts). */
+  found?: PlaceState;
+  /** And at the last look. */
+  seen?: PlaceState;
   /** The skill each of its agents started last (agentOf). */
   readonly skills = new Map<string, { name: string; at: number; code: boolean }>();
-
-  /** The owner's yes to a command that then could not run (approve in sandboxing.ts): approval tag to question. */
-  readonly approved = new Map<string, number>();
 
   /** `remake`: the plan as it would be now, with the plugin folders the session loaded once it has said. */
   constructor(readonly identity: SessionIdentity, public plan: SandboxPlan, private readonly remake: (plugins?: string[]) => SandboxPlan) {}

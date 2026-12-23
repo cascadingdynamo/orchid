@@ -13,10 +13,12 @@ export class SessionLife {
     session;
     /** What the session's own init said it loaded. */
     loaded;
+    /** What a worker's place held at its first look at it, before anything it did (src/authority/approval.ts). */
+    found;
+    /** And at the last look. */
+    seen;
     /** The skill each of its agents started last (agentOf). */
     skills = new Map();
-    /** The owner's yes to a command that then could not run (approve in sandboxing.ts): approval tag to question. */
-    approved = new Map();
     /** `remake`: the plan as it would be now, with the plugin folders the session loaded once it has said. */
     constructor(identity, plan, remake) {
         this.identity = identity;

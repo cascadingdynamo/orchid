@@ -27,16 +27,20 @@ import { PidSessionProbe, type ReconcileResult } from "../ledger/reconcile.js";
 import { AGENT_STATUS_HOLDS_SESSION, TERMINAL_AGENT_STATUSES } from "../ledger/schema.js";
 import { buildOrchestratorPrompt } from "../orchestrator/prompt.js";
 import { PreferenceProblem, preferenceSaved, recordPreference } from "../direction/preferences.js";
-import { questionRefs, taskWaitsFor, workerStatuses } from "../streams/worker-status.js";
+import { questionRefs, reviewersWaitFor, taskWaitsFor, withdrawUnusable, workerStatuses } from "../streams/worker-status.js";
 import { DELIVERED_KEY, DRAFT_NOTICE_KEY, ownerDecisions, tellingActs } from "./owner-decisions.js";
 import type { LoginKind } from "./auth.js";
 import { SandboxStillWider, SessionLife, sessionStartOptions, type SessionHooks, type SessionIdentity } from "./session-start.js";
 import { giveTaskBack, refuseWorker, supervisedSpawnProblem, WORKER_STARTING, WorkerPool, type WorkerEnd, type WorkerSessionInfo, type WorkerStart } from "./workers.js";
 import { SOCKET_VAR, type AgentServer, type BoundIdentity, type SocketPath } from "../daemon/rpc.js";
 import { endedByEnvironment, healAfterFailure, noteStream } from "../streams/heal.js";
+import { landsLocally } from "../streams/merge.js";
+import { clearUnread } from "../streams/task-review.js";
 import { decidePermission, sandboxIsControl, summarizeInput } from "./permissions.js";
-import { forgetSession, ORCHID_SUPERVISOR_ASKER, OWNER, recordSession, tagWorkerCommand, untagWorkerCommand, type Actor, type BoundCaller } from "../authority/index.js";
+import { askProblem, changedMessage, contentOf, forgetSession, historyOf, leftOver, namedFiles, onlyDeletes, ORCHID_SUPERVISOR_ASKER, OWNER, placeOf, type PlaceState, recordSession, unnamedLoss, type ApprovalAsk, tagWorkerCommand, untagWorkerCommand, type Actor, type BoundCaller, type WorkState } from "../authority/index.js";
 import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
+import { treeChanges } from "../backup/index.js";
+import { agentPlaceOf } from "../git/daemon-git.js";
 import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
@@ -514,6 +518,8 @@ export class Supervisor {
         if (limit.status === "rejected") void this.enterLimit(limit);
       },
       limited: () => void this.enterLimit(this.lastLimit ?? { status: "rejected" }),
+      look: (place) => this.lookAt(place),
+      closed: (life, place) => this.workerLeft(life, place),
       ended: (end) => this.workerEnded(end),
     });
   }
@@ -540,6 +546,27 @@ export class Supervisor {
   async startWorker(req: WorkerStart): Promise<WorkerSessionInfo> {
     if (this._state !== "running" && this._state !== "clearing") throw refuseWorker(this.options.project.ledger, req, `Orchid is ${this._state}, so no worker starts now.`);
     return this.workers.start(req);
+  }
+
+  /** The files that differ between two snapshots. */
+  private readonly treesDiffer = (then: string, now: string) => treeChanges(this.options.project.paths.root, then, now);
+
+  /** What a worker's place holds, by a snapshot of it. */
+  private lookAt(place: string): PlaceState | undefined {
+    return placeOf(before(this.options.project.paths.root, place, this.options.config, this.ledger, (text) => this.alert("backupFailed", text), true).state, place) ?? undefined;
+  }
+
+  /**
+   * Keep how a closed session left its place, when the next worker may still use a yes it asked for
+   * (#708). One snapshot, and only then; where that fails, what its last command found: work done
+   * since then is asked about, never missed.
+   */
+  private workerLeft(life: SessionLife, place: string): void {
+    const agent = agentOf(life.identity, {});
+    const questions = leftOver(this.ledger, agent, life.found, this.treesDiffer);
+    if (!questions.length) return;
+    const files = this.lookAt(place) ?? life.seen;
+    if (files) this.ledger.logEvent("approval.left", { agent, questions, files }, "supervisor");
   }
 
   /**
@@ -729,6 +756,7 @@ export class Supervisor {
       this.noticeIdle();
       const pending: Promise<unknown>[] = [this.noticePause()];
       if (!actorRuns(this.ledger, this.options.config, "supervisorTimer")) return pending;
+      withdrawUnusable(this.ledger);
       this.remindOpenQuestions();
       // Holds are kept whole after the answers healStreams acts on (#500).
       pending.push(
@@ -759,6 +787,7 @@ export class Supervisor {
     }
     if (this.ledger.getSetting(DELIVERED_KEY) === undefined) this.ledger.setSetting(DELIVERED_KEY, this.ledger.getSetting("heal.lastEvent"));
     const given = this.giveBackLost();
+    withdrawUnusable(this.ledger);
     // The terminal's one line about it; told: Discord already learns nothing from these rows (the "Interrupted by" reason).
     if (given) this.alert("workersGivenBack", `Gave back ${given} task${given === 1 ? "" : "s"} whose worker the earlier daemon left running.`, { told: true });
     const stale = this.ledger.openSessions();
@@ -907,7 +936,7 @@ export class Supervisor {
       workers: "sessions", discord: !this.options.terminal, ownEnv: this.ownEnv(),
       preferenceNotice: this.preferenceNotice, checkOwner: this.options.checkOwner,
     });
-    const life = new SessionLife({ role: "orchestrator" }, plan, (plugins) => planSandbox(project.paths.root, config, { supported: true, missing: [] }, this.ledger, this.ownEnv(), undefined, plugins));
+    const life = new SessionLife({ role: "orchestrator", session: id }, plan, (plugins) => planSandbox(project.paths.root, config, { supported: true, missing: [] }, this.ledger, this.ownEnv(), undefined, plugins));
     const session = (life.session = runner.start(
       sessionStartOptions({
         config,
@@ -1028,14 +1057,41 @@ export class Supervisor {
       const stale = tool === "Bash" ? await this.refreshSandbox(life) : undefined;
       if (stale) return { allow: false, message: stale };
       // Before every agent command, a snapshot of its place (src/backup), taken here in the daemon.
-      const watched = WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, this.ledger, (text) => this.alert("backupFailed", text)) : undefined;
+      const look = () => {
+        const seen = WRITING_TOOLS.includes(tool) ? before(project.paths.root, cwd, config, this.ledger, (text) => this.alert("backupFailed", text)) : undefined;
+        if (worker && seen) {
+          life.seen = placeOf(seen.state, cwd) ?? life.seen;
+          life.found ??= life.seen;
+        }
+        return seen;
+      };
+      const watched = look();
       // The policy tells a worker by its agentId: a worker session's is its own session.
-      const d = decidePermission(tool, asked, { ...ctx, agentId: worker?.session ?? ctx.agentId, worktree: agent?.worktree_path ?? undefined, task: agent ? agent.task_id : undefined, cwd, root: project.paths.root, state: watched?.state, restricted: life.plan.mode === "restricted", // A subagent has no sandbox of its own, so nothing keeps it in its place.
+      const judge = (state: WorkState | undefined) => decidePermission(tool, asked, { ...ctx, agentId: worker?.session ?? ctx.agentId, worktree: agent?.worktree_path ?? undefined, task: agent ? agent.task_id : undefined, cwd, root: project.paths.root, state, restricted: life.plan.mode === "restricted", // A subagent has no sandbox of its own, so nothing keeps it in its place.
         sandboxed: (worker !== undefined || !ctx.agentId) && life.plan.mode === "sandboxed" && !input.dangerouslyDisableSandbox && sandboxIsControl(config, [cwd, project.paths.root], this.ownEnv()), env: this.ownEnv(), skill: codeSkill, tmp: worker ? workerTmpDir(project.paths.root, worker.agent) : undefined }, config);
+      const d = judge(watched?.state);
       const allowed = (): ToolPermission => (tool === "Bash" && ids ? { allow: true, updatedInput: { ...input, command: tagWorkerCommand(String(input.command ?? ""), ids) } } : { allow: true });
       if (d.allow) return allowed();
       if (d.ask) {
-        const r = await approve(this.ledger, project.paths.root, { ...d.ask, agent: agent?.id ?? identity.role, stream: agent?.stream_id ?? undefined, cwd, snapshot: watched?.snapshot }, { waitMs: this.options.approvalWaitMs, pollMs: this.options.approvalPollMs, kept: life.approved, ready: () => this.refreshSandbox(life) }); // again: the owner may have taken a host back during the wait
+        const of = (a: NonNullable<typeof d.ask>, seen: typeof watched): ApprovalAsk & typeof a => ({
+          ...a, agent: agent?.id ?? identity.role, session: identity.session, stream: agent?.stream_id ?? undefined, cwd, content: contentOf(seen?.state, a.lost, cwd), snapshot: seen?.snapshot, unsaved: seen?.state.unsaved,
+          ...(a.kind !== "destructive" || life.plan.mode === "restricted" || unnamedLoss(a.lost) ? { code: { now: placeOf(seen?.state, cwd), found: life.found ?? null, named: namedFiles(a.command, cwd), fresh: agentPlaceOf(cwd)?.area === "checks" } } : {}),
+          between: this.treesDiffer, history: historyOf(a.command, cwd, seen?.state, cwd),
+          optional: agent?.kind === "reviewer" && (a.kind === "destructive" || onlyDeletes(a.command, cwd)),
+        });
+        const ask = of(d.ask, watched);
+        // Again after the yes: the owner may have taken a host back during the wait, or what it was for changed.
+        const ready = async (question: number) => {
+          const stale = await this.refreshSandbox(life);
+          if (stale || !(ask.lost?.length || ask.code)) return stale;
+          const seen = look();
+          const again = judge(seen?.state);
+          if (again.allow) return undefined;
+          if (!again.ask) return again.reason;
+          const now = of(again.ask, seen);
+          return askProblem(now) ?? changedMessage(this.ledger, now, question);
+        };
+        const r = await approve(this.ledger, project.paths.root, ask, { waitMs: this.options.approvalWaitMs, pollMs: this.options.approvalPollMs, ready });
         return r.allow ? allowed() : { allow: false, message: r.message };
       }
       this.ledger.logEvent("permission.denied", { tool, input: redactSecrets(summarizeInput(input)), agent: who, reason: redactSecrets(d.reason), ...(skill ? { skill } : {}) }, "supervisor");
@@ -1242,6 +1298,7 @@ export class Supervisor {
   /** A turn ended: record its spend, answer the owner, then stop for a limit or the budget, or go on. */
   private turnEnded(event: Extract<SessionEvent, { type: "turn_end" }>): void {
     const retryFailed = this.sentTurnEnded(event);
+    if (event.ok && !this.outbox.length && !this.unsent.length) clearUnread(this.ledger);
     this.recordTurn(this.sessionId, event);
     const reply = this.replying && this.replyText.trim() ? this.replyText.trim() : undefined;
     if (reply) this.emit("reply", reply);
@@ -2345,6 +2402,8 @@ export class Supervisor {
           if (this.workers.get(a.id)) {
             const is = workerStatuses(ledger).find((w) => w.agent.id === a.id);
             if (this.silentTold.get(a.id) === beat || is?.state !== "working") continue;
+            // A reviewer's review waits for its answer whatever it looked at since (task-review.ts).
+            if (a.kind === "reviewer" && reviewersWaitFor(ledger, (x) => x.id === a.id).length) continue;
             this.silentTold.set(a.id, beat);
             silent.push(
               `Orchid: worker ${a.id} has started nothing new for ${config.stallMinutes}+ minutes${is.detail && is.detail !== "starting" ? ` (last: ${is.detail})` : ""}. It may be running a long command, so leave it unless you know it is stuck. ` +
@@ -2373,8 +2432,10 @@ export class Supervisor {
         const agent = ledger.getAgent(String(e.payload.id));
         if (!agent || agent.role !== "worker") continue;
         // A fresh agent is new development: in Idle the task waits, and resuming picks it up.
-        // When the roadmap is done, a fix task still gets one.
-        if (workerStartHeld(ledger, agent.task_id, checking(ledger, agent.id, agent.task_id))) {
+        // When the roadmap is done, a fix task still gets one. A finished task gets none in any case: where
+        // its merge waits for the orchestrator to read this (#710), it is told now.
+        const readNow = () => ledger.getTask(agent.task_id ?? "")?.status === "done" && landsLocally(this.options.project.paths.root, config);
+        if (workerStartHeld(ledger, agent.task_id, checking(ledger, agent.id, agent.task_id)) && !readNow()) {
           trace(ledger, "supervisorTimer", `${agent.id} ${to.status}${agent.task_id ? ` on ${agent.task_id}` : ""}; no fresh agent while Orchid is idle`);
           continue;
         }

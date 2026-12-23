@@ -95,9 +95,9 @@ export function healAfterFailure(ledger: Ledger, config: OrchidConfig, agent: Ag
   if (!task || task.status === "done" || task.status === "dropped" || task.status === "blocked") return { action: "none" };
   // A machine's cause, not the work's: a fresh agent would fail the same way, so none is started (#498).
   if (endedByEnvironment(ledger, agent)) return { action: "none" };
-  // The same command also passed on that commit, so the failure is not shown to be the agent's: note it so it is not counted against the retries.
-  // The agent may have failed on something later, so the note names that run and gives no cause.
-  const mixed = mixedFailure(ledger, task.id);
+  // The same code also passed every command that failed here, so the failure is not shown to be the agent's: note it so it is not counted against the retries.
+  // The agent may have failed on something no run shows, so the note names that run and gives no cause.
+  const mixed = mixedFailure(ledger, agent);
   if (mixed) {
     ledger.updateAgent(agent.id, { last_summary: `${agent.last_summary ?? why} (attempt not counted: run #${mixed.id}'s command also passed on the same commit)` }, "supervisor");
   }

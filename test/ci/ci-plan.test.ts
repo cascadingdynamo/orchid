@@ -94,13 +94,15 @@ describe("which checks run on a head", () => {
     expect(r.problem).toBeUndefined();
     const test = JSON.parse(r.outputs.find((o) => o.startsWith("test="))!.slice(5)) as { os: string }[];
     expect([...new Set(test.map((t) => t.os))].sort()).toEqual(Object.keys(policy.platforms).sort());
+    // Linux runs in parts too, so only the costly platforms' parts tell whether they wait.
+    const costlyParts = (outputs: string[]) => (JSON.parse(outputs.find((o) => o.startsWith("parts="))!.slice(6)) as { os: string }[]).filter((p) => costly.includes(p.os));
     // Only the file list missing, the lines read: still nothing waits.
     const linesOnly = runPlan({ ...env, CHANGED_LINES: "l.txt" }, (f) => (f === "l.txt" ? "+const a = 1;\n" : repo(f)));
-    expect(JSON.parse(linesOnly.outputs.find((o) => o.startsWith("parts="))!.slice(6))).not.toEqual([]);
+    expect(costlyParts(linesOnly.outputs)).not.toEqual([]);
     // With both files read and naming nothing, the costly platforms wait, and the summary says why.
     const files: Record<string, string> = { ".github/ci-plan.json": JSON.stringify(policy), "pr.json": prJson(false, [policy.notReadyLabel]), "c.txt": "M\0src/streams/next.ts\0", "l.txt": "+const a = 1;\n" };
     const read = runPlan({ ...env, CHANGED_FILES: "c.txt", CHANGED_LINES: "l.txt" }, (f) => files[f]);
-    expect(JSON.parse(read.outputs.find((o) => o.startsWith("parts="))!.slice(6))).toEqual([]);
+    expect(costlyParts(read.outputs)).toEqual([]);
     expect(read.summary.join("\n")).toMatch(/windows-latest: waits/);
     expect(runPlan({ ...env, CI_PLAN_POLICY: "p.json" }, (f) => (f === "p.json" ? JSON.stringify({ ...policy, required: ["x"] }) : undefined)).problem).toMatch(/never report the required checks x/);
   });

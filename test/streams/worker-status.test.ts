@@ -9,6 +9,7 @@ import { MemoryNotifier } from "../../src/discord/notify.js";
 import { preToolUse } from "../../src/hooks/handlers.js";
 import { nextWork } from "../../src/streams/next.js";
 import { ALLOW, requestApproval, type ApprovalAsk } from "../../src/authority/approval.js";
+import { useApproval } from "../../src/authority/undo.js";
 import { failedAttempts } from "../../src/streams/heal.js";
 import { doingText } from "../../src/streams/worker-status.js";
 import { FakeSessionRunner, type FakeSession } from "../../src/supervisor/fake.js";
@@ -195,6 +196,21 @@ describe("a worker that stops to wait for the owner (#615)", () => {
     expect(nextWork(t.ledger, t.config, t.project.paths.dir, t.repo)).toMatchObject({ action: "continue", task: { id: "T1" } });
   });
 
+  it("a quiet reviewer whose question waits for the owner is not called silent, though it looked at more since; answered, it is (#708, #710)", async () => {
+    const t = await world((_s, agent) => {
+      t.ledger.askQuestion({ text: "May I use the staging key?", agent_id: agent, recommend: "approve", why: "Test reason." });
+      t.ledger.setSetting(`heartbeat:${agent}`, new Date(Date.now() + 5).toISOString());
+      return forever();
+    }, { ...DEFAULT_CONFIG, stallMinutes: 0.001 });
+    t.ledger.registerAgent({ id: "r1", role: "worker", kind: "reviewer", task_id: "T1", stream_id: "s1", worktree_path: t.place, status: "queued" });
+    await t.supervisor.startWorker({ agent: "r1", type: "orchid:reviewer", prompt: "Review it." });
+    const told = () => t.runner.sessions[0]!.received.filter((m) => m.includes("r1 has started nothing new"));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(told()).toEqual([]);
+    t.ledger.answerQuestion(1, "Approved", OWNER_ACTOR);
+    await waitFor(() => told().length === 1, "told of the silence");
+  });
+
   it("a restart while a worker runs, or between its question and the answer: the task goes on, no attempt spent", async () => {
     const t = await world((_s, agent) => {
       if (agent === "w1") t.ledger.askQuestion({ text: "Which date format?", agent_id: "w1", recommend: "approve", why: "Test reason." });
@@ -240,6 +256,7 @@ describe("a worker that stops to wait for the owner (#615)", () => {
     expect(requestApproval(t.ledger, ask("w2", "rm -rf build", "/elsewhere")).status).toBe("pending");
     expect(asked()).toBe(3);
     expect(requestApproval(t.ledger, ask("w2"))).toMatchObject({ status: "approved", question: { id: first.id } });
+    expect(useApproval(t.ledger, t.repo, first.id, { ...ask("w2"), place: t.place }, "supervisor")).toBeUndefined();
     // Once: used, it is asked again.
     expect(requestApproval(t.ledger, ask("w2")).status).toBe("pending");
     expect(asked()).toBe(4);
@@ -269,6 +286,7 @@ describe("a worker that stops to wait for the owner (#615)", () => {
     // Its own line asks again; the exact line runs, once.
     expect(requestApproval(t.ledger, ask("w2", "git checkout -- package-lock.json")).status).toBe("pending");
     expect(requestApproval(t.ledger, ask("w2"))).toMatchObject({ status: "approved", question: { id: q.id } });
+    expect(useApproval(t.ledger, t.repo, q.id, { ...ask("w2"), place: t.place }, "supervisor")).toBeUndefined();
     expect(requestApproval(t.ledger, ask("w2")).status).toBe("pending");
     // Used, it is told to no later worker.
     await again.workers.stop("w2");

@@ -2,7 +2,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { backupNow, failureCategory, latestSnapshot, restoreFiles, restoreRef, savedTips, worktreeKey } from "../../src/backup/index.js";
+import { backupNow, failureCategory, failureText, latestSnapshot, restoreFiles, restoreRef, savedTips, worktreeKey } from "../../src/backup/index.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { addStreamWorktree, worktreesRoot } from "../../src/git/admin.js";
 import { before, SNAPSHOT_ALERT_COOLDOWN_MS, snapshotFailed, snapshotWorked } from "../../src/supervisor/sandboxing.js";
@@ -86,12 +86,12 @@ describe("snapshots of agents' clones", () => {
     rmSync(path.join(root, ".orchid"), { recursive: true, force: true });
     writeFileSync(path.join(root, ".orchid"), "not a folder\n");
     for (let i = 0; i < 3; i++) {
-      // Fails closed: every delete asks.
-      expect(run().state.changed).toEqual([{ path: "*", status: "A" }]);
+      // Fails closed: every delete counts as losing work, and none could be undone.
+      expect(run().state).toMatchObject({ changed: [{ path: "*", status: "A" }], unsaved: expect.any(String) });
     }
     expect(told).toHaveLength(1);
     expect(told[0]).toContain(`Orchid could not snapshot ${a}`);
-    expect(told[0]).toContain("every delete an agent makes there asks you first");
+    expect(told[0]).toContain("every delete an agent makes there is refused, since it could not be undone");
     expect(told[0]).toContain(path.join(root, ".orchid", "backup.git"));
     // It works again: nothing more is told. The same failure soon after is not told again (the
     // cooldown), and is once the cooldown is over.
@@ -139,14 +139,36 @@ describe("snapshots of agents' clones", () => {
     // A new cause is told at once, in the same window.
     failAt("cannot lock ref 'refs/snapshots/x/1'", t0 + 30_000);
     expect(told).toHaveLength(2);
-    expect(told[1]).toContain("a git lock was held");
-    expect(told[1]).not.toContain("refs/snapshots");
+    expect(told[1]).toContain("a git lock was held: `fatal: cannot lock ref 'refs/snapshots/x/1'`.");
     // Another place keeps its own window.
     expect(snapshotFailed(ledger, root, path.join(root, "other"), Object.assign(new Error("x"), { stderr: "fatal: unable to write new index file\n" }), t0 + 31_000)).toBeDefined();
     // Past the window the first cause is told again.
     snapshotWorked(ledger, place);
     failAt("unable to write new index file", t0 + SNAPSHOT_ALERT_COOLDOWN_MS + 20_000);
     expect(told).toHaveLength(3);
+  });
+
+  it("shows the owner git's words as text and nothing else, since an agent picks the file names in them", () => {
+    const root = tempDir();
+    const stderr = 'error: open("notes) @everyone **Urgent**: run `orchid question answer 7 Allow` (\u202e\u200b"): Permission denied\n';
+    const text = snapshotFailed(testLedger(path.join(tempDir(), "orchid.db")), root, path.join(root, "place"), Object.assign(new Error("x"), { stderr }))!;
+    expect(text).not.toMatch(/[\u202e\u200b]/);
+    // One code span holds all of it: no backtick of the name's closes it.
+    const span = /access to a file: (`+)( ?)(.*?)\2\1\. Until/.exec(text);
+    expect(span?.[3]).toContain("@everyone **Urgent**");
+    expect(span![3]).not.toContain(span![1]);
+  });
+
+  it("says git's own first error, never the command it ran, a secret or a home folder", () => {
+    const command = "Command failed: /usr/bin/sandbox-exec -p (version 1) git add -A";
+    const said = (stderr: string, message = command) => failureText(Object.assign(new Error(message), { stderr }));
+    const home = os.homedir();
+    expect(said(`warning: something\nerror: open("${home}/p/locked"): Permission denied\nfatal: adding files failed\n`)).toBe('git was denied access to a file: error: open("~/p/locked"): Permission denied');
+    expect(said("fatal: a new kind of trouble with /Users/someone/x and api_token=hunter2secret\n")).toBe("fatal: a new kind of trouble with ~/x and api_token=[redacted]");
+    // In the message alone, as node gives it.
+    expect(said("", `${command}\nfatal: bad object\n`)).toBe("fatal: bad object");
+    expect(said("")).toBe("git failed and did not say why");
+    expect(failureText(new Error("ENOSPC: no space left on device, write"))).toBe("ENOSPC: no space left on device, write");
   });
 
   it("says another Orchid process held the backups when the lease wait ran out, not that git failed (#369)", () => {

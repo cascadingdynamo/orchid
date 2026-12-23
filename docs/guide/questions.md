@@ -129,8 +129,63 @@ goes to the orchestrator to undo.
 
 **Command approvals.** A destructive command, or any command past reading in restricted mode,
 is its own question ([The agent sandbox](sandbox.md)). The question quotes the exact command and
-has two buttons, Allow and Deny. Allow covers that one run; the next run asks again. These are the
-only questions that quote a command, because the command is what you decide on.
+has two buttons, Allow and Deny. Allow covers that one run; the next run asks again. It is used only once
+the command is let run: until then it stays yours to give, whatever stops the worker or Orchid. If you change it
+to Deny before the command starts, it doesn't run. These are the only questions that quote a command,
+because the command is what you decide on.
+
+- **You see all of it.** The question holds every line of the command, its folder and what it does.
+  Secrets are replaced by a marker that says so, and characters that would be invisible are written
+  out (`<U+200B>`). In Discord a command too long for one card is posted above the card, in parts. A
+  command over 10,000 characters is not asked about: the agent is told to split it. Nor is one whose
+  redacted secret holds a space, a line break or shell syntax, since that could be a command of its
+  own: the agent is told to take the secret from an environment variable or a file. Nor is one whose
+  marker would hide which program it runs, or the name of a file or folder that is there (a folder
+  called `sk-learn-experiments-2026` looks like a key): the agent is told to name it another way.
+  When a command would lose more files than the question names, it says how many more there are, and
+  `orchid question show <id>` lists them all.
+- **Your answer outlives the worker that asked.** Stopping Orchid to answer ends that worker. The one
+  that takes over the same task, or the same commit under review, is given your answer: an Allow for
+  the same line, folder and files, once; a Deny as a Deny. If something differs, nothing
+  runs, and you are asked again with what changed, by name, and the earlier question's number. The agent
+  is told the same. What is compared:
+  - For a delete, the files it would lose. This holds for the worker that asked too, and also while the
+    command waits for you. Losing less than you saw, since the rest was committed, needs no new answer.
+  - For a delete whose files Orchid can't name before it runs (`rm ./*.tmp`), everything in its folder,
+    for the worker that asked too. Any edit there asks again, so the agent is told to name the files.
+  - For a command that runs without a sandbox, so for every command in restricted mode, another worker
+    must also find the folder as the last one left it, and each file the command names, such as
+    `build.js` in `node build.js`, as it was when you were asked; one that was not there yet counts as
+    changed once it is. A pattern, such as `src/*.ts`, names no one file. When Orchid was killed, nothing
+    says how the folder was left, so all of it is compared with how it was when you were asked. A
+    reviewer's or verifier's folder is made anew for each, so it only has to be as the one that asked found it.
+  - For a line that acts on git's history, such as `git tag` or `git push`, another worker must also find
+    the same commit, branch and tags as when you were asked. Lines that only touch files, such as
+    `git clean`, are not held to that, and a script that runs git itself is not seen as such a line.
+
+  The worker that asked may change anything but what its command would lose while it goes on, **the script
+  it runs included**: your Allow still covers its command. In restricted mode, answer with that in mind.
+
+  "The folder" leaves out your own `.claude/settings.local.json` and `CLAUDE.local.md`, which Orchid
+  copies there, and the files `.gitignore` names, such as `node_modules`, even a committed one,
+  though a delete whose files Orchid can't name also counts `.env` files. A file too large for a snapshot
+  counts as the same while its committed content, or its size and times, are the same. In a git repository
+  inside the folder, a submodule too, every file is compared by its size and times, ignored or not.
+- **A file that keeps changing doesn't keep asking you.** When what a command would lose changed after
+  your Allow, such as a log still being written, the agent is told which files, and to stop what writes
+  them or to name files that stay. After two such Allows you are asked again only once two tries in a
+  row find the same files.
+- **`orchid question show <id>` says what came of it:** waiting for you, allowed and not run yet, ran
+  once, denied, or withdrawn and why, with the question that replaced it if one did.
+- **A review never waits for a cleanup.** When a reviewer or verifier asks to delete something, the
+  question says the review does not wait for it, in restricted mode too when the line does nothing but
+  delete. Unanswered or denied, the files stay.
+- **Requests nothing can use any more go away.** Once the worker that asked has ended and its task is
+  done or dropped, or its review is recorded or replaced by one of a newer commit, Orchid withdraws
+  the request, so it no longer counts as waiting on you. The question and the reason stay in the
+  ledger. A reviewer of finished tasks starts when they are done, so its request stays until they are
+  reviewed or work on them begins again. A new worker on the same work withdraws nothing, and while one
+  runs its request stays. No other kind of question is touched.
 
 **Only you answer.** An agent's `orchid question answer` is refused, and a gate reads only
 answers recorded as yours; see [Who may do what](authority.md).

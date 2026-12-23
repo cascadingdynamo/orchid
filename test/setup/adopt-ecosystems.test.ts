@@ -49,6 +49,15 @@ describe("adopt drafts only what the project's evidence supports (#250)", () => 
     expect(surveyProject(fixture({ "tests/test_app.py": "def test_x(): pass\n" })).testCommand).toBe("pytest");
   });
 
+  it("a Rust or Go project's drafted test command counts as a test run", () => {
+    for (const [file, text] of [["Cargo.toml", "[package]\nname = \"x\"\n"], ["go.mod", "module x\n"]] as const) {
+      const drafted = surveyProject(fixture({ [file]: text })).testCommand!;
+      expect(unwrappedKind(drafted, DEFAULT_CONFIG), drafted).toBe("test");
+    }
+    expect(unwrappedKind("cargo fmt", DEFAULT_CONFIG)).toBeUndefined();
+    expect(unwrappedKind("go run ./x", DEFAULT_CONFIG)).toBeUndefined();
+  });
+
   it("pnpm and bun projects draft their own runner, not npm", () => {
     const pkg = JSON.stringify({ name: "x", scripts: { test: "vitest run" } });
     expect(surveyProject(fixture({ "package.json": pkg, "pnpm-lock.yaml": "lockfileVersion: '9.0'\n" })).testCommand).toBe("pnpm test");

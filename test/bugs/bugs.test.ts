@@ -230,6 +230,21 @@ describe("mixed results on one commit (#712)", () => {
     return { repo, install };
   }
   const check = ["run", "test", "--task", "T1", "--", "node check.js"];
+  const startWorker = (repo: string, id = "w1") => {
+    const l = ledgerOf(repo);
+    l.updateTask("T1", { status: "running" });
+    l.registerAgent({ role: "worker", id, task_id: "T1", status: "running" });
+    l.close();
+  };
+  /** The worker's session ends in failure: what Orchid does next, and its note on the worker. */
+  const failWorker = (repo: string, id = "w1") => {
+    const l = ledgerOf(repo);
+    l.updateAgent(id, { status: "failed", last_summary: "tests fail" });
+    const next = healAfterFailure(l, { ...DEFAULT_CONFIG, retryBudget: 0 }, l.getAgent(id)!, "failed").action;
+    const note = l.getAgent(id)!.last_summary;
+    l.close();
+    return { next, note };
+  };
   const logOf = (repo: string, id: number) => path.join(repo, ".orchid", "runs", `${id}.log`);
   const mixedEvents = (l: Ledger) => l.listEvents({ limit: 1000 }).filter((e) => /^run\.(flaky|mixed)$/.test(e.kind));
   /** What the two results and a log don't show: that the test itself is unstable, that it isn't, or that a package was not installed. */
@@ -240,6 +255,7 @@ describe("mixed results on one commit (#712)", () => {
   it("shows a missing dependency and the later pass together, and calls no test flaky", async () => {
     const { repo, install } = repoWithDependency();
     await orchid(repo, ["task", "add", "T1", "x", "--status", "running"]);
+    startWorker(repo);
     const first = await runFailed(orchid(repo, check));
     expect(first.err).not.toContain("same commit");
     install();
@@ -264,28 +280,45 @@ describe("mixed results on one commit (#712)", () => {
     expect(readFileSync(logOf(repo, 1), "utf8")).toContain("ERR_MODULE_NOT_FOUND");
     expect(bugHits(l, 1)).toMatchObject([{ run_id: 1, flaky: 1 }]);
     // It still costs the worker no retry, and the note names the run.
-    l.registerAgent({ role: "worker", id: "w1", task_id: "T1", status: "running" });
-    l.updateAgent("w1", { status: "failed", last_summary: "tests fail" });
-    expect(healAfterFailure(l, { ...DEFAULT_CONFIG, retryBudget: 0 }, l.getAgent("w1")!, "failed")).toMatchObject({ action: "respawn" });
-    expect(l.getAgent("w1")!.last_summary).toBe("tests fail (attempt not counted: run #1's command also passed on the same commit)");
     l.close();
+    expect(failWorker(repo)).toEqual({ next: "respawn", note: "tests fail (attempt not counted: run #1's command also passed on the same commit)" });
   });
 
-  it("gives a worker's later, different failure no cause: its note only names the run that was not counted", async () => {
+  it("excuses a worker only when a rerun explains every failure since it started, each on a clean tree", async () => {
     const { repo, install } = repoWithDependency();
+    const excused = (run: number) => ({ next: "respawn", note: `tests fail (attempt not counted: run #${run}'s command also passed on the same commit)` });
+    const charged = { next: "escalate", note: "tests fail" };
     await orchid(repo, ["task", "add", "T1", "x", "--status", "running"]);
+    startWorker(repo);
     await runFailed(orchid(repo, check));
     install();
     await runPassed(orchid(repo, check));
+    expect(failWorker(repo)).toEqual(excused(1));
+    // The next one fails with nothing to show for it: the first one's rerun says nothing of it.
+    startWorker(repo, "w2");
+    expect(failWorker(repo, "w2")).toEqual(charged);
+    // Uncommitted changes: the code differs from what passed on that commit.
+    const l = ledgerOf(repo);
+    l.updateAgent("w2", { status: "done" });
+    l.close();
+    startWorker(repo, "w3");
     writeFileSync(path.join(repo, "check.js"), 'throw new Error("worker broke it");\n');
+    await runFailed(orchid(repo, check));
+    expect(failWorker(repo, "w3")).toEqual(charged);
+    const m = ledgerOf(repo);
+    m.updateAgent("w3", { status: "done" });
+    m.close();
+    // A real failure stays one, whatever a rerun explains after it.
+    startWorker(repo, "w4");
     git(repo, "commit", "-q", "-am", "break it");
     await runFailed(orchid(repo, check));
-    const l = ledgerOf(repo);
-    l.registerAgent({ role: "worker", id: "w1", task_id: "T1", status: "running" });
-    l.updateAgent("w1", { status: "failed", last_summary: "tests fail" });
-    healAfterFailure(l, { ...DEFAULT_CONFIG, retryBudget: 0 }, l.getAgent("w1")!, "failed");
-    expect(l.getAgent("w1")!.last_summary).toBe("tests fail (attempt not counted: run #1's command also passed on the same commit)");
-    l.close();
+    git(repo, "revert", "--no-edit", "HEAD");
+    rmSync(path.join(repo, "node_modules"), { recursive: true });
+    const again = await runFailed(orchid(repo, check));
+    expect(again.err).not.toContain("wrong");
+    install();
+    await runPassed(orchid(repo, check));
+    expect(failWorker(repo, "w4")).toEqual(charged);
   });
 
   it("recognizes a fresh checkout without its packages after a pass in another one", async () => {
@@ -327,6 +360,7 @@ describe("mixed results on one commit (#712)", () => {
     git(repo, "add", ".");
     git(repo, "commit", "-q", "-m", "flaky");
     await orchid(repo, ["task", "add", "T1", "x", "--status", "running"]);
+    startWorker(repo);
     await runFailed(orchid(repo, ["run", "test", "--task", "T1", "--", "sh flaky.sh"]));
     const pass = await orchid(repo, ["run", "test", "--task", "T1", "--", "sh flaky.sh"]);
     const pair = `run #1 (log ${logOf(repo, 1)}) failed and run #2 (log ${logOf(repo, 2)}) passed on the same commit`;
@@ -339,10 +373,9 @@ describe("mixed results on one commit (#712)", () => {
     expect(l.getTask("T1")!.status).toBe("running");
     expect(bugHits(l, 1).every((h) => h.flaky === 1)).toBe(true);
     // A worker that failed on it is not charged a retry.
-    const w = l.registerAgent({ role: "worker", id: "w1", task_id: "T1", status: "running" });
-    l.updateAgent(w.id, { status: "failed", last_summary: "tests fail" });
+    l.updateAgent("w1", { status: "failed", last_summary: "tests fail" });
     expect(healAfterFailure(l, { ...DEFAULT_CONFIG, retryBudget: 0 }, l.getAgent("w1")!, "failed")).toMatchObject({ action: "respawn" });
-    expect(l.getAgent("w1")!.last_summary).toBe("tests fail (attempt not counted: run #1's command also passed on the same commit)");
+    expect(l.getAgent("w1")!.last_summary).toBe("tests fail (attempt not counted: run #3's command also passed on the same commit)");
     expect(bugReport(l, 7)).toMatchObject({ flaky: [{ hits: 2 }], setup: [] });
     expect(mixedEvents(l)).toHaveLength(1);
     l.close();
@@ -672,7 +705,14 @@ describe("mixed results on one commit (#712)", () => {
     install();
     const pass = await runPassed(orchid(repo, ["run", "test", "--", "node check.js"]));
     expect(pass.err).toContain("the declared package [redacted] could not be found");
-    const shown = [pass.err, (await orchid(repo, ["bug", "report"])).out, (await orchid(repo, ["bug", "list"])).out].join("\n");
+    // One an earlier version stored as it was.
+    const l = ledgerOf(repo);
+    expect(getBug(l, 1)!.sample).toContain("[redacted]");
+    l.db.prepare("UPDATE bugs SET title = ?, sample = ? WHERE id = 1").run(`Error: ${token}`, `at x\nError: ${token}`);
+    l.close();
+    const show = (await orchid(repo, ["bug", "show", "1"])).out;
+    expect(JSON.parse(show)).toMatchObject({ title: "Error: [redacted]", sample: "at x\nError: [redacted]", hits: [{ run_id: 1 }] });
+    const shown = [pass.err, show, (await orchid(repo, ["bug", "report"])).out, (await orchid(repo, ["bug", "list"])).out].join("\n");
     expect(shown).not.toContain(token);
     expect(shown).not.toContain("\u0007");
   });
