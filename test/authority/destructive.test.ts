@@ -360,6 +360,26 @@ describe("destructive commands: permanent deletion", () => {
     // Nothing at stake in any word: a sandboxed worker alone is told to write it folder last, as before.
     for (const command of ["cp -t clean a.txt", "cp --target-directory=clean a.txt e/e.txt", "mv -t clean a.txt"]) for (const mode of modes) expect(judge(command, mode)?.class, command).toBe(mode?.() ? "never" : undefined);
   });
+  it("a copy into a folder is judged by each file a pattern takes, and by macOS's reading of `src/`", () => {
+    const repo = tempRepo();
+    const place = addWorktree(repo, "w6");
+    for (const f of ["a.txt", "d/a.txt", "d/e.txt", "e/e.txt", "e/new.txt", "f/new.txt", "keys/.env"]) (mkdirSync(path.dirname(path.join(place, f)), { recursive: true }), writeFileSync(path.join(place, f), "x\n"));
+    const s = state({ changed: [{ path: "d/a.txt", status: "M" }, { path: "d/e.txt", status: "A" }] });
+    const judge = (command: string, unlisted?: () => boolean) => destructiveCommand(command, { root: repo, worktree: place, cwd: place, base: "main", state: s, tmp: "/nowhere", ...(unlisted ? { unlisted } : {}) });
+    const asks = { class: "ask", lost: ["d/e.txt (never committed)"] };
+    for (const command of ["cp e/*.txt d/", "cp e/* d", "mv e/*.txt d/", "cp e/{e,new}.txt d/", "cp e/[a-f].txt d"]) {
+      for (const mode of [undefined, () => false]) expect(judge(command, mode), command).toMatchObject(asks);
+      expect(judge(command, () => true), command).toBeDefined();
+    }
+    // The last of -n, -f and -i wins, in one word or several.
+    for (const mode of [undefined, () => false, () => true]) for (const command of ["cp -n -f e/e.txt d", "cp -nf e/e.txt d", "mv -n -i e/e.txt d", "cp --no-clobber --force e/e.txt d/e.txt"]) expect(judge(command, mode), command).toMatchObject(asks);
+    for (const mode of [undefined, () => false]) for (const command of ["cp f/*.txt d/", "cp f/{new,none}.txt d/", "mv f/* d"]) expect(judge(command, mode), command).toBeUndefined();
+    // BSD cp copies what is in `e/`; GNU cp copies the folder itself, and mv always moves it.
+    for (const mode of [undefined, () => false, () => true]) {
+      for (const command of ["cp -r e/ d", "cp -R e/ d/"]) process.platform === "darwin" ? expect(judge(command, mode), command).toMatchObject(asks) : expect(judge(command, mode), command).toBeUndefined();
+      for (const command of ["cp -r e d", "mv e/ d", "cp -r f/ d", "cp -R e/ fresh", "cp e/ d", "cp -p e/ d/", "cp -r d/ d", "cp -rn e/e.txt d", "cp -Rn e/. d/", "mv -fn e/e.txt d", "cp -r e/ keys"]) expect(judge(command, mode), command).toBeUndefined();
+    }
+  });
   it("reads through sh -c and git -C", () => {
     const s = state({ changed: [{ path: "a.txt", status: "A" }] });
     expect(worker("sh -c 'rm a.txt'", s)).toMatchObject({ class: "ask" });

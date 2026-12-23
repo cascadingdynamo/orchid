@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -124,6 +125,53 @@ describe("nothing a redaction covers can run unread (#707)", () => {
     git(t.place, "reset", "-q", "--soft", before);
     expect((await t.run("w1", "rm a.txt")).allow).toBe(false);
     expect(t.open()[0]!.text).toContain("Would lose: a.txt (never committed)");
+  });
+
+  it("a commit no branch holds, as in a stopped rebase, is what discards are judged by; with no commit at all, every file is work", async () => {
+    const t = await approvalWorld();
+    const commit = (file: string, text: string) => (put(t, file, text), git(t.place, "add", file), git(t.place, "commit", "-qm", text));
+    const lost = async (command: string) => {
+      const seen = t.open().length;
+      const r = await t.run("w1", command);
+      const text = t.open().slice(seen)[0]?.text;
+      return text ? /Would lose: (.*)/.exec(text)![1] : r.allow;
+    };
+    const base = git(t.place, "rev-parse", "HEAD");
+    for (const f of ["a.txt", "b.txt", "c.txt"]) commit(f, "1\n");
+    await t.worker("w1");
+    // Two commits replayed, the second in conflict: HEAD is the first one's copy, which only the rebase holds.
+    const top = git(t.place, "rev-parse", "HEAD");
+    commit("d.txt", "d\n");
+    commit("a.txt", "mine\n");
+    git(t.place, "branch", "other", top);
+    execFileSync("bash", ["-c", "git checkout -q other && echo theirs > a.txt && git commit -qam theirs && git checkout -q orchid/s1; git rebase other || true"], { cwd: t.place, stdio: "ignore" });
+    expect(git(t.place, "for-each-ref", "--contains", "HEAD", "refs/heads")).toBe("");
+    put(t, "a.txt", "resolved\n");
+    put(t, "b.txt", "UNSAVED\n");
+    expect(await lost("git checkout -- b.txt")).toBe("b.txt (uncommitted changes)");
+    expect(await lost("git reset --hard")).toBe("a.txt (uncommitted changes), b.txt (uncommitted changes)");
+    // What that commit holds is not called new, and a clean file costs no question.
+    expect(await lost("git checkout -- c.txt")).toBe(true);
+    git(t.place, "add", "a.txt");
+    git(t.place, "reset", "-q", "--soft", base);
+    git(t.place, "update-ref", "-d", "HEAD");
+    expect(await lost("rm c.txt")).toContain("c.txt (never committed)");
+  });
+
+  it("a new file is lost by a reset once it is staged, on this line too; one never added stays", async () => {
+    const t = await approvalWorld();
+    await t.worker("w1");
+    put(t, "n.txt", "new\n");
+    // Restoring a file just added gives back what was added.
+    for (const command of ["git reset --hard", "git checkout -f", "git add -A && git checkout -- n.txt"]) expect(said(await t.run("w1", command)), command).toBe("");
+    git(t.place, "reset", "-q");
+    expect(has(t, "n.txt")).toBe(true);
+    await t.run("w1", "git add -A && git reset --hard");
+    git(t.place, "add", "n.txt");
+    for (const command of ["git reset --hard", "git checkout -f", "git checkout -- n.txt", "git restore n.txt"]) await t.run("w1", command);
+    expect(t.open()).toHaveLength(5);
+    for (const q of t.open()) expect(q.text).toContain("Would lose: n.txt (never committed)");
+    expect(has(t, "n.txt")).toBe(true);
   });
 
   it("names a file too large for the undo point among what it loses, and says so", async () => {
