@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { destructiveCommand, gitWorkState, type WorkState } from "../../src/authority/index.js";
 import { backupNow, snapshotChanges } from "../../src/backup/index.js";
-import { addWorktree, bashPath, git, shq, tempDir, tempRepo, rootLedger } from "../helpers.js";
+import { addWorktree, bashPath, git, onCleanup, shq, tempDir, tempRepo, rootLedger } from "../helpers.js";
 
 const root = "/p/proj";
 const wt = "/p/proj-worktrees/w1";
@@ -383,17 +383,20 @@ describe("destructive commands: permanent deletion", () => {
   it("a copy into a folder is judged by names with brackets, by a link's own place, and by a pattern too long to read", () => {
     const repo = tempRepo();
     const place = addWorktree(repo, "w6");
-    for (const f of ["src/[slug].tsx", "lib/[slug].tsx", "src/$lang.tsx", "lib/$lang.tsx", "src/[id]/p.tsx", "lib/[id]/p.tsx", "src/new.tsx", "lib/x.ts", "kept/x.ts", "p/one/x.ts", "folder/y", ...Array.from({ length: 600 }, (_, i) => `many/${i}.png`)])
+    for (const f of ["src/[slug].tsx", "lib/[slug].tsx", "src/$lang.tsx", "lib/$lang.tsx", "src/[id]/p.tsx", "lib/[id]/p.tsx", "src/new.tsx", "lib/x.ts", "kept/x.ts", "p/one/x.ts", "folder/y", ".env", "lib/deep/n.txt", ...Array.from({ length: 600 }, (_, i) => `many/${i}.png`)])
       (mkdirSync(path.dirname(path.join(place, f)), { recursive: true }), writeFileSync(path.join(place, f), "x\n"));
     mkdirSync(path.join(place, "links"));
     if (process.platform !== "win32") (symlinkSync("../lib/x.ts", path.join(place, "links/x.ts")), symlinkSync("../folder", path.join(place, "links/[slug].tsx")));
-    const s = state({ changed: ["[slug].tsx", "$lang.tsx", "[id]/p.tsx", "x.ts"].map((f) => ({ path: `lib/${f}`, status: "M" as const })) });
+    const s = state({ changed: ["[slug].tsx", "$lang.tsx", "[id]/p.tsx", "x.ts", "deep/n.txt"].map((f) => ({ path: `lib/${f}`, status: "M" as const })) });
     const judge = (command: string) => destructiveCommand(command, { root: repo, worktree: place, cwd: place, base: "main", state: s, tmp: "/nowhere" });
     const loses = (command: string, ...files: string[]) => expect(judge(command), command).toMatchObject({ class: "ask", lost: files.map((f) => `lib/${f} (uncommitted changes)`) });
     for (const command of ["cp 'src/[slug].tsx' lib/", "mv 'src/[slug].tsx' lib", "cd src && cp '[slug].tsx' ../lib/", "cp src/*slug*.tsx lib/"]) loses(command, "[slug].tsx");
     loses("cp src/*lang.tsx lib/", "$lang.tsx");
     loses("cp -r 'src/[id]' lib/", "[id]/p.tsx");
-    loses("cp many/* lib/", "[slug].tsx", "$lang.tsx", "[id]/p.tsx", "x.ts");
+    // Too many files to list: what is in the folder itself, and below it only where folders are copied. No secret is guessed at.
+    loses("cp many/* lib/", "[slug].tsx", "$lang.tsx", "x.ts");
+    loses("cp -r many/* lib/", "[slug].tsx", "$lang.tsx", "[id]/p.tsx", "x.ts", "deep/n.txt");
+    for (const command of ["cp many/* .", "mv many/*.png .", "cp ~-/src/new.tsx lib/"]) expect(judge(command), command).toBeUndefined();
     for (const command of ["cp src/new.tsx lib/", "cp 'src/[slug].tsx' kept/", "cp many/* kept/", "cp many/1*.png lib/", "cp lib/x.ts lib/"]) expect(judge(command), command).toBeUndefined();
     if (process.platform === "darwin") loses("cp -r p/*/ lib/", "x.ts");
     if (process.platform === "win32") return;
@@ -406,6 +409,14 @@ describe("destructive commands: permanent deletion", () => {
     mkdirSync(path.join(place, "dangling"));
     symlinkSync("nowhere", path.join(place, "dangling/x.ts"));
     loses("cp -a dangling/. lib/", "x.ts");
+    symlinkSync("nowhere", path.join(place, "dangling/.env"));
+    for (const command of ["cp -a dangling/. .", ...(process.platform === "darwin" ? ["cp -a dangling/ .", "cp -R dangling/ ./"] : [])]) expect(judge(command), command).toMatchObject({ class: "ask", lost: expect.arrayContaining([".env"]) });
+    if (process.getuid?.() === 0) return;
+    // A folder nobody can read is no reason to refuse a copy that never goes into it.
+    mkdirSync(path.join(place, "kept/shut"));
+    chmodSync(path.join(place, "kept/shut"), 0);
+    onCleanup(() => chmodSync(path.join(place, "kept/shut"), 0o755));
+    expect(judge("cp many/*.png kept/")).toBeUndefined();
   });
   it("reads through sh -c and git -C", () => {
     const s = state({ changed: [{ path: "a.txt", status: "A" }] });
