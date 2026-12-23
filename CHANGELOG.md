@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.7.1 - 2026-12-22
+
+An owner working from a stopped terminal can now read the whole request, answer it once and come back to a finished review. (#707, #708, #709, #710)
+
+### Approving commands
+
+- Before you choose Allow, you see the full command with its secrets hidden, and the files it would delete. When hiding a secret could also hide part of the command, Orchid tells the worker to rewrite it and does not ask you. (#707)
+- An answer nobody used yet survives a restart. The worker that takes over the same work gets it once, for exactly the same command, folder and files. If anything changed, Orchid asks again and names your earlier answer. (#708)
+- `git clean` and several other ways to delete or overwrite uncommitted work now ask first. With a pattern such as `'*.ts'`, the question can name files that would have stayed. (#707)
+- Orchid refuses a delete when it can't take a snapshot first. (#708)
+- Orchid no longer asks about files a worker has just committed. It now asks before `git reset --hard`, `git checkout -f` or `git restore` throws away edits during a stopped rebase, deletes a new file you had staged, or removes one taken back out of the history. (#707)
+- `cp` and `mv` into a folder are judged by each file they would write over there, also with a pattern such as `src/*.ts` or a name such as `[slug].tsx`. (#707)
+- Git no longer tidies Orchid’s backup in the background, which could make a snapshot fail and a delete be refused.
+- Deleting a folder that holds a git repository of its own asks first, since no snapshot keeps it. (#707)
+
+### Reviews and merges
+
+- A review finishes without waiting for your answer about scratch files. Orchid withdraws a request once nothing can use the answer, and records why. (#709)
+- Orchid offers a local merge only after the review of the finished tasks has passed. `orchid status` and `orchid next` say what a merge waits for. To merge without waiting, name the commit: `orchid stream merge <stream> --commit <sha>`. (#710)
+
+### Reports
+
+- The measurement report counts each of your decisions once and tells planned stops from crashes. An ending it can't explain reads as unknown. (#711)
+- When a test fails and then passes on the same commit, Orchid shows both runs. It points to a missing dependency only when the failed run's log names one that your project declares. (#712)
+- A worker's failed attempt is left out of the retry count only when every run that failed since it started also passed on the same commit, with no uncommitted changes. Before, one such run excused every later worker too. (#712)
+- `orchid bug` commands hide secrets in the output they show, for bugs stored by earlier versions too. Issues Orchid files on GitHub hide them as well.
+
+### Broken configuration
+
+- When `orchid.config.json` has a mistake, Discord keeps posting your questions, and `orchid status`, `orchid resume`, the Idle commands and the dashboard keep working. Each names the mistake. (#432)
+
+### Current limits
+
+- Orchid does not look inside a script for the files it deletes. A snapshot is taken before each agent command. It leaves out ignored files such as `.env`, files over the size limit and nested git repositories.
+- A repository that uses SHA-256 object names can't be snapshotted, so deletes of uncommitted work there are always refused.
+- The first look at a repository with 20,000 new files took 23 seconds.
+
 ## 0.7.0 - 2026-12-22
 
 You can now start a project from the terminal, give Orchid one written brief and approve the first work without Discord. After a restart, Orchid plans the tasks you accepted with the examples from your release answer in view. (#491, #495)
