@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, st
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { backupDir, backupNow, failureCategory, forgetGitCaches, refuseEmptySnapshot, WRITE_TREE_RETRIES, currentTips, latestSnapshot, latestSnapshots, pruneBackups, restoreFiles, restoreRef, savedTips, saveTips, snapshotChanges, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
+import { addStreamWorktree } from "../../src/git/admin.js";
 import { knownIdentityOf } from "../same-file.js";
 import { addWorktree, bashPath, git, repoWithoutGitignore, tempDir, tempRepo, writeGitFile, rootLedger } from "../helpers.js";
 
@@ -18,6 +19,21 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     expect(existsSync(path.join(wt, "work.ts"))).toBe(false);
     restoreFiles(rootLedger(repo), repo, latestSnapshot(repo, worktreeKey(wt))!.commit, wt);
     expect(readFileSync(path.join(wt, "work.ts"), "utf8")).toBe("uncommitted work\n");
+  });
+
+  it("in an agent's clone, a commit no branch holds is the one its files are read against", () => {
+    const repo = tempRepo();
+    const clone = addStreamWorktree(repo, "s1", "feat/s1", "refs/heads/main");
+    git(clone, "checkout", "-q", "--detach");
+    writeFileSync(path.join(clone, "a.txt"), "one\n");
+    git(clone, "add", "a.txt");
+    git(clone, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "detached");
+    writeFileSync(path.join(clone, "b.txt"), "unsaved\n");
+    const taken = backupNow(rootLedger(repo), repo, clone)!;
+    expect(latestSnapshots(repo).get(worktreeKey(clone))!.parent).toBe(git(clone, "rev-parse", "HEAD"));
+    expect(snapshotChanges(repo, taken.commit)).toMatchObject([{ path: "b.txt", status: "A" }]);
+    // Looked at again, nothing is stored.
+    expect(backupNow(rootLedger(repo), repo, clone)!.stored).toBe(false);
   });
 
   it("keeps an amended commit after the reflog is expired, and puts the branch back", () => {

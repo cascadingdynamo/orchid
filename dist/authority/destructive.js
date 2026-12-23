@@ -1,5 +1,5 @@
 import { commandPreview } from "../ledger/redact.js";
-import { commitAt, commits, remoteBranchesWith, treeFiles } from "../git/gate-read.js";
+import { commitAt, commits, remoteBranchesWith, trackedFiles, treeFiles } from "../git/gate-read.js";
 import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, lstatSync, readdirSync, statSync } from "node:fs";
 import { eachPiece, readRegularFile } from "../fs/regular-file.js";
@@ -9,7 +9,7 @@ import { OWNER_SESSION_FILES } from "../git/owner-files.js";
 import os from "node:os";
 import path from "node:path";
 import { commandName } from "../shell/command-name.js";
-import { globUnescape, mayExpand, mayStartWith, textSource } from "../shell/glob.js";
+import { globUnescape, hasGlob, mayExpand, mayStartWith, textSource } from "../shell/glob.js";
 import { expandWord, namesText, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { INSTRUCTIONS, namedCauses } from "../shell/advice.js";
 import { readings } from "../shell/options.js";
@@ -465,6 +465,11 @@ function deleteVerdict(file, word, scope, how) {
     }
     return mergeAsks([...(secrets.length ? [secretsAsk(`${how} ${quotedName(rel)}`, secrets)] : []), ...inner]);
 }
+/** Whether cp or mv leaves a file that is there alone: the last of -n, -f and -i wins. In a word with -S or -t a letter may be that option's value. */
+const noClobber = (args) => optionsOf(args)
+    .flatMap((a) => (a === "--no-clobber" ? ["n"] : a === "--force" || a === "--interactive" ? ["f"] : /^-[a-zA-Z]+$/.test(a) && !/[St]/.test(a) ? a.slice(1).split("") : []))
+    .filter((l) => "nfi".includes(l))
+    .at(-1) === "n";
 /** The programs commandVerdicts reads the options of to tell what they delete. */
 const DELETERS = new Set(["rm", "rmdir", "unlink", "shred", "truncate", "find", "rsync", "mv", "cp"]);
 /** The deletes, overwrites and history edits in one simple command; `sources` are the words' glob sources. */
@@ -545,7 +550,7 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
         if (p.length)
             del(p.at(-1), args.some((a) => a.startsWith("--delete")) ? "rsync --delete into" : "rsync into");
     }
-    else if ((name === "mv" || name === "cp") && !optionsOf(args).some((a) => a === "-n" || a === "--no-clobber")) {
+    else if ((name === "mv" || name === "cp") && !noClobber(args)) {
         // As GNU lets them be written: `-rT`, `-td`, `--target-dir=d`.
         const given = (...names) => readings(name, args).flatMap((r) => r.options.filter((o) => o.could.some((c) => names.includes(c))));
         // Which names land in a folder that isn't last is not worked out: where a word on the line has work to lose, it is sent back.
@@ -575,20 +580,33 @@ function commandVerdicts(words, dir, scope, sources = [], here) {
         // Into a folder: what has the same name there is written over, or merged into.
         const folder = p.length >= 2 && target ? resolvePath(dir, target, sourceOf(target)) : undefined;
         const top = place(scope.worktree ?? scope.root);
+        const copiesFolders = name === "mv" || optionsOf(args).some((a) => /^-[a-zA-Z]*[adRr]|^--(?:rec|arch)/.test(a));
+        // A pattern is each file it takes here. BSD cp (macOS) reads `src/` as what is in it.
+        const each = (w) => {
+            const source = sourceOf(w);
+            const all = resolvePath(dir, w, source) === undefined && source !== undefined ? expandWord(dir, source) : undefined;
+            const files = all && "paths" in all ? all.paths.filter((f) => !hasGlob(f)).map(globUnescape) : [];
+            return [...(files.length ? files : [w]).map((f) => ({ w: f })), ...(name === "cp" && process.platform === "darwin" && w.endsWith("/") ? [{ w: `${w}.`, inside: true }] : [])];
+        };
+        // Where each changed file is, looked up once for every file copied.
+        const spots = new Map();
+        const spotOf = (rel) => (spots.has(rel) ? spots : spots.set(rel, place(path.join(top, rel)))).get(rel);
         if (folder && top && isFolder(folder))
-            for (const w of p.slice(0, -1)) {
+            for (const { w, inside } of p.slice(0, -1).flatMap(each)) {
                 const into = given("-T", "--no-target-directory").length ? folder : resolvePath(folder, path.basename(w), undefined);
                 const from = resolvePath(dir, w, sourceOf(w));
-                if (!into || into === LOOP)
+                // Onto itself nothing changes, and cp copies no folder unless told to.
+                if (!into || into === LOOP || into === from || (!copiesFolders && from && isFolder(from)))
                     continue;
                 const shut = closedVerdict(into, scope, `${name} ${w} ${target}`);
                 if (shut)
                     out.push(shut);
                 if (!existsSync(into))
                     continue;
-                const secrets = from && !isFolder(from) && isFolder(into) ? [] : secretsAt(into, scope);
+                const brings = (rel) => !inside || !from || existsSync(path.join(from, path.relative(into, path.join(top, rel))));
+                const secrets = from && !isFolder(from) && isFolder(into) ? [] : secretsAt(into, scope).filter(brings);
                 const work = changedIn(scope.state, (c) => {
-                    const at = place(path.join(top, c.path));
+                    const at = spotOf(c.path);
                     return !!at && c.status !== "D" && (at === into || (from !== undefined && from !== LOOP && within(into, at) && existsSync(path.join(from, path.relative(into, at)))));
                 });
                 if (secrets.length)
@@ -628,9 +646,13 @@ function gitVerdicts(all, dir0, scope, sourceOf) {
     const st = scope.state;
     const own = Boolean(scope.worktree) && st.branch !== undefined && st.branch !== scope.base && !st.headPushed();
     const history = (what, lost, ownWork = own) => ({ class: "ask", kind: "history", what, lost: lost.length ? lost : ["(no commits found that only this holds)"], ownWork });
-    const changedLost = (paths = [":/"]) => {
-        const takes = taking(paths);
-        return changedIn(st, (c) => c.status !== "A" && takes(c.path)).map(lossOf);
+    const changedLost = (paths) => {
+        const takes = taking(paths ?? [":/"]);
+        // A new file goes too once the index holds it; one never added is left alone, and one this line added is given back as it was by its name.
+        const added = scope.added && !paths;
+        const staged = added || !st.staged || !st.changed.some((c) => c.status === "A") ? undefined : st.staged();
+        const goes = (file) => !(scope.worktree && OWNER_FILES.has(file)) && (added || (st.staged !== undefined && (staged?.has(file) ?? true)));
+        return changedIn(st, (c) => takes(c.path) && (c.status !== "A" || goes(c.path))).map(lossOf);
     };
     const discard = (what, lost) => (lost.length ? [{ class: "ask", kind: "discard", what, lost, ownWork: Boolean(scope.worktree) }] : []);
     const boundary = place(scope.worktree ?? scope.root);
@@ -867,6 +889,8 @@ function destructiveDecision(command, scope) {
         const stashed = stashTakes(words, scope);
         if (stashed)
             now = { ...now, stashed };
+        if (commandName(words[0] ?? "") === "git" && ["add", "stage"].includes(gitSubcommand(words[1 + parseGitArgs(words.slice(1)).end]) ?? ""))
+            now = { ...now, added: true };
     };
     if (anyOrder(command))
         walkCommands(command, start, (words, _at, _depth, dynamic, _patterns, sources) => look(words, dynamic, sources), () => undefined, 0, (r) => ignores(r), undefined, { targets });
@@ -933,6 +957,10 @@ export function gitWorkState(root, input) {
     const head = input.head;
     return {
         ...input,
+        staged: () => {
+            const r = trackedFiles(root);
+            return r.ok ? new Set(r.out) : undefined;
+        },
         tracked: (rel) => {
             if (!head)
                 return [];
