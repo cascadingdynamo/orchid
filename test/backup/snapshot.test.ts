@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { backupDir, backupNow, failureCategory, forgetGitCaches, refuseEmptySnapshot, WRITE_TREE_RETRIES, currentTips, latestSnapshot, latestSnapshots, pruneBackups, restoreFiles, restoreRef, savedTips, saveTips, snapshotChanges, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
 import { addStreamWorktree } from "../../src/git/admin.js";
 import { knownIdentityOf } from "../same-file.js";
-import { addWorktree, bashPath, git, repoWithoutGitignore, tempDir, tempRepo, writeGitFile, rootLedger } from "../helpers.js";
+import { addWorktree, bashPath, git, repoWithoutGitignore, stubHome, tempDir, tempRepo, writeGitFile, rootLedger } from "../helpers.js";
 
 describe("worktree snapshots (the layer that does not depend on reading the command)", () => {
   it("brings back an uncommitted file deleted by node -e, which no command check can see", () => {
@@ -42,7 +42,7 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     const trace = path.join(home, "trace");
     writeFileSync(trace, "");
     writeFileSync(path.join(home, ".gitconfig"), `[trace2]\n\teventTarget = ${trace.replaceAll("\\", "/")}\n[maintenance]\n\tauto = true\n`);
-    vi.stubEnv("HOME", home);
+    stubHome(home);
     try {
       saveTips(rootLedger(repo), repo);
     } finally {
