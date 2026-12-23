@@ -7,8 +7,9 @@ import { destructiveCommand, gitWorkState, type WorkState } from "../../src/auth
 import { backupNow, snapshotChanges } from "../../src/backup/index.js";
 import { addWorktree, bashPath, git, onCleanup, shq, tempDir, tempRepo, rootLedger } from "../helpers.js";
 
-const root = "/p/proj";
-const wt = "/p/proj-worktrees/w1";
+// Not a one-letter folder: Windows' Bash reads /p as drive P:.
+const root = "/work/proj";
+const wt = "/work/proj-worktrees/w1";
 function state(over: Partial<WorkState> = {}): WorkState {
   return { changed: [], tracked: () => [], commits: () => [], headPushed: () => false, hasStash: () => false, branch: "feat/w1", ...over };
 }

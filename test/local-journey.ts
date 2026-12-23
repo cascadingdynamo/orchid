@@ -52,6 +52,8 @@ export async function inSandbox(s: FakeSession, command: string): Promise<{ code
     if ("error" in started) throw new Error(started.error);
     sandboxed = s;
   }
+  // The runtime points a command's TMPDIR here, and opens it only where it exists; a fresh machine has none.
+  mkdirSync("/tmp/claude", { recursive: true });
   const wrapped = await SandboxManager.wrapWithSandbox(command);
   return new Promise<{ code: number; out: string }>((resolve) =>
     execFile("bash", ["-c", wrapped], { cwd: s.options.cwd, env: sessionEnv(s), maxBuffer: 1 << 24 }, (err, so, se) => resolve({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, out: so + se })),

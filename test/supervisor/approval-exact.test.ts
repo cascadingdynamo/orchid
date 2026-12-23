@@ -165,8 +165,8 @@ describe("nothing a redaction covers can run unread (#707)", () => {
     const t = await approvalWorld();
     await t.worker("w1");
     put(t, "n.txt", "new\n");
-    // Restoring a file just added gives back what was added.
-    for (const command of ["git reset --hard", "git checkout -f", "git add -A && git checkout -- n.txt"]) expect(said(await t.run("w1", command)), command).toBe("");
+    // Restoring a file just added gives back what was added. Without a sandbox (Windows) that takes two lines.
+    for (const command of ["git reset --hard", "git checkout -f", ...(process.platform === "win32" ? [] : ["git add -A && git checkout -- n.txt"])]) expect(said(await t.run("w1", command)), command).toBe("");
     git(t.place, "reset", "-q");
     expect(has(t, "n.txt")).toBe(true);
     await t.run("w1", "git add -A && git reset --hard");
