@@ -167,9 +167,11 @@ describe("nothing a redaction covers can run unread (#707)", () => {
     git(t.place, "reset", "-q");
     expect(has(t, "n.txt")).toBe(true);
     await t.run("w1", "git add -A && git reset --hard");
+    await t.run("w1", "git add -A && git restore --staged --worktree n.txt");
+    await t.run("w1", "git add -A && git restore -SW n.txt");
     git(t.place, "add", "n.txt");
     for (const command of ["git reset --hard", "git checkout -f", "git checkout -- n.txt", "git restore n.txt"]) await t.run("w1", command);
-    expect(t.open()).toHaveLength(5);
+    expect(t.open()).toHaveLength(7);
     for (const q of t.open()) expect(q.text).toContain("Would lose: n.txt (never committed)");
     expect(has(t, "n.txt")).toBe(true);
   });

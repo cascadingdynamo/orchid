@@ -12,7 +12,7 @@ import { commandName } from "../shell/command-name.js";
 import { globUnescape, hasGlob, mayExpand, mayStartWith, textSource } from "../shell/glob.js";
 import { expandWord, namesText, UNKNOWN, walkCommands } from "../shell/walk.js";
 import { INSTRUCTIONS, namedCauses } from "../shell/advice.js";
-import { readings } from "../shell/options.js";
+import { readings, readOptions } from "../shell/options.js";
 import { freshChild, holdsNoWork, inSessionTmp, lineTargets, sourceOf, writeTarget, type LineTargets } from "../shell/write-target.js";
 import { cleanArgs, gitSubcommand, parseGitArgs } from "./git-args.js";
 import { checkedDecision, tryReal } from "./real-path.js";
@@ -511,6 +511,14 @@ export function onlyDeletes(command: string, cwd: string): boolean {
 const moves = (name: string, args: string[]) => ["mv", "ln", "rename"].includes(name) || (name === "git" && ["mv", "stash"].includes(gitSubcommand(args[parseGitArgs(args).end]) ?? ""));
 
 const isFolder = (p: string) => lstatSync(p, { throwIfNoEntry: false })?.isDirectory() ?? false;
+/** What is at `p` itself, a link not followed; undefined for nothing, `file/x` included. */
+const entryAt = (p: string) => {
+  try {
+    return lstatSync(p);
+  } catch {
+    return undefined;
+  }
+};
 
 /**
  * What deleting (or overwriting) `file` loses. The boundary is the agent's worktree, or the main
@@ -565,12 +573,12 @@ function deleteVerdict(file: string | undefined, word: string, scope: Destructiv
   return mergeAsks([...(secrets.length ? [secretsAsk(`${how} ${quotedName(rel)}`, secrets)] : []), ...inner]);
 }
 
-/** Whether cp or mv leaves a file that is there alone: the last of -n, -f and -i wins. In a word with -S or -t a letter may be that option's value. */
-const noClobber = (args: string[]) =>
-  optionsOf(args)
-    .flatMap((a) => (a === "--no-clobber" ? ["n"] : a === "--force" || a === "--interactive" ? ["f"] : /^-[a-zA-Z]+$/.test(a) && !/[St]/.test(a) ? a.slice(1).split("") : []))
-    .filter((l) => "nfi".includes(l))
-    .at(-1) === "n";
+/** Whether git restore reads a commit (--staged, --source), not the index. */
+const restoresCommit = (args: string[]) => optionsOf(args).some((a) => /^-(?:-s|[a-zA-Z]*[sS])/.test(a));
+
+/** Whether cp or mv leaves a file that is there alone: the last of -n, -f and -i wins. */
+const noClobber = (name: string, args: string[]) =>
+  readOptions(name, args)?.options.filter((o) => o.could.some((c) => ["-n", "--no-clobber", "-f", "--force", "-i", "--interactive"].includes(c))).at(-1)?.could.every((c) => ["-n", "--no-clobber"].includes(c)) ?? false;
 
 /** The programs commandVerdicts reads the options of to tell what they delete. */
 const DELETERS = new Set(["rm", "rmdir", "unlink", "shred", "truncate", "find", "rsync", "mv", "cp"]);
@@ -637,7 +645,7 @@ function commandVerdicts(words: string[], dir: string, scope: DestructiveScope, 
   } else if (name === "rsync" && (unlisted || args.some((a) => a.startsWith("--delete") || a === "--remove-source-files"))) {
     const p = positional(args);
     if (p.length) del(p.at(-1)!, args.some((a) => a.startsWith("--delete")) ? "rsync --delete into" : "rsync into");
-  } else if ((name === "mv" || name === "cp") && !noClobber(args)) {
+  } else if ((name === "mv" || name === "cp") && !noClobber(name, args)) {
     // As GNU lets them be written: `-rT`, `-td`, `--target-dir=d`.
     const given = (...names: string[]) => readings(name, args).flatMap((r) => r.options.filter((o) => o.could.some((c) => names.includes(c))));
     // Which names land in a folder that isn't last is not worked out: where a word on the line has work to lose, it is sent back.
@@ -663,31 +671,38 @@ function commandVerdicts(words: string[], dir: string, scope: DestructiveScope, 
     // Into a folder: what has the same name there is written over, or merged into.
     const folder = p.length >= 2 && target ? resolvePath(dir, target, sourceOf(target)) : undefined;
     const top = place(scope.worktree ?? scope.root);
-    const copiesFolders = name === "mv" || optionsOf(args).some((a) => /^-[a-zA-Z]*[adRr]|^--(?:rec|arch)/.test(a));
-    // A pattern is each file it takes here. BSD cp (macOS) reads `src/` as what is in it.
-    const each = (w: string): { w: string; inside?: true }[] => {
+    const isCp = name === "cp";
+    const copiesFolders = !isCp || given("-R", "-r", "-a", "--recursive", "--archive").length > 0;
+    const takesLinks = copiesFolders || given("-P", "-d", "--no-dereference").length > 0;
+    // Where each source is, links not followed. A pattern is each file it takes here. BSD cp (macOS) reads `src/` as what is in it.
+    const each = (w: string): { w: string; at?: string; any?: true; inside?: true }[] => {
       const source = sourceOf(w);
-      const all = resolvePath(dir, w, source) === undefined && source !== undefined ? expandWord(dir, source) : undefined;
-      const files = all && "paths" in all ? all.paths.filter((f) => !hasGlob(f)).map(globUnescape) : [];
-      return [...(files.length ? files : [w]).map((f) => ({ w: f })), ...(name === "cp" && process.platform === "darwin" && w.endsWith("/") ? [{ w: `${w}.`, inside: true as const }] : [])];
+      const plain = writeTarget({ text: w, source }, dir)?.paths;
+      const all = plain?.length || source === undefined ? undefined : expandWord(dir, source);
+      // Too many files to list: any of them may be the one written over.
+      if (all && "why" in all) return [{ w, any: true }];
+      const files = plain?.length ? plain : (all?.paths ?? []).filter((f) => !hasGlob(f)).map(globUnescape);
+      return files.length ? files.flatMap((at) => [{ w, at }, ...(isCp && process.platform === "darwin" && w.endsWith("/") ? [{ w, at: `${at}/.`, inside: true as const }] : [])]) : [{ w }];
     };
     // Where each changed file is, looked up once for every file copied.
     const spots = new Map<string, string | undefined>();
     const spotOf = (rel: string) => (spots.has(rel) ? spots : spots.set(rel, place(path.join(top!, rel)))).get(rel);
     if (folder && top && isFolder(folder))
-      for (const { w, inside } of p.slice(0, -1).flatMap(each)) {
-        const into = given("-T", "--no-target-directory").length ? folder : resolvePath(folder, path.basename(w), undefined);
-        const from = resolvePath(dir, w, sourceOf(w));
-        // Onto itself nothing changes, and cp copies no folder unless told to.
-        if (!into || into === LOOP || into === from || (!copiesFolders && from && isFolder(from))) continue;
+      for (const { w, at, any, inside } of p.slice(0, -1).flatMap(each)) {
+        // A name on disk is text here, whatever bash would read in it.
+        const into = any || given("-T", "--no-target-directory").length ? folder : (tryReal(path.join(folder, path.basename(at ?? w))) ?? LOOP);
+        const from = at === undefined ? undefined : (tryReal(at) ?? LOOP);
+        // Onto itself nothing changes, and cp copies no folder unless told to. A link taken as a link goes over the file it points to.
+        const link = takesLinks && at !== undefined && entryAt(at)?.isSymbolicLink();
+        if (into === LOOP || (!link && (into === from || (!copiesFolders && from && isFolder(from))))) continue;
         const shut = closedVerdict(into, scope, `${name} ${w} ${target}`);
         if (shut) out.push(shut);
         if (!existsSync(into)) continue;
         const brings = (rel: string) => !inside || !from || existsSync(path.join(from, path.relative(into, path.join(top, rel))));
         const secrets = from && !isFolder(from) && isFolder(into) ? [] : secretsAt(into, scope).filter(brings);
         const work = changedIn(scope.state, (c) => {
-          const at = spotOf(c.path);
-          return !!at && c.status !== "D" && (at === into || (from !== undefined && from !== LOOP && within(into, at) && existsSync(path.join(from, path.relative(into, at)))));
+          const file = spotOf(c.path);
+          return !!file && c.status !== "D" && (file === into || (within(into, file) && (any || (from !== undefined && from !== LOOP && !!entryAt(path.join(from, path.relative(into, file)))))));
         });
         if (secrets.length) out.push(secretsAsk(`${name} over ${quotedName(path.basename(into))}`, secrets));
         if (work.length) out.push({ class: "ask", kind: "delete", what: `${name} over ${quotedName(path.basename(into))}: uncommitted work`, lost: work.map(lossOf), ownWork: Boolean(scope.worktree) });
@@ -720,10 +735,10 @@ function gitVerdicts(all: string[], dir0: string, scope: DestructiveScope, sourc
   const st = scope.state;
   const own = Boolean(scope.worktree) && st.branch !== undefined && st.branch !== scope.base && !st.headPushed();
   const history = (what: string, lost: string[], ownWork = own): DestructiveVerdict => ({ class: "ask", kind: "history", what, lost: lost.length ? lost : ["(no commits found that only this holds)"], ownWork });
-  const changedLost = (paths?: string[]) => {
+  const changedLost = (paths?: string[], fromCommit = false) => {
     const takes = taking(paths ?? [":/"]);
-    // A new file goes too once the index holds it; one never added is left alone, and one this line added is given back as it was by its name.
-    const added = scope.added && !paths;
+    // A new file goes too once the index holds it; one never added is left alone, and one this line added is given back as it was by its name, unless from a commit.
+    const added = scope.added && (!paths || fromCommit);
     const staged = added || !st.staged || !st.changed.some((c) => c.status === "A") ? undefined : st.staged();
     const goes = (file: string) => !(scope.worktree && OWNER_FILES.has(file)) && (added || (st.staged !== undefined && (staged?.has(file) ?? true)));
     return changedIn(st, (c) => takes(c.path) && (c.status !== "A" || goes(c.path))).map(lossOf);
@@ -807,7 +822,7 @@ function gitVerdicts(all: string[], dir0: string, scope: DestructiveScope, sourc
       // Without `--`, a checkout's word that is a file here is one: git refuses a line that could mean a branch of that name too.
       const file = (w: string) => loose(w) || fromTop(w) || existsSync(path.resolve(dir === UNKNOWN ? inTop(".") : dir, w));
       const paths = dash >= 0 ? args.slice(dash + 1) : sub === "restore" ? positional(args) : has("-b", "-B", "--orphan") ? [] : positional(args).filter(file);
-      if (paths.length) return discard(`git ${sub} ${paths.map(quotedName).join(" ")}: throws away uncommitted changes there`, changedLost(paths));
+      if (paths.length) return discard(`git ${sub} ${paths.map(quotedName).join(" ")}: throws away uncommitted changes there`, changedLost(paths, sub === "restore" && restoresCommit(args)));
       if (has("-f", "--force", "--discard-changes")) return discard(`git ${sub} --force: throws away uncommitted changes`, changedLost());
       return [];
     }
@@ -914,7 +929,7 @@ function shiftsClean(words: string[], state: WorkState, dynamic: boolean[], free
     (sub === "clean" && !cleaned.ignored) ||
     (sub === "reset" && rest.every((a) => a.startsWith("-") || a === "HEAD")) ||
     (sub === "checkout" && (rest[0] === "--" || rest.join(" ") === ".")) ||
-    (sub === "restore" && !rest.some((a) => /^-(?:-s|[a-zA-Z]*[sS])/.test(a)));
+    (sub === "restore" && !restoresCommit(rest));
   return !back || state.changed.some((c) => c.path === "*" || path.basename(c.path) === ".gitignore");
 }
 
