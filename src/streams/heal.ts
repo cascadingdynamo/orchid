@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { OrchidConfig } from "../config.js";
-import { latestFailureFlaky } from "../bugs/bugs.js";
+import { mixedFailure } from "../bugs/bugs.js";
 import type { Agent, Ledger, Run } from "../ledger/ledger.js";
 import { LINE_BREAK } from "../text/lines.js";
 
@@ -16,7 +16,7 @@ import { LINE_BREAK } from "../text/lines.js";
  */
 
 /** Summaries that mark an agent stopped by Orchid itself, which do not count as failed attempts. */
-const NOT_A_FAILURE = /^Interrupted by (the usage limit|the API budget stop|the owner's pause|Orchid restarting)|flaky test, not counted/;
+const NOT_A_FAILURE = /^Interrupted by (the usage limit|the API budget stop|the owner's pause|Orchid restarting)|flaky test, not counted|\(attempt not counted: run #\d+/;
 
 export function handoffPath(orchidDir: string, streamId: string): string {
   return path.join(orchidDir, "streams", streamId, "HANDOFF.md");
@@ -95,10 +95,11 @@ export function healAfterFailure(ledger: Ledger, config: OrchidConfig, agent: Ag
   if (!task || task.status === "done" || task.status === "dropped" || task.status === "blocked") return { action: "none" };
   // A machine's cause, not the work's: a fresh agent would fail the same way, so none is started (#498).
   if (endedByEnvironment(ledger, agent)) return { action: "none" };
-  // A flaky test is not the agent's failure: note it so it is not counted against the retries.
-  const flakyRun = latestFailureFlaky(ledger, task.id);
-  if (flakyRun) {
-    ledger.updateAgent(agent.id, { last_summary: `${agent.last_summary ?? why} (flaky test, not counted: run #${flakyRun.id})` }, "supervisor");
+  // The same command also passed on that commit, so the failure is not shown to be the agent's: note it so it is not counted against the retries.
+  // The agent may have failed on something later, so the note names that run and gives no cause.
+  const mixed = mixedFailure(ledger, task.id);
+  if (mixed) {
+    ledger.updateAgent(agent.id, { last_summary: `${agent.last_summary ?? why} (attempt not counted: run #${mixed.id}'s command also passed on the same commit)` }, "supervisor");
   }
   const attempts = failedAttempts(ledger, task.id).length;
   if (attempts > config.retryBudget) {

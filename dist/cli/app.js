@@ -55,6 +55,7 @@ import { categoryName, DEFAULT_CHANNELS, ledgerChannelStore, setupChannels } fro
 import { DiscordProjects } from "../discord/projects.js";
 import { defaultAccountDbPath } from "../streams/account.js";
 import { writePreview } from "../identity/identity.js";
+import { describeRepeat } from "../bugs/mixed.js";
 import { addLesson, bugHits, bugReport, findingTestTag, formatBugReport, getBug, listBugs, markFixed, recordBug } from "../bugs/bugs.js";
 import { buildCatalog, formatCatalog, saveCatalog, similar } from "../reuse/catalog.js";
 import { currentCatalog, justify } from "../reuse/guard.js";
@@ -2286,6 +2287,7 @@ export async function runCli(argv, deps) {
             }
             const times = Math.max(1, opts.repeat ?? 1);
             const codes = [];
+            const ids = [];
             const sb = streamSandbox(p.ledger, config, where.stream);
             const runSandbox = sb ? { ...sb, worktree: p.ledger.getStream(where.stream)?.worktree ?? where.cwd, repo: p.paths.root } : undefined;
             for (let i = 0; i < times; i++) {
@@ -2308,11 +2310,11 @@ export async function runCli(argv, deps) {
                     sandbox: runSandbox,
                 });
                 codes.push(result.exitCode);
+                if (result.runId !== undefined)
+                    ids.push(result.runId);
             }
-            const failed = codes.filter((c) => c !== 0).length;
-            if (times > 1) {
-                deps.err(`orchid run: ${times - failed} of ${times} passed${failed && failed < times ? ": flaky" : failed ? ": fails every time, a real failure" : ""}.`);
-            }
+            if (times > 1)
+                deps.err(`orchid run: ${describeRepeat(p.ledger, codes, ids)}`);
             hookExit = codes.find((c) => c !== 0) ?? 0;
         }
         finally {
@@ -2745,7 +2747,7 @@ export async function runCli(argv, deps) {
             return json(rows);
         if (!rows.length)
             return deps.out("No bugs recorded.");
-        deps.out(rows.map((b) => `#${b.id} [${b.status}] ${b.hits} hit(s)${b.flaky ? ` (+${b.flaky} flaky)` : ""}${b.task_id ? ` ${b.task_id}` : ""}${b.reopened ? `, reopened ${b.reopened}x` : ""}: ${b.title}`).join("\n"));
+        deps.out(rows.map((b) => `#${b.id} [${b.status}] ${b.hits} hit(s)${b.flaky ? ` (+${b.flaky} that also passed on the same commit)` : ""}${b.task_id ? ` ${b.task_id}` : ""}${b.reopened ? `, reopened ${b.reopened}x` : ""}: ${b.title}`).join("\n"));
     });
     bug
         .command("show <id>")
@@ -2776,7 +2778,7 @@ export async function runCli(argv, deps) {
     });
     bug
         .command("report")
-        .description("Recurring bug classes, the areas they come from, fixes that did not hold, and flaky tests.")
+        .description("Recurring bug classes, the areas they come from, fixes that did not hold, and failures whose command also passed on the same commit.")
         .option("--days <n>", "how far back (default: bugs.reportDays, 7)", parseIntStrict)
         .option("--json", "print JSON")
         .action((opts) => {

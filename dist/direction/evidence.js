@@ -1,4 +1,5 @@
-import { bugHits, isFlaky } from "../bugs/bugs.js";
+import { bugHits } from "../bugs/bugs.js";
+import { mixedResults } from "../bugs/mixed.js";
 import { isAncestor as gateIsAncestor } from "../git/gate-read.js";
 import { baseHead, remoteOf } from "../streams/landed.js";
 /** `ctx` with a fresh store of git's answers (GitAnswers). */
@@ -95,8 +96,8 @@ export function whyNotEvidence(ledger, ctx, r, stream) {
         return `run ${r.id}'s commit ${r.commit_sha.slice(0, 10)} is not in stream ${stream}'s branch`;
     if (onBase(ctx, r.commit_sha))
         return `run ${r.id}'s commit ${r.commit_sha.slice(0, 10)} is on the default branch already, so it is not stream ${stream}'s own work`;
-    if (isFlaky(ledger, r))
-        return `run ${r.id} is flaky: the same checks on that commit also passed`;
+    if (mixedResults(ledger, r))
+        return `run ${r.id} does not prove a failure alone: the same checks on that commit also passed`;
     return undefined;
 }
 /**
