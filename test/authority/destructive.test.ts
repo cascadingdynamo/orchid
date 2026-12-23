@@ -372,13 +372,40 @@ describe("destructive commands: permanent deletion", () => {
       expect(judge(command, () => true), command).toBeDefined();
     }
     // The last of -n, -f and -i wins, in one word or several.
-    for (const mode of [undefined, () => false, () => true]) for (const command of ["cp -n -f e/e.txt d", "cp -nf e/e.txt d", "mv -n -i e/e.txt d", "cp --no-clobber --force e/e.txt d/e.txt"]) expect(judge(command, mode), command).toMatchObject(asks);
+    for (const mode of [undefined, () => false, () => true]) for (const command of ["cp -n -f e/e.txt d", "cp -nf e/e.txt d", "mv -n -i e/e.txt d", "mv -n --forc e/e.txt d", "cp -S n e/e.txt d", "cp --no-clobber --force e/e.txt d/e.txt"]) expect(judge(command, mode), command).toMatchObject(asks);
     for (const mode of [undefined, () => false]) for (const command of ["cp f/*.txt d/", "cp f/{new,none}.txt d/", "mv f/* d"]) expect(judge(command, mode), command).toBeUndefined();
     // BSD cp copies what is in `e/`; GNU cp copies the folder itself, and mv always moves it.
     for (const mode of [undefined, () => false, () => true]) {
       for (const command of ["cp -r e/ d", "cp -R e/ d/"]) process.platform === "darwin" ? expect(judge(command, mode), command).toMatchObject(asks) : expect(judge(command, mode), command).toBeUndefined();
-      for (const command of ["cp -r e d", "mv e/ d", "cp -r f/ d", "cp -R e/ fresh", "cp e/ d", "cp -p e/ d/", "cp -r d/ d", "cp -rn e/e.txt d", "cp -Rn e/. d/", "mv -fn e/e.txt d", "cp -r e/ keys"]) expect(judge(command, mode), command).toBeUndefined();
+      for (const command of ["cp -r e d", "mv e/ d", "cp -r f/ d", "cp -R e/ fresh", "cp e/ d", "cp -p e/ d/", "cp -r d/ d", "cp -rn e/e.txt d", "cp -Rn e/. d/", "mv -fn e/e.txt d", "cp -r e/ keys", "cp e/e.txt d -n"]) expect(judge(command, mode), command).toBeUndefined();
     }
+  });
+  it("a copy into a folder is judged by names with brackets, by a link's own place, and by a pattern too long to read", () => {
+    const repo = tempRepo();
+    const place = addWorktree(repo, "w6");
+    for (const f of ["src/[slug].tsx", "lib/[slug].tsx", "src/$lang.tsx", "lib/$lang.tsx", "src/[id]/p.tsx", "lib/[id]/p.tsx", "src/new.tsx", "lib/x.ts", "kept/x.ts", "p/one/x.ts", "folder/y", ...Array.from({ length: 600 }, (_, i) => `many/${i}.png`)])
+      (mkdirSync(path.dirname(path.join(place, f)), { recursive: true }), writeFileSync(path.join(place, f), "x\n"));
+    mkdirSync(path.join(place, "links"));
+    if (process.platform !== "win32") (symlinkSync("../lib/x.ts", path.join(place, "links/x.ts")), symlinkSync("../folder", path.join(place, "links/[slug].tsx")));
+    const s = state({ changed: ["[slug].tsx", "$lang.tsx", "[id]/p.tsx", "x.ts"].map((f) => ({ path: `lib/${f}`, status: "M" as const })) });
+    const judge = (command: string) => destructiveCommand(command, { root: repo, worktree: place, cwd: place, base: "main", state: s, tmp: "/nowhere" });
+    const loses = (command: string, ...files: string[]) => expect(judge(command), command).toMatchObject({ class: "ask", lost: files.map((f) => `lib/${f} (uncommitted changes)`) });
+    for (const command of ["cp 'src/[slug].tsx' lib/", "mv 'src/[slug].tsx' lib", "cd src && cp '[slug].tsx' ../lib/", "cp src/*slug*.tsx lib/"]) loses(command, "[slug].tsx");
+    loses("cp src/*lang.tsx lib/", "$lang.tsx");
+    loses("cp -r 'src/[id]' lib/", "[id]/p.tsx");
+    loses("cp many/* lib/", "[slug].tsx", "$lang.tsx", "[id]/p.tsx", "x.ts");
+    for (const command of ["cp src/new.tsx lib/", "cp 'src/[slug].tsx' kept/", "cp many/* kept/", "cp many/1*.png lib/", "cp lib/x.ts lib/"]) expect(judge(command), command).toBeUndefined();
+    if (process.platform === "darwin") loses("cp -r p/*/ lib/", "x.ts");
+    if (process.platform === "win32") return;
+    // -a, -R and -P copy the link itself over the file it points to.
+    for (const command of ["cp -a links/x.ts lib/", "cp -R links/x.ts lib", "cp -P links/x.ts lib/", "cd links && cp -a x.ts ../lib/", "mv links/x.ts lib/"]) loses(command, "x.ts");
+    loses("cp -P 'links/[slug].tsx' lib/", "[slug].tsx");
+    // Plain cp reads through the link, so it is the same file or a folder it does not copy.
+    for (const command of ["cp links/x.ts lib/", "cp 'links/[slug].tsx' lib/", "cp src/new.tsx/ kept/"]) expect(judge(command), command).toBeUndefined();
+    // A link to nothing goes over a file as any other does.
+    mkdirSync(path.join(place, "dangling"));
+    symlinkSync("nowhere", path.join(place, "dangling/x.ts"));
+    loses("cp -a dangling/. lib/", "x.ts");
   });
   it("reads through sh -c and git -C", () => {
     const s = state({ changed: [{ path: "a.txt", status: "A" }] });
