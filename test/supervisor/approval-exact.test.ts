@@ -166,12 +166,13 @@ describe("nothing a redaction covers can run unread (#707)", () => {
     await t.worker("w1");
     put(t, "n.txt", "new\n");
     // Restoring a file just added gives back what was added. Without a sandbox (Windows) that takes two lines.
-    for (const command of ["git reset --hard", "git checkout -f", ...(process.platform === "win32" ? [] : ["git add -A && git checkout -- n.txt"])]) expect(said(await t.run("w1", command)), command).toBe("");
+    const oneLine = process.platform !== "win32";
+    for (const command of ["git reset --hard", "git checkout -f", ...(oneLine ? ["git add -A && git checkout -- n.txt"] : [])]) expect(said(await t.run("w1", command)), command).toBe("");
     git(t.place, "reset", "-q");
     expect(has(t, "n.txt")).toBe(true);
     await t.run("w1", "git add -A && git reset --hard");
-    await t.run("w1", "git add -A && git restore --staged --worktree n.txt");
-    await t.run("w1", "git add -A && git restore -SW n.txt");
+    if (!oneLine) git(t.place, "add", "n.txt");
+    for (const command of ["git restore --staged --worktree n.txt", "git restore -SW n.txt"]) await t.run("w1", oneLine ? `git add -A && ${command}` : command);
     git(t.place, "add", "n.txt");
     for (const command of ["git reset --hard", "git checkout -f", "git checkout -- n.txt", "git restore n.txt"]) await t.run("w1", command);
     expect(t.open()).toHaveLength(7);
