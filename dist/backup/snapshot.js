@@ -61,7 +61,8 @@ function bgit(root, args, extra = {}, input, run = execGit) {
             env[k] = v;
     // Every snapshot index gets git's checksum (its cache key, stampIndexFile) and stays one file (the
     // scratch copy takes only it), whatever the owner's global config says (feature.manyFiles, index.skipHash, core.splitIndex).
-    return run(["-c", "index.skipHash=false", "-c", "core.splitIndex=false", ...args], {
+    // No maintenance behind a fetch (gc.auto=0 does not stop it): it repacks outside the lease, and takes away the folder a snapshot writes to.
+    return run(["-c", "index.skipHash=false", "-c", "core.splitIndex=false", "-c", "maintenance.auto=false", ...args], {
         cwd: root,
         encoding: "utf8",
         stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
@@ -392,6 +393,7 @@ function snapshotLocked(root, worktree, options) {
         catch {
             try {
                 bgit(root, ["fetch", "-q", "--no-tags", "--no-write-fetch-head", commitSource(root, worktree), head]);
+                bgit(root, ["cat-file", "-e", `${head}^{commit}`]);
             }
             catch {
                 // Taken without its commit, every file counts as never committed: more is asked about, not less.

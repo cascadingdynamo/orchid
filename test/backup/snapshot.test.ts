@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { backupDir, backupNow, failureCategory, forgetGitCaches, refuseEmptySnapshot, WRITE_TREE_RETRIES, currentTips, latestSnapshot, latestSnapshots, pruneBackups, restoreFiles, restoreRef, savedTips, saveTips, snapshotChanges, snapshotWorktree, worktreeKey } from "../../src/backup/index.js";
 import { addStreamWorktree } from "../../src/git/admin.js";
 import { knownIdentityOf } from "../same-file.js";
@@ -34,6 +34,29 @@ describe("worktree snapshots (the layer that does not depend on reading the comm
     expect(snapshotChanges(repo, taken.commit)).toMatchObject([{ path: "b.txt", status: "A" }]);
     // Looked at again, nothing is stored.
     expect(backupNow(rootLedger(repo), repo, clone)!.stored).toBe(false);
+  });
+
+  it("no git maintenance runs behind a fetch into backup.git, where it would take away the folder a snapshot writes to", () => {
+    const repo = tempRepo();
+    const home = tempDir();
+    const trace = path.join(home, "trace");
+    writeFileSync(trace, "");
+    writeFileSync(path.join(home, ".gitconfig"), `[trace2]\n\teventTarget = ${trace.replaceAll("\\", "/")}\n[maintenance]\n\tauto = true\n`);
+    vi.stubEnv("HOME", home);
+    try {
+      saveTips(rootLedger(repo), repo);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(readFileSync(trace, "utf8")).toContain('"fetch"');
+    expect(readFileSync(trace, "utf8")).not.toContain('"maintenance"');
+  });
+
+  it("a HEAD that names a file's content, not a commit, still gets its snapshot", () => {
+    const repo = tempRepo();
+    writeFileSync(path.join(repo, "a.txt"), "one\n");
+    writeFileSync(path.join(repo, ".git", "HEAD"), `${git(repo, "hash-object", "-w", "a.txt")}\n`);
+    expect(snapshotChanges(repo, backupNow(rootLedger(repo), repo, repo)!.commit)).toContainEqual(expect.objectContaining({ path: "a.txt", status: "A" }));
   });
 
   it("keeps an amended commit after the reflog is expired, and puts the branch back", () => {
