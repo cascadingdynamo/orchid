@@ -679,9 +679,9 @@ function commandVerdicts(words: string[], dir: string, scope: DestructiveScope, 
       const source = sourceOf(w);
       const plain = writeTarget({ text: w, source }, dir)?.paths;
       const all = plain?.length || source === undefined ? undefined : expandWord(dir, source);
-      // Too many files to list: any of them may be the one written over.
-      if (all && "why" in all) return [{ w, any: true }];
-      const files = plain?.length ? plain : (all?.paths ?? []).filter((f) => !hasGlob(f)).map(globUnescape);
+      // Too many files to list: any file in the folder may be written over. No secret there is guessed at.
+      if (all && "why" in all && all.why === "over") return [{ w, any: true }];
+      const files = plain?.length ? plain : (all && "paths" in all ? all.paths : []).filter((f) => !hasGlob(f)).map(globUnescape);
       return files.length ? files.flatMap((at) => [{ w, at }, ...(isCp && process.platform === "darwin" && w.endsWith("/") ? [{ w, at: `${at}/.`, inside: true as const }] : [])]) : [{ w }];
     };
     // Where each changed file is, looked up once for every file copied.
@@ -695,14 +695,15 @@ function commandVerdicts(words: string[], dir: string, scope: DestructiveScope, 
         // Onto itself nothing changes, and cp copies no folder unless told to. A link taken as a link goes over the file it points to.
         const link = takesLinks && at !== undefined && entryAt(at)?.isSymbolicLink();
         if (into === LOOP || (!link && (into === from || (!copiesFolders && from && isFolder(from))))) continue;
-        const shut = closedVerdict(into, scope, `${name} ${w} ${target}`);
+        const shut = any ? undefined : closedVerdict(into, scope, `${name} ${w} ${target}`);
         if (shut) out.push(shut);
         if (!existsSync(into)) continue;
-        const brings = (rel: string) => !inside || !from || existsSync(path.join(from, path.relative(into, path.join(top, rel))));
-        const secrets = from && !isFolder(from) && isFolder(into) ? [] : secretsAt(into, scope).filter(brings);
+        const brings = (rel: string) => !inside || !from || !!entryAt(path.join(from, path.relative(into, path.join(top, rel))));
+        const secrets = any || (from && !isFolder(from) && isFolder(into)) ? [] : secretsAt(into, scope).filter(brings);
+        // mv never merges two folders, so among many files it reaches only what is in the folder itself.
         const work = changedIn(scope.state, (c) => {
           const file = spotOf(c.path);
-          return !!file && c.status !== "D" && (file === into || (within(into, file) && (any || (from !== undefined && from !== LOOP && !!entryAt(path.join(from, path.relative(into, file)))))));
+          return !!file && c.status !== "D" && (file === into || (within(into, file) && (any ? (isCp && copiesFolders) || path.dirname(file) === into : (from !== undefined && from !== LOOP && !!entryAt(path.join(from, path.relative(into, file)))))));
         });
         if (secrets.length) out.push(secretsAsk(`${name} over ${quotedName(path.basename(into))}`, secrets));
         if (work.length) out.push({ class: "ask", kind: "delete", what: `${name} over ${quotedName(path.basename(into))}: uncommitted work`, lost: work.map(lossOf), ownWork: Boolean(scope.worktree) });
