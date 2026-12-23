@@ -1,13 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { enterIdle, setPaused } from "../src/actors/index.js";
+import { enterIdle, leaveIdle, ROADMAP_DONE, setPaused } from "../src/actors/index.js";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import { DEFAULT_CONFIG } from "../src/config.js";
 import { DEFAULT_MODELS } from "../src/models/config.js";
 import { recordSelection } from "../src/models/record.js";
 import { renderRegions } from "../src/dashboard-page.js";
-import { healthBadges, projectView, queueLine, type HealthInput, type SupervisorLike } from "../src/dashboard-view.js";
+import { buildView, healthBadges, projectView, queueLine, type HealthInput, type SupervisorLike } from "../src/dashboard-view.js";
 import type { JobRow } from "../src/jobs/queue.js";
 import { raiseWarning } from "../src/ledger/warnings.js";
 import { noteBuilt } from "../src/streams/local-land.js";
+import type { RunningProject } from "../src/daemon.js";
 import { tempRepo, testProject } from "./helpers.js";
 
 const NOW = Date.parse("2026-12-07T12:00:00Z");
@@ -213,6 +216,61 @@ describe("dashboard project view", () => {
     const all = JSON.stringify(v);
     expect(all).not.toMatch(/Warnings:|precision|Recommendations|rework/i);
     expect(v.waiting).toEqual([]);
+  });
+});
+
+describe("the browser tab's title (#432)", () => {
+  /** A project as the page's server holds it, with an orchestrator. */
+  const running = (name: string) => {
+    const project = testProject(tempRepo());
+    return { entry: { name }, project, supervisor: sup() } as unknown as RunningProject;
+  };
+  const title = (...projects: RunningProject[]) => buildView(projects, undefined, NOW).title;
+
+  it("names Idle and Maintenance while they hold, beside the waiting count, and nothing while Orchid works", () => {
+    const app = running("app");
+    const { ledger } = app.project;
+    expect(title(app)).toBe("app");
+    enterIdle(ledger, "owner");
+    expect(title(app)).toBe("app (Idle)");
+    ledger.askQuestion({ text: "Which name?", options: ["a", "b"], recommend: "a", why: "x" });
+    expect(title(app)).toBe("(1) app (Idle)");
+    leaveIdle(ledger, "owner");
+    enterIdle(ledger, ROADMAP_DONE);
+    expect(title(app)).toBe("(1) app (Maintenance)");
+    leaveIdle(ledger, "owner");
+    expect(title(app)).toBe("(1) app");
+  });
+
+  it("with several projects, names a state only when all of them are in it", () => {
+    const [one, two] = [running("one"), running("two")];
+    enterIdle(one.project.ledger, "owner");
+    expect(title(one, two)).toBe("orchid");
+    enterIdle(two.project.ledger, "owner");
+    expect(title(one, two)).toBe("orchid (Idle)");
+    // One with no orchestrator here has no state of its own.
+    expect(title(one, { ...running("watched"), supervisor: undefined })).toBe("orchid (Idle)");
+  });
+
+  it("says a config does not load, and offers no merge it can't tell is the owner's (#432)", () => {
+    const app = running("app");
+    const { ledger, paths } = app.project;
+    const page = (config: object) => {
+      writeFileSync(path.join(paths.root, "orchid.config.json"), JSON.stringify(config));
+      const { projects, title: tab } = buildView([app], undefined, NOW);
+      const { health, waiting, owner } = projects[0]!;
+      return { tab, first: health[0]!, waiting: waiting.map((w) => w.title), owner };
+    };
+    ledger.addStream({ id: "web", display_name: "Web", lane: "feature" });
+    ledger.addTask({ id: "T1", title: "Page", status: "done", stream_id: "web" });
+    // Its PRs land the work, so nothing waits on the owner, whether the config loads or not.
+    const github = { github: { repo: "o/r" }, maxStreams: 8 };
+    expect(page(github)).toMatchObject({ tab: "app", waiting: [], first: { text: "Context 10%" } });
+    const broken = page({ ...github, contextThreshold: 5 });
+    expect(broken).toMatchObject({ tab: "app", waiting: [], owner: page(github).owner });
+    expect(broken.first).toEqual({ text: "Config does not load", tone: "crit", title: "orchid.config.json: contextThreshold must be between 0 and 1, got 5. Until it loads, this page shows default limits and billing, and lists no merges." });
+    // The owner lands this one's streams, so a config that loads lists the merge.
+    expect(page({})).toMatchObject({ tab: "(1) app", waiting: ["Merge Web?"], first: { text: "Context 10%" } });
   });
 });
 

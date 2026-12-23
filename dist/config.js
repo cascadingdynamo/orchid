@@ -21,6 +21,7 @@ import { agentSandboxConfig, DEFAULT_AGENT_SANDBOX } from "./authority/sandbox.j
 import { healthConfig } from "./maintenance/health-config.js";
 import { actorSwitches, idleConfig } from "./actors/index.js";
 import { checkTimeZone } from "./actors/hours.js";
+import { sentence } from "./text/sentence.js";
 import { attributionConfig, DEFAULT_ATTRIBUTION } from "./attribution/attribution.js";
 /** A config error that knows its fix, for doctor's fix line. */
 export class ConfigError extends Error {
@@ -141,6 +142,21 @@ function ownerApproved(root, file) {
 function shownEntry(v) {
     const s = visibleText(JSON.stringify(v) ?? String(v));
     return s.length > 80 ? `${s.slice(0, 80)}…` : s;
+}
+/**
+ * The config for showing Orchid's state and for a resume: the defaults, so no working hours, when it does
+ * not load. A typo never stops either (#432); loadConfig's error reaches the owner where the config is read
+ * for work, and here through `problem`, to which each caller adds what it could not tell. Who lands the
+ * streams is in the config too, so no merge is offered or announced that may not be the owner's.
+ */
+export function configOrDefaults(root, problem) {
+    try {
+        return loadConfig(root);
+    }
+    catch (err) {
+        problem?.(sentence(err.message));
+        return { ...DEFAULT_CONFIG, merge: { ...DEFAULT_CONFIG.merge, requirePr: true } };
+    }
 }
 export function loadConfig(root) {
     const file = path.join(root, CONFIG_FILE);
