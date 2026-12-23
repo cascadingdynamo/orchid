@@ -16,6 +16,7 @@ import { describe, expect, it } from "vitest";
  * module graph, so each module is the first one loaded, as in a new process. The modules are split
  * across a few children that run at once: one child doing all of them took 47 s on an idle Deck and
  * over 90 s under the full suite, and the cost grows with every module added (#421).
+ * Never one: on a 3-core Mac runner one child took 86-120 s of the 120 s; here two take a third of the time of one.
  * Entry points (files with no exports, such as cli/main.ts) are skipped: they run on import.
  */
 
@@ -50,7 +51,7 @@ describe("module load order", () => {
   it("loads every src module on its own, first in a fresh module graph", async () => {
     const files = modules(SRC);
     expect(files.length).toBeGreaterThan(100);
-    const children = Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)));
+    const children = Math.max(2, Math.min(4, Math.floor(availableParallelism() / 2)));
     const parts = Array.from({ length: children }, (_, i) => files.filter((_, j) => j % children === i));
     const results = await Promise.all(
       parts.map((part) =>
