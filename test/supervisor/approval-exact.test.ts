@@ -37,12 +37,15 @@ describe("nothing a redaction covers can run unread (#707)", () => {
     put(t, "health", "x\n");
     await t.worker("w1");
     const r = await t.run("w1", command);
-    expect(said(r)).toMatch(/would hide part of this command.*environment variable or a file/s);
+    // Without a sandbox (Windows) the last two are refused before that, for the variable they set.
+    if (process.platform !== "win32") expect(said(r)).toMatch(/would hide part of this command.*environment variable or a file/s);
+    expect(r.allow).toBe(false);
     expect(t.open()).toEqual([]);
     expect(has(t, "health")).toBe(true);
   });
 
-  it("an ordinary secret beside the command is still redacted, asked about and run", async () => {
+  // Without a sandbox (Windows) a line can't set a variable; the restricted cases below stand for it there.
+  it.skipIf(process.platform === "win32")("an ordinary secret beside the command is still redacted, asked about and run", async () => {
     const t = await approvalWorld();
     put(t, "health", "x\n");
     await t.worker("w1");
@@ -78,7 +81,7 @@ describe("nothing a redaction covers can run unread (#707)", () => {
     expect((await t.run("w1", "rm -rf experiments")).allow).toBe(true);
   });
 
-  it.each(["./auth=pwn.sh", "bash token=pwn.sh", ". ./token=pwn.sh", "bash --password pwn.sh", "cd sub && bash token=in.sh", "bash <<X\nsh token=pwn.sh\nX", "node -e 'require(\"./token=pwn.sh\")'"])("restricted: %s hides what it runs, so the owner is not asked", async (command) => {
+  it.each(["./auth=pwn.sh", "bash token=pwn.sh", ". ./token=pwn.sh", "bash --password pwn.sh", "cd sub && bash token=in.sh", "bash <<X\nsh token=pwn.sh\nX", ...(process.platform === "win32" ? [] : ["node -e 'require(\"./token=pwn.sh\")'"])])("restricted: %s hides what it runs, so the owner is not asked", async (command) => {
     const t = await approvalWorld(OPEN, false);
     mkdirSync(path.join(t.place, "sub"));
     for (const name of ["auth=pwn.sh", "token=pwn.sh", "pwn.sh", "sub/token=in.sh"]) put(t, name, "touch pwned\n");
