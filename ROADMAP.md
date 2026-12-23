@@ -11,32 +11,20 @@ This is the current plan. Update an agreement in place. Keep its history in
 A phase groups related tasks. A task waits only for its dependencies. Independent work can
 run in parallel, and verified fixes can ship whenever they land on main.
 
-**Current release.** [v0.7.0](https://github.com/cascadingdynamo/orchid/releases/tag/v0.7.0)
-brings [terminal onboarding and usability](https://github.com/cascadingdynamo/orchid/milestone/14)
-together with [planning and continuity](https://github.com/cascadingdynamo/orchid/milestone/11).
-See the [release notes](CHANGELOG.md) for setup, changes and limitations.
-
-**Next patch.** [v0.7.1](https://github.com/cascadingdynamo/orchid/milestone/19) covers
-terminal approvals and review completion. The owner must be able to inspect an operation,
-answer once and see what still needs attention after a restart.
+**Current release.** [v0.7.1](https://github.com/cascadingdynamo/orchid/releases/tag/v0.7.1)
+covers [terminal approvals and review completion](https://github.com/cascadingdynamo/orchid/milestone/19).
+See the [release notes](CHANGELOG.md) for changes and limitations.
 
 <!-- orchid:release -->
 **Release v0.7.1**
 
-- Required #707 — Show the complete redacted operation before approval
-- Required #708 — Preserve an unused decision for the same pending work across a restart
-- Required #709 — Record the review independently of cleanup and retire obsolete requests
-- Required #710 — Offer a local merge when the task review for that commit is settled
-- Required #711 — Count owner decisions once and separate planned stops from crashes
-- Required #712 — Preserve evidence of missing setup when a test rerun passes
+- Done #707 — 625356a67c6f4354bea5b9dc37ce86d7df1963b0
+- Done #708 — 625356a67c6f4354bea5b9dc37ce86d7df1963b0
+- Done #709 — 625356a67c6f4354bea5b9dc37ce86d7df1963b0
+- Done #710 — 625356a67c6f4354bea5b9dc37ce86d7df1963b0
+- Done #711 — 052d2297c227e9eaf75b62bb94d3eb4a0762e246
+- Done #712 — eae69817b60d356eaa9425ef231a44d072ab1fc5
 <!-- /orchid:release -->
-
-**Patch verification.** Replay the [Markdown brief](https://github.com/cascadingdynamo/orchid/blob/v0.7.0/test/direction/owner-request.test.ts#L33-L53)
-in a local project without Discord or a remote. Stop to answer, resume with a replacement
-worker and leave optional cleanup unanswered. Confirm that the decision applies only to
-the intended operation, the reviewer can finish and the merge prompt matches the current
-review. After landing and verification, check the owner’s next action and reconcile the
-reported decisions, interruptions and test outcomes with the recorded events.
 
 **What follows.** The interactive terminal [#544](https://github.com/cascadingdynamo/orchid/issues/544)
 belongs to [v0.8.0](https://github.com/cascadingdynamo/orchid/milestone/15).
