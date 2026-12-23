@@ -436,13 +436,18 @@ function snapshotLocked(root: string, worktree: string, options: SnapshotOptions
   const last = options.latest ? options.latest.get(key) : latestSnapshot(root, key);
   const same = last && !options.force && last.tree === tree ? { ref: last.ref, commit: last.commit, ...took, stored: false } : undefined;
   if (same && (options.head ?? last!.parent) === last!.parent) return same;
-  // saveTips copies every branch tip in first; a detached HEAD on a commit no branch holds has no parent here.
+  // saveTips copies every branch tip in first; a commit no branch holds (a stopped rebase, a detached HEAD) is fetched here.
   let head = options.head ?? worktreeHead(root, worktree);
   if (head) {
     try {
       bgit(root, ["cat-file", "-e", `${head}^{commit}`]);
     } catch {
-      head = undefined;
+      try {
+        bgit(root, ["fetch", "-q", "--no-tags", "--no-write-fetch-head", commitSource(root, worktree), head]);
+      } catch {
+        // Taken without its commit, every file counts as never committed: more is asked about, not less.
+        head = undefined;
+      }
     }
   }
   // The same files on another commit are another snapshot: what is uncommitted is read against its parent (snapshotChanges).
@@ -460,6 +465,13 @@ function snapshotLocked(root: string, worktree: string, options: SnapshotOptions
       if (n >= 50 || !refExists(root, ref)) throw err;
     }
   }
+}
+
+/** Where Orchid reads the commits of `worktree`: an agent's clone through its mirror, never the clone itself; else the main repository. */
+function commitSource(root: string, worktree: string): string {
+  const clone = [...clonePlaces(root).values()].find((p) => path.resolve(p) === path.resolve(worktree));
+  const place = clone ? agentPlaceOf(clone) : undefined;
+  return place ? syncMirror(place) : path.join(root, ".git");
 }
 
 /** Why a snapshot failed, as a fixed category: the alert's text and its dedupe key. The raw stderr goes to the ledger only. */

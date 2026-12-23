@@ -199,7 +199,7 @@ export function before(root, place, config, ledger, tell, alone = false) {
         const { snap, changed } = withBackupLease(ledger, root, () => {
             // One listing of the latest snapshots serves every place in this pass (#193).
             const latest = latestSnapshots(root);
-            const snap = backupNow(ledger, root, place, { maxFileMb: config.backups.maxFileMb, head, latest, onRebuild });
+            const snap = backupNow(ledger, root, place, { maxFileMb: config.backups.maxFileMb, head: head ?? "", latest, onRebuild });
             snapshotWorked(ledger, place);
             // Every other agent's place too (unchanged ones store nothing): agents share one sandbox, so one
             // can delete another's place; what it held a moment before is kept.
