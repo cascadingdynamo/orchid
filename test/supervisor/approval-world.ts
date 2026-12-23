@@ -15,6 +15,8 @@ import { testSupervisor } from "../test-supervisor.js";
  * through the session's own canUseTool and, once allowed, really runs.
  */
 export async function approvalWorld(config: OrchidConfig = DEFAULT_CONFIG, sandboxed = true, approvalWaitMs = 0) {
+  // Native Windows has no sandbox: a worker runs only what workerBash lists, so the owner here listed the deletes these ask about.
+  if (process.platform === "win32") config = { ...config, workerBash: [...new Set([...config.workerBash, "rm"])] };
   const repo = tempRepo();
   let project = testProject(repo);
   let { ledger } = project;
