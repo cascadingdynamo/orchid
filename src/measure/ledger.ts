@@ -1,9 +1,9 @@
 import { copyFileSync, existsSync, rmSync } from "node:fs";
 import { scratchDir } from "../git/scratch.js";
 import path from "node:path";
-import { DISCORD_OWNER_LABEL } from "../authority/applied.js";
 import { Ledger, type LedgerEvent, type Question } from "../ledger/ledger.js";
 import { questionTaskId } from "../ledger/questions.js";
+import { isInboxClick, isIntervention, ownerDecisions, type OwnerDecisions } from "./decisions.js";
 
 /**
  * What one measured run's ledger says (#107): the owner's interventions, regressions, the blind
@@ -21,9 +21,12 @@ import { questionTaskId } from "../ledger/questions.js";
 export const SENT_EVENTS = ["discord.posted", "push.sent"] as const;
 
 export interface LedgerMeasure {
-  /** The owner acting: answers, owner actions, forced gates, pauses and resumes, settings applied from Discord. */
+  /** The owner's decisions, each once however many records it left (#711). Runs collected before `decisions` was kept hold the records' total here. */
   interventions: number;
+  /** The records those decisions left, by kind: answers, owner actions, forced gates, pauses and resumes, inbox clicks, settings applied from Discord. */
   interventionKinds: Record<string, number>;
+  /** How the decisions divide. Missing from runs collected before v0.7.1. */
+  decisions?: OwnerDecisions;
   questionsAnswered: number;
   /** Of those answered, how many took the asker's recommended answer. */
   recommendationTaken: number;
@@ -35,10 +38,13 @@ export interface LedgerMeasure {
   flaggedApproved: number;
   /** Done-when verifications: every point checked, or some left unchecked. */
   verifications: { ok: number; gaps: number };
-  /** Sessions cleared (a context reset), crashed, and compactions recorded. */
+  /** Sessions cleared (a context reset), and compactions recorded. */
   resets: number;
-  crashes: number;
   compactions: number;
+  /** Orchestrator sessions that died while Orchid ran. Runs collected before `endings` was kept count every ending recorded as a crash here. */
+  crashes: number;
+  /** The endings that are no such crash (#711). Missing from runs collected before v0.7.1. */
+  endings?: SessionEndings;
   /** Usage-limit waits started, and the time from each to its resume (a wait never resumed adds nothing). */
   limitWaits: number;
   limitWaitMs: number;
@@ -46,6 +52,15 @@ export interface LedgerMeasure {
   sessionIds: string[];
   /** What the run asked of the owner (#285 F7). Missing from runs collected before it was kept. */
   ownerLoad?: OwnerLoad;
+}
+
+export interface SessionEndings {
+  /** Workers whose session failed while Orchid ran. Never recorded as a crash, so no earlier report counted them. */
+  workersFailed: number;
+  /** Workers cut off when Orchid itself was stopped, as its supervisor recorded: recorded as crashes by the next start. */
+  planned: number;
+  /** Recorded as crashes with nothing that says how they ended (a kill, a power cut, a first turn that died and halted Orchid). */
+  unknown: number;
 }
 
 /**
@@ -70,20 +85,7 @@ export interface OwnerLoad {
   tasksHeld: number;
 }
 
-const INTERVENTIONS = ["question.answered", "owner.action", "gate.forced", "orchid.paused", "orchid.resumed"];
-/** An inbox card's buttons, recorded as the owner's own events (src/discord/control.ts). */
-const INBOX_CLICKS = ["task.promoted", "task.dropped", "task.merged"];
-const isInboxClick = (e: LedgerEvent) => INBOX_CLICKS.includes(e.kind) && e.actor === DISCORD_OWNER_LABEL;
 const REGRESSIONS = ["task.regressed", "task.reopened_by_revert", "stream.revert_opened", "bug.reopened"];
-
-/**
- * Owner writes from Discord are also noted as authority.owner_applied. One that names a question
- * repeats the answer already counted; one that names a setting is the only record of that change.
- */
-function isIntervention(e: LedgerEvent): boolean {
-  if (INTERVENTIONS.includes(e.kind) || isInboxClick(e)) return true;
-  return e.kind === "authority.owner_applied" && String(e.payload.what ?? "").startsWith("setting:");
-}
 
 export function measureLedger(file: string): LedgerMeasure {
   if (!existsSync(file)) throw new Error(`No ledger at ${file}.`);
@@ -126,11 +128,13 @@ function read(ledger: Ledger): LedgerMeasure {
   const sessions = (ledger.db.prepare("SELECT id FROM sessions").all() as { id: string }[]).map((r) => r.id);
   const agentSessions = ledger.listAgents().flatMap((a) => (a.session_id ? [a.session_id] : []));
   const reviewed = events.filter((e) => e.kind === "stream.reviewed" && e.payload.blind === true);
-  const ended = (reason: string) => count("session.ended", (e) => e.payload.reason === reason);
+  const decisions = ownerDecisions(events);
+  const { crashes, ...endings } = sessionEndings(events);
 
   return {
-    interventions: Object.values(interventionKinds).reduce((a, b) => a + b, 0),
+    interventions: Object.values(decisions.kinds).reduce((a, b) => a + b, 0),
     interventionKinds,
+    decisions,
     questionsAnswered: answered.length,
     recommendationTaken: answered.filter((q) => q.recommend_taken === true).length,
     regressions: events.filter((e) => REGRESSIONS.includes(e.kind)).length,
@@ -138,14 +142,73 @@ function read(ledger: Ledger): LedgerMeasure {
     blindFindings: count("stream.blind_finding"),
     flaggedApproved: reviewed.filter((e) => e.payload.flagged_approved === true).length,
     verifications: { ok: count("task.verified", (e) => e.payload.ok === true), gaps: count("task.verified", (e) => e.payload.ok !== true) },
-    resets: ended("clear"),
-    crashes: ended("crash"),
+    resets: count("session.ended", (e) => e.payload.reason === "clear"),
     compactions: count("session.compacted"),
+    crashes,
+    endings,
     limitWaits,
     limitWaitMs,
     sessionIds: [...new Set([...sessions, ...agentSessions])].sort(),
     ownerLoad: ownerLoad(ledger, events, answered),
   };
+}
+
+/**
+ * Every session.ended recorded as a crash, by what the ledger shows of how it ended (#711):
+ * - An orchestrator's is a crash when Orchid was running to see it: it recorded the session's last
+ *   size, set out to restart it, or started the next one because of it. The next start records one it
+ *   finds open the same way but with none of these, so how that one ended is unknown.
+ * - A worker's is always the next start settling a worker the last run left (giveBackLost in
+ *   src/supervisor/supervisor.ts). It was planned only if that run's orchestrator session ended as a
+ *   `stop`, none was open since, and neither a usage limit nor a run that ended unknown had cut the
+ *   worker off before that. One that had ended by itself was not cut off (v0.5 left its session open). Only sessions
+ *   the same actor started count: the owner's own Claude Code sessions, recorded by their hooks, say
+ *   nothing about the daemon.
+ */
+function sessionEndings(events: LedgerEvent[]): SessionEndings & { crashes: number } {
+  const n = { crashes: 0, workersFailed: 0, planned: 0, unknown: 0 };
+  const workers = new Set(events.filter((e) => e.kind.startsWith("worker.")).map((e) => e.payload.session));
+  const startedBy = new Map<unknown, string>();
+  const runs = new Map<string, { open: Set<unknown>; last?: unknown }>();
+  const workerStarted = new Map<unknown, number>();
+  const finished = new Set<unknown>();
+  /** Where workers were last cut off by something other than a stop. */
+  let cutOff = -1;
+  for (const [i, e] of events.entries()) {
+    const { id, reason } = e.payload;
+    if (e.kind === "session.started") {
+      startedBy.set(id, e.actor);
+      if (!runs.has(e.actor)) runs.set(e.actor, { open: new Set() });
+      runs.get(e.actor)!.open.add(id);
+    } else if (e.kind === "session.ended") {
+      const run = runs.get(startedBy.get(id) ?? "");
+      run?.open.delete(id);
+      if (run) run.last = reason;
+      if (reason !== "crash" || finished.has(id)) continue;
+      if (workers.has(id)) {
+        const left = runs.get(e.actor);
+        if (left?.last === "stop" && !left.open.size && cutOff < (workerStarted.get(id) ?? 0)) n.planned++;
+        else n.unknown++;
+      } else {
+        const next = events.slice(i).find((x) => (x.kind === "session.started" && x.actor === e.actor) || (x.kind === "actor.trace" && x.actor === "crashRestart"));
+        if (typeof e.payload.tokens_at_end === "number" || next?.kind === "actor.trace" || next?.payload.source === "crash") n.crashes++;
+        else {
+          n.unknown++;
+          cutOff = i;
+        }
+      }
+    } else if (e.kind === "worker.started") {
+      workerStarted.set(e.payload.session, i);
+      finished.delete(e.payload.session);
+    } else if (e.kind === "usage.limited") {
+      cutOff = i;
+    } else if (e.kind === "worker.ended" && e.payload.was === undefined) {
+      // `was` marks a worker the next start settled: its ending is judged above.
+      finished.add(e.payload.session);
+      if (e.payload.ok === false) n.workersFailed++;
+    }
+  }
+  return n;
 }
 
 function ownerLoad(ledger: Ledger, events: LedgerEvent[], answered: Question[]): OwnerLoad {

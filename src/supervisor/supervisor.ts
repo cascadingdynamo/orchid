@@ -8,6 +8,7 @@ import { everyTick, isClosedDbError, type Tick } from "../db/ticks.js";
 import { sessionModel } from "../models/session.js";
 import { orchestratorPlace } from "../git/admin.js";
 import { readdirSync } from "node:fs";
+import { noteOwnerWrite } from "../authority/applied.js";
 import { credentialPaths, hiddenRead } from "../authority/sandbox.js";
 import { consumeAnswer } from "../ledger/answers.js";
 import { learnRatio } from "../streams/ratio.js";
@@ -39,7 +40,7 @@ import { claudeVersionProblem, readClaudeVersion } from "../update/versions.js";
 import { orchidRoot } from "../update/update.js";
 import { pluginFingerprint } from "../plugin/plugin.js";
 import { existsSync } from "node:fs";
-import { actorRuns, HOURS, idleLiftText, idleState, idleStatus, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, workerStartHeld, type PausedWork } from "../actors/index.js";
+import { actorRuns, HOURS, idleLiftText, idleState, idleStatus, isPaused, ROADMAP_DONE, roadmapDoneBrief, PAUSED_KEY, PAUSED_WORK_KEY, setPaused, takePausedWork, trace, workerStartHeld, type PausedWork } from "../actors/index.js";
 import type { ContextUsage, OrchestratorSession, SessionEvent, SessionRunner, StartOptions, ToolPermission, UsageLimitInfo } from "./session.js";
 import { loadProblems, readLoaded, saveLoaded, skillNameOf, skillRunsCode, type SessionLoaded } from "../skills/skills.js";
 import { CHECK_AGAIN, clearEnvHold, ENV_CAUSES, envCauseText, envResolvedText, envHolds, envFixParts, envTag, isCheckAgain, probePassed, probeUnresolved, setHoldQuestion, deferHeal, takeDeferredHeal, sinceText, startEnvCheck, type EnvHold } from "../streams/env-hold.js";
@@ -1316,7 +1317,7 @@ export class Supervisor {
     this.session = undefined;
     // Paused meanwhile: stay paused; no restart, and no word of crash restart being off.
     if (isPaused(this.ledger)) {
-      await this.pause();
+      await this.serial(() => this.pauseNow());
       return;
     }
     const now = this.now();
@@ -1844,15 +1845,31 @@ export class Supervisor {
    * (actorHeld) until the owner resumes. No timer resumes it.
    */
   pause(): Promise<void> {
-    return this.serial(() => this.pauseNow());
+    return this.serial(() => {
+      this.ownerSets(true, !isPaused(this.ledger));
+      return this.pauseNow();
+    });
   }
 
   resume(): Promise<void> {
-    return this.serial(() => this.resumeNow());
+    return this.serial(() => {
+      this.ownerSets(false, isPaused(this.ledger) || !!this.limit || this._state !== "running");
+      return this.resumeNow();
+    });
+  }
+
+  /**
+   * The owner's word on the pause. Written only when it changes something: each write is one decision of
+   * theirs (src/measure/decisions.ts). One that changes nothing is still theirs, so the watch
+   * (src/authority/watch.ts) never takes back a row someone else wrote just before. A pause or resume
+   * Orchid only follows says nothing here.
+   */
+  private ownerSets(on: boolean, changes: boolean): void {
+    if (changes) setPaused(this.ledger, on);
+    else noteOwnerWrite(this.ledger.file, `setting:${PAUSED_KEY}`);
   }
 
   private async pauseNow(): Promise<void> {
-    setPaused(this.ledger, true);
     this.pauseSeen = true;
     this.stopLimitTimer();
     const work = this.runningWork();
@@ -1870,7 +1887,6 @@ export class Supervisor {
 
   private async resumeNow(): Promise<void> {
     const wasPaused = this._state === "paused";
-    setPaused(this.ledger, false);
     this.pauseSeen = false;
     if (this.limit?.kind === "budget") {
       // The owner may have raised the budget: read it again. Still over: stay stopped, and the reply says why.
